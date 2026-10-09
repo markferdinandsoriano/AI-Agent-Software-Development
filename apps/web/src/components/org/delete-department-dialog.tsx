@@ -6,10 +6,17 @@ import { Button, Dialog, DialogClose, DialogContent, DialogFooter, DialogTrigger
 import { ActionForm } from '@/components/forms/action-form';
 import { SubmitButton } from '@/components/forms/submit-button';
 import { deleteDepartmentAction } from '@/lib/actions/departments';
-import { idleState } from '@/lib/actions/state';
+import { type ActionState, idleState } from '@/lib/actions/state';
+import { requestMainFocus } from './focus-after-delete';
 import { withSuccessToast } from './toast-action';
 
-const deleteWithToast = withSuccessToast(deleteDepartmentAction);
+const deleteWithToast = withSuccessToast(async (previous: ActionState, formData: FormData) => {
+  const result = await deleteDepartmentAction(previous, formData);
+  // Requested here, not in an effect: deleting the last department swaps the page to its empty state in the same
+  // commit, unmounting this form before any effect runs. OrganizationView cancels it when a fallback exists.
+  if (result.status === 'success') requestMainFocus();
+  return result;
+});
 
 function DeleteForm({ department, blockedReason, onDone }: { department: Department; blockedReason: string | null; onDone: (department: Department) => void }) {
   const reasonId = useId();

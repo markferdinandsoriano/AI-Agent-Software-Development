@@ -1,8 +1,9 @@
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Department } from '@aico/shared';
-import { hasPendingMainFocus } from './focus-after-delete';
+import { cancelMainFocus, hasPendingMainFocus } from './focus-after-delete';
+import { deleteDepartmentAction } from '@/lib/actions/departments';
 import { OrganizationView } from './organization-view';
 
 vi.mock('@/lib/actions/departments', () => ({
@@ -25,6 +26,10 @@ const departments = [dept('eng', 'Engineering'), dept('fe', 'Frontend', 'eng'), 
 const agents = [{ id: 'a1', name: 'Ada', role: 'QA' as const, model: 'claude-haiku-5-5', enabled: true, departmentId: 'ops' }];
 
 describe('OrganizationView', () => {
+  beforeEach(() => {
+    cancelMainFocus();
+  });
+
   it('announces selection changes but not the initial selection', async () => {
     const user = userEvent.setup();
     render(<OrganizationView departments={departments} agents={agents} canManage={false} />);
@@ -47,9 +52,13 @@ describe('OrganizationView', () => {
     expect(hasPendingMainFocus()).toBe(false);
   });
 
-  it('requests main focus only when the last department is deleted', async () => {
+  it('leaves a main-focus request pending when the view unmounts mid-delete (last department)', async () => {
     const user = userEvent.setup();
-    render(<OrganizationView departments={[dept('only', 'Solo')]} agents={[]} canManage />);
+    const { unmount } = render(<OrganizationView departments={[dept('only', 'Solo')]} agents={[]} canManage />);
+    vi.mocked(deleteDepartmentAction).mockImplementationOnce(async () => {
+      unmount(); // the revalidated page swaps to the empty state before any effect runs
+      return { status: 'success', message: 'Department deleted.' };
+    });
     await user.click(screen.getByRole('button', { name: 'Delete' }));
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete department' }));
     await vi.waitFor(() => expect(hasPendingMainFocus()).toBe(true));

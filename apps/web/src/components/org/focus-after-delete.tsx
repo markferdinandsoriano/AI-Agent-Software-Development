@@ -10,6 +10,11 @@ export function requestMainFocus(): void {
   requestedAt = Date.now();
 }
 
+/** Withdraws a pending request (the view survived the delete and moves focus itself). */
+export function cancelMainFocus(): void {
+  requestedAt = 0;
+}
+
 /** True while a recent, unconsumed request exists (exposed for tests). */
 export function hasPendingMainFocus(): boolean {
   return Date.now() - requestedAt <= FRESH_MS;

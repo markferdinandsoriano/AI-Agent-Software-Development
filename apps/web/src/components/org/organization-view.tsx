@@ -5,7 +5,7 @@ import type { Department } from '@aico/shared';
 import { Card, CardContent } from '@aico/ui';
 import type { AgentSummary } from '@/lib/agent-summary';
 import { buildDepartmentTree, type DepartmentNode } from '@/lib/org-tree';
-import { requestMainFocus } from './focus-after-delete';
+import { cancelMainFocus } from './focus-after-delete';
 import { DepartmentPanel } from './department-panel';
 import { OrgChart } from './org-chart';
 
@@ -48,10 +48,8 @@ export function OrganizationView({
     (deleted: Department) => {
       const parent = departments.find((d) => d.id === deleted.parentDepartmentId);
       const fallback = parent ?? departments.find((d) => d.id !== deleted.id && !d.parentDepartmentId) ?? departments.find((d) => d.id !== deleted.id);
-      if (!fallback) {
-        requestMainFocus(); // org is now empty: the page's empty state takes focus
-        return;
-      }
+      if (!fallback) return; // org is now empty: the request made by the delete action stays pending for the empty state
+      cancelMainFocus();
       setSelectedId(fallback.id);
       setFocusRequest((current) => ({ id: fallback.id, nonce: (current?.nonce ?? 0) + 1 }));
     },
