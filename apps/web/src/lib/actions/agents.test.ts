@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { apiGet, apiSend } from '../api/client';
-import { createConfigVersionAction, toggleAgentEnabledAction } from './agents';
+import { revalidatePath } from 'next/cache';
+import { redirect } from 'next/navigation';
+import { apiGet, apiSend, apiSendNoContent } from '../api/client';
+import { createAgentAction, createConfigVersionAction, deleteAgentAction, toggleAgentEnabledAction } from './agents';
 import { BAD_SUBMISSION, idleState } from './state';
 
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
@@ -32,6 +34,9 @@ function configForm(overrides: Record<string, string> = {}) {
 beforeEach(() => {
   vi.mocked(apiGet).mockReset();
   vi.mocked(apiSend).mockReset();
+  vi.mocked(apiSendNoContent).mockReset();
+  vi.mocked(revalidatePath).mockReset();
+  vi.mocked(redirect).mockReset();
 });
 
 describe('agent actions', () => {
@@ -57,5 +62,66 @@ describe('agent actions', () => {
   it('toggle rejects non-FormData input', async () => {
     const state = await toggleAgentEnabledAction(idleState, {} as FormData);
     expect(state).toMatchObject({ status: 'error', message: BAD_SUBMISSION });
+  });
+
+  it('creates an agent, revalidates and redirects to it with a notice', async () => {
+    vi.mocked(apiSend).mockResolvedValue({ ok: true, data: { id } } as never);
+    const data = configForm();
+    data.set('name', 'QA Bot');
+    data.set('role', 'QA');
+    data.set('departmentId', '0190a000-0000-7000-8000-0000000000dd');
+    data.set('enabled', 'on');
+    await createAgentAction(idleState, data);
+    expect(apiSend).toHaveBeenCalledWith(
+      'POST',
+      '/api/v1/agents',
+      expect.objectContaining({ name: 'QA Bot', role: 'QA', enabled: true, config: expect.objectContaining({ model: 'claude-sonnet-5-5' }) }),
+      expect.anything(),
+    );
+    expect(revalidatePath).toHaveBeenCalledWith('/organization');
+    expect(redirect).toHaveBeenCalledWith(`/organization/agents/${id}?notice=agent-created`);
+  });
+
+  it('returns the API error (with entered values) when creating fails', async () => {
+    vi.mocked(apiSend).mockResolvedValue({ ok: false, error: { code: 'CONFLICT', message: 'The organization already has a CEO.', status: 409 } } as never);
+    const data = configForm();
+    data.set('name', 'Boss');
+    data.set('role', 'CEO');
+    data.set('departmentId', '0190a000-0000-7000-8000-0000000000dd');
+    const state = await createAgentAction(idleState, data);
+    expect(state).toMatchObject({ status: 'error', message: 'The organization already has a CEO.', values: { name: 'Boss', role: 'CEO' } });
+    expect(redirect).not.toHaveBeenCalled();
+  });
+
+  it('creates a config version when the configuration changed', async () => {
+    vi.mocked(apiGet).mockResolvedValue({ ok: true, data: { currentConfig: config } } as never);
+    vi.mocked(apiSend).mockResolvedValue({ ok: true, data: config } as never);
+    await createConfigVersionAction(idleState, configForm({ model: 'claude-opus-5-5' }));
+    expect(apiSend).toHaveBeenCalledWith('POST', `/api/v1/agents/${id}/config-versions`, expect.objectContaining({ model: 'claude-opus-5-5' }), expect.anything());
+    expect(revalidatePath).toHaveBeenCalledWith(`/organization/agents/${id}`);
+    expect(revalidatePath).toHaveBeenCalledWith('/organization');
+    expect(redirect).toHaveBeenCalledWith(`/organization/agents/${id}?notice=version-created`);
+  });
+
+  it('deletes an agent and redirects, or returns the API error', async () => {
+    vi.mocked(apiSendNoContent).mockResolvedValueOnce({ ok: true, data: null, sessionToken: null });
+    const form = new FormData();
+    form.set('agentId', id);
+    await deleteAgentAction(idleState, form);
+    expect(apiSendNoContent).toHaveBeenCalledWith('DELETE', `/api/v1/agents/${id}`);
+    expect(redirect).toHaveBeenCalledWith('/organization?notice=agent-deleted');
+    vi.mocked(redirect).mockReset();
+    vi.mocked(apiSendNoContent).mockResolvedValueOnce({ ok: false, error: { code: 'NOT_FOUND', message: 'Agent not found', status: 404 } } as never);
+    expect(await deleteAgentAction(idleState, form)).toMatchObject({ status: 'error', message: 'Agent not found' });
+    expect(redirect).not.toHaveBeenCalled();
+  });
+
+  it('toggles the enabled flag to the submitted target state', async () => {
+    vi.mocked(apiSend).mockResolvedValue({ ok: true, data: {} } as never);
+    const form = new FormData();
+    form.set('agentId', id);
+    form.set('enabled', 'false');
+    expect(await toggleAgentEnabledAction(idleState, form)).toEqual({ status: 'success', message: 'Agent disabled.' });
+    expect(apiSend).toHaveBeenCalledWith('PATCH', `/api/v1/agents/${id}`, { enabled: false }, expect.anything());
   });
 });

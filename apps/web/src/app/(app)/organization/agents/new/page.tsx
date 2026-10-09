@@ -6,7 +6,7 @@ import { ApiErrorState } from '@/components/states/api-error-state';
 import { EmptyState } from '@/components/states/empty-state';
 import { PageHeader } from '@/components/states/page-header';
 import { apiGet } from '@/lib/api/client';
-import { canManage } from '@/lib/permissions';
+import { canManage, getActiveRole } from '@/lib/permissions';
 import { getMe } from '@/lib/session';
 
 export const metadata: Metadata = { title: 'Register agent' };
@@ -14,7 +14,7 @@ export const metadata: Metadata = { title: 'Register agent' };
 export default async function NewAgentPage({ searchParams }: { searchParams: Promise<{ departmentId?: string | string[] }> }) {
   const [me, departments, query] = await Promise.all([getMe(), apiGet('/api/v1/departments', departmentListResponseSchema), searchParams]);
   if (!departments.ok) return <ApiErrorState as="h1" error={departments.error} />;
-  const role = me.ok ? me.data.activeOrganization?.role : undefined;
+  const role = getActiveRole(me);
   const items = departments.data.items;
   const requested = typeof query.departmentId === 'string' ? query.departmentId : '';
 

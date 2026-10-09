@@ -13,6 +13,7 @@ import {
 } from '@aico/shared';
 import { apiGet, apiSend, apiSendNoContent } from '../api/client';
 import { agentConfigFromForm } from '../forms/agent-config';
+import { noticeQuery } from '../notices';
 import { type ActionState, BAD_SUBMISSION, apiErrorState, formErrorState, formText, formValues, zodErrorState } from './state';
 
 const agentIdSchema = z.uuid();
@@ -31,7 +32,7 @@ export async function createAgentAction(_previous: ActionState, formData: FormDa
   const result = await apiSend('POST', '/api/v1/agents', parsed.data, agentSchema);
   if (!result.ok) return apiErrorState(result.error, values);
   revalidatePath('/organization');
-  redirect(`/organization/agents/${result.data.id}`);
+  redirect(`/organization/agents/${result.data.id}${noticeQuery('agent-created')}`);
 }
 
 export async function updateAgentDetailsAction(_previous: ActionState, formData: FormData): Promise<ActionState> {
@@ -49,6 +50,7 @@ export async function updateAgentDetailsAction(_previous: ActionState, formData:
   if (!result.ok) return apiErrorState(result.error, values);
   revalidatePath('/organization');
   revalidatePath(`/organization/agents/${id.data}`);
+  revalidatePath(`/organization/agents/${id.data}/edit`);
   return { status: 'success', message: 'Agent details saved.' };
 }
 
@@ -69,7 +71,7 @@ export async function createConfigVersionAction(_previous: ActionState, formData
   if (!result.ok) return apiErrorState(result.error, values);
   revalidatePath(`/organization/agents/${id.data}`);
   revalidatePath('/organization');
-  redirect(`/organization/agents/${id.data}`);
+  redirect(`/organization/agents/${id.data}${noticeQuery('version-created')}`);
 }
 
 export async function toggleAgentEnabledAction(_previous: ActionState, formData: FormData): Promise<ActionState> {
@@ -80,6 +82,7 @@ export async function toggleAgentEnabledAction(_previous: ActionState, formData:
   const result = await apiSend('PATCH', `/api/v1/agents/${id.data}`, { enabled }, agentSchema);
   if (!result.ok) return apiErrorState(result.error, {});
   revalidatePath(`/organization/agents/${id.data}`);
+  revalidatePath(`/organization/agents/${id.data}/edit`);
   revalidatePath('/organization');
   return { status: 'success', message: enabled ? 'Agent enabled.' : 'Agent disabled.' };
 }
@@ -91,5 +94,5 @@ export async function deleteAgentAction(_previous: ActionState, formData: FormDa
   const result = await apiSendNoContent('DELETE', `/api/v1/agents/${id.data}`);
   if (!result.ok) return apiErrorState(result.error, {});
   revalidatePath('/organization');
-  redirect('/organization');
+  redirect(`/organization${noticeQuery('agent-deleted')}`);
 }

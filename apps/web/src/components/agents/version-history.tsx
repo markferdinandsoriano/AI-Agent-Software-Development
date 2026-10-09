@@ -6,13 +6,13 @@ import { formatDateTime } from '@/lib/format';
 export function VersionHistory({ versions }: { versions: AgentConfigVersion[] }) {
   const ordered = [...versions].sort((a, b) => b.version - a.version);
   return (
-    <ol className="grid gap-2">
+    <ol className="grid grid-cols-[minmax(0,1fr)] gap-2">
       {ordered.map((version, index) => {
         const previous = ordered[index + 1];
         const changes = previous ? diffAgentConfig(previous, version) : null;
         const summary = changes === null ? 'Initial configuration' : `${changes.length} ${changes.length === 1 ? 'change' : 'changes'}`;
         return (
-          <li key={version.id} className="rounded-md border border-border">
+          <li key={version.id} className="min-w-0 rounded-md border border-border">
             <details open={index === 0}>
               <summary className="flex cursor-pointer flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
                 <span className="font-medium">Version {version.version}</span>

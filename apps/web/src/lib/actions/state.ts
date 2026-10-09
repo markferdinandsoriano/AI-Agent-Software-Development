@@ -73,3 +73,12 @@ export function errorsFor(state: ActionState, ...keys: string[]): string[] | und
 export function valueFor(state: ActionState, key: string, fallback = ''): string {
   return state.status === 'error' ? (state.values[key] ?? fallback) : fallback;
 }
+
+/** Errors for `key` and any nested `key.*` (for example `capabilities.2`), in path order, with the nested path. */
+export function nestedErrorsFor(state: ActionState, key: string): { path: string; message: string }[] {
+  if (state.status !== 'error') return [];
+  return Object.entries(state.fieldErrors)
+    .filter(([path]) => path === key || path.startsWith(`${key}.`))
+    .sort(([a], [b]) => (a === key ? -1 : b === key ? 1 : a.localeCompare(b, undefined, { numeric: true })))
+    .flatMap(([path, messages]) => messages.map((message) => ({ path, message })));
+}

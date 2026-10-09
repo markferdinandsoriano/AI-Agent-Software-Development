@@ -1,6 +1,7 @@
 import { type AgentConfigVersion, MODEL_CATALOG } from '@aico/shared';
 import { SelectField, TextareaField, TextField } from '@/components/forms/field';
-import { type ActionState, errorsFor, valueFor } from '@/lib/actions/state';
+import { type ActionState, nestedErrorsFor, valueFor } from '@/lib/actions/state';
+import { optionalInteger } from '@/lib/forms/agent-config';
 
 const BUDGET_HINT = 'Stored with this version. Enforced when agent execution is enabled (Phase 2).';
 
@@ -14,7 +15,17 @@ export function AgentConfigFields({
   errorPrefix: '' | 'config.';
   defaults?: AgentConfigVersion;
 }) {
-  const errors = (field: string) => errorsFor(state, `${errorPrefix}${field}`);
+  const errors = (field: string) => {
+    const messages = nestedErrorsFor(state, `${errorPrefix}${field}`).map(({ path, message }) => {
+      const item = /\.(\d+)$/.exec(path)?.[1];
+      return item === undefined ? message : `Capability ${Number(item) + 1}: ${message}`;
+    });
+    return messages.length > 0 ? messages : undefined;
+  };
+  const tokenErrors =
+    state.status === 'error' && Number.isNaN(optionalInteger(state.values.maxTokensPerRun ?? ''))
+      ? ['Enter a whole number, for example 5000.']
+      : errors('maxTokensPerRun');
   return (
     <>
       <SelectField name="model" label="Model" defaultValue={valueFor(state, 'model', defaults?.model ?? 'claude-sonnet-5-5')} errors={errors('model')}>
@@ -36,8 +47,8 @@ export function AgentConfigFields({
         name="capabilities"
         label="Capabilities"
         rows={2}
-        hint="Separate with commas or new lines, for example: requirements analysis, user stories."
-        defaultValue={valueFor(state, 'capabilities', defaults?.capabilities.join(', ') ?? '')}
+        hint="One per line, for example: requirements analysis"
+        defaultValue={valueFor(state, 'capabilities', defaults?.capabilities.join('\n') ?? '')}
         errors={errors('capabilities')}
       />
       <fieldset className="grid gap-4 rounded-md border border-border p-4 sm:grid-cols-2">
@@ -49,7 +60,7 @@ export function AgentConfigFields({
           inputMode="numeric"
           hint="Leave empty for no limit."
           defaultValue={valueFor(state, 'maxTokensPerRun', defaults?.maxTokensPerRun?.toString() ?? '')}
-          errors={errors('maxTokensPerRun')}
+          errors={tokenErrors}
         />
         <TextField
           name="dailyCostLimitUsd"

@@ -1,0 +1,13 @@
+/** Success messages carried across a server-action redirect as `?notice=<key>`. Only these keys are honoured. */
+export const NOTICES = {
+  'agent-created': 'Agent registered.',
+  'version-created': 'New configuration version saved.',
+  'agent-deleted': 'Agent deleted.',
+} as const;
+export type NoticeKey = keyof typeof NOTICES;
+
+export const noticeQuery = (key: NoticeKey) => `?notice=${key}`;
+
+export function noticeMessage(raw: string | null): string | null {
+  return raw !== null && Object.hasOwn(NOTICES, raw) ? NOTICES[raw as NoticeKey] : null;
+}

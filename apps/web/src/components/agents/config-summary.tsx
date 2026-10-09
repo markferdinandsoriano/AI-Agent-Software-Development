@@ -11,14 +11,14 @@ export function ConfigSummary({ config }: { config: AgentConfigVersion }) {
   ];
   return (
     <div className="grid gap-4">
-      <dl className="grid gap-x-6 gap-y-3 text-sm sm:grid-cols-2">
+      <dl className="grid grid-cols-[minmax(0,1fr)] gap-x-6 gap-y-3 text-sm sm:grid-cols-2">
         {rows.map(([label, value]) => (
-          <div key={label} className="grid gap-0.5">
+          <div key={label} className="grid min-w-0 gap-0.5">
             <dt className="text-muted-foreground">{label}</dt>
-            <dd className="break-words">{value}</dd>
+            <dd className="[overflow-wrap:anywhere]">{value}</dd>
           </div>
         ))}
-        <div className="grid gap-1 sm:col-span-2">
+        <div className="grid min-w-0 gap-1 sm:col-span-2">
           <dt className="text-muted-foreground">Capabilities</dt>
           <dd>
             {config.capabilities.length > 0 ? (
@@ -36,7 +36,7 @@ export function ConfigSummary({ config }: { config: AgentConfigVersion }) {
             )}
           </dd>
         </div>
-        <div className="grid gap-1 sm:col-span-2">
+        <div className="grid min-w-0 gap-1 sm:col-span-2">
           <dt className="text-muted-foreground">System instructions</dt>
           <dd>
             <pre
@@ -44,7 +44,7 @@ export function ConfigSummary({ config }: { config: AgentConfigVersion }) {
               // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable region must be keyboard reachable
               tabIndex={0}
               aria-label="System instructions"
-              className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3 font-sans focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+              className="max-h-64 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md bg-muted p-3 font-sans focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
             >
               {config.systemInstructions}
             </pre>

@@ -12,6 +12,7 @@ export function AgentConfigForm({ agent }: { agent: Agent }) {
   const [state, formAction, pending] = useActionState(createConfigVersionAction, idleState);
   return (
     <ActionForm action={formAction} state={state}>
+      <p className="text-xs text-muted-foreground">Fields marked * are required.</p>
       <input type="hidden" name="agentId" value={agent.id} />
       <AgentConfigFields state={state} errorPrefix="" defaults={agent.currentConfig} />
       <div>

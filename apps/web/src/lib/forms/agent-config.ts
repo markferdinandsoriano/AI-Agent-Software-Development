@@ -1,8 +1,9 @@
 import { formText } from '../actions/state';
 
+/** One capability per line, so a capability may itself contain commas. */
 export function parseCapabilities(raw: string): string[] {
   return raw
-    .split(/[,\n]/)
+    .split(/\r\n|\r|\n/)
     .map((item) => item.trim())
     .filter((item) => item.length > 0);
 }

@@ -3,8 +3,12 @@ import { agentConfigInputSchema } from '@aico/shared';
 import { agentConfigFromForm, optionalInteger, parseCapabilities } from './agent-config';
 
 describe('agent config form parsing', () => {
-  it('splits capabilities on commas and new lines and drops blanks', () => {
-    expect(parseCapabilities('planning, reporting\n\n  delegation ,')).toEqual(['planning', 'reporting', 'delegation']);
+  it('splits capabilities on new lines only and drops blanks', () => {
+    expect(parseCapabilities('planning\n\n  delegation  \n')).toEqual(['planning', 'delegation']);
+  });
+
+  it('keeps commas inside a capability and accepts CRLF line endings', () => {
+    expect(parseCapabilities('plan, then report\r\nreview\r\n')).toEqual(['plan, then report', 'review']);
   });
 
   it('parses optional integers', () => {

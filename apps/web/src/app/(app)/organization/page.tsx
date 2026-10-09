@@ -1,11 +1,13 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
+import { Suspense } from 'react';
 import { Alert, Button } from '@aico/ui';
 import { FocusMainAfterDelete } from '@/components/org/focus-after-delete';
 import { DepartmentDialog } from '@/components/org/department-dialog';
 import { OrganizationView } from '@/components/org/organization-view';
 import { ApiErrorState } from '@/components/states/api-error-state';
 import { EmptyState } from '@/components/states/empty-state';
+import { NoticeToast } from '@/components/states/notice-toast';
 import { PageHeader } from '@/components/states/page-header';
 import { toAgentSummary } from '@/lib/agent-summary';
 import { AGENT_PAGE_SIZE, loadOrganization, MAX_AGENT_PAGES } from '@/lib/data/organization';
@@ -27,6 +29,9 @@ export default async function OrganizationPage() {
 
   return (
     <>
+      <Suspense>
+        <NoticeToast />
+      </Suspense>
       <PageHeader
         title="Organization"
         description={`${departments.length} departments · ${totalAgents} agents`}
