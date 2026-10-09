@@ -9,6 +9,7 @@ import type { Env } from './env.ts';
 import { registerErrorHandling } from './lib/error-handler.ts';
 import { AppError } from './lib/errors.ts';
 import { authRoutes } from './modules/auth/routes.ts';
+import { departmentRoutes } from './modules/departments/routes.ts';
 import { healthRoutes } from './modules/health/routes.ts';
 import { registerAuth } from './plugins/auth.ts';
 import { registerCsrfProtection } from './plugins/csrf.ts';
@@ -27,6 +28,7 @@ declare module 'fastify' {
 const routes: { plugin: FastifyPluginAsyncZod; prefix: string }[] = [
   { plugin: healthRoutes, prefix: '' },
   { plugin: authRoutes, prefix: '/auth' },
+  { plugin: departmentRoutes, prefix: '/departments' },
 ];
 
 /** Fastify's types reject a bare hop count, so express it as the equivalent trust function. */
