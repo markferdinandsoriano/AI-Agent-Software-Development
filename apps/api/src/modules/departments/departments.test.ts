@@ -148,9 +148,9 @@ describe('departments', () => {
   it('rejects renaming into a sibling name but allows a case-only self-rename', async () => {
     const owner = await signUp(app);
     const items = await list(owner);
-    const sales = items.find((d) => d.name === 'Product Management')!;
+    const productManagement = items.find((d) => d.name === 'Product Management')!;
     const engineering = items.find((d) => d.name === 'Engineering')!;
-    expect((await patch(owner, sales.id, { name: 'engineering' })).statusCode).toBe(409);
+    expect((await patch(owner, productManagement.id, { name: 'engineering' })).statusCode).toBe(409);
     const renamed = await patch(owner, engineering.id, { name: 'ENGINEERING' });
     expect(renamed.statusCode).toBe(200);
     expect(departmentSchema.parse(renamed.json()).name).toBe('ENGINEERING');
@@ -211,14 +211,14 @@ describe('departments', () => {
     const owner = await signUp(app);
     const items = await list(owner);
     const engineering = items.find((d) => d.name === 'Engineering')!;
-    const sales = items.find((d) => d.name === 'Product Management')!;
+    const productManagement = items.find((d) => d.name === 'Product Management')!;
     const children = items.filter((d) => d.parentDepartmentId === engineering.id);
-    expect((await patch(owner, engineering.id, { parentDepartmentId: sales.id })).statusCode).toBe(200);
+    expect((await patch(owner, engineering.id, { parentDepartmentId: productManagement.id })).statusCode).toBe(200);
     const after = await list(owner);
     expect(after.filter((d) => d.parentDepartmentId === engineering.id)).toHaveLength(children.length);
 
-    await patch(owner, sales.id, { description: 'Revenue' });
-    const cleared = await patch(owner, sales.id, { description: null });
+    await patch(owner, productManagement.id, { description: 'Revenue' });
+    const cleared = await patch(owner, productManagement.id, { description: null });
     expect(departmentSchema.parse(cleared.json()).description).toBeNull();
   });
 
