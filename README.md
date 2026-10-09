@@ -29,7 +29,7 @@ pnpm dev               # API on :4000, web on :3000
 
 Open http://localhost:3000.
 
-`pnpm db:migrate` runs `prisma migrate dev`, which applies pending migrations and creates a new one if the schema changed. `pnpm db:seed` is idempotent and refuses to run when `NODE_ENV=production` or when `DATABASE_URL` points at a non-local host.
+`pnpm db:migrate` runs `prisma migrate dev`, which applies pending migrations and creates a new one if the schema changed. `pnpm db:seed` is idempotent and refuses to run when `NODE_ENV=production` or when `DATABASE_URL` points at a non-local host (including through `host`, `hostaddr` or `service` query parameters), unless `SEED_ALLOW_REMOTE=1` is set.
 
 ## Commands
 
@@ -67,7 +67,7 @@ The test and e2e helpers drop and recreate the `public` schema before each run. 
 |---|---|---|---|
 | `DATABASE_URL` | api | none (required) | PostgreSQL connection string |
 | `WEB_ORIGIN` | api | none (required) | Allowed origin for CORS and the CSRF Origin check |
-| `NODE_ENV` | api, web | `development` for the API | `production` makes the API require an https `WEB_ORIGIN` and marks the session cookie `Secure` |
+| `NODE_ENV` | api, web | `development` for the API | `production` makes the API require an https `WEB_ORIGIN`; in the web process it marks the session cookie `Secure` |
 | `API_PORT` / `API_HOST` | api | `4000` / `127.0.0.1` | Listen address. Use `0.0.0.0` in containers |
 | `SESSION_COOKIE_NAME` | api, web | `aico_session` | Session cookie name. Lowercase letters and underscores only. Set the same value for both |
 | `TRUST_PROXY` | api | `false` | Which proxies in front of the API to trust. See below |

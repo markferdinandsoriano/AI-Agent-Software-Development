@@ -58,7 +58,7 @@ apps/api  ── Fastify: authentication, authorization, domain services, audit 
 ## Request flow (Phase 1)
 
 1. The browser submits a form → Next.js Server Action validates with the shared Zod schema.
-2. The action calls the API with the session cookie value, `x-requested-with`, and the client IP in `x-forwarded-for`.
+2. The action calls the API with the session cookie value, `x-requested-with`, and, only when `WEB_TRUST_PROXY=true`, the client IP in `x-forwarded-for` (overwritten, never appended).
 3. Fastify hooks: CSRF/Origin check → session resolution (sliding expiry, active-organization fallback) → route Zod validation.
 4. The route calls `requireOrg`, then a service that runs a transaction (lock → checks → write → audit).
 5. The response is validated against the response schema, and the action revalidates the affected pages.
