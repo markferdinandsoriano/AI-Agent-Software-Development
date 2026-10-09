@@ -1,5 +1,5 @@
 import type { MouseEvent, ReactNode } from 'react';
-import { Button, type ButtonProps } from '@aico/ui';
+import { Button, cn, type ButtonProps } from '@aico/ui';
 
 /**
  * Stays focusable while pending (aria-disabled only, never `disabled`) so keyboard focus is not dropped when
@@ -11,6 +11,7 @@ export function SubmitButton({
   children,
   disabled,
   onClick,
+  className,
   ...props
 }: Omit<ButtonProps, 'type'> & { pending: boolean; pendingLabel: string; children: ReactNode }) {
   const blocked = pending || Boolean(disabled);
@@ -23,7 +24,10 @@ export function SubmitButton({
   }
   return (
     <>
-      <Button type="submit" aria-disabled={blocked || undefined} onClick={handleClick} {...props}>
+      <Button type="submit" aria-disabled={blocked || undefined} onClick={handleClick}
+        className={cn('aria-disabled:cursor-not-allowed aria-disabled:opacity-50', className)}
+        {...props}
+      >
         {pending ? pendingLabel : children}
       </Button>
       <span role="status" aria-live="polite" className="sr-only">

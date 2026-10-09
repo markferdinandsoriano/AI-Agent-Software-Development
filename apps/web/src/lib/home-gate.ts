@@ -7,3 +7,8 @@ export function homeGate(result: ApiResult<unknown>): HomeGate {
   if (result.ok) return 'ok';
   return result.error.code === 'UNAUTHENTICATED' ? 'sign-in' : 'unavailable';
 }
+
+/** Heading for the non-sign-in failure state: only a network failure is "can't reach". */
+export function unavailableHeading(code: string): string {
+  return code === 'API_UNREACHABLE' ? "Can't reach the API" : 'Something went wrong';
+}

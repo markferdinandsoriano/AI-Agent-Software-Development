@@ -9,6 +9,8 @@ describe('SubmitButton', () => {
     const button = screen.getByRole('button', { name: 'Saving…' });
     expect(button).not.toBeDisabled();
     expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(button).toHaveClass('aria-disabled:cursor-not-allowed', 'aria-disabled:opacity-50');
+    expect(button).not.toHaveClass('pointer-events-none');
     button.focus();
     expect(button).toHaveFocus();
     expect(screen.getByRole('status')).toHaveTextContent('Saving…');
