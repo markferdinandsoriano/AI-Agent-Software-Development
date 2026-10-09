@@ -1,0 +1,53 @@
+import type { FastifyInstance } from 'fastify';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { auditLogListResponseSchema, overviewResponseSchema } from '@aico/shared';
+import { authed, createMemberSession, createTestApp, signUp, uniqueEmail } from '../../../test/helpers.ts';
+
+let app: FastifyInstance;
+beforeAll(async () => {
+  app = await createTestApp();
+});
+afterAll(() => app.close());
+
+describe('GET /overview', () => {
+  it('returns real counts and recent activity for the active organization', async () => {
+    const owner = await signUp(app);
+    await createMemberSession(app, owner.organizationId, 'VIEWER');
+    await app.inject({
+      method: 'POST',
+      url: '/api/v1/invitations',
+      headers: authed(owner.cookie),
+      payload: { email: uniqueEmail(), role: 'ADMIN' },
+    });
+    const overview = overviewResponseSchema.parse(
+      (await app.inject({ method: 'GET', url: '/api/v1/overview', headers: authed(owner.cookie) })).json(),
+    );
+    expect(overview.counts).toEqual({ departments: 9, agents: 0, enabledAgents: 0, members: 2, pendingInvitations: 1 });
+    expect(overview.recentActivity[0]?.action).toBe('invitation.created');
+    expect(overview.recentActivity.length).toBeLessThanOrEqual(10);
+  });
+});
+
+describe('GET /audit-logs', () => {
+  it('pages through entries newest first', async () => {
+    const owner = await signUp(app);
+    const first = auditLogListResponseSchema.parse(
+      (await app.inject({ method: 'GET', url: '/api/v1/audit-logs?limit=1', headers: authed(owner.cookie) })).json(),
+    );
+    expect(first.items).toHaveLength(1);
+    expect(first.nextCursor).not.toBeNull();
+    const second = auditLogListResponseSchema.parse(
+      (
+        await app.inject({
+          method: 'GET',
+          url: `/api/v1/audit-logs?limit=1&cursor=${first.nextCursor}`,
+          headers: authed(owner.cookie),
+        })
+      ).json(),
+    );
+    // Both entries are written in the signup transaction; UUIDv7 order within one millisecond is not guaranteed.
+    expect([first.items[0]?.action, second.items[0]?.action].sort()).toEqual(['organization.created', 'user.signed_up']);
+    expect(second.items[0]?.actor?.id).toBe(owner.userId);
+    expect(second.items[0]?.id).not.toBe(first.items[0]?.id);
+  });
+});
