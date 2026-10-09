@@ -39,4 +39,24 @@ describe('diffAgentConfig', () => {
     expect(diffAgentConfig({ ...base, capabilities: ['a, b'] }, { ...base, capabilities: ['a', 'b'] })).toHaveLength(1);
     expect(diffAgentConfig({ ...base, capabilities: [] }, { ...base, capabilities: ['None'] })).toHaveLength(1);
   });
+
+  it('treats capability order as a change', () => {
+    const changes = diffAgentConfig({ ...base, capabilities: ['a', 'b'] }, { ...base, capabilities: ['b', 'a'] });
+    expect(changes.map((c) => c.field)).toEqual(['capabilities']);
+  });
+
+  it('distinguishes an unset cost limit from zero in both directions', () => {
+    expect(diffAgentConfig({ ...base, dailyCostLimitUsd: null }, { ...base, dailyCostLimitUsd: '0' })).toEqual([
+      { field: 'dailyCostLimitUsd', label: 'Daily cost limit (USD)', before: 'Not set', after: '0.00' },
+    ]);
+    expect(diffAgentConfig({ ...base, dailyCostLimitUsd: '0' }, { ...base, dailyCostLimitUsd: null })).toEqual([
+      { field: 'dailyCostLimitUsd', label: 'Daily cost limit (USD)', before: '0.00', after: 'Not set' },
+    ]);
+  });
+
+  it('renders comma-containing capabilities differently from split ones', () => {
+    const [change] = diffAgentConfig({ ...base, capabilities: ['a, b'] }, { ...base, capabilities: ['a', 'b'] });
+    expect(change?.before).toBe('"a, b"');
+    expect(change?.after).toBe('a, b');
+  });
 });

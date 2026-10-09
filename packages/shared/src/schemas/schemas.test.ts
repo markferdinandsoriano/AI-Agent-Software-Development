@@ -118,4 +118,10 @@ describe('input hardening', () => {
     expect(paginationQuerySchema.parse({ limit: 7 }).limit).toBe(7);
     expect(paginationQuerySchema.parse({ limit: '100' }).limit).toBe(100);
   });
+  it('reports a single Required issue for empty and zero-width names', () => {
+    for (const name of ['', '   ', '\u200B']) {
+      const result = createDepartmentBodySchema.safeParse({ name });
+      expect(result.error?.issues.map((i) => [i.path, i.message])).toEqual([[['name'], 'Required']]);
+    }
+  });
 });

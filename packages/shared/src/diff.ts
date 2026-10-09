@@ -27,17 +27,26 @@ const FIELD_LABELS: Record<DiffableConfigField, string> = {
   dailyCostLimitUsd: 'Daily cost limit (USD)',
 };
 
+// "25" and "25.00" are the same limit; the API stores and returns two decimals.
+function formatUsd(value: string): string {
+  return Number(value).toFixed(2);
+}
+
 function comparable(field: DiffableConfigField, value: DiffableConfig[DiffableConfigField]): string {
   if (value === null) return 'null';
-  if (field === 'dailyCostLimitUsd') return JSON.stringify(Number(value).toFixed(2));
+  if (field === 'dailyCostLimitUsd' && typeof value === 'string') return JSON.stringify(formatUsd(value));
   return JSON.stringify(value);
+}
+
+// Quote items containing separators so ['a, b'] and ['a', 'b'] read differently.
+function displayCapability(item: string): string {
+  return /[,"]/.test(item) ? JSON.stringify(item) : item;
 }
 
 function display(field: DiffableConfigField, value: DiffableConfig[DiffableConfigField]): string {
   if (value === null) return 'Not set';
-  if (Array.isArray(value)) return value.length === 0 ? 'None' : value.join(', ');
-  // "25" and "25.00" are the same limit; the API stores and returns two decimals.
-  if (field === 'dailyCostLimitUsd') return Number(value).toFixed(2);
+  if (Array.isArray(value)) return value.length === 0 ? 'None' : value.map(displayCapability).join(', ');
+  if (field === 'dailyCostLimitUsd' && typeof value === 'string') return formatUsd(value);
   return String(value);
 }
 
