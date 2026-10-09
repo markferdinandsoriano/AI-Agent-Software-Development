@@ -1,4 +1,5 @@
-import { formText } from '../actions/state';
+import type { z } from 'zod';
+import { type ActionState, formText, zodErrorState } from '../actions/state';
 
 /** One capability per line, so a capability may itself contain commas. */
 export function parseCapabilities(raw: string): string[] {
@@ -25,4 +26,13 @@ export function agentConfigFromForm(formData: FormData): Record<string, unknown>
     maxTokensPerRun: optionalInteger(formText(formData, 'maxTokensPerRun')),
     dailyCostLimitUsd: dailyLimit === '' ? null : dailyLimit,
   };
+}
+
+/** zodErrorState, with a readable message when the token limit was not a whole number (it reaches the schema as NaN). */
+export function agentConfigErrorState(error: z.ZodError, values: Record<string, string>): ActionState {
+  const state = zodErrorState(error, values);
+  if (state.status !== 'error' || !Number.isNaN(optionalInteger(values.maxTokensPerRun ?? ''))) return state;
+  const message = ['Enter a whole number, for example 5000.'];
+  for (const key of ['maxTokensPerRun', 'config.maxTokensPerRun']) if (state.fieldErrors[key]) state.fieldErrors[key] = message;
+  return state;
 }

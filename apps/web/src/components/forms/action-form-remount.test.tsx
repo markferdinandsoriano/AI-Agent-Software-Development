@@ -43,3 +43,47 @@ describe('ActionForm remounts fields for each new state', () => {
     expect(screen.getByRole('switch', { name: 'Enabled' })).toHaveAttribute('aria-checked', 'false');
   });
 });
+
+describe('ActionForm keeps its live regions and focus', () => {
+  const Form = ({ state }: { state: ActionState }) => (
+    <ActionForm action={noop} state={state}>
+      <input aria-label="Field" />
+      <button type="submit">Save</button>
+    </ActionForm>
+  );
+
+  it('keeps the same alert and status nodes across state changes', () => {
+    const { rerender } = render(<Form state={{ status: 'idle' }} />);
+    const alert = screen.getByRole('alert');
+    const status = screen.getByRole('status');
+    rerender(<Form state={{ status: 'success', message: 'Saved' }} />);
+    rerender(<Form state={{ status: 'error', message: 'Nope', fieldErrors: {}, values: {} }} />);
+    expect(screen.getByRole('alert')).toBe(alert);
+    expect(screen.getByRole('status')).toBe(status);
+  });
+
+  it('moves focus to the submit button after a success that dropped focus', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(<Form state={{ status: 'idle' }} />);
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    rerender(<Form state={{ status: 'success', message: 'Saved' }} />);
+    expect(screen.getByRole('button', { name: 'Save' })).toHaveFocus();
+  });
+
+  it('does not steal focus the user has moved elsewhere', () => {
+    const { rerender } = render(
+      <>
+        <button type="button">Other</button>
+        <Form state={{ status: 'idle' }} />
+      </>,
+    );
+    screen.getByRole('button', { name: 'Other' }).focus();
+    rerender(
+      <>
+        <button type="button">Other</button>
+        <Form state={{ status: 'success', message: 'Saved' }} />
+      </>,
+    );
+    expect(screen.getByRole('button', { name: 'Other' })).toHaveFocus();
+  });
+});

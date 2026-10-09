@@ -12,7 +12,7 @@ import {
   updateAgentBodySchema,
 } from '@aico/shared';
 import { apiGet, apiSend, apiSendNoContent } from '../api/client';
-import { agentConfigFromForm } from '../forms/agent-config';
+import { agentConfigErrorState, agentConfigFromForm } from '../forms/agent-config';
 import { noticeQuery } from '../notices';
 import { type ActionState, BAD_SUBMISSION, apiErrorState, formErrorState, formText, formValues, zodErrorState } from './state';
 
@@ -28,7 +28,7 @@ export async function createAgentAction(_previous: ActionState, formData: FormDa
     enabled: formData.get('enabled') === 'on',
     config: agentConfigFromForm(formData),
   });
-  if (!parsed.success) return zodErrorState(parsed.error, values);
+  if (!parsed.success) return agentConfigErrorState(parsed.error, values);
   const result = await apiSend('POST', '/api/v1/agents', parsed.data, agentSchema);
   if (!result.ok) return apiErrorState(result.error, values);
   revalidatePath('/organization');
@@ -60,7 +60,7 @@ export async function createConfigVersionAction(_previous: ActionState, formData
   const id = agentIdSchema.safeParse(formText(formData, 'agentId'));
   if (!id.success) return formErrorState('Invalid agent.', values);
   const parsed = agentConfigInputSchema.safeParse(agentConfigFromForm(formData));
-  if (!parsed.success) return zodErrorState(parsed.error, values);
+  if (!parsed.success) return agentConfigErrorState(parsed.error, values);
 
   const current = await apiGet(`/api/v1/agents/${id.data}`, agentSchema);
   if (!current.ok) return apiErrorState(current.error, values);

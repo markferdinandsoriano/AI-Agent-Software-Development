@@ -1,6 +1,6 @@
 'use client';
 
-import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { usePathname, useSearchParams } from 'next/navigation';
 import { useEffect } from 'react';
 import { toast } from 'sonner';
 import { noticeMessage } from '@/lib/notices';
@@ -9,14 +9,14 @@ import { noticeMessage } from '@/lib/notices';
 function Notice() {
   const params = useSearchParams();
   const pathname = usePathname();
-  const router = useRouter();
   const notice = params.get('notice');
   useEffect(() => {
     const message = noticeMessage(notice);
     if (!message || !notice) return;
     toast.success(message, { id: notice });
-    router.replace(pathname, { scroll: false });
-  }, [notice, pathname, router]);
+    // Not router.replace: that would refetch the page just to drop the query.
+    window.history.replaceState(null, '', pathname);
+  }, [notice, pathname]);
   return null;
 }
 

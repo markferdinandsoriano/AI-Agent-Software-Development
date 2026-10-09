@@ -8,6 +8,10 @@ export type NoticeKey = keyof typeof NOTICES;
 
 export const noticeQuery = (key: NoticeKey) => `?notice=${key}`;
 
+export function isNoticeKey(value: string | null): value is NoticeKey {
+  return value !== null && Object.hasOwn(NOTICES, value);
+}
+
 export function noticeMessage(raw: string | null): string | null {
-  return raw !== null && Object.hasOwn(NOTICES, raw) ? NOTICES[raw as NoticeKey] : null;
+  return isNoticeKey(raw) ? NOTICES[raw] : null;
 }

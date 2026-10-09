@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { agentConfigInputSchema } from '@aico/shared';
-import { agentConfigFromForm, optionalInteger, parseCapabilities } from './agent-config';
+import { agentConfigErrorState, agentConfigFromForm, optionalInteger, parseCapabilities } from './agent-config';
 
 describe('agent config form parsing', () => {
   it('splits capabilities on new lines only and drops blanks', () => {
@@ -26,5 +26,16 @@ describe('agent config form parsing', () => {
     data.set('dailyCostLimitUsd', '');
     const parsed = agentConfigInputSchema.parse(agentConfigFromForm(data));
     expect(parsed).toMatchObject({ provider: 'anthropic', maxTokensPerRun: null, dailyCostLimitUsd: null });
+  });
+
+  it('explains a non-numeric token limit in the field error', () => {
+    const data = new FormData();
+    data.set('model', 'claude-sonnet-5-5');
+    data.set('systemInstructions', 'x');
+    data.set('maxTokensPerRun', '5k');
+    const result = agentConfigInputSchema.safeParse(agentConfigFromForm(data));
+    if (result.success) throw new Error('expected a validation error');
+    const state = agentConfigErrorState(result.error, { maxTokensPerRun: '5k' });
+    expect(state).toMatchObject({ status: 'error', fieldErrors: { maxTokensPerRun: ['Enter a whole number, for example 5000.'] } });
   });
 });

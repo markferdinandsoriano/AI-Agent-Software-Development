@@ -1,7 +1,6 @@
 import { type AgentConfigVersion, MODEL_CATALOG } from '@aico/shared';
 import { SelectField, TextareaField, TextField } from '@/components/forms/field';
 import { type ActionState, nestedErrorsFor, valueFor } from '@/lib/actions/state';
-import { optionalInteger } from '@/lib/forms/agent-config';
 
 const BUDGET_HINT = 'Stored with this version. Enforced when agent execution is enabled (Phase 2).';
 
@@ -22,10 +21,6 @@ export function AgentConfigFields({
     });
     return messages.length > 0 ? messages : undefined;
   };
-  const tokenErrors =
-    state.status === 'error' && Number.isNaN(optionalInteger(state.values.maxTokensPerRun ?? ''))
-      ? ['Enter a whole number, for example 5000.']
-      : errors('maxTokensPerRun');
   return (
     <>
       <SelectField name="model" label="Model" defaultValue={valueFor(state, 'model', defaults?.model ?? 'claude-sonnet-5-5')} errors={errors('model')}>
@@ -60,7 +55,7 @@ export function AgentConfigFields({
           inputMode="numeric"
           hint="Leave empty for no limit."
           defaultValue={valueFor(state, 'maxTokensPerRun', defaults?.maxTokensPerRun?.toString() ?? '')}
-          errors={tokenErrors}
+          errors={errors('maxTokensPerRun')}
         />
         <TextField
           name="dailyCostLimitUsd"
