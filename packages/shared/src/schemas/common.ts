@@ -62,3 +62,7 @@ export type PaginationQuery = z.infer<typeof paginationQuerySchema>;
 export function paginatedSchema<T extends z.ZodType>(item: T) {
   return z.object({ items: z.array(item), nextCursor: z.uuid().nullable() });
 }
+
+/** Every mutating request from the web app carries this header; the API rejects mutations without it. */
+export const CLIENT_HEADER_NAME = 'x-requested-with';
+export const CLIENT_HEADER_VALUE = 'ai-company-web';
