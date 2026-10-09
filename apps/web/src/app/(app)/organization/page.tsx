@@ -8,7 +8,7 @@ import { ApiErrorState } from '@/components/states/api-error-state';
 import { EmptyState } from '@/components/states/empty-state';
 import { PageHeader } from '@/components/states/page-header';
 import { toAgentSummary } from '@/lib/agent-summary';
-import { loadOrganization } from '@/lib/data/organization';
+import { AGENT_PAGE_SIZE, loadOrganization, MAX_AGENT_PAGES } from '@/lib/data/organization';
 import { canManage } from '@/lib/permissions';
 import { getMe } from '@/lib/session';
 
@@ -43,7 +43,7 @@ export default async function OrganizationPage() {
       />
       {agentsTruncated ? (
         <Alert variant="warning" className="mb-6">
-          Showing the first 1,000 agents. Some agents are not listed in the chart, and department agent lists may be incomplete.
+          Showing the first {(MAX_AGENT_PAGES * AGENT_PAGE_SIZE).toLocaleString('en-US')} agents. Some agents are not listed in the chart, and department agent lists may be incomplete.
         </Alert>
       ) : null}
       {departments.length === 0 ? (

@@ -2,6 +2,7 @@ import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { Department } from '@aico/shared';
+import { hasPendingMainFocus } from './focus-after-delete';
 import { OrganizationView } from './organization-view';
 
 vi.mock('@/lib/actions/departments', () => ({
@@ -43,5 +44,14 @@ describe('OrganizationView', () => {
     const parent = screen.getByRole('treeitem', { name: 'Engineering, 0 agents' });
     await vi.waitFor(() => expect(parent).toHaveFocus());
     expect(parent).toHaveAttribute('aria-selected', 'true');
+    expect(hasPendingMainFocus()).toBe(false);
+  });
+
+  it('requests main focus only when the last department is deleted', async () => {
+    const user = userEvent.setup();
+    render(<OrganizationView departments={[dept('only', 'Solo')]} agents={[]} canManage />);
+    await user.click(screen.getByRole('button', { name: 'Delete' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete department' }));
+    await vi.waitFor(() => expect(hasPendingMainFocus()).toBe(true));
   });
 });

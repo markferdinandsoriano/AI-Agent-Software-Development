@@ -6,16 +6,10 @@ import { Button, Dialog, DialogClose, DialogContent, DialogFooter, DialogTrigger
 import { ActionForm } from '@/components/forms/action-form';
 import { SubmitButton } from '@/components/forms/submit-button';
 import { deleteDepartmentAction } from '@/lib/actions/departments';
-import { type ActionState, idleState } from '@/lib/actions/state';
-import { requestMainFocus } from './focus-after-delete';
+import { idleState } from '@/lib/actions/state';
 import { withSuccessToast } from './toast-action';
 
-const deleteWithToast = withSuccessToast(async (previous: ActionState, formData: FormData) => {
-  const result = await deleteDepartmentAction(previous, formData);
-  // If this was the last department the page swaps to its empty state; that state picks the request up.
-  if (result.status === 'success') requestMainFocus();
-  return result;
-});
+const deleteWithToast = withSuccessToast(deleteDepartmentAction);
 
 function DeleteForm({ department, blockedReason, onDone }: { department: Department; blockedReason: string | null; onDone: (department: Department) => void }) {
   const reasonId = useId();
@@ -69,7 +63,7 @@ export function DeleteDepartmentDialog({
   const current = pinned ?? { department, blockedReason };
   const close = useCallback(
     (removed: Department) => {
-      deleted.current = true;
+      deleted.current = onDeleted !== undefined;
       setPinned(null);
       onDeleted?.(removed);
     },

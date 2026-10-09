@@ -1,6 +1,6 @@
 import { render } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import { FocusMainAfterDelete, requestMainFocus } from './focus-after-delete';
+import { FocusMainAfterDelete, hasPendingMainFocus, requestMainFocus } from './focus-after-delete';
 
 function renderWithMain() {
   const main = document.createElement('main');
@@ -16,6 +16,7 @@ describe('FocusMainAfterDelete', () => {
     requestMainFocus();
     render(<FocusMainAfterDelete />);
     expect(main).toHaveFocus();
+    expect(hasPendingMainFocus()).toBe(false);
     main.blur();
     render(<FocusMainAfterDelete />);
     expect(main).not.toHaveFocus();

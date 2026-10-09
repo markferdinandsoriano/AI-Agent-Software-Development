@@ -62,7 +62,7 @@ export function DepartmentPanel({
       </CardHeader>
       <CardContent className="grid gap-3">
         <div className="flex items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold">Agents ({agents.length})</h3>
+          <h3 className="text-sm font-semibold">Agents ({department.agentCount})</h3>
           {canManage ? (
             <Button asChild size="sm">
               <Link href={`/organization/agents/new?departmentId=${department.id}`}>Register agent here</Link>
