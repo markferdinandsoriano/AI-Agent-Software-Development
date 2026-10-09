@@ -16,6 +16,6 @@ describe('Button', () => {
     );
     const link = screen.getByRole('link', { name: 'Go' });
     expect(link).toHaveAttribute('href', '/x');
-    expect(link.className).toMatch(/border/);
+    expect(link).toHaveClass('border-input');
   });
 });

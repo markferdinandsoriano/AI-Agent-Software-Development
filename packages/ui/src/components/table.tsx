@@ -1,9 +1,16 @@
 import type { ComponentProps } from 'react';
 import { cn } from '../lib/cn.ts';
 
-export function Table({ className, ...props }: ComponentProps<'table'>) {
+/** Wide tables should pass `containerLabel` so the scroll region is keyboard-focusable and named. */
+export function Table({ className, containerLabel, ...props }: ComponentProps<'table'> & { containerLabel?: string }) {
+  const region = containerLabel
+    ? { role: 'region', tabIndex: 0, 'aria-label': containerLabel }
+    : {};
   return (
-    <div className="w-full overflow-x-auto">
+    <div
+      className="w-full overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+      {...region}
+    >
       <table className={cn('w-full caption-bottom text-sm', className)} {...props} />
     </div>
   );

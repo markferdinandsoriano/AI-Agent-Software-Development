@@ -42,7 +42,7 @@ function ContentShell({ className, children, title, description, ...props }: Con
 export function DialogContent({ className, ...props }: ContentProps) {
   return (
     <ContentShell
-      className={cn('left-1/2 top-1/2 w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 rounded-lg', className)}
+      className={cn('left-1/2 top-1/2 w-[calc(100%-2rem)] max-h-[calc(100dvh-2rem)] max-w-lg overflow-y-auto -translate-x-1/2 -translate-y-1/2 rounded-lg', className)}
       {...props}
     />
   );
@@ -50,7 +50,7 @@ export function DialogContent({ className, ...props }: ContentProps) {
 
 /** Left-side sheet used for the mobile navigation drawer. */
 export function DrawerContent({ className, ...props }: ContentProps) {
-  return <ContentShell className={cn('inset-y-0 left-0 w-72 max-w-[85vw] content-start rounded-none', className)} {...props} />;
+  return <ContentShell className={cn('inset-y-0 left-0 overflow-y-auto w-72 max-w-[85vw] content-start rounded-none', className)} {...props} />;
 }
 
 export function DialogFooter({ className, ...props }: ComponentProps<'div'>) {
