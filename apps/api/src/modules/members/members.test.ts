@@ -105,4 +105,39 @@ describe('members', () => {
     ).map((d) => d.id);
     expect(departments.items.some((d) => orgADepartmentIds.includes(d.id))).toBe(false);
   });
+
+  it('keeps an owner when two owners demote or remove each other concurrently', async () => {
+    for (const mode of ['demote', 'remove']) {
+      for (let round = 0; round < 5; round++) {
+        const a = await signUp(app);
+        const b = await createMemberSession(app, a.organizationId, 'OWNER');
+        const [idA, idB] = await Promise.all([
+          membershipId(a.organizationId, a.userId),
+          membershipId(a.organizationId, b.userId),
+        ]);
+        const act = (actor: TestSession, id: string) => (mode === 'demote' ? setRole(actor, id, 'ADMIN') : remove(actor, id));
+        const results = await Promise.all([act(a, idB), act(b, idA)]);
+        const ok = mode === 'demote' ? 200 : 204;
+        // The loser is rejected either by the last-owner guard (409) or, once the winner has demoted/removed
+        // them, by the fresh actor-role check (403). Never both succeed, never a 500.
+        const codes = results.map((r) => r.statusCode);
+        expect(codes.filter((c) => c === ok)).toHaveLength(1);
+        expect(codes.filter((c) => c === 403 || c === 409)).toHaveLength(1);
+        expect(await testPrisma.membership.count({ where: { organizationId: a.organizationId, role: 'OWNER' } })).toBe(1);
+      }
+    }
+  });
+
+  it('uses the actor role from the database, not the session', async () => {
+    const owner = await signUp(app);
+    const coOwner = await createMemberSession(app, owner.organizationId, 'OWNER');
+    const viewer = await createMemberSession(app, owner.organizationId, 'VIEWER');
+    await testPrisma.membership.updateMany({
+      where: { userId: coOwner.userId, organizationId: owner.organizationId },
+      data: { role: 'ADMIN' },
+    });
+    const viewerMembership = await membershipId(owner.organizationId, viewer.userId);
+    expect((await setRole(coOwner, viewerMembership, 'OWNER')).statusCode).toBe(403);
+    expect((await remove(coOwner, await membershipId(owner.organizationId, owner.userId))).statusCode).toBe(403);
+  });
 });

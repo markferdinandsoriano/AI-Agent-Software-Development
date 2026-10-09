@@ -1,3 +1,4 @@
+import { Writable } from 'node:stream';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -177,11 +178,122 @@ describe('invitations', () => {
     );
     const statuses = responses.map((r) => r.statusCode).sort();
     expect(statuses.filter((s) => s === 200)).toHaveLength(1);
-    expect(statuses.every((s) => s === 200 || s === 410 || s === 409)).toBe(true);
+    expect(statuses).toEqual([200, 410, 410]);
     expect(await testPrisma.user.count({ where: { email } })).toBe(1);
     expect(
       await testPrisma.membership.count({ where: { organizationId: owner.organizationId, user: { email } } }),
     ).toBe(1);
+  });
+
+  it('lets only one of several concurrent signed-in accepts succeed', async () => {
+    const owner = await signUp(app);
+    const existing = await signUp(app);
+    const token = await inviteToken(owner, existing.email);
+    const responses = await Promise.all([1, 2, 3].map(() => accept({ token }, existing.cookie)));
+    expect(responses.map((r) => r.statusCode).sort()).toEqual([200, 410, 410]);
+    expect(
+      await testPrisma.membership.count({ where: { organizationId: owner.organizationId, userId: existing.userId } }),
+    ).toBe(1);
+  });
+
+  it('supersedes a pending invitation, revoking the old link and auditing it', async () => {
+    const owner = await signUp(app);
+    const email = uniqueEmail('again');
+    const oldToken = await inviteToken(owner, email);
+    const newToken = await inviteToken(owner, email);
+    const lookup = invitationLookupResponseSchema.parse(
+      (await app.inject({ method: 'GET', url: `/api/v1/invitations/lookup/${oldToken}` })).json(),
+    );
+    expect(lookup.status).toBe('REVOKED');
+    expect((await accept({ token: oldToken, name: 'Old', password: TEST_PASSWORD })).statusCode).toBe(410);
+    const old = await testPrisma.invitation.findUniqueOrThrow({ where: { tokenHash: hashToken(oldToken) } });
+    const audit = await testPrisma.auditLog.findFirstOrThrow({
+      where: { organizationId: owner.organizationId, action: 'invitation.revoked', targetId: old.id },
+    });
+    expect(audit.metadata).toEqual({ email, superseded: true });
+    expect((await accept({ token: newToken, name: 'New', password: TEST_PASSWORD })).statusCode).toBe(200);
+  });
+
+  it('allows re-inviting a member after they were removed', async () => {
+    const owner = await signUp(app);
+    const email = uniqueEmail('boomerang');
+    const first = await accept({ token: await inviteToken(owner, email, 'VIEWER'), name: 'B', password: TEST_PASSWORD });
+    expect(first.statusCode).toBe(200);
+    const user = await testPrisma.user.findUniqueOrThrow({ where: { email } });
+    const membership = await testPrisma.membership.findFirstOrThrow({
+      where: { userId: user.id, organizationId: owner.organizationId },
+    });
+    const removed = await app.inject({
+      method: 'DELETE',
+      url: `/api/v1/members/${membership.id}`,
+      headers: authed(owner.cookie),
+    });
+    expect(removed.statusCode).toBe(204);
+    const login = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      headers: CLIENT_HEADERS,
+      payload: { email, password: TEST_PASSWORD },
+    });
+    const again = await accept({ token: await inviteToken(owner, email, 'ADMIN') }, sessionCookie(login));
+    expect(again.statusCode).toBe(200);
+  });
+
+  it('requires an owner to revoke or supersede an owner invitation', async () => {
+    const owner = await signUp(app);
+    const admin = await createMemberSession(app, owner.organizationId, 'ADMIN');
+    const email = uniqueEmail('ownerinv');
+    const token = await inviteToken(owner, email, 'OWNER');
+    const row = await testPrisma.invitation.findUniqueOrThrow({ where: { tokenHash: hashToken(token) } });
+    const revoke = await app.inject({ method: 'DELETE', url: `/api/v1/invitations/${row.id}`, headers: authed(admin.cookie) });
+    expect(revoke.statusCode).toBe(403);
+    expect((await invite(admin, email, 'VIEWER')).statusCode).toBe(403);
+    const still = invitationLookupResponseSchema.parse(
+      (await app.inject({ method: 'GET', url: `/api/v1/invitations/lookup/${token}` })).json(),
+    );
+    expect(still.status).toBe('PENDING');
+    expect(
+      (await app.inject({ method: 'DELETE', url: `/api/v1/invitations/${row.id}`, headers: authed(owner.cookie) })).statusCode,
+    ).toBe(204);
+  });
+
+  it('uses the actor role from the database, not the session, when inviting owners', async () => {
+    const owner = await signUp(app);
+    const coOwner = await createMemberSession(app, owner.organizationId, 'OWNER');
+    await testPrisma.membership.updateMany({
+      where: { userId: coOwner.userId, organizationId: owner.organizationId },
+      data: { role: 'ADMIN' },
+    });
+    expect((await invite(coOwner, uniqueEmail(), 'OWNER')).statusCode).toBe(403);
+    expect((await invite(coOwner, uniqueEmail(), 'VIEWER')).statusCode).toBe(201);
+  });
+
+  it('never writes the invitation token to request logs', async () => {
+    const lines: string[] = [];
+    const stream = new Writable({
+      write(chunk, _encoding, callback) {
+        lines.push(String(chunk));
+        callback();
+      },
+    });
+    const logged = await createTestApp({ LOG_LEVEL: 'info' }, { logStream: stream });
+    try {
+      const owner = await signUp(logged);
+      const response = await logged.inject({
+        method: 'POST',
+        url: '/api/v1/invitations',
+        headers: authed(owner.cookie),
+        payload: { email: uniqueEmail(), role: 'VIEWER' },
+      });
+      const token = createInvitationResponseSchema.parse(response.json()).acceptPath.replace('/invite/', '');
+      await logged.inject({ method: 'GET', url: `/api/v1/invitations/lookup/${token}?next=${token}` });
+      await logged.inject({ method: 'POST', url: '/api/v1/invitations/accept', headers: CLIENT_HEADERS, payload: { token } });
+      const output = lines.join('');
+      expect(output).toContain('/api/v1/invitations/lookup/[redacted]');
+      expect(output).not.toContain(token);
+    } finally {
+      await logged.close();
+    }
   });
 
   it('returns 404 for an unknown token lookup', async () => {

@@ -9,7 +9,7 @@ import {
 } from '@aico/shared';
 import { recordAudit } from '../../lib/audit.ts';
 import { AppError, badRequest, conflict, forbidden, notFound } from '../../lib/errors.ts';
-import { lockOrganization } from '../../lib/locks.ts';
+import { lockedActorRole, lockOrganization } from '../../lib/locks.ts';
 import type { OrgContext } from '../../plugins/auth.ts';
 import { hashPassword } from '../auth/password.ts';
 import { createSession, type ResolvedSession } from '../auth/session-service.ts';
@@ -42,6 +42,9 @@ function toInvitation(row: InvitationWithInviter): Invitation {
   };
 }
 
+const OWNER_INVITE_ONLY = 'Only an owner can invite or revoke an owner invitation.';
+const loginRequired = () =>
+  new AppError(401, 'LOGIN_REQUIRED', 'An account already exists for this email. Sign in to accept the invitation.');
 const invalidInvitation = () => new AppError(410, 'INVITATION_INVALID', 'This invitation is no longer valid.');
 
 export async function listInvitations(prisma: PrismaClient, ctx: OrgContext): Promise<Invitation[]> {
@@ -60,9 +63,10 @@ export async function createInvitation(
   body: CreateInvitationBody,
   ip: string | null,
 ): Promise<{ invitation: Invitation; acceptPath: string }> {
-  if (body.role === 'OWNER' && ctx.role !== 'OWNER') throw forbidden('Only an owner can invite another owner.');
   return prisma.$transaction(async (tx) => {
     await lockOrganization(tx, ctx.organizationId);
+    const actorRole = await lockedActorRole(tx, ctx);
+    if (body.role === 'OWNER' && actorRole !== 'OWNER') throw forbidden(OWNER_INVITE_ONLY);
     const existingMember = await tx.membership.findFirst({
       where: { organizationId: ctx.organizationId, user: { email: body.email } },
       select: { id: true },
@@ -71,7 +75,7 @@ export async function createInvitation(
 
     const now = new Date();
     // A new invitation supersedes any pending one for the same email.
-    await tx.invitation.updateMany({
+    const superseded = await tx.invitation.findMany({
       where: {
         organizationId: ctx.organizationId,
         email: body.email,
@@ -79,8 +83,20 @@ export async function createInvitation(
         revokedAt: null,
         expiresAt: { gt: now },
       },
-      data: { revokedAt: now },
     });
+    if (superseded.some((i) => i.role === 'OWNER') && actorRole !== 'OWNER') throw forbidden(OWNER_INVITE_ONLY);
+    for (const old of superseded) {
+      await tx.invitation.update({ where: { id: old.id }, data: { revokedAt: now } });
+      await recordAudit(tx, {
+        organizationId: ctx.organizationId,
+        actorUserId: ctx.userId,
+        action: AUDIT_ACTIONS.INVITATION_REVOKED,
+        targetType: 'invitation',
+        targetId: old.id,
+        metadata: { email: old.email, superseded: true },
+        ip,
+      });
+    }
     const token = generateToken();
     const row = await tx.invitation.create({
       data: {
@@ -109,8 +125,10 @@ export async function createInvitation(
 export async function revokeInvitation(prisma: PrismaClient, ctx: OrgContext, id: string, ip: string | null): Promise<void> {
   await prisma.$transaction(async (tx) => {
     await lockOrganization(tx, ctx.organizationId);
+    const actorRole = await lockedActorRole(tx, ctx);
     const row = await tx.invitation.findFirst({ where: { id, organizationId: ctx.organizationId } });
     if (!row) throw notFound('Invitation');
+    if (row.role === 'OWNER' && actorRole !== 'OWNER') throw forbidden(OWNER_INVITE_ONLY);
     if (invitationStatus(row) !== 'PENDING') throw conflict('Only pending invitations can be revoked.');
     await tx.invitation.update({ where: { id }, data: { revokedAt: new Date() } });
     await recordAudit(tx, {
@@ -205,7 +223,7 @@ export async function acceptInvitation(
   }
 
   if (await prisma.user.findUnique({ where: { email: invitation.email }, select: { id: true } })) {
-    throw new AppError(401, 'LOGIN_REQUIRED', 'An account already exists for this email. Sign in to accept the invitation.');
+    throw loginRequired();
   }
   if (!body.name || !body.password) throw badRequest('Name and password are required to create your account.');
   const passwordHash = await hashPassword(body.password);
@@ -215,7 +233,7 @@ export async function acceptInvitation(
     await lockOrganization(tx, organizationId);
     await assertStillPending(tx, invitation.id);
     if (await tx.user.findUnique({ where: { email: invitation.email }, select: { id: true } })) {
-      throw new AppError(401, 'LOGIN_REQUIRED', 'An account already exists for this email. Sign in to accept the invitation.');
+      throw loginRequired();
     }
     const user = await tx.user.create({ data: { email: invitation.email, name, passwordHash } });
     await markAccepted(tx, invitation.id, user.id);

@@ -2,7 +2,7 @@ import type { Prisma, PrismaClient } from '@aico/database';
 import { AUDIT_ACTIONS, type Member, type MemberRole, type PaginationQuery } from '@aico/shared';
 import { recordAudit } from '../../lib/audit.ts';
 import { conflict, forbidden, notFound } from '../../lib/errors.ts';
-import { lockOrganization } from '../../lib/locks.ts';
+import { lockedActorRole, lockOrganization } from '../../lib/locks.ts';
 import { toPage } from '../../lib/pagination.ts';
 import type { OrgContext } from '../../plugins/auth.ts';
 
@@ -53,8 +53,9 @@ export async function updateMemberRole(
 ): Promise<Member> {
   return prisma.$transaction(async (tx) => {
     await lockOrganization(tx, ctx.organizationId);
+    const actorRole = await lockedActorRole(tx, ctx);
     const target = await findMembership(tx, ctx, id);
-    if ((target.role === 'OWNER' || role === 'OWNER') && ctx.role !== 'OWNER') throw forbidden(OWNER_ONLY);
+    if ((target.role === 'OWNER' || role === 'OWNER') && actorRole !== 'OWNER') throw forbidden(OWNER_ONLY);
     if (target.role === 'OWNER' && role !== 'OWNER') await assertAnotherOwnerRemains(tx, ctx);
     const row = await tx.membership.update({ where: { id }, data: { role }, include: withUser });
     await recordAudit(tx, {
@@ -73,9 +74,10 @@ export async function updateMemberRole(
 export async function removeMember(prisma: PrismaClient, ctx: OrgContext, id: string, ip: string | null): Promise<void> {
   await prisma.$transaction(async (tx) => {
     await lockOrganization(tx, ctx.organizationId);
+    const actorRole = await lockedActorRole(tx, ctx);
     const target = await findMembership(tx, ctx, id);
     if (target.role === 'OWNER') {
-      if (ctx.role !== 'OWNER') throw forbidden(OWNER_ONLY);
+      if (actorRole !== 'OWNER') throw forbidden(OWNER_ONLY);
       await assertAnotherOwnerRemains(tx, ctx);
     }
     await tx.membership.delete({ where: { id } });

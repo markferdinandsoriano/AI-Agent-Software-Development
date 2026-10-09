@@ -4,6 +4,7 @@ import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { serializerCompiler, validatorCompiler, type FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
+import type { Writable } from 'node:stream';
 import type { PrismaClient } from '@aico/database';
 import type { Env } from './env.ts';
 import { registerErrorHandling } from './lib/error-handler.ts';
@@ -42,7 +43,13 @@ function toTrustProxy(value: Env['TRUST_PROXY']): boolean | string[] | ((address
   return typeof value === 'number' ? (_address, hop) => hop < value : value;
 }
 
-export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> {
+/** Request URLs are logged, so strip query strings and bearer-style invitation tokens from them. */
+export function sanitizeLoggedUrl(url: string): string {
+  const path = url.split('?')[0] ?? '';
+  return path.replace(/(\/invitations\/lookup\/)[^/]+/, '$1[redacted]');
+}
+
+export async function buildApp(deps: AppDependencies, options: { logStream?: Writable } = {}): Promise<FastifyInstance> {
   const app = Fastify({
     logger: {
       level: deps.env.LOG_LEVEL,
@@ -50,6 +57,16 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
         paths: ['req.headers.cookie', 'req.headers.authorization', 'res.headers["set-cookie"]'],
         censor: '[redacted]',
       },
+      serializers: {
+        req: (request) => ({
+          method: request.method,
+          url: sanitizeLoggedUrl(request.url),
+          host: request.host,
+          remoteAddress: request.ip,
+          remotePort: request.socket?.remotePort,
+        }),
+      },
+      ...(options.logStream ? { stream: options.logStream } : {}),
     },
     trustProxy: toTrustProxy(deps.env.TRUST_PROXY),
     bodyLimit: 256 * 1024,

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { Writable } from 'node:stream';
 import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 import { createPrismaClient, type PrismaClient } from '@aico/database';
 import { TEST_DATABASE_URL } from '@aico/database/testing';
@@ -28,16 +29,21 @@ export interface TestAppOptions {
   prisma?: PrismaClient;
   /** Register extra (throwaway) routes before the app becomes ready. */
   configure?: (app: FastifyInstance) => void;
+  /** Capture structured log output. */
+  logStream?: Writable;
 }
 
 export async function createTestApp(
   overrides: Record<string, string> = {},
   options: TestAppOptions = {},
 ): Promise<FastifyInstance> {
-  const app = await buildApp({
-    prisma: options.prisma ?? testPrisma,
-    env: testEnv(overrides),
-  });
+  const app = await buildApp(
+    {
+      prisma: options.prisma ?? testPrisma,
+      env: testEnv(overrides),
+    },
+    { logStream: options.logStream },
+  );
   options.configure?.(app);
   await app.ready();
   return app;
