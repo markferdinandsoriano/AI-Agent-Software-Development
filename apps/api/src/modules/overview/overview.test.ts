@@ -51,3 +51,41 @@ describe('GET /audit-logs', () => {
     expect(second.items[0]?.id).not.toBe(first.items[0]?.id);
   });
 });
+
+describe('viewer access and redaction', () => {
+  it('lets viewers read both endpoints without ip or email, while admins see both', async () => {
+    const owner = await signUp(app);
+    const viewer = await createMemberSession(app, owner.organizationId, 'VIEWER');
+    const admin = await createMemberSession(app, owner.organizationId, 'ADMIN');
+    const inviteeEmail = uniqueEmail('invitee');
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/v1/invitations',
+      headers: authed(owner.cookie),
+      payload: { email: inviteeEmail, role: 'VIEWER' },
+    });
+    expect(created.statusCode).toBe(201);
+
+    for (const url of ['/api/v1/overview', '/api/v1/audit-logs?limit=100']) {
+      const response = await app.inject({ method: 'GET', url, headers: authed(viewer.cookie) });
+      expect(response.statusCode, url).toBe(200);
+      expect(response.body).not.toContain(inviteeEmail);
+      const entries = url.includes('overview')
+        ? overviewResponseSchema.parse(response.json()).recentActivity
+        : auditLogListResponseSchema.parse(response.json()).items;
+      expect(entries.some((entry) => entry.action === 'invitation.created')).toBe(true);
+      expect(entries.every((entry) => entry.ip === null)).toBe(true);
+      for (const entry of entries) {
+        expect(entry.metadata).not.toHaveProperty('email');
+        expect(entry.metadata).not.toHaveProperty('userId');
+      }
+    }
+
+    const adminEntries = auditLogListResponseSchema.parse(
+      (await app.inject({ method: 'GET', url: '/api/v1/audit-logs?limit=100', headers: authed(admin.cookie) })).json(),
+    ).items;
+    const invitationEntry = adminEntries.find((entry) => entry.action === 'invitation.created');
+    expect(invitationEntry?.metadata).toMatchObject({ email: inviteeEmail });
+    expect(invitationEntry?.ip).not.toBeNull();
+  });
+});

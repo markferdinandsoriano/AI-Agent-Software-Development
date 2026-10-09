@@ -7,7 +7,7 @@ export const overviewRoutes: FastifyPluginAsyncZod = async (app) => {
   const { prisma } = app.deps;
 
   app.get('/', { schema: { response: { 200: overviewResponseSchema } } }, async (request) => {
-    const { organizationId } = requireOrg(request);
+    const { organizationId, role } = requireOrg(request);
     const now = new Date();
     const [departments, agents, enabledAgents, members, pendingInvitations, recent] = await Promise.all([
       prisma.department.count({ where: { organizationId } }),
@@ -26,7 +26,7 @@ export const overviewRoutes: FastifyPluginAsyncZod = async (app) => {
     ]);
     return {
       counts: { departments, agents, enabledAgents, members, pendingInvitations },
-      recentActivity: recent.map(toAuditLogEntry),
+      recentActivity: recent.map((row) => toAuditLogEntry(row, { redact: role === 'VIEWER' })),
     };
   });
 };

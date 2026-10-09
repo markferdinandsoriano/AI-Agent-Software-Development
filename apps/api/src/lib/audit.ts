@@ -32,13 +32,29 @@ function isJsonObject(value: Prisma.JsonValue): value is Prisma.JsonObject {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-export function toAuditLogEntry(row: AuditRowWithActor): AuditLogEntry {
+const VIEWER_HIDDEN_METADATA_KEYS = ['email', 'userId'];
+
+/** Viewers get a redacted view: no client IP and no personal identifiers in metadata. */
+export function toAuditLogEntry(row: AuditRowWithActor, options: { redact?: boolean } = {}): AuditLogEntry {
+  const metadata = isJsonObject(row.metadata) ? row.metadata : {};
+  if (options.redact) {
+    return {
+      id: row.id,
+      action: row.action,
+      targetType: row.targetType,
+      targetId: row.targetId,
+      metadata: Object.fromEntries(Object.entries(metadata).filter(([key]) => !VIEWER_HIDDEN_METADATA_KEYS.includes(key))),
+      actor: row.actor,
+      ip: null,
+      createdAt: row.createdAt.toISOString(),
+    };
+  }
   return {
     id: row.id,
     action: row.action,
     targetType: row.targetType,
     targetId: row.targetId,
-    metadata: isJsonObject(row.metadata) ? row.metadata : {},
+    metadata,
     actor: row.actor,
     ip: row.ip,
     createdAt: row.createdAt.toISOString(),

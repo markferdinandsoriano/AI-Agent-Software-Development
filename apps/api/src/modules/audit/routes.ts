@@ -11,7 +11,7 @@ export const auditRoutes: FastifyPluginAsyncZod = async (app) => {
     '/',
     { schema: { querystring: paginationQuerySchema, response: { 200: auditLogListResponseSchema } } },
     async (request) => {
-      const { organizationId } = requireOrg(request);
+      const { organizationId, role } = requireOrg(request);
       const { cursor, limit } = request.query;
       const rows = await prisma.auditLog.findMany({
         where: { organizationId, ...(cursor ? { id: { lt: cursor } } : {}) },
@@ -20,7 +20,7 @@ export const auditRoutes: FastifyPluginAsyncZod = async (app) => {
         take: limit + 1,
       });
       const page = toPage(rows, limit);
-      return { items: page.items.map(toAuditLogEntry), nextCursor: page.nextCursor };
+      return { items: page.items.map((row) => toAuditLogEntry(row, { redact: role === 'VIEWER' })), nextCursor: page.nextCursor };
     },
   );
 };
