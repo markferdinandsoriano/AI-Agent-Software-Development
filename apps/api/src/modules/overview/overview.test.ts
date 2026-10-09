@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { auditLogListResponseSchema, overviewResponseSchema } from '@aico/shared';
-import { authed, createMemberSession, createTestApp, signUp, uniqueEmail } from '../../../test/helpers.ts';
+import { authed, createMemberSession, createTestApp, signUp, testPrisma, uniqueEmail } from '../../../test/helpers.ts';
 
 let app: FastifyInstance;
 beforeAll(async () => {
@@ -49,6 +49,41 @@ describe('GET /audit-logs', () => {
     expect([first.items[0]?.action, second.items[0]?.action].sort()).toEqual(['organization.created', 'user.signed_up']);
     expect(second.items[0]?.actor?.id).toBe(owner.userId);
     expect(second.items[0]?.id).not.toBe(first.items[0]?.id);
+  });
+});
+
+describe('viewer metadata allowlist', () => {
+  it('shows viewers only non-personal metadata for member and invitation entries, admins everything', async () => {
+    const owner = await signUp(app);
+    const viewer = await createMemberSession(app, owner.organizationId, 'VIEWER');
+    const target = await createMemberSession(app, owner.organizationId, 'ADMIN');
+    const membership = await testPrisma.membership.findFirstOrThrow({ where: { userId: target.userId } });
+    const headers = authed(owner.cookie);
+    await app.inject({ method: 'PATCH', url: `/api/v1/members/${membership.id}`, headers, payload: { role: 'VIEWER' } });
+    await app.inject({ method: 'DELETE', url: `/api/v1/members/${membership.id}`, headers });
+    const inviteeEmail = uniqueEmail('allow');
+    for (let i = 0; i < 2; i += 1) {
+      await app.inject({ method: 'POST', url: '/api/v1/invitations', headers, payload: { email: inviteeEmail, role: 'VIEWER' } });
+    }
+    const list = async (cookie: string) =>
+      auditLogListResponseSchema.parse(
+        (await app.inject({ method: 'GET', url: '/api/v1/audit-logs?limit=100', headers: authed(cookie) })).json(),
+      ).items;
+
+    const viewerItems = await list(viewer.cookie);
+    const memberAndInvitation = viewerItems.filter((e) => e.action.startsWith('member.') || e.action.startsWith('invitation.'));
+    expect(memberAndInvitation.map((e) => e.action)).toEqual(
+      expect.arrayContaining(['member.role_changed', 'member.removed', 'invitation.created', 'invitation.revoked']),
+    );
+    const allowed = new Set(['name', 'role', 'from', 'to', 'changedFields', 'enabled', 'departmentId', 'parentDepartmentId', 'version', 'agentId', 'superseded', 'fromOrganizationId']);
+    for (const entry of viewerItems) for (const key of Object.keys(entry.metadata)) expect(allowed.has(key), key).toBe(true);
+    expect(JSON.stringify(viewerItems)).not.toContain(inviteeEmail);
+    expect(viewerItems.find((e) => e.action === 'member.role_changed')?.metadata).toEqual({ from: 'ADMIN', to: 'VIEWER' });
+
+    const ownerItems = await list(owner.cookie);
+    expect(ownerItems.find((e) => e.action === 'member.role_changed')?.metadata).toMatchObject({ userId: target.userId });
+    expect(ownerItems.find((e) => e.action === 'member.removed')?.metadata).toMatchObject({ email: target.email });
+    expect(ownerItems.find((e) => e.action === 'invitation.revoked')?.metadata).toMatchObject({ email: inviteeEmail, superseded: true });
   });
 });
 

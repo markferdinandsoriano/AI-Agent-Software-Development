@@ -140,14 +140,14 @@ describe('organization isolation', () => {
     const aPage = auditLogListResponseSchema.parse(
       (await app.inject({ method: 'GET', url: '/api/v1/audit-logs?limit=1', headers: authed(a.cookie) })).json(),
     );
-    const aIds = (
+    const leakedBodies = (
       await Promise.all(
         [`/api/v1/audit-logs?cursor=${aPage.nextCursor}`, '/api/v1/audit-logs'].map(
           async (url) => (await app.inject({ method: 'GET', url, headers })).body,
         ),
       )
     ).filter((body) => body.includes(a.userId) || body.includes(a.organizationId) || body.includes(aPage.items[0]!.id));
-    expect(aIds).toEqual([]);
+    expect(leakedBodies).toEqual([]);
   });
 
   it('forbids every mutation for viewers', async () => {

@@ -32,7 +32,21 @@ function isJsonObject(value: Prisma.JsonValue): value is Prisma.JsonObject {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-const VIEWER_HIDDEN_METADATA_KEYS = ['email', 'userId'];
+/** Only these non-personal metadata keys are shown to viewers; anything new stays hidden until listed here. */
+const VIEWER_VISIBLE_METADATA_KEYS = new Set([
+  'name',
+  'role',
+  'from',
+  'to',
+  'changedFields',
+  'enabled',
+  'departmentId',
+  'parentDepartmentId',
+  'version',
+  'agentId',
+  'superseded',
+  'fromOrganizationId',
+]);
 
 /** Viewers get a redacted view: no client IP and no personal identifiers in metadata. */
 export function toAuditLogEntry(row: AuditRowWithActor, options: { redact?: boolean } = {}): AuditLogEntry {
@@ -43,7 +57,7 @@ export function toAuditLogEntry(row: AuditRowWithActor, options: { redact?: bool
       action: row.action,
       targetType: row.targetType,
       targetId: row.targetId,
-      metadata: Object.fromEntries(Object.entries(metadata).filter(([key]) => !VIEWER_HIDDEN_METADATA_KEYS.includes(key))),
+      metadata: Object.fromEntries(Object.entries(metadata).filter(([key]) => VIEWER_VISIBLE_METADATA_KEYS.has(key))),
       actor: row.actor,
       ip: null,
       createdAt: row.createdAt.toISOString(),
