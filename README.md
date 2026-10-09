@@ -1,0 +1,121 @@
+# AI Company
+
+A platform where a human company owner runs a software development company staffed by AI agents organized into departments.
+
+## Status
+
+**Phase 1 of 6: Platform Foundation.** The owner can sign up, sign in, view the company dashboard, manage departments, register AI agents with versioned configurations, invite members with roles, and review an append-only audit log. Agents are **registered but do not run yet**. Agent execution begins in Phase 2. Sections that depend on later phases are visible in the navigation and say which phase delivers them; they show no simulated data.
+
+Verified on 2026-10-09: unit and integration tests pass (database 7, shared 41, api 145, ui 6, web 206) and 9 end-to-end tests pass (7 desktop, 2 mobile), including axe accessibility scans.
+
+See [`docs/backlog.md`](docs/backlog.md) for what comes next and [`docs/architecture/overview.md`](docs/architecture/overview.md) for the target architecture.
+
+## Prerequisites
+
+- Node.js 24 or newer
+- pnpm 12 (`corepack enable` picks up the version pinned in `package.json`)
+- No Docker or system PostgreSQL is needed. Development uses a real PostgreSQL 17 binary managed by `embedded-postgres`.
+
+## Setup
+
+```bash
+pnpm install
+cp .env.example .env
+pnpm db:start          # terminal 1: keeps PostgreSQL running in the foreground
+pnpm db:migrate        # terminal 2: applies the Prisma migrations to the dev database
+pnpm db:seed           # optional: owner@example.com / dev-password-change-me
+pnpm dev               # API on :4000, web on :3000
+```
+
+Open http://localhost:3000.
+
+`pnpm db:migrate` runs `prisma migrate dev`, which applies pending migrations and creates a new one if the schema changed. `pnpm db:seed` is idempotent and refuses to run when `NODE_ENV=production` or when `DATABASE_URL` points at a non-local host.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `pnpm db:start` | Start embedded PostgreSQL on port 54329 (data in `.data/pg`) and create the `ai_company`, `ai_company_test` and `ai_company_e2e` databases |
+| `pnpm db:migrate` | Apply (and, if the schema changed, create) Prisma migrations on the dev database |
+| `pnpm db:generate` | Regenerate the Prisma client. Turbo also does this before typecheck, lint, test, build and dev |
+| `pnpm db:seed` | Create a development owner, organization and two agents (a CEO and a Business Analyst). Idempotent |
+| `pnpm dev` | Run API and web in watch mode |
+| `pnpm typecheck` / `pnpm lint` | Strict TypeScript and ESLint (including jsx-a11y) across the monorepo |
+| `pnpm test` | Unit and integration tests. Integration tests use the real `ai_company_test` database, so `pnpm db:start` must be running |
+| `pnpm build` | Production builds (API bundle with tsup, web with Next.js) |
+| `pnpm e2e` | Build the API and web, reset `ai_company_e2e`, start the API (:4100) and web (:3100), and run Playwright with axe accessibility scans |
+
+The first `pnpm e2e` on a machine needs a Chromium for Playwright: `pnpm --filter @aico/web exec playwright install chromium`.
+
+## Local databases
+
+`pnpm db:start` serves PostgreSQL on port 54329 (user and password `postgres`, local use only) with three databases:
+
+| Database | Used by |
+|---|---|
+| `ai_company` | `pnpm dev` and `pnpm db:seed` |
+| `ai_company_test` | Vitest integration tests |
+| `ai_company_e2e` | Playwright |
+
+The test and e2e helpers drop and recreate the `public` schema before each run. They refuse any database whose name does not end in `_test` or `_e2e`, so they cannot wipe the dev database. If PostgreSQL crashes, a stale `postmaster.pid` can remain in `.data/pg`; remove it before starting again.
+
+## Environment variables
+
+`pnpm dev` loads the repository-root `.env` for the API only. The web app does not read that file, so a web variable such as `API_URL`, `SESSION_COOKIE_NAME` or `WEB_TRUST_PROXY` must be set in the web process environment. The defaults match `.env.example`.
+
+| Variable | Used by | Default | Purpose |
+|---|---|---|---|
+| `DATABASE_URL` | api | none (required) | PostgreSQL connection string |
+| `WEB_ORIGIN` | api | none (required) | Allowed origin for CORS and the CSRF Origin check |
+| `NODE_ENV` | api, web | `development` for the API | `production` makes the API require an https `WEB_ORIGIN` and marks the session cookie `Secure` |
+| `API_PORT` / `API_HOST` | api | `4000` / `127.0.0.1` | Listen address. Use `0.0.0.0` in containers |
+| `SESSION_COOKIE_NAME` | api, web | `aico_session` | Session cookie name. Lowercase letters and underscores only. Set the same value for both |
+| `TRUST_PROXY` | api | `false` | Which proxies in front of the API to trust. See below |
+| `AUTH_RATE_LIMIT_MAX` | api | `10` | Sign-up, sign-in and invitation attempts per client IP per minute |
+| `LOG_LEVEL` | api | `info` | Pino log level (`fatal` to `trace`, or `silent`) |
+| `API_URL` | web | `http://127.0.0.1:4000` | Where the web server reaches the API |
+| `WEB_TRUST_PROXY` | web | unset (false) | Whether the web server forwards a client IP to the API. See below |
+
+### Proxy and client IP settings
+
+- **API `TRUST_PROXY`** accepts `false`, `true`, a hop count, or a comma-separated list of addresses, CIDRs or keywords. `true` or a bare hop count lets a direct client spoof `X-Forwarded-For` and so dodge the rate limit. Use `loopback` (as in `.env.example`) or the explicit addresses of your proxies.
+- **Web `WEB_TRUST_PROXY`** is unset by default, which means the web server forwards no client IP. Set `WEB_TRUST_PROXY=true` only behind a trusted reverse proxy. The web server then sends the rightmost valid `X-Forwarded-For` entry and overwrites the header towards the API rather than appending to it. Without a trusted proxy, all users share one authentication rate-limit bucket (10 per minute by default) and audit entries record the web server's address as the IP.
+
+### Production `WEB_ORIGIN`
+
+When `NODE_ENV=production`, the API refuses to start with an `http://` `WEB_ORIGIN`; it must be `https://`. The e2e run serves over plain http on localhost, so `playwright.config.ts` starts the API with `NODE_ENV=test` and the web server with `NODE_ENV=production`.
+
+## Sessions
+
+Sessions use a 7-day sliding window (extended at most once an hour) with a 30-day absolute lifetime. The cookie `Max-Age` is a fixed 30-day cap and is not refreshed, so even an active user signs in again about once a month.
+
+## Repository layout
+
+```text
+apps/api          Fastify API: auth, org-scoped authorization, departments, agents, members, invitations, audit
+apps/web          Next.js dashboard (App Router, Server Components and Server Actions)
+packages/shared   Zod schemas and domain constants shared by api and web (the API contract)
+packages/database Prisma schema, migrations, embedded PostgreSQL runner, test DB reset
+packages/ui       Design tokens (light and dark) and accessible primitives
+packages/config   Shared TypeScript configuration
+docs/             Architecture, decisions (ADRs), backlog, specs and plans
+```
+
+## Security model (Phase 1)
+
+- Passwords are hashed with argon2id. Sessions are random 256-bit tokens stored only as SHA-256 hashes, sent in an httpOnly `SameSite=Lax` cookie.
+- Every organization-scoped query filters by the session's active organization. Another organization's resources return 404.
+- Roles are Owner, Admin and Viewer. Viewers are read-only, only Owners grant or revoke Owner, and the last Owner cannot be removed.
+- Mutating API calls require the `x-requested-with: ai-company-web` header and, when an `Origin` header is present, it must match `WEB_ORIGIN`.
+- The audit log is append-only, enforced by database triggers (row-level for UPDATE and DELETE, statement-level for TRUNCATE).
+- The web app sends a Content-Security-Policy, `X-Frame-Options: DENY` and related headers. The policy currently allows inline scripts (`'unsafe-inline'`); nonces are in the backlog.
+
+## Known limitations
+
+- Email delivery is not configured. Invitations are not emailed: the inviter copies a single-use link that is shown once in the UI and shares it manually.
+- There is no password reset yet (it needs email delivery).
+- **Agent prompts are visible to every member.** Viewers can read agent configurations, including system instructions. Never put secrets in prompts.
+- Agent limits (max tokens per run, daily cost) are stored per configuration version but not enforced until Phase 2.
+- `embedded-postgres` is for development and CI. Production should use a managed or containerized PostgreSQL through `DATABASE_URL`.
+- Rate limiting is in memory, per API process.
+- The development database accumulates test users, because the API has no account deletion.
