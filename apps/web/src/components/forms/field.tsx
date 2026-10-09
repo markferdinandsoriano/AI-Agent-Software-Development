@@ -1,4 +1,5 @@
-import type { ComponentProps, ReactNode } from 'react';
+import { type ComponentProps, type ReactNode, useId } from 'react';
+import { errorsFor, type ActionState, valueFor } from '@/lib/actions/state';
 import { Input, Label, Select, Textarea } from '@aico/ui';
 
 interface ControlProps {
@@ -17,7 +18,7 @@ interface FieldProps {
 }
 
 export function Field({ name, label, hint, errors, children }: FieldProps) {
-  const id = `field-${name}`;
+  const id = `${useId()}-${name}`;
   const hintId = hint ? `${id}-hint` : undefined;
   const errorId = errors && errors.length > 0 ? `${id}-error` : undefined;
   const describedBy = [hintId, errorId].filter(Boolean).join(' ') || undefined;
@@ -44,7 +45,7 @@ type Shared = { name: string; label: string; hint?: ReactNode; errors?: string[]
 export function TextField({ name, label, hint, errors, ...props }: Shared & Omit<ComponentProps<'input'>, 'id' | 'name'>) {
   return (
     <Field name={name} label={label} hint={hint} errors={errors}>
-      {(control) => <Input {...control} {...props} />}
+      {(control) => <Input {...props} {...control} />}
     </Field>
   );
 }
@@ -58,7 +59,7 @@ export function TextareaField({
 }: Shared & Omit<ComponentProps<'textarea'>, 'id' | 'name'>) {
   return (
     <Field name={name} label={label} hint={hint} errors={errors}>
-      {(control) => <Textarea {...control} {...props} />}
+      {(control) => <Textarea {...props} {...control} />}
     </Field>
   );
 }
@@ -74,10 +75,26 @@ export function SelectField({
   return (
     <Field name={name} label={label} hint={hint} errors={errors}>
       {(control) => (
-        <Select {...control} {...props}>
+        <Select {...props} {...control}>
           {children}
         </Select>
       )}
     </Field>
+  );
+}
+
+/** TextField wired to an ActionState: errors and the re-shown value come from the state. Never re-shows passwords. */
+export function StateTextField({
+  state,
+  name,
+  ...props
+}: { state: ActionState; name: string; label: string; hint?: ReactNode } & Omit<ComponentProps<'input'>, 'id' | 'name' | 'defaultValue'>) {
+  return (
+    <TextField
+      name={name}
+      errors={errorsFor(state, name)}
+      {...(props.type === 'password' ? {} : { defaultValue: valueFor(state, name) })}
+      {...props}
+    />
   );
 }

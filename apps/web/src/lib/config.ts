@@ -1,7 +1,8 @@
 import 'server-only';
+import { sessionCookieName } from './cookie-name';
 
 export const API_URL = process.env.API_URL ?? 'http://127.0.0.1:4000';
-export const SESSION_COOKIE_NAME = process.env.SESSION_COOKIE_NAME ?? 'aico_session';
+export const SESSION_COOKIE_NAME = sessionCookieName();
 export const SESSION_COOKIE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
 export const IS_PRODUCTION = process.env.NODE_ENV === 'production';
 /**

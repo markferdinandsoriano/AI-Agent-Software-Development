@@ -24,6 +24,10 @@ export function formValues(formData: FormData): Record<string, string> {
   return values;
 }
 
+export function formErrorState(message: string, values: Record<string, string>): ActionState {
+  return { status: 'error', message, fieldErrors: {}, values };
+}
+
 function addError(errors: FieldErrors, key: string, message: string): void {
   (errors[key] ??= []).push(message);
 }

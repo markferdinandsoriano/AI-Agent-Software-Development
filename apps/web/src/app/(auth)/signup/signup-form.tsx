@@ -1,47 +1,31 @@
 'use client';
 
 import { useActionState } from 'react';
-import { TextField } from '@/components/forms/field';
-import { FormMessage } from '@/components/forms/form-message';
+import { ActionForm } from '@/components/forms/action-form';
+import { StateTextField } from '@/components/forms/field';
 import { SubmitButton } from '@/components/forms/submit-button';
 import { signupAction } from '@/lib/actions/auth';
-import { errorsFor, idleState, valueFor } from '@/lib/actions/state';
+import { idleState } from '@/lib/actions/state';
 
 export function SignupForm() {
   const [state, formAction, pending] = useActionState(signupAction, idleState);
   return (
-    <form action={formAction} noValidate className="grid gap-4">
-      <FormMessage state={state} />
-      <TextField name="name" label="Your name" autoComplete="name" required defaultValue={valueFor(state, 'name')} errors={errorsFor(state, 'name')} />
-      <TextField
-        name="email"
-        label="Email"
-        type="email"
-        autoComplete="email"
-        required
-        defaultValue={valueFor(state, 'email')}
-        errors={errorsFor(state, 'email')}
-      />
-      <TextField
+    <ActionForm action={formAction} state={state}>
+      <StateTextField state={state} name="name" label="Your name" autoComplete="name" required />
+      <StateTextField state={state} name="email" label="Email" type="email" autoComplete="email" required />
+      <StateTextField
+        state={state}
         name="password"
         label="Password"
         type="password"
         autoComplete="new-password"
         hint="At least 12 characters."
         required
-        errors={errorsFor(state, 'password')}
       />
-      <TextField
-        name="organizationName"
-        label="Company name"
-        autoComplete="organization"
-        required
-        defaultValue={valueFor(state, 'organizationName')}
-        errors={errorsFor(state, 'organizationName')}
-      />
+      <StateTextField state={state} name="organizationName" label="Company name" autoComplete="organization" required />
       <SubmitButton pending={pending} pendingLabel="Creating…">
         Create company
       </SubmitButton>
-    </form>
+    </ActionForm>
   );
 }

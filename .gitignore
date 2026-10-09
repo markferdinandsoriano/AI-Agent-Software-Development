@@ -12,3 +12,5 @@ apps/web/test-results/
 apps/web/next-env.d.ts
 *.tsbuildinfo
 .superpowers/
+
+.playwright-mcp/
