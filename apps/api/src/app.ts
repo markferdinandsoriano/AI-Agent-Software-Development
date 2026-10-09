@@ -24,6 +24,11 @@ declare module 'fastify' {
 
 const routes: { plugin: FastifyPluginAsyncZod; prefix: string }[] = [{ plugin: healthRoutes, prefix: '' }];
 
+/** Fastify's types reject a bare hop count, so express it as the equivalent trust function. */
+function toTrustProxy(value: Env['TRUST_PROXY']): boolean | string[] | ((address: string, hop: number) => boolean) {
+  return typeof value === 'number' ? (_address, hop) => hop < value : value;
+}
+
 export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> {
   const app = Fastify({
     logger: {
@@ -33,7 +38,7 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
         censor: '[redacted]',
       },
     },
-    trustProxy: deps.env.TRUST_PROXY,
+    trustProxy: toTrustProxy(deps.env.TRUST_PROXY),
     bodyLimit: 256 * 1024,
   });
 
@@ -41,9 +46,17 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
   registerErrorHandling(app);
+  // Only JSON bodies are accepted; anything else (including text/plain) gets 415.
+  app.removeContentTypeParser('text/plain');
+  app.addHook('onSend', async (_request, reply) => {
+    reply.header('cache-control', 'no-store');
+  });
 
   await app.register(helmet);
-  await app.register(cors, { origin: [new URL(deps.env.WEB_ORIGIN).origin], credentials: true });
+  await app.register(cors, {
+    origin: [new URL(deps.env.WEB_ORIGIN).origin],
+    credentials: true,
+  });
   await app.register(cookie);
   await app.register(rateLimit, {
     global: false,

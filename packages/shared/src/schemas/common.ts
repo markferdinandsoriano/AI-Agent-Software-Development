@@ -12,6 +12,7 @@ export const ERROR_CODES = [
   'LOGIN_REQUIRED',
   'INVITE_EMAIL_MISMATCH',
   'INVITATION_INVALID',
+  'BAD_REQUEST',
   'INTERNAL',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];

@@ -1,21 +1,60 @@
 import { z } from 'zod';
 
-const booleanString = z.enum(['true', 'false']).transform((value) => value === 'true');
-
-export const envSchema = z.object({
-  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
-  DATABASE_URL: z.string().min(1),
-  WEB_ORIGIN: z.url(),
-  API_PORT: z.coerce.number().int().min(1).max(65_535).default(4000),
-  API_HOST: z.string().min(1).default('127.0.0.1'),
-  SESSION_COOKIE_NAME: z
-    .string()
-    .regex(/^[a-z_]+$/)
-    .default('aico_session'),
-  TRUST_PROXY: booleanString.default(false),
-  AUTH_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(10),
-  LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+/** Mirrors what Fastify's `trustProxy` accepts: boolean, hop count, or a list of addresses/CIDRs/keywords. */
+const trustProxySchema = z.string().transform((raw, ctx): boolean | number | string[] => {
+  const value = raw.trim();
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  if (/^\d+$/.test(value)) {
+    const hops = Number(value);
+    if (hops >= 1) return hops;
+    ctx.addIssue({
+      code: 'custom',
+      message: 'Hop count must be a positive integer',
+    });
+    return z.NEVER;
+  }
+  const entries = value.split(',').map((entry) => entry.trim());
+  if (entries.some((entry) => entry === '' || /\s/.test(entry))) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'Expected false, true, a hop count, or a comma-separated list',
+    });
+    return z.NEVER;
+  }
+  return entries;
 });
+
+const webOriginSchema = z.url().refine((value) => {
+  const url = new URL(value);
+  return (url.protocol === 'http:' || url.protocol === 'https:') && url.origin !== 'null';
+}, 'Must be an http(s) origin');
+
+export const envSchema = z
+  .object({
+    NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+    DATABASE_URL: z.string().min(1),
+    WEB_ORIGIN: webOriginSchema,
+    API_PORT: z.coerce.number().int().min(1).max(65_535).default(4000),
+    API_HOST: z.string().min(1).default('127.0.0.1'),
+    SESSION_COOKIE_NAME: z
+      .string()
+      .regex(/^[a-z_]+$/)
+      .default('aico_session'),
+    TRUST_PROXY: trustProxySchema.default(false),
+    AUTH_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(10),
+    LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+  })
+  .superRefine((env, ctx) => {
+    if (env.NODE_ENV === 'production' && new URL(env.WEB_ORIGIN).protocol !== 'https:') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['WEB_ORIGIN'],
+        message: 'Must use https in production',
+      });
+    }
+  });
+
 export type Env = z.output<typeof envSchema>;
 
 export function loadEnv(source: Record<string, string | undefined> = process.env): Env {

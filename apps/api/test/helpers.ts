@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
-import { createPrismaClient } from '@aico/database';
+import { createPrismaClient, type PrismaClient } from '@aico/database';
 import { TEST_DATABASE_URL } from '@aico/database/testing';
 import { CLIENT_HEADER_NAME, CLIENT_HEADER_VALUE } from '@aico/shared';
 import { buildApp } from '../src/app.ts';
@@ -22,8 +22,22 @@ export function testEnv(overrides: Record<string, string> = {}): Env {
   });
 }
 
-export async function createTestApp(overrides: Record<string, string> = {}): Promise<FastifyInstance> {
-  const app = await buildApp({ prisma: testPrisma, env: testEnv(overrides) });
+export interface TestAppOptions {
+  /** Replace the database client, e.g. with a fault-injecting stub. */
+  prisma?: PrismaClient;
+  /** Register extra (throwaway) routes before the app becomes ready. */
+  configure?: (app: FastifyInstance) => void;
+}
+
+export async function createTestApp(
+  overrides: Record<string, string> = {},
+  options: TestAppOptions = {},
+): Promise<FastifyInstance> {
+  const app = await buildApp({
+    prisma: options.prisma ?? testPrisma,
+    env: testEnv(overrides),
+  });
+  options.configure?.(app);
   await app.ready();
   return app;
 }
