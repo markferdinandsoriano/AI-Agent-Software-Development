@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, describe, expect, it } from 'vitest';
 import { createPrismaClient } from './index.ts';
-import { TEST_DATABASE_URL } from './testing.ts';
+import { resetDatabase, TEST_DATABASE_URL } from './testing.ts';
 
 const prisma = createPrismaClient(TEST_DATABASE_URL);
 afterAll(() => prisma.$disconnect());
@@ -59,5 +59,31 @@ describe('database integrity', () => {
     };
     await prisma.agentConfigVersion.create({ data: version });
     await expect(prisma.agentConfigVersion.create({ data: version })).rejects.toMatchObject({ code: 'P2002' });
+  });
+
+  it('rejects TRUNCATE on AuditLog', async () => {
+    await expect(prisma.$executeRawUnsafe('TRUNCATE "AuditLog"')).rejects.toThrow(/append-only/);
+  });
+
+  it('rejects non-lowercase invitation emails', async () => {
+    const { organization, user } = await createOrgAndUser();
+    await expect(
+      prisma.invitation.create({
+        data: {
+          organizationId: organization.id,
+          email: `Upper-${randomUUID()}@Example.com`,
+          role: 'VIEWER',
+          tokenHash: randomUUID(),
+          invitedById: user.id,
+          expiresAt: new Date(Date.now() + 60_000),
+        },
+      }),
+    ).rejects.toThrow(/Invitation_email_lowercase/);
+  });
+
+  it('refuses to reset a non-test database', async () => {
+    await expect(resetDatabase('postgresql://postgres:postgres@127.0.0.1:54329/ai_company')).rejects.toThrow(
+      /Refusing to reset database "ai_company"/,
+    );
   });
 });

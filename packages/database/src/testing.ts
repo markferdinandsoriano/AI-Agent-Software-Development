@@ -5,12 +5,20 @@ import pg from 'pg';
 
 const packageDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
+const port = process.env.PGPORT ?? '54329';
+
 export const TEST_DATABASE_URL =
-  process.env.TEST_DATABASE_URL ?? 'postgresql://postgres:postgres@127.0.0.1:54329/ai_company_test';
+  process.env.TEST_DATABASE_URL ?? `postgresql://postgres:postgres@127.0.0.1:${port}/ai_company_test`;
 export const E2E_DATABASE_URL =
-  process.env.E2E_DATABASE_URL ?? 'postgresql://postgres:postgres@127.0.0.1:54329/ai_company_e2e';
+  process.env.E2E_DATABASE_URL ?? `postgresql://postgres:postgres@127.0.0.1:${port}/ai_company_e2e`;
 
 export async function resetDatabase(url: string): Promise<void> {
+  const databaseName = new URL(url).pathname.slice(1);
+  if (!databaseName.endsWith('_test') && !databaseName.endsWith('_e2e')) {
+    throw new Error(
+      `Refusing to reset database "${databaseName}": resetDatabase only runs against databases whose name ends with "_test" or "_e2e".`,
+    );
+  }
   const client = new pg.Client({ connectionString: url });
   try {
     await client.connect();

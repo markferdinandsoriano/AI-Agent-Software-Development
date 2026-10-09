@@ -57,7 +57,12 @@ let stopping = false;
 async function stop(): Promise<void> {
   if (stopping) return;
   stopping = true;
-  await server.stop();
+  try {
+    await server.stop();
+  } catch (error) {
+    console.error('Failed to stop PostgreSQL cleanly:', error);
+    process.exit(1);
+  }
   process.exit(0);
 }
 process.on('SIGINT', () => void stop());
