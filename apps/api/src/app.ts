@@ -8,7 +8,9 @@ import type { PrismaClient } from '@aico/database';
 import type { Env } from './env.ts';
 import { registerErrorHandling } from './lib/error-handler.ts';
 import { AppError } from './lib/errors.ts';
+import { authRoutes } from './modules/auth/routes.ts';
 import { healthRoutes } from './modules/health/routes.ts';
+import { registerAuth } from './plugins/auth.ts';
 import { registerCsrfProtection } from './plugins/csrf.ts';
 
 export interface AppDependencies {
@@ -22,7 +24,10 @@ declare module 'fastify' {
   }
 }
 
-const routes: { plugin: FastifyPluginAsyncZod; prefix: string }[] = [{ plugin: healthRoutes, prefix: '' }];
+const routes: { plugin: FastifyPluginAsyncZod; prefix: string }[] = [
+  { plugin: healthRoutes, prefix: '' },
+  { plugin: authRoutes, prefix: '/auth' },
+];
 
 /** Fastify's types reject a bare hop count, so express it as the equivalent trust function. */
 function toTrustProxy(value: Env['TRUST_PROXY']): boolean | string[] | ((address: string, hop: number) => boolean) {
@@ -64,6 +69,7 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
       new AppError(429, 'RATE_LIMITED', `Too many attempts. Try again in ${context.after}.`),
   });
   registerCsrfProtection(app, deps.env.WEB_ORIGIN);
+  registerAuth(app);
 
   await app.register(
     async (api) => {
