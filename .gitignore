@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.next/
+.turbo/
+coverage/
+.data/
+.env
+.env.local
+**/src/generated/
+apps/web/playwright-report/
+apps/web/test-results/
+apps/web/next-env.d.ts
+*.tsbuildinfo
+.superpowers/
