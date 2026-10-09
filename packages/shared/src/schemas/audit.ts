@@ -1,0 +1,49 @@
+import { z } from 'zod';
+import { isoDateTimeSchema, paginatedSchema } from './common.ts';
+
+export const AUDIT_ACTIONS = {
+  USER_SIGNED_UP: 'user.signed_up',
+  USER_LOGGED_IN: 'user.logged_in',
+  USER_LOGGED_OUT: 'user.logged_out',
+  ORGANIZATION_CREATED: 'organization.created',
+  SESSION_ORGANIZATION_SWITCHED: 'session.organization_switched',
+  DEPARTMENT_CREATED: 'department.created',
+  DEPARTMENT_UPDATED: 'department.updated',
+  DEPARTMENT_DELETED: 'department.deleted',
+  AGENT_CREATED: 'agent.created',
+  AGENT_UPDATED: 'agent.updated',
+  AGENT_CONFIG_VERSION_CREATED: 'agent.config_version_created',
+  AGENT_DELETED: 'agent.deleted',
+  INVITATION_CREATED: 'invitation.created',
+  INVITATION_REVOKED: 'invitation.revoked',
+  INVITATION_ACCEPTED: 'invitation.accepted',
+  MEMBER_ROLE_CHANGED: 'member.role_changed',
+  MEMBER_REMOVED: 'member.removed',
+} as const;
+export type AuditAction = (typeof AUDIT_ACTIONS)[keyof typeof AUDIT_ACTIONS];
+
+export const AUDIT_TARGET_TYPES = [
+  'organization',
+  'user',
+  'session',
+  'department',
+  'agent',
+  'agent_config_version',
+  'invitation',
+  'membership',
+] as const;
+export type AuditTargetType = (typeof AUDIT_TARGET_TYPES)[number];
+
+export const auditLogEntrySchema = z.object({
+  id: z.uuid(),
+  action: z.string(),
+  targetType: z.string(),
+  targetId: z.uuid().nullable(),
+  metadata: z.record(z.string(), z.unknown()),
+  actor: z.object({ id: z.uuid(), name: z.string() }).nullable(),
+  ip: z.string().nullable(),
+  createdAt: isoDateTimeSchema,
+});
+export type AuditLogEntry = z.infer<typeof auditLogEntrySchema>;
+
+export const auditLogListResponseSchema = paginatedSchema(auditLogEntrySchema);

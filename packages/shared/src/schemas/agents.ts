@@ -1,0 +1,83 @@
+import { z } from 'zod';
+import { AGENT_ROLES, isKnownModel, MODEL_PROVIDERS } from '../agents.ts';
+import { isoDateTimeSchema, nameSchema, paginatedSchema, paginationQuerySchema } from './common.ts';
+
+const capabilitySchema = z.string().trim().min(1, 'Required').max(60, 'Must be at most 60 characters');
+
+export const usdAmountSchema = z
+  .string()
+  .trim()
+  .regex(/^\d{1,8}(\.\d{1,2})?$/, 'Enter an amount like 25 or 25.50');
+
+export const agentConfigInputSchema = z
+  .object({
+    provider: z.enum(MODEL_PROVIDERS),
+    model: z.string(),
+    systemInstructions: z.string().trim().min(1, 'Required').max(20_000, 'Must be at most 20000 characters'),
+    capabilities: z
+      .array(capabilitySchema)
+      .max(30, 'At most 30 capabilities')
+      .refine((items) => new Set(items.map((c) => c.toLowerCase())).size === items.length, {
+        message: 'Capabilities must be unique',
+      }),
+    maxTokensPerRun: z.number().int().min(1).max(2_000_000).nullable(),
+    dailyCostLimitUsd: usdAmountSchema.nullable(),
+  })
+  .refine((config) => isKnownModel(config.provider, config.model), {
+    message: 'Unknown model for provider',
+    path: ['model'],
+  });
+export type AgentConfigInput = z.infer<typeof agentConfigInputSchema>;
+
+const actorSchema = z.object({ id: z.uuid(), name: z.string() });
+
+export const agentConfigVersionSchema = z.object({
+  id: z.uuid(),
+  agentId: z.uuid(),
+  version: z.number().int().positive(),
+  provider: z.enum(MODEL_PROVIDERS),
+  model: z.string(),
+  systemInstructions: z.string(),
+  capabilities: z.array(z.string()),
+  maxTokensPerRun: z.number().int().nullable(),
+  dailyCostLimitUsd: z.string().nullable(),
+  createdAt: isoDateTimeSchema,
+  createdBy: actorSchema,
+});
+export type AgentConfigVersion = z.infer<typeof agentConfigVersionSchema>;
+
+export const agentSchema = z.object({
+  id: z.uuid(),
+  name: z.string(),
+  role: z.enum(AGENT_ROLES),
+  enabled: z.boolean(),
+  department: z.object({ id: z.uuid(), name: z.string() }),
+  currentConfig: agentConfigVersionSchema,
+  createdAt: isoDateTimeSchema,
+  updatedAt: isoDateTimeSchema,
+});
+export type Agent = z.infer<typeof agentSchema>;
+
+export const agentListQuerySchema = paginationQuerySchema.extend({ departmentId: z.uuid().optional() });
+export type AgentListQuery = z.infer<typeof agentListQuerySchema>;
+export const agentListResponseSchema = paginatedSchema(agentSchema);
+
+export const createAgentBodySchema = z.object({
+  name: nameSchema(80),
+  role: z.enum(AGENT_ROLES),
+  departmentId: z.uuid(),
+  enabled: z.boolean().default(true),
+  config: agentConfigInputSchema,
+});
+export type CreateAgentBody = z.infer<typeof createAgentBodySchema>;
+
+export const updateAgentBodySchema = z
+  .object({
+    name: nameSchema(80).optional(),
+    departmentId: z.uuid().optional(),
+    enabled: z.boolean().optional(),
+  })
+  .refine((value) => Object.keys(value).length > 0, { message: 'Provide at least one field' });
+export type UpdateAgentBody = z.infer<typeof updateAgentBodySchema>;
+
+export const configVersionListResponseSchema = z.object({ items: z.array(agentConfigVersionSchema) });
