@@ -25,6 +25,13 @@ const contentSecurityPolicy = [
   ...(isDev ? [] : ['upgrade-insecure-requests']),
 ].join('; ');
 
+const securityHeaders = (referrerPolicy: string) => [
+  { key: 'Content-Security-Policy', value: contentSecurityPolicy },
+  { key: 'X-Frame-Options', value: 'DENY' },
+  { key: 'X-Content-Type-Options', value: 'nosniff' },
+  { key: 'Referrer-Policy', value: referrerPolicy },
+];
+
 const nextConfig: NextConfig = {
   transpilePackages: ['@aico/shared', '@aico/ui'],
   poweredByHeader: false,
@@ -32,14 +39,12 @@ const nextConfig: NextConfig = {
   async headers() {
     return [
       {
-        source: '/:path*',
-        headers: [
-          { key: 'Content-Security-Policy', value: contentSecurityPolicy },
-          { key: 'X-Frame-Options', value: 'DENY' },
-          { key: 'X-Content-Type-Options', value: 'nosniff' },
-          { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
-        ],
+        // Every route except /invite/*, which carries a credential in its path and must never leak it through Referer.
+        // Excluding it here (instead of overriding later) keeps exactly one Referrer-Policy value per response.
+        source: '/:path((?!invite/).*)',
+        headers: securityHeaders('strict-origin-when-cross-origin'),
       },
+      { source: '/invite/:token', headers: securityHeaders('no-referrer') },
     ];
   },
 };

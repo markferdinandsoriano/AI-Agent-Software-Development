@@ -8,7 +8,7 @@ export function Table({ className, containerLabel, ...props }: ComponentProps<'t
     : {};
   return (
     <div
-      className="w-full overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+      className="relative w-full overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
       {...region}
     >
       <table className={cn('w-full caption-bottom text-sm', className)} {...props} />

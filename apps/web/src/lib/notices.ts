@@ -3,6 +3,7 @@ export const NOTICES = {
   'agent-created': 'Agent registered.',
   'version-created': 'New configuration version saved.',
   'agent-deleted': 'Agent deleted.',
+  'invitation-accepted': 'Invitation accepted. Welcome to the organization.',
 } as const;
 export type NoticeKey = keyof typeof NOTICES;
 
