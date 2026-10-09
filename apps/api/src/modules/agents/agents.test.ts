@@ -124,7 +124,7 @@ describe('agents', () => {
       Array.from({ length: 5 }, (_, i) => newVersion(owner, agent.id, { ...config, systemInstructions: `Edit ${i}` })),
     );
     expect(responses.map((r) => r.statusCode)).toEqual([201, 201, 201, 201, 201]);
-    const numbers = responses.map((r) => agentConfigVersionSchema.parse(r.json()).version).sort();
+    const numbers = responses.map((r) => agentConfigVersionSchema.parse(r.json()).version).sort((a, b) => a - b);
     expect(numbers).toEqual([2, 3, 4, 5, 6]);
   });
 
@@ -177,6 +177,18 @@ describe('agents', () => {
       ).json(),
     );
     expect(filtered.items).toEqual([]);
+
+    const analysis = await departmentId(owner, 'Business Analysis');
+    const positive = agentListResponseSchema.parse(
+      (
+        await app.inject({
+          method: 'GET',
+          url: `/api/v1/agents?departmentId=${analysis}`,
+          headers: authed(owner.cookie),
+        })
+      ).json(),
+    );
+    expect(positive.items.map((a) => a.name)).toEqual(['A1', 'A2', 'A3']);
   });
 
   it('deletes an agent and its versions', async () => {
@@ -237,18 +249,88 @@ describe('agents', () => {
   it('never returns 500 when an agent moves into a department being deleted', async () => {
     const owner = await signUp(app);
     const agent = agentSchema.parse((await createAgent(owner)).json());
-    const leaf = await departmentId(owner, 'Frontend Development');
-    const [removal, move] = await Promise.all([
-      app.inject({ method: 'DELETE', url: `/api/v1/departments/${leaf}`, headers: authed(owner.cookie) }),
-      app.inject({
-        method: 'PATCH',
-        url: `/api/v1/agents/${agent.id}`,
+    const parent = await departmentId(owner, 'Engineering');
+    for (let round = 0; round < 10; round++) {
+      const created = await app.inject({
+        method: 'POST',
+        url: '/api/v1/departments',
         headers: authed(owner.cookie),
-        payload: { departmentId: leaf },
-      }),
-    ]);
-    expect([204, 409]).toContain(removal.statusCode);
-    expect([200, 404]).toContain(move.statusCode);
-    expect(removal.statusCode === 204 && move.statusCode === 200).toBe(false);
+        payload: { name: `Race ${round}`, parentDepartmentId: parent },
+      });
+      expect(created.statusCode).toBe(201);
+      const leaf = (created.json() as { id: string }).id;
+      const [removal, move] = await Promise.all([
+        app.inject({ method: 'DELETE', url: `/api/v1/departments/${leaf}`, headers: authed(owner.cookie) }),
+        app.inject({
+          method: 'PATCH',
+          url: `/api/v1/agents/${agent.id}`,
+          headers: authed(owner.cookie),
+          payload: { departmentId: leaf },
+        }),
+      ]);
+      expect([204, 409]).toContain(removal.statusCode);
+      expect([200, 404]).toContain(move.statusCode);
+      expect(removal.statusCode === 204 && move.statusCode === 200).toBe(false);
+      const reloaded = agentSchema.parse(
+        (await app.inject({ method: 'GET', url: `/api/v1/agents/${agent.id}`, headers: authed(owner.cookie) })).json(),
+      );
+      expect(await testPrisma.department.count({ where: { id: reloaded.department.id } })).toBe(1);
+      if (move.statusCode === 200) {
+        // Move to the leaf won; park the agent back so the next round starts clean and the leaf can go.
+        await app.inject({
+          method: 'PATCH',
+          url: `/api/v1/agents/${agent.id}`,
+          headers: authed(owner.cookie),
+          payload: { departmentId: await departmentId(owner, 'Business Analysis') },
+        });
+      }
+    }
+  });
+
+  it('rejects moving an agent into another organization’s department and leaves it unchanged', async () => {
+    const owner = await signUp(app);
+    const stranger = await signUp(app);
+    const agent = agentSchema.parse((await createAgent(owner)).json());
+    const foreign = await departmentId(stranger, 'Business Analysis');
+    const response = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/agents/${agent.id}`,
+      headers: authed(owner.cookie),
+      payload: { departmentId: foreign },
+    });
+    expect(response.statusCode).toBe(404);
+    const reloaded = agentSchema.parse(
+      (await app.inject({ method: 'GET', url: `/api/v1/agents/${agent.id}`, headers: authed(owner.cookie) })).json(),
+    );
+    expect(reloaded.department.id).toBe(agent.department.id);
+  });
+
+  it('audits only changed fields and skips audit for no-op updates', async () => {
+    const owner = await signUp(app);
+    const agent = agentSchema.parse((await createAgent(owner)).json());
+    const patch = (payload: Record<string, unknown>) =>
+      app.inject({ method: 'PATCH', url: `/api/v1/agents/${agent.id}`, headers: authed(owner.cookie), payload });
+    const count = () =>
+      testPrisma.auditLog.count({ where: { organizationId: owner.organizationId, action: 'agent.updated' } });
+
+    expect((await patch({ name: 'Ada' })).statusCode).toBe(200);
+    expect(await count()).toBe(0);
+
+    expect((await patch({ name: 'Ada', enabled: false })).statusCode).toBe(200);
+    expect(await count()).toBe(1);
+    const row = await testPrisma.auditLog.findFirstOrThrow({
+      where: { organizationId: owner.organizationId, action: 'agent.updated' },
+    });
+    expect(row.metadata).toEqual({ changedFields: ['enabled'], enabled: false });
+  });
+
+  it('creates exactly one CEO under concurrent requests', async () => {
+    const owner = await signUp(app);
+    const executive = await departmentId(owner, 'Executive Office');
+    const responses = await Promise.all(
+      [1, 2, 3].map((n) => createAgent(owner, { role: 'CEO', name: `Chief ${n}`, departmentId: executive })),
+    );
+    expect(responses.map((r) => r.statusCode).sort()).toEqual([201, 409, 409]);
+    expect(await testPrisma.agent.count({ where: { organizationId: owner.organizationId, role: 'CEO' } })).toBe(1);
   });
 });

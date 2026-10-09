@@ -118,14 +118,27 @@ export async function updateAgent(
     if (body.departmentId) await lockOrganization(tx, ctx.organizationId);
     if (!(await lockAgent(tx, ctx.organizationId, id))) throw notFound('Agent');
     if (body.departmentId) await assertDepartmentInOrg(tx, ctx, body.departmentId);
-    await tx.agent.update({ where: { id }, data: body });
+    const current = await tx.agent.findFirstOrThrow({
+      where: { id, organizationId: ctx.organizationId },
+      select: { name: true, departmentId: true, enabled: true },
+    });
+    const changes: Partial<Pick<UpdateAgentBody, 'name' | 'departmentId' | 'enabled'>> = {};
+    if (body.name !== undefined && body.name !== current.name) changes.name = body.name;
+    if (body.departmentId !== undefined && body.departmentId !== current.departmentId) {
+      changes.departmentId = body.departmentId;
+    }
+    if (body.enabled !== undefined && body.enabled !== current.enabled) changes.enabled = body.enabled;
+    const changedFields = Object.keys(changes);
+    if (changedFields.length === 0) return loadAgent(tx, ctx, id);
+
+    await tx.agent.update({ where: { id }, data: changes });
     await recordAudit(tx, {
       organizationId: ctx.organizationId,
       actorUserId: ctx.userId,
       action: AUDIT_ACTIONS.AGENT_UPDATED,
       targetType: 'agent',
       targetId: id,
-      metadata: { ...body },
+      metadata: { changedFields, ...changes },
       ip,
     });
     return loadAgent(tx, ctx, id);
@@ -135,7 +148,11 @@ export async function updateAgent(
 export async function deleteAgent(prisma: PrismaClient, ctx: OrgContext, id: string, ip: string | null): Promise<void> {
   await prisma.$transaction(async (tx) => {
     if (!(await lockAgent(tx, ctx.organizationId, id))) throw notFound('Agent');
-    const agent = await loadAgent(tx, ctx, id);
+    const agent = await tx.agent.findFirst({
+      where: { id, organizationId: ctx.organizationId },
+      select: { name: true, role: true },
+    });
+    if (!agent) throw notFound('Agent');
     await tx.agent.delete({ where: { id } });
     await recordAudit(tx, {
       organizationId: ctx.organizationId,
