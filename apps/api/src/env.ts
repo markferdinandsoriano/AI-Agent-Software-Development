@@ -26,6 +26,7 @@ const trustProxySchema = z.string().transform((raw, ctx): boolean | number | str
 });
 
 const webOriginSchema = z.url().refine((value) => {
+  if (!URL.canParse(value)) return false;
   const url = new URL(value);
   return (url.protocol === 'http:' || url.protocol === 'https:') && url.origin !== 'null';
 }, 'Must be an http(s) origin');
@@ -46,7 +47,11 @@ export const envSchema = z
     LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   })
   .superRefine((env, ctx) => {
-    if (env.NODE_ENV === 'production' && new URL(env.WEB_ORIGIN).protocol !== 'https:') {
+    if (
+      env.NODE_ENV === 'production' &&
+      URL.canParse(env.WEB_ORIGIN) &&
+      new URL(env.WEB_ORIGIN).protocol !== 'https:'
+    ) {
       ctx.addIssue({
         code: 'custom',
         path: ['WEB_ORIGIN'],

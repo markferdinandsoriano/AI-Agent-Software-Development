@@ -15,7 +15,9 @@ function isPrismaError(error: unknown): error is Error {
   return (
     error instanceof Prisma.PrismaClientValidationError ||
     error instanceof Prisma.PrismaClientKnownRequestError ||
-    error instanceof Prisma.PrismaClientUnknownRequestError
+    error instanceof Prisma.PrismaClientUnknownRequestError ||
+    error instanceof Prisma.PrismaClientInitializationError ||
+    error instanceof Prisma.PrismaClientRustPanicError
   );
 }
 

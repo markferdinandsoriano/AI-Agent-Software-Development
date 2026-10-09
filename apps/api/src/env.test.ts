@@ -64,3 +64,11 @@ describe('loadEnv TRUST_PROXY', () => {
     expect(() => loadEnv({ ...minimal, TRUST_PROXY: 'loopback,' })).toThrow(/TRUST_PROXY/);
   });
 });
+
+describe('loadEnv malformed WEB_ORIGIN', () => {
+  it.each(['not a url', ''])('reports %j as an invalid configuration', (origin) => {
+    expect(() => loadEnv({ ...minimal, WEB_ORIGIN: origin })).toThrow(
+      /Invalid environment configuration[\s\S]*WEB_ORIGIN/,
+    );
+  });
+});

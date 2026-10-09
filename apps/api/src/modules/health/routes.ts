@@ -8,6 +8,7 @@ const healthSchema = z.object({
 
 const DB_CHECK_TIMEOUT_MS = 2000;
 
+// Note: the timed-out query is not cancelled; its pool connection stays busy until the DB answers.
 async function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_resolve, reject) => {
