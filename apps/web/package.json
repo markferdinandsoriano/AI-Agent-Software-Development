@@ -1,0 +1,44 @@
+{
+  "name": "@aico/web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "next dev --port 3000",
+    "build": "next build",
+    "start": "next start --port 3000",
+    "typecheck": "next typegen && tsc -p tsconfig.json",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "e2e": "pnpm --filter @aico/api build && next build && tsx e2e/reset-db.ts && playwright test"
+  },
+  "dependencies": {
+    "@aico/shared": "workspace:*",
+    "@aico/ui": "workspace:*",
+    "lucide-react": "1.52.0",
+    "next": "16.4.0",
+    "next-themes": "0.4.6",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "server-only": "0.0.1",
+    "sonner": "2.0.8",
+    "zod": "4.6.5"
+  },
+  "devDependencies": {
+    "@aico/config": "workspace:*",
+    "@aico/database": "workspace:*",
+    "@axe-core/playwright": "4.13.0",
+    "@playwright/test": "1.64.0",
+    "@tailwindcss/postcss": "4.3.3",
+    "@testing-library/jest-dom": "7.0.1",
+    "@testing-library/react": "16.3.3",
+    "@testing-library/user-event": "14.6.7",
+    "@types/node": "24.19.1",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.1.2",
+    "jsdom": "30.1.2",
+    "tailwindcss": "4.3.3",
+    "tsx": "4.23.15",
+    "vitest": "5.0.3"
+  }
+}

@@ -1,0 +1,46 @@
+import type { NextConfig } from 'next';
+
+const isDev = process.env.NODE_ENV !== 'production';
+
+/**
+ * Same-origin only: no third-party script, style, font, image or connect origins.
+ *
+ * Trade-off: Next.js hydration and next-themes each emit small inline scripts, and sonner and Radix inject inline
+ * styles. A static header cannot carry a per-request nonce, so `script-src` allows 'unsafe-inline' (inline script
+ * only; every external script must still come from this origin). `'unsafe-eval'` is dev-only (React debugging).
+ * Moving to nonces means generating one per request in `proxy.ts`; that is a possible later hardening.
+ * Pages are only ever rendered with React text nodes (never raw HTML), which is the primary XSS defence.
+ */
+const contentSecurityPolicy = [
+  "default-src 'self'",
+  `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ''}`,
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self'",
+  "connect-src 'self'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+  ...(isDev ? [] : ['upgrade-insecure-requests']),
+].join('; ');
+
+const nextConfig: NextConfig = {
+  transpilePackages: ['@aico/shared', '@aico/ui'],
+  poweredByHeader: false,
+  async headers() {
+    return [
+      {
+        source: '/:path*',
+        headers: [
+          { key: 'Content-Security-Policy', value: contentSecurityPolicy },
+          { key: 'X-Frame-Options', value: 'DENY' },
+          { key: 'X-Content-Type-Options', value: 'nosniff' },
+          { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
+        ],
+      },
+    ];
+  },
+};
+
+export default nextConfig;

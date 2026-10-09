@@ -1,0 +1,69 @@
+import type { z } from 'zod';
+import { API_UNREACHABLE_MESSAGE, type ApiError } from '../api/request';
+
+export type FieldErrors = Record<string, string[]>;
+export type ActionState =
+  | { status: 'idle' }
+  | { status: 'success'; message: string; data?: Record<string, string> }
+  | { status: 'error'; message: string; fieldErrors: FieldErrors; values: Record<string, string> };
+
+export const idleState: ActionState = { status: 'idle' };
+
+const SECRET_FIELDS = new Set(['password']);
+
+export function formText(formData: FormData, name: string): string {
+  const value = formData.get(name);
+  return typeof value === 'string' ? value : '';
+}
+
+export function formValues(formData: FormData): Record<string, string> {
+  const values: Record<string, string> = {};
+  for (const [key, value] of formData.entries()) {
+    if (typeof value === 'string' && !SECRET_FIELDS.has(key) && !key.startsWith('$')) values[key] = value;
+  }
+  return values;
+}
+
+function addError(errors: FieldErrors, key: string, message: string): void {
+  (errors[key] ??= []).push(message);
+}
+
+export function zodErrorState(error: z.ZodError, values: Record<string, string>): ActionState {
+  const fieldErrors: FieldErrors = {};
+  for (const issue of error.issues) addError(fieldErrors, issue.path.map(String).join('.') || '_form', issue.message);
+  return { status: 'error', message: 'Check the highlighted fields and try again.', fieldErrors, values };
+}
+
+function isIssueList(value: unknown): value is { path: string; message: string }[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (item: unknown) =>
+        typeof item === 'object' &&
+        item !== null &&
+        'path' in item &&
+        typeof item.path === 'string' &&
+        'message' in item &&
+        typeof item.message === 'string',
+    )
+  );
+}
+
+export function apiErrorState(error: ApiError, values: Record<string, string>): ActionState {
+  const fieldErrors: FieldErrors = {};
+  if (error.code === 'VALIDATION_FAILED' && isIssueList(error.details)) {
+    for (const issue of error.details) addError(fieldErrors, issue.path.replace(/^\//, '').replaceAll('/', '.'), issue.message);
+  }
+  const message = error.code === 'API_UNREACHABLE' ? API_UNREACHABLE_MESSAGE : error.message;
+  return { status: 'error', message, fieldErrors, values };
+}
+
+export function errorsFor(state: ActionState, ...keys: string[]): string[] | undefined {
+  if (state.status !== 'error') return undefined;
+  const messages = keys.flatMap((key) => state.fieldErrors[key] ?? []);
+  return messages.length > 0 ? messages : undefined;
+}
+
+export function valueFor(state: ActionState, key: string, fallback = ''): string {
+  return state.status === 'error' ? (state.values[key] ?? fallback) : fallback;
+}
