@@ -1,13 +1,12 @@
+import { E2E_DATABASE_URL } from '@aico/database/testing';
 import { defineConfig, devices } from '@playwright/test';
-
-const E2E_DATABASE_URL =
-  process.env.E2E_DATABASE_URL ?? 'postgresql://postgres:postgres@127.0.0.1:54329/ai_company_e2e';
 
 export default defineConfig({
   testDir: './e2e',
   fullyParallel: false,
   workers: 1,
-  retries: process.env.CI ? 1 : 0,
+  // No retries, in CI too: a retry would hide a product fault behind a green run.
+  retries: 0,
   reporter: [['list'], ['html', { open: 'never' }]],
   use: { baseURL: 'http://localhost:3100', trace: 'retain-on-failure' },
   projects: [
@@ -36,7 +35,7 @@ export default defineConfig({
       url: 'http://localhost:3100/login',
       reuseExistingServer: false,
       timeout: 120_000,
-      env: { NODE_ENV: 'production', API_URL: 'http://127.0.0.1:4100' },
+      env: { NODE_ENV: 'production', API_URL: 'http://127.0.0.1:4100', NEXT_DIST_DIR: '.next-e2e' },
     },
   ],
 });

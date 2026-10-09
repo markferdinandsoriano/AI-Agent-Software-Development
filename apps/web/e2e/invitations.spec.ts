@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { expectAccessible, PASSWORD, signUp, uniqueEmail } from './helpers';
+import { expectAccessible, invitationLink, PASSWORD, signUp, uniqueEmail } from './helpers';
 
 test('owner invites a viewer who joins through the shared link', async ({ page, browser }) => {
   await signUp(page, { name: 'Olive Owner', email: uniqueEmail('owner'), company: 'Invite Test Co' });
@@ -10,7 +10,7 @@ test('owner invites a viewer who joins through the shared link', async ({ page, 
   await page.getByLabel('Email').fill(email);
   await page.getByLabel('Role').selectOption('VIEWER');
   await page.getByRole('button', { name: 'Create invitation' }).click();
-  const link = await page.getByRole('textbox', { name: 'Invitation link' }).inputValue();
+  const link = await invitationLink(page).inputValue();
   expect(link).toMatch(/^http:\/\/localhost:3100\/invite\/[A-Za-z0-9_-]{43}$/);
   await expect(page.getByRole('cell', { name: email })).toBeVisible();
   await expectAccessible(page);

@@ -1,35 +1,12 @@
 import { expect, test } from '@playwright/test';
-import { expectAccessible, mainNav, signUp, uniqueEmail } from './helpers';
+import { expectAccessible, joinSecondOrganization, mainNav } from './helpers';
 
 test('a member of two organizations switches between them and sees each one’s data', async ({ page, browser }) => {
-  const sharedEmail = uniqueEmail('both');
-  await signUp(page, { name: 'Bea Both', email: sharedEmail, company: 'First Co' });
-
-  // A second owner creates another organization with its own department and invites the first user as a viewer.
-  const otherContext = await browser.newContext();
-  const other = await otherContext.newPage();
-  await signUp(other, { name: 'Otto Other', email: uniqueEmail('other'), company: 'Second Co' });
-  await other.goto('/organization');
-  await other.getByRole('button', { name: 'New department' }).click();
-  const dialog = other.getByRole('dialog', { name: 'New department' });
-  await dialog.getByLabel('Name').fill('Second Co Lab');
-  await dialog.getByRole('button', { name: 'Create department' }).click();
-  await expect(dialog).toBeHidden();
-  await expect(other.getByRole('treeitem', { name: /Second Co Lab/ })).toBeVisible();
-
-  await other.goto('/settings/invitations');
-  await other.getByLabel('Email').fill(sharedEmail);
-  await other.getByLabel('Role').selectOption('VIEWER');
-  await other.getByRole('button', { name: 'Create invitation' }).click();
-  const link = await other.getByRole('textbox', { name: 'Invitation link' }).inputValue();
-  expect(link).toMatch(/^http:\/\/localhost:3100\/invite\/[A-Za-z0-9_-]{43}$/);
-  await otherContext.close();
-
-  // The existing user accepts while signed in.
-  await page.goto(link);
-  await expect(page.getByRole('heading', { name: 'Join Second Co' })).toBeVisible();
-  await page.getByRole('button', { name: 'Accept invitation' }).click();
-  await expect(page.getByRole('heading', { level: 1, name: 'Company Overview' })).toBeVisible();
+  await joinSecondOrganization(page, browser, {
+    firstCompany: 'First Co',
+    secondCompany: 'Second Co',
+    secondDepartment: 'Second Co Lab',
+  });
 
   // Now in two organizations, so the header shows a switcher. Each switch lands on the overview.
   const switcher = page.getByRole('button', { name: /^Organization: .+\. Switch organization$/ });
@@ -55,6 +32,11 @@ test('a member of two organizations switches between them and sees each one’s 
 
   await page.getByRole('button', { name: `Organization: ${first}. Switch organization` }).click();
   await expectAccessible(page);
+  // Non-modal menu: Home and End must still move focus between the organization items.
+  await page.keyboard.press('End');
+  await expect(page.getByRole('menuitemradio').last()).toBeFocused();
+  await page.keyboard.press('Home');
+  await expect(page.getByRole('menuitemradio').first()).toBeFocused();
   await page.getByRole('menuitemradio', { name: second }).click();
   await expectOrganizationData(second);
 

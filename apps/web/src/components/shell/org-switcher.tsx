@@ -21,11 +21,12 @@ export function OrgSwitcher({ me }: { me: Me }) {
   if (!active) return null;
   if (me.memberships.length < 2) return <span className="truncate text-sm font-medium">{active.organizationName}</span>;
   return (
-    <form ref={formRef} action={switchOrganizationAction}>
+    <form ref={formRef} action={switchOrganizationAction} className="min-w-0 max-w-full">
       <input ref={inputRef} type="hidden" name="organizationId" defaultValue={active.organizationId} />
+      {/* Non-modal: Radix hideOthers would aria-hide the shell root that contains the focused trigger, which trips axe aria-hidden-focus. */}
       <DropdownMenu modal={false}>
         <DropdownMenuTrigger asChild>
-          <Button variant="ghost" size="sm" className="max-w-56" aria-label={`Organization: ${active.organizationName}. Switch organization`}>
+          <Button variant="ghost" size="sm" className="w-full min-w-0 max-w-full justify-between sm:max-w-56" aria-label={`Organization: ${active.organizationName}. Switch organization`}>
             <span className="truncate">{active.organizationName}</span>
             <ChevronsUpDown aria-hidden="true" />
           </Button>

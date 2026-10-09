@@ -36,6 +36,8 @@ const securityHeaders = (referrerPolicy: string) => [
 ];
 
 const nextConfig: NextConfig = {
+  // `pnpm e2e` builds and serves from its own directory so it cannot collide with a dev or review build in `.next`.
+  distDir: process.env.NEXT_DIST_DIR ?? '.next',
   transpilePackages: ['@aico/shared', '@aico/ui'],
   poweredByHeader: false,
   agentRules: false,

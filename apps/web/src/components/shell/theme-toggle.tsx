@@ -15,7 +15,8 @@ import {
 export function ThemeToggle() {
   const { theme, setTheme } = useTheme();
   return (
-    <DropdownMenu>
+    // Non-modal: Radix hideOthers would aria-hide the shell root that contains the focused trigger, which trips axe aria-hidden-focus.
+    <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild>
         <Button variant="ghost" size="icon" aria-label="Change theme">
           <Sun aria-hidden="true" className="dark:hidden" />
