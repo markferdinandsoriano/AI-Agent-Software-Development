@@ -8,8 +8,9 @@ import {
   acceptInvitationResponseSchema,
   createInvitationBodySchema,
   createInvitationResponseSchema,
+  invitationListResponseSchema,
 } from '@aico/shared';
-import { apiSend, apiSendNoContent } from '../api/client';
+import { apiGet, apiSend, apiSendNoContent } from '../api/client';
 import { noticeQuery } from '../notices';
 import { setSessionCookie } from '../session-cookie';
 import { type ActionState, BAD_SUBMISSION, apiErrorState, formErrorState, formText, formValues, zodErrorState } from './state';
@@ -19,13 +20,17 @@ export async function createInvitationAction(_previous: ActionState, formData: F
   const values = formValues(formData);
   const parsed = createInvitationBodySchema.safeParse({ email: formText(formData, 'email'), role: formText(formData, 'role') });
   if (!parsed.success) return zodErrorState(parsed.error, values);
+  // The API revokes any pending invitation for the same email when it creates a new one but does not say so in its
+  // response, so look first and tell the user. Best effort: if the lookup fails the creation still proceeds.
+  const existing = await apiGet('/api/v1/invitations', invitationListResponseSchema);
+  const replacing = existing.ok && existing.data.items.some((i) => i.status === 'PENDING' && i.email === parsed.data.email);
   const result = await apiSend('POST', '/api/v1/invitations', parsed.data, createInvitationResponseSchema);
   if (!result.ok) return apiErrorState(result.error, values);
   revalidatePath('/settings/invitations');
   revalidatePath('/settings/audit-log');
   return {
     status: 'success',
-    message: `Invitation created for ${result.data.invitation.email}.`,
+    message: `Invitation created for ${result.data.invitation.email}.${replacing ? ' The earlier pending invitation for this email was revoked and its link no longer works.' : ''}`,
     data: { acceptPath: result.data.acceptPath, email: result.data.invitation.email },
   };
 }

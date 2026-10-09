@@ -1,7 +1,9 @@
 import type { ReactNode } from 'react';
 import type { Me } from '@aico/shared';
+import { Suspense } from 'react';
 import { MobileNav } from './mobile-nav';
 import { OrgSwitcher } from './org-switcher';
+import { RouteFocus } from './route-focus';
 import { SidebarNav } from './sidebar-nav';
 import { ThemeToggle } from './theme-toggle';
 import { UserMenu } from './user-menu';
@@ -29,6 +31,9 @@ export function AppShell({ me, children }: { me: Me; children: ReactNode }) {
           <UserMenu me={me} />
         </header>
         <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 outline-none sm:px-6">
+          <Suspense>
+            <RouteFocus />
+          </Suspense>
           {children}
         </main>
       </div>

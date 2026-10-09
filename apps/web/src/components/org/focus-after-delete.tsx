@@ -29,3 +29,30 @@ export function FocusMainAfterDelete() {
   }, []);
   return null;
 }
+
+let regionRequest: { label: string; at: number } | null = null;
+
+/**
+ * For a row whose own controls disappear after a successful action (member removed, invitation revoked): names the
+ * table region that should receive focus once the row has unmounted. See `useFocusRegionOnUnmount`.
+ */
+export function requestRegionFocus(label: string): void {
+  regionRequest = { label, at: Date.now() };
+}
+
+/** Focuses the requested table region (focusable, `tabIndex=0`) or `<main>`; true when a fresh request was consumed. */
+export function consumeRegionFocus(): boolean {
+  const request = regionRequest;
+  regionRequest = null;
+  if (!request || Date.now() - request.at > FRESH_MS) return false;
+  const region = Array.from(document.querySelectorAll<HTMLElement>('[role="region"][aria-label]')).find(
+    (element) => element.getAttribute('aria-label') === request.label,
+  );
+  (region ?? document.getElementById('main-content'))?.focus();
+  return true;
+}
+
+/** Call in a row component: when it unmounts right after a successful action, focus moves to the table region instead of <body>. */
+export function useFocusRegionOnUnmount(): void {
+  useEffect(() => () => void consumeRegionFocus(), []);
+}

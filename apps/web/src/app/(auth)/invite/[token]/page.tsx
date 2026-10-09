@@ -13,6 +13,7 @@ import { getMe } from '@/lib/session';
 // The token is a credential: keep the page out of search indexes. Referrer-Policy is set in next.config.ts.
 export const metadata: Metadata = { title: 'Invitation', robots: { index: false, follow: false } };
 
+// Also keeps the lookup URL safe: no '/', '.', '?' or '#' can get through, so the token cannot traverse the API path.
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{20,200}$/;
 
 function Message({ title, children }: { title: string; children: ReactNode }) {

@@ -12,7 +12,7 @@ export function FormMessage({ state }: { state: ActionState }) {
         {state.status === 'error' ? state.message : null}
       </div>
       <div role="status" aria-live="polite" className="empty:hidden text-sm text-success">
-        {state.status === 'success' ? state.message : null}
+        {state.status === 'success' && !state.announced ? state.message : null}
       </div>
     </>
   );

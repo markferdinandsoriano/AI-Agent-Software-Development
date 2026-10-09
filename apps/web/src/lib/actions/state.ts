@@ -4,7 +4,7 @@ import { API_UNREACHABLE_MESSAGE, type ApiError } from '../api/request';
 export type FieldErrors = Record<string, string[]>;
 export type ActionState =
   | { status: 'idle' }
-  | { status: 'success'; message: string; data?: Record<string, string> }
+  | { status: 'success'; message: string; data?: Record<string, string>; announced?: boolean }
   | { status: 'error'; message: string; fieldErrors: FieldErrors; values: Record<string, string> };
 
 export const BAD_SUBMISSION = 'That submission could not be read. Reload the page and try again.';

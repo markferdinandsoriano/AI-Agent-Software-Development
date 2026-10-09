@@ -1,11 +1,9 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { Suspense } from 'react';
 import { overviewResponseSchema } from '@aico/shared';
 import { Card, CardContent, CardHeader, CardTitle } from '@aico/ui';
 import { ApiErrorState } from '@/components/states/api-error-state';
 import { EmptyState } from '@/components/states/empty-state';
-import { NoticeToast } from '@/components/states/notice-toast';
 import { NotYetActive } from '@/components/states/not-yet-active';
 import { PageHeader } from '@/components/states/page-header';
 import { apiGet } from '@/lib/api/client';
@@ -39,13 +37,10 @@ export default async function OverviewPage() {
 
   return (
     <>
-      <Suspense>
-        <NoticeToast />
-      </Suspense>
       <PageHeader title="Company Overview" description="Live configuration of your AI organization." />
       <OverviewStats counts={counts} memberRole={role} />
 
-      <div className="mt-6 grid gap-6 lg:grid-cols-[1fr_22rem]">
+      <div className="mt-6 grid grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
         <Card>
           <CardHeader>
             <CardTitle>Recent activity</CardTitle>

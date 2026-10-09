@@ -1,9 +1,11 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { InviteLink } from './invite-link';
 
 describe('InviteLink', () => {
+  afterEach(() => vi.restoreAllMocks());
+
   it('shows the absolute link, says it is shown once, and announces the copy', async () => {
     const user = userEvent.setup();
     render(<InviteLink path="/invite/abc123" />);
@@ -19,10 +21,7 @@ describe('InviteLink', () => {
     const user = userEvent.setup();
     render(<InviteLink path="/invite/abc123" />);
     await screen.findByLabelText('Invitation link');
-    Object.defineProperty(navigator, 'clipboard', {
-      configurable: true,
-      value: { writeText: () => Promise.reject(new Error('denied')) },
-    });
+    vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValue(new Error('denied'));
     await user.click(screen.getByRole('button', { name: 'Copy invitation link' }));
     expect(screen.getByRole('status')).toHaveTextContent('Could not copy');
   });

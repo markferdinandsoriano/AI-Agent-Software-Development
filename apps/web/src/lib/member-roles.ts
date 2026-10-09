@@ -12,3 +12,9 @@ export function invitableRoles(actorRole: MemberRole): MemberRole[] {
   if (actorRole === 'ADMIN') return ['ADMIN', 'VIEWER'];
   return [];
 }
+
+/** Revoking an OWNER invitation is owner-only (the API answers 403 to admins). */
+export function canRevokeInvitation(actorRole: MemberRole, invitationRole: MemberRole): boolean {
+  if (actorRole === 'OWNER') return true;
+  return actorRole === 'ADMIN' && invitationRole !== 'OWNER';
+}

@@ -2,19 +2,19 @@
 
 import { useActionState } from 'react';
 import { type Member, MEMBER_ROLE_LABELS, type MemberRole } from '@aico/shared';
-import { Button, Dialog, DialogClose, DialogContent, DialogFooter, DialogTrigger, Select, TableCell, TableHead, TableRow } from '@aico/ui';
+import { Button, Dialog, DialogClose, DialogContent, DialogFooter, DialogTrigger, Select, TableCell, TableRow, TableRowHeader } from '@aico/ui';
+import { requestRegionFocus, useFocusRegionOnUnmount } from '@/components/org/focus-after-delete';
 import { ActionForm } from '@/components/forms/action-form';
 import { SubmitButton } from '@/components/forms/submit-button';
 import { withSuccessToast } from '@/components/org/toast-action';
 import { changeMemberRoleAction, removeMemberAction } from '@/lib/actions/members';
 import { type ActionState, idleState, valueFor } from '@/lib/actions/state';
 import { assignableRoles } from '@/lib/member-roles';
-import { focusMainIfLost } from './focus-main';
 
 const changeRoleWithToast = withSuccessToast(changeMemberRoleAction);
 const removeWithToast = withSuccessToast(async (previous: ActionState, formData: FormData) => {
   const result = await removeMemberAction(previous, formData);
-  if (result.status === 'success') focusMainIfLost();
+  if (result.status === 'success') requestRegionFocus('Members');
   return result;
 });
 
@@ -22,16 +22,17 @@ export function MemberRow({ member, actorRole, isSelf, joined }: { member: Membe
   const [roleState, roleAction, rolePending] = useActionState(changeRoleWithToast, idleState);
   const [removeState, removeAction, removePending] = useActionState(removeWithToast, idleState);
   const roles = assignableRoles(actorRole, member.role);
+  useFocusRegionOnUnmount();
 
   return (
     <TableRow>
-      <TableHead scope="row" className="h-auto max-w-48 px-3 py-2.5 text-left text-sm font-normal text-foreground">
+      <TableRowHeader className="max-w-48">
         <p className="truncate font-medium">
           {member.name}
           {isSelf ? <span className="font-normal text-muted-foreground"> (you)</span> : null}
         </p>
         <p className="truncate text-xs font-normal text-muted-foreground">{member.email}</p>
-      </TableHead>
+      </TableRowHeader>
       <TableCell>
         {roles.length === 0 ? (
           MEMBER_ROLE_LABELS[member.role]

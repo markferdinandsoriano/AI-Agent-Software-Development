@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react';
+import { type ReactNode, Suspense } from 'react';
+import { RouteFocus } from '@/components/shell/route-focus';
 
 export default function AuthLayout({ children }: { children: ReactNode }) {
   return (
@@ -12,6 +13,9 @@ export default function AuthLayout({ children }: { children: ReactNode }) {
       <main id="main-content" tabIndex={-1} className="flex min-h-dvh items-center justify-center px-4 py-12 outline-none">
         <div className="w-full max-w-sm">
           <p className="mb-6 text-center text-sm font-semibold tracking-tight">AI Company</p>
+          <Suspense>
+            <RouteFocus />
+          </Suspense>
           {children}
         </div>
       </main>

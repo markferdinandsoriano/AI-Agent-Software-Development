@@ -1,7 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { Suspense } from 'react';
 import { z } from 'zod';
 import { AGENT_ROLE_LABELS, configVersionListResponseSchema } from '@aico/shared';
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle } from '@aico/ui';
@@ -10,7 +9,6 @@ import { DeleteAgentDialog } from '@/components/agents/delete-agent-dialog';
 import { ToggleAgentForm } from '@/components/agents/toggle-agent-form';
 import { VersionHistory } from '@/components/agents/version-history';
 import { ApiErrorState } from '@/components/states/api-error-state';
-import { NoticeToast } from '@/components/states/notice-toast';
 import { PageHeader } from '@/components/states/page-header';
 import { apiGet } from '@/lib/api/client';
 import { getAgent } from '@/lib/data/agent';
@@ -41,9 +39,6 @@ export default async function AgentPage({ params }: { params: Promise<{ agentId:
 
   return (
     <>
-      <Suspense>
-        <NoticeToast />
-      </Suspense>
       <PageHeader
         title={current.name}
         description={

@@ -27,6 +27,10 @@ export function TableRow({ className, ...props }: ComponentProps<'tr'>) {
 export function TableHead({ className, scope = 'col', ...props }: ComponentProps<'th'>) {
   return <th scope={scope} className={cn('h-10 px-3 text-left align-middle text-xs font-medium text-muted-foreground', className)} {...props} />;
 }
+/** A row header cell: `th scope="row"` styled like a TableCell. */
+export function TableRowHeader({ className, scope = 'row', ...props }: ComponentProps<'th'>) {
+  return <th scope={scope} className={cn('px-3 py-2.5 text-left align-middle font-normal', className)} {...props} />;
+}
 export function TableCell({ className, ...props }: ComponentProps<'td'>) {
   return <td className={cn('px-3 py-2.5 align-middle', className)} {...props} />;
 }

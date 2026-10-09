@@ -25,6 +25,9 @@ const contentSecurityPolicy = [
   ...(isDev ? [] : ['upgrade-insecure-requests']),
 ].join('; ');
 
+const TOKEN_SOURCES = ['/invite/:path+', '/login', '/signup'];
+const NORMAL_SOURCE = '/:path((?!invite/|login$|signup$).*)';
+
 const securityHeaders = (referrerPolicy: string) => [
   { key: 'Content-Security-Policy', value: contentSecurityPolicy },
   { key: 'X-Frame-Options', value: 'DENY' },
@@ -39,12 +42,14 @@ const nextConfig: NextConfig = {
   async headers() {
     return [
       {
-        // Every route except /invite/*, which carries a credential in its path and must never leak it through Referer.
-        // Excluding it here (instead of overriding later) keeps exactly one Referrer-Policy value per response.
-        source: '/:path((?!invite/).*)',
+        // Every route except the ones below. Excluding them here (instead of overriding later) keeps exactly one
+        // Referrer-Policy value per response.
+        source: NORMAL_SOURCE,
         headers: securityHeaders('strict-origin-when-cross-origin'),
       },
-      { source: '/invite/:token', headers: securityHeaders('no-referrer') },
+      // /invite/* carries the invitation token in its path; /login and /signup carry it in `?next=`. A full-URL
+      // Referer from any of them (even same-origin) would leak it.
+      ...TOKEN_SOURCES.map((source) => ({ source, headers: securityHeaders('no-referrer') })),
     ];
   },
 };

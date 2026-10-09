@@ -1,4 +1,5 @@
 import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { Member, MemberRole } from '@aico/shared';
 import { Table, TableBody } from '@aico/ui';
@@ -16,11 +17,11 @@ const member = (role: MemberRole): Member => ({
   joinedAt: '2026-10-09T00:00:00.000Z',
 });
 
-function renderRow(actorRole: MemberRole, target: MemberRole) {
+function renderRow(actorRole: MemberRole, target: MemberRole, isSelf = false) {
   render(
     <Table>
       <TableBody>
-        <MemberRow member={member(target)} actorRole={actorRole} isSelf={false} joined="Oct 9, 2026" />
+        <MemberRow member={member(target)} actorRole={actorRole} isSelf={isSelf} joined="Oct 9, 2026" />
       </TableBody>
     </Table>,
   );
@@ -48,5 +49,15 @@ describe('MemberRow permissions', () => {
     renderRow('OWNER', 'VIEWER');
     expect(screen.getAllByRole('option')).toHaveLength(3);
     expect(screen.getByRole('button', { name: 'Remove Grace' })).toBeInTheDocument();
+  });
+  it('warns people removing themselves that they lose access', async () => {
+    renderRow('OWNER', 'OWNER', true);
+    await userEvent.click(screen.getByRole('button', { name: 'Remove Grace' }));
+    expect(screen.getByText('You will lose access to this organization immediately.')).toBeInTheDocument();
+  });
+  it('uses the third-person text for other members', async () => {
+    renderRow('OWNER', 'VIEWER');
+    await userEvent.click(screen.getByRole('button', { name: 'Remove Grace' }));
+    expect(screen.getByText('They lose access to this organization immediately.')).toBeInTheDocument();
   });
 });

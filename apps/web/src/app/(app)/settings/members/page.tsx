@@ -1,6 +1,8 @@
 import type { Metadata } from 'next';
+import Link from 'next/link';
+import { z } from 'zod';
 import { memberListResponseSchema } from '@aico/shared';
-import { Card, CardContent, CardHeader, CardTitle, Table, TableBody, TableHead, TableHeader, TableRow } from '@aico/ui';
+import { Button, Card, CardContent, CardHeader, CardTitle, Table, TableBody, TableHead, TableHeader, TableRow } from '@aico/ui';
 import { MemberRow } from '@/components/settings/member-row';
 import { ApiErrorState } from '@/components/states/api-error-state';
 import { apiGet } from '@/lib/api/client';
@@ -10,8 +12,12 @@ import { getMe } from '@/lib/session';
 
 export const metadata: Metadata = { title: 'Members' };
 
-export default async function MembersPage() {
-  const [me, members] = await Promise.all([getMe(), apiGet('/api/v1/members?limit=100', memberListResponseSchema)]);
+const PAGE_SIZE = 50;
+
+export default async function MembersPage({ searchParams }: { searchParams: Promise<{ cursor?: string }> }) {
+  const cursor = z.uuid().safeParse((await searchParams).cursor);
+  const query = new URLSearchParams({ limit: String(PAGE_SIZE), ...(cursor.success ? { cursor: cursor.data } : {}) });
+  const [me, members] = await Promise.all([getMe(), apiGet(`/api/v1/members?${query.toString()}`, memberListResponseSchema)]);
   const actorRole = getActiveRole(me);
   if (!members.ok) return <ApiErrorState error={members.error} />;
   if (!me.ok || !actorRole) return null;
@@ -45,7 +51,21 @@ export default async function MembersPage() {
             ))}
           </TableBody>
         </Table>
-        {members.data.nextCursor ? <p className="mt-3 text-xs text-muted-foreground">Showing the first 100 members.</p> : null}
+        <nav aria-label="Member pages" className="mt-3 flex gap-2 empty:hidden">
+          {cursor.success ? (
+            <Button asChild variant="outline" size="sm">
+              <Link href="/settings/members">First page</Link>
+            </Button>
+          ) : null}
+          {members.data.nextCursor ? (
+            <Button asChild variant="outline" size="sm">
+              <Link href={`/settings/members?cursor=${encodeURIComponent(members.data.nextCursor)}`}>Next page</Link>
+            </Button>
+          ) : null}
+        </nav>
+        <p role="status" className="sr-only">
+          {cursor.success ? 'Showing a later page of members' : 'Showing the first page of members'}
+        </p>
       </CardContent>
     </Card>
   );

@@ -8,7 +8,9 @@ import type { ActionState } from '@/lib/actions/state';
 export function withSuccessToast(action: (previous: ActionState, formData: FormData) => Promise<ActionState>) {
   return async (previous: ActionState, formData: FormData): Promise<ActionState> => {
     const result = await action(previous, formData);
-    if (result.status === 'success') toast.success(result.message);
-    return result;
+    if (result.status !== 'success') return result;
+    toast.success(result.message);
+    // Marks the state as already announced so the inline status region does not announce it a second time.
+    return { ...result, announced: true };
   };
 }

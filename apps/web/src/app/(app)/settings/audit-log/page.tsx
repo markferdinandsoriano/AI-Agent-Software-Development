@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { z } from 'zod';
 import { auditLogListResponseSchema } from '@aico/shared';
-import { Button, Card, CardContent, CardHeader, CardTitle, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@aico/ui';
+import { Button, Card, CardContent, CardHeader, CardTitle, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableRowHeader } from '@aico/ui';
 import { ApiErrorState } from '@/components/states/api-error-state';
 import { EmptyState } from '@/components/states/empty-state';
 import { apiGet } from '@/lib/api/client';
@@ -42,9 +42,9 @@ export default async function AuditLogPage({ searchParams }: { searchParams: Pro
             <TableBody>
               {page.data.items.map((entry) => (
                 <TableRow key={entry.id}>
-                  <TableHead scope="row" className="h-auto whitespace-nowrap px-3 py-2.5 text-left text-sm font-normal text-muted-foreground">
+                  <TableRowHeader className="whitespace-nowrap text-muted-foreground">
                     <time dateTime={entry.createdAt}>{formatDateTime(entry.createdAt)}</time>
-                  </TableHead>
+                  </TableRowHeader>
                   <TableCell className="min-w-56">{describeAuditEntry(entry)}</TableCell>
                   <TableCell>
                     <code className="text-xs">{entry.action}</code>
@@ -55,6 +55,9 @@ export default async function AuditLogPage({ searchParams }: { searchParams: Pro
             </TableBody>
           </Table>
         )}
+        <p role="status" className="sr-only">
+          {cursor.success ? 'Showing older entries' : 'Showing the newest entries'}
+        </p>
         <nav aria-label="Audit log pages" className="flex gap-2 empty:hidden">
           {cursor.success ? (
             <Button asChild variant="outline" size="sm">
