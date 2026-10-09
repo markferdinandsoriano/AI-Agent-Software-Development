@@ -23,7 +23,7 @@ export function OrgSwitcher({ me }: { me: Me }) {
   return (
     <form ref={formRef} action={switchOrganizationAction}>
       <input ref={inputRef} type="hidden" name="organizationId" defaultValue={active.organizationId} />
-      <DropdownMenu>
+      <DropdownMenu modal={false}>
         <DropdownMenuTrigger asChild>
           <Button variant="ghost" size="sm" className="max-w-56" aria-label={`Organization: ${active.organizationName}. Switch organization`}>
             <span className="truncate">{active.organizationName}</span>
