@@ -1,0 +1,254 @@
+import type { FastifyInstance } from 'fastify';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  agentConfigVersionSchema,
+  agentListResponseSchema,
+  agentSchema,
+  configVersionListResponseSchema,
+  departmentListResponseSchema,
+  errorResponseSchema,
+} from '@aico/shared';
+import { authed, createMemberSession, createTestApp, signUp, testPrisma, type TestSession } from '../../../test/helpers.ts';
+
+let app: FastifyInstance;
+beforeAll(async () => {
+  app = await createTestApp();
+});
+afterAll(() => app.close());
+
+const config = {
+  provider: 'anthropic',
+  model: 'claude-sonnet-5-5',
+  systemInstructions: 'Lead the company.',
+  capabilities: ['planning', 'reporting'],
+  maxTokensPerRun: 200_000,
+  dailyCostLimitUsd: '10',
+};
+
+async function departmentId(session: TestSession, name: string): Promise<string> {
+  const response = await app.inject({ method: 'GET', url: '/api/v1/departments', headers: authed(session.cookie) });
+  return departmentListResponseSchema.parse(response.json()).items.find((d) => d.name === name)!.id;
+}
+
+async function createAgent(session: TestSession, overrides: Record<string, unknown> = {}) {
+  return app.inject({
+    method: 'POST',
+    url: '/api/v1/agents',
+    headers: authed(session.cookie),
+    payload: {
+      name: 'Ada',
+      role: 'BUSINESS_ANALYST',
+      departmentId: await departmentId(session, 'Business Analysis'),
+      config,
+      ...overrides,
+    },
+  });
+}
+
+function newVersion(session: TestSession, agentId: string, payload: Record<string, unknown>) {
+  return app.inject({
+    method: 'POST',
+    url: `/api/v1/agents/${agentId}/config-versions`,
+    headers: authed(session.cookie),
+    payload,
+  });
+}
+
+describe('agents', () => {
+  it('registers an agent with configuration version 1', async () => {
+    const owner = await signUp(app);
+    const response = await createAgent(owner);
+    expect(response.statusCode).toBe(201);
+    const agent = agentSchema.parse(response.json());
+    expect(agent).toMatchObject({ name: 'Ada', role: 'BUSINESS_ANALYST', enabled: true });
+    expect(agent.department.name).toBe('Business Analysis');
+    expect(agent.currentConfig).toMatchObject({ version: 1, model: 'claude-sonnet-5-5', dailyCostLimitUsd: '10.00' });
+    expect(
+      await testPrisma.auditLog.count({ where: { organizationId: owner.organizationId, action: 'agent.created' } }),
+    ).toBe(1);
+  });
+
+  it('allows only one CEO per organization', async () => {
+    const owner = await signUp(app);
+    const executive = await departmentId(owner, 'Executive Office');
+    expect((await createAgent(owner, { role: 'CEO', name: 'Chief', departmentId: executive })).statusCode).toBe(201);
+    const second = await createAgent(owner, { role: 'CEO', name: 'Chief 2', departmentId: executive });
+    expect(second.statusCode).toBe(409);
+    expect((await createAgent(owner, { name: 'Analyst 2' })).statusCode).toBe(201);
+  });
+
+  it('rejects unknown models', async () => {
+    const owner = await signUp(app);
+    expect((await createAgent(owner, { config: { ...config, model: 'gpt-5' } })).statusCode).toBe(400);
+  });
+
+  it('rejects a department from another organization with 404', async () => {
+    const owner = await signUp(app);
+    const stranger = await signUp(app);
+    const foreign = await departmentId(stranger, 'Business Analysis');
+    expect((await createAgent(owner, { departmentId: foreign })).statusCode).toBe(404);
+  });
+
+  it('creates a new version on edit and leaves earlier versions unchanged', async () => {
+    const owner = await signUp(app);
+    const agent = agentSchema.parse((await createAgent(owner)).json());
+    const v1Before = await testPrisma.agentConfigVersion.findUniqueOrThrow({ where: { id: agent.currentConfig.id } });
+
+    const response = await newVersion(owner, agent.id, { ...config, model: 'claude-opus-5-5' });
+    expect(response.statusCode).toBe(201);
+    expect(agentConfigVersionSchema.parse(response.json())).toMatchObject({ version: 2, model: 'claude-opus-5-5' });
+
+    const reloaded = agentSchema.parse(
+      (await app.inject({ method: 'GET', url: `/api/v1/agents/${agent.id}`, headers: authed(owner.cookie) })).json(),
+    );
+    expect(reloaded.currentConfig.version).toBe(2);
+    const v1After = await testPrisma.agentConfigVersion.findUniqueOrThrow({ where: { id: agent.currentConfig.id } });
+    expect(v1After).toEqual(v1Before);
+
+    const versions = configVersionListResponseSchema.parse(
+      (
+        await app.inject({
+          method: 'GET',
+          url: `/api/v1/agents/${agent.id}/config-versions`,
+          headers: authed(owner.cookie),
+        })
+      ).json(),
+    );
+    expect(versions.items.map((v) => v.version)).toEqual([2, 1]);
+  });
+
+  it('assigns distinct version numbers to concurrent edits', async () => {
+    const owner = await signUp(app);
+    const agent = agentSchema.parse((await createAgent(owner)).json());
+    const responses = await Promise.all(
+      Array.from({ length: 5 }, (_, i) => newVersion(owner, agent.id, { ...config, systemInstructions: `Edit ${i}` })),
+    );
+    expect(responses.map((r) => r.statusCode)).toEqual([201, 201, 201, 201, 201]);
+    const numbers = responses.map((r) => agentConfigVersionSchema.parse(r.json()).version).sort();
+    expect(numbers).toEqual([2, 3, 4, 5, 6]);
+  });
+
+  it('updates name, department and enabled flag', async () => {
+    const owner = await signUp(app);
+    const agent = agentSchema.parse((await createAgent(owner)).json());
+    const product = await departmentId(owner, 'Product Management');
+    const response = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/agents/${agent.id}`,
+      headers: authed(owner.cookie),
+      payload: { name: 'Ada L.', departmentId: product, enabled: false },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(agentSchema.parse(response.json())).toMatchObject({
+      name: 'Ada L.',
+      enabled: false,
+      department: { id: product, name: 'Product Management' },
+    });
+  });
+
+  it('lists agents with department filter and cursor pagination', async () => {
+    const owner = await signUp(app);
+    for (const name of ['A1', 'A2', 'A3']) await createAgent(owner, { name });
+    const firstPage = agentListResponseSchema.parse(
+      (await app.inject({ method: 'GET', url: '/api/v1/agents?limit=2', headers: authed(owner.cookie) })).json(),
+    );
+    expect(firstPage.items.map((a) => a.name)).toEqual(['A1', 'A2']);
+    expect(firstPage.nextCursor).not.toBeNull();
+    const secondPage = agentListResponseSchema.parse(
+      (
+        await app.inject({
+          method: 'GET',
+          url: `/api/v1/agents?limit=2&cursor=${firstPage.nextCursor}`,
+          headers: authed(owner.cookie),
+        })
+      ).json(),
+    );
+    expect(secondPage).toMatchObject({ nextCursor: null });
+    expect(secondPage.items.map((a) => a.name)).toEqual(['A3']);
+
+    const executive = await departmentId(owner, 'Executive Office');
+    const filtered = agentListResponseSchema.parse(
+      (
+        await app.inject({
+          method: 'GET',
+          url: `/api/v1/agents?departmentId=${executive}`,
+          headers: authed(owner.cookie),
+        })
+      ).json(),
+    );
+    expect(filtered.items).toEqual([]);
+  });
+
+  it('deletes an agent and its versions', async () => {
+    const owner = await signUp(app);
+    const agent = agentSchema.parse((await createAgent(owner)).json());
+    const deleted = await app.inject({ method: 'DELETE', url: `/api/v1/agents/${agent.id}`, headers: authed(owner.cookie) });
+    expect(deleted.statusCode).toBe(204);
+    expect(
+      (await app.inject({ method: 'GET', url: `/api/v1/agents/${agent.id}`, headers: authed(owner.cookie) })).statusCode,
+    ).toBe(404);
+    expect(await testPrisma.agentConfigVersion.count({ where: { agentId: agent.id } })).toBe(0);
+  });
+
+  it('lets viewers read but not write', async () => {
+    const owner = await signUp(app);
+    const agent = agentSchema.parse((await createAgent(owner)).json());
+    const viewer = await createMemberSession(app, owner.organizationId, 'VIEWER');
+    const headers = authed(viewer.cookie);
+    expect((await app.inject({ method: 'GET', url: `/api/v1/agents/${agent.id}`, headers })).statusCode).toBe(200);
+    expect((await createAgent(viewer)).statusCode).toBe(403);
+    expect(
+      (await app.inject({ method: 'PATCH', url: `/api/v1/agents/${agent.id}`, headers, payload: { enabled: false } }))
+        .statusCode,
+    ).toBe(403);
+    expect((await newVersion(viewer, agent.id, config)).statusCode).toBe(403);
+    const deleted = await app.inject({ method: 'DELETE', url: `/api/v1/agents/${agent.id}`, headers });
+    expect(errorResponseSchema.parse(deleted.json()).error.code).toBe('FORBIDDEN');
+  });
+
+  it('hides other organizations’ agents behind 404', async () => {
+    const owner = await signUp(app);
+    const stranger = await signUp(app);
+    const agent = agentSchema.parse((await createAgent(owner)).json());
+    const headers = authed(stranger.cookie);
+    for (const request of [
+      { method: 'GET' as const, url: `/api/v1/agents/${agent.id}` },
+      { method: 'GET' as const, url: `/api/v1/agents/${agent.id}/config-versions` },
+      { method: 'PATCH' as const, url: `/api/v1/agents/${agent.id}`, payload: { enabled: false } },
+      { method: 'POST' as const, url: `/api/v1/agents/${agent.id}/config-versions`, payload: config },
+      { method: 'DELETE' as const, url: `/api/v1/agents/${agent.id}` },
+    ]) {
+      expect((await app.inject({ ...request, headers })).statusCode, `${request.method} ${request.url}`).toBe(404);
+    }
+  });
+
+  it('blocks deleting a department that holds an agent created through the API', async () => {
+    const owner = await signUp(app);
+    const agent = agentSchema.parse((await createAgent(owner)).json());
+    const response = await app.inject({
+      method: 'DELETE',
+      url: `/api/v1/departments/${agent.department.id}`,
+      headers: authed(owner.cookie),
+    });
+    expect(response.statusCode).toBe(409);
+    expect(errorResponseSchema.parse(response.json()).error.details).toMatchObject({ agentCount: 1 });
+  });
+
+  it('never returns 500 when an agent moves into a department being deleted', async () => {
+    const owner = await signUp(app);
+    const agent = agentSchema.parse((await createAgent(owner)).json());
+    const leaf = await departmentId(owner, 'Frontend Development');
+    const [removal, move] = await Promise.all([
+      app.inject({ method: 'DELETE', url: `/api/v1/departments/${leaf}`, headers: authed(owner.cookie) }),
+      app.inject({
+        method: 'PATCH',
+        url: `/api/v1/agents/${agent.id}`,
+        headers: authed(owner.cookie),
+        payload: { departmentId: leaf },
+      }),
+    ]);
+    expect([204, 409]).toContain(removal.statusCode);
+    expect([200, 404]).toContain(move.statusCode);
+    expect(removal.statusCode === 204 && move.statusCode === 200).toBe(false);
+  });
+});
