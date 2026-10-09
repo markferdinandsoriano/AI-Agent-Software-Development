@@ -1,8 +1,9 @@
-import type { Agent, Department } from '@aico/shared';
+import type { Department } from '@aico/shared';
+import type { AgentSummary } from './agent-summary';
 
 export interface DepartmentNode {
   department: Department;
-  agents: Agent[];
+  agents: AgentSummary[];
   children: DepartmentNode[];
   depth: number;
 }
@@ -17,26 +18,31 @@ function childrenByParent(departments: readonly Department[]): Map<string | null
   return map;
 }
 
-export function buildDepartmentTree(departments: readonly Department[], agents: readonly Agent[]): DepartmentNode[] {
+/** Orphans (unknown parent) become top-level nodes; so does any department only reachable through a parent cycle. */
+export function buildDepartmentTree(departments: readonly Department[], agents: readonly AgentSummary[]): DepartmentNode[] {
   const children = childrenByParent(departments);
-  const agentsByDepartment = new Map<string, Agent[]>();
+  const agentsByDepartment = new Map<string, AgentSummary[]>();
   for (const agent of agents) {
-    agentsByDepartment.set(agent.department.id, [...(agentsByDepartment.get(agent.department.id) ?? []), agent]);
+    agentsByDepartment.set(agent.departmentId, [...(agentsByDepartment.get(agent.departmentId) ?? []), agent]);
   }
   const visited = new Set<string>();
+  const makeNode = (department: Department, depth: number): DepartmentNode => {
+    visited.add(department.id);
+    return {
+      department,
+      agents: agentsByDepartment.get(department.id) ?? [],
+      children: build(department.id, depth + 1),
+      depth,
+    };
+  };
   const build = (parentId: string | null, depth: number): DepartmentNode[] =>
-    (children.get(parentId) ?? [])
-      .filter((department) => !visited.has(department.id))
-      .map((department) => {
-        visited.add(department.id);
-        return {
-          department,
-          agents: agentsByDepartment.get(department.id) ?? [],
-          children: build(department.id, depth + 1),
-          depth,
-        };
-      });
-  return build(null, 0);
+    (children.get(parentId) ?? []).filter((department) => !visited.has(department.id)).map((department) => makeNode(department, depth));
+
+  const roots = build(null, 0);
+  for (const department of departments) {
+    if (!visited.has(department.id)) roots.push(makeNode(department, 0));
+  }
+  return roots;
 }
 
 export function descendantIds(departments: readonly Department[], id: string): Set<string> {
@@ -66,4 +72,15 @@ export function departmentOptions(
   };
   walk(buildDepartmentTree(departments, []));
   return options;
+}
+
+const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+
+/** Why a department cannot be deleted, or null. Uses the API's agentCount, which stays correct when the loaded agent list is truncated. */
+export function blockedReasonFor(department: Pick<Department, 'agentCount'>, childCount: number): string | null {
+  const parts = [
+    department.agentCount > 0 ? plural(department.agentCount, 'agent', 'agents') : null,
+    childCount > 0 ? plural(childCount, 'sub-department', 'sub-departments') : null,
+  ].filter((part) => part !== null);
+  return parts.length > 0 ? `This department still has ${parts.join(' and ')}. Move or delete them before deleting it.` : null;
 }

@@ -4,9 +4,8 @@ import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
 import { createDepartmentBodySchema, departmentSchema } from '@aico/shared';
 import { apiSend, apiSendNoContent } from '../api/client';
-import { type ActionState, apiErrorState, formErrorState, formText, formValues, zodErrorState } from './state';
+import { type ActionState, BAD_SUBMISSION, apiErrorState, formErrorState, formText, formValues, zodErrorState } from './state';
 
-const BAD_SUBMISSION = 'That submission could not be read. Reload the page and try again.';
 const optionalId = z.union([z.literal(''), z.uuid()]);
 
 export async function saveDepartmentAction(_previous: ActionState, formData: FormData): Promise<ActionState> {

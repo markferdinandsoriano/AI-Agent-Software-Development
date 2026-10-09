@@ -7,6 +7,8 @@ export type ActionState =
   | { status: 'success'; message: string; data?: Record<string, string> }
   | { status: 'error'; message: string; fieldErrors: FieldErrors; values: Record<string, string> };
 
+export const BAD_SUBMISSION = 'That submission could not be read. Reload the page and try again.';
+
 export const idleState: ActionState = { status: 'idle' };
 
 const SECRET_FIELDS = new Set(['password']);

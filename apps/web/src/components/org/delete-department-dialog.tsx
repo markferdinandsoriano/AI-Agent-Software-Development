@@ -1,29 +1,47 @@
 'use client';
 
-import { useActionState, useCallback, useEffect, useState } from 'react';
+import { useActionState, useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { Department } from '@aico/shared';
 import { Button, Dialog, DialogClose, DialogContent, DialogFooter, DialogTrigger } from '@aico/ui';
 import { ActionForm } from '@/components/forms/action-form';
 import { SubmitButton } from '@/components/forms/submit-button';
 import { deleteDepartmentAction } from '@/lib/actions/departments';
-import { idleState } from '@/lib/actions/state';
+import { type ActionState, idleState } from '@/lib/actions/state';
+import { requestMainFocus } from './focus-after-delete';
 import { withSuccessToast } from './toast-action';
 
-const deleteWithToast = withSuccessToast(deleteDepartmentAction);
+const deleteWithToast = withSuccessToast(async (previous: ActionState, formData: FormData) => {
+  const result = await deleteDepartmentAction(previous, formData);
+  // If this was the last department the page swaps to its empty state; that state picks the request up.
+  if (result.status === 'success') requestMainFocus();
+  return result;
+});
 
-function DeleteForm({ department, blockedReason, onDone }: { department: Department; blockedReason: string | null; onDone: () => void }) {
+function DeleteForm({ department, blockedReason, onDone }: { department: Department; blockedReason: string | null; onDone: (department: Department) => void }) {
+  const reasonId = useId();
   const [state, formAction, pending] = useActionState(deleteWithToast, idleState);
   useEffect(() => {
-    if (state.status === 'success') onDone();
-  }, [state, onDone]);
+    if (state.status === 'success') onDone(department);
+  }, [state, onDone, department]);
   return (
     <ActionForm action={formAction} state={state}>
+      {blockedReason ? (
+        <p id={reasonId} className="sr-only">
+          {blockedReason}
+        </p>
+      ) : null}
       <input type="hidden" name="departmentId" value={department.id} />
       <DialogFooter>
         <DialogClose asChild>
           <Button variant="outline">Cancel</Button>
         </DialogClose>
-        <SubmitButton variant="destructive" pending={pending} pendingLabel="Deleting…" disabled={blockedReason !== null}>
+        <SubmitButton
+          variant="destructive"
+          pending={pending}
+          pendingLabel="Deleting…"
+          disabled={blockedReason !== null}
+          aria-describedby={blockedReason ? reasonId : undefined}
+        >
           Delete department
         </SubmitButton>
       </DialogFooter>
@@ -31,19 +49,55 @@ function DeleteForm({ department, blockedReason, onDone }: { department: Departm
   );
 }
 
-/** `blockedReason` non-null keeps the confirm button aria-disabled (SubmitButton blocks submission) and explains why. */
-export function DeleteDepartmentDialog({ department, blockedReason }: { department: Department; blockedReason: string | null }) {
-  const [open, setOpen] = useState(false);
-  const close = useCallback(() => setOpen(false), []);
+/**
+ * `blockedReason` non-null keeps the confirm button aria-disabled (SubmitButton blocks submission) and explains why.
+ * The department is pinned while the dialog is open: a successful delete refreshes the page data in the same commit as
+ * the success state, so the props can already describe a different department when the success handler runs.
+ */
+export function DeleteDepartmentDialog({
+  department,
+  blockedReason,
+  onDeleted,
+}: {
+  department: Department;
+  blockedReason: string | null;
+  /** Called after a successful delete; the caller then owns focus (Radix's return-to-trigger is skipped). */
+  onDeleted?: (department: Department) => void;
+}) {
+  const [pinned, setPinned] = useState<{ department: Department; blockedReason: string | null } | null>(null);
+  const deleted = useRef(false);
+  const current = pinned ?? { department, blockedReason };
+  const close = useCallback(
+    (removed: Department) => {
+      deleted.current = true;
+      setPinned(null);
+      onDeleted?.(removed);
+    },
+    [onDeleted],
+  );
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog
+      open={pinned !== null}
+      onOpenChange={(open) => {
+        setPinned(open ? { department, blockedReason } : null);
+      }}
+    >
       <DialogTrigger asChild>
         <Button variant="outline" size="sm">
           Delete
         </Button>
       </DialogTrigger>
-      <DialogContent title={`Delete ${department.name}?`} description={blockedReason ?? 'This cannot be undone.'}>
-        {open ? <DeleteForm department={department} blockedReason={blockedReason} onDone={close} /> : null}
+      <DialogContent
+        title={`Delete ${current.department.name}?`}
+        description={current.blockedReason ?? 'This cannot be undone.'}
+        onCloseAutoFocus={(event) => {
+          if (deleted.current && onDeleted) {
+            deleted.current = false;
+            event.preventDefault();
+          }
+        }}
+      >
+        {pinned ? <DeleteForm department={pinned.department} blockedReason={pinned.blockedReason} onDone={close} /> : null}
       </DialogContent>
     </Dialog>
   );

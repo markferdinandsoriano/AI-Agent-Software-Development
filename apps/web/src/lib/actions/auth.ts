@@ -7,10 +7,9 @@ import { type ApiResult } from '../api/request';
 import { apiSend, apiSendNoContent } from '../api/client';
 import { safeNextPath } from '../paths';
 import { clearSessionCookie, setSessionCookie } from '../session-cookie';
-import { type ActionState, apiErrorState, formErrorState, formText, formValues, zodErrorState } from './state';
+import { type ActionState, BAD_SUBMISSION, apiErrorState, formErrorState, formText, formValues, zodErrorState } from './state';
 
 const NO_SESSION = 'The server did not start a session. Try again.';
-const BAD_SUBMISSION = 'That submission could not be read. Reload the page and try again.';
 
 /** Returns an error state, or undefined after the cookie is set (caller then redirects). */
 async function startSession(result: ApiResult<unknown>, values: Record<string, string>): Promise<ActionState | undefined> {

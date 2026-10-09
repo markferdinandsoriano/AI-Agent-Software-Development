@@ -23,7 +23,7 @@ function ContentShell({ className, children, title, description, ...props }: Con
         {...props}
       >
         <div className="grid gap-1 pr-8">
-          <DialogPrimitive.Title className="text-lg font-semibold">{title}</DialogPrimitive.Title>
+          <DialogPrimitive.Title className="text-lg font-semibold [overflow-wrap:anywhere]">{title}</DialogPrimitive.Title>
           {description ? (
             <DialogPrimitive.Description className="text-sm text-muted-foreground">{description}</DialogPrimitive.Description>
           ) : null}

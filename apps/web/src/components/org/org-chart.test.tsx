@@ -90,4 +90,17 @@ describe('OrgChart semantics', () => {
     expect(screen.getByRole('treeitem', { name: /^Engineering/ })).toHaveAttribute('aria-expanded', 'false');
     expect(screen.getByRole('treeitem', { name: /^Engineering/ })).toHaveFocus();
   });
+
+  it('shows departments added after mount expanded, and honours focus requests', () => {
+    const { rerender } = render(<OrgChart nodes={deep} selectedId="eng" onSelect={() => {}} />);
+    const grown = buildDepartmentTree(
+      [dept('eng', 'Engineering'), dept('ops', 'Ops'), dept('new', 'Research'), dept('kid', 'Labs', 'new')],
+      [],
+    );
+    rerender(<OrgChart nodes={grown} selectedId="eng" onSelect={() => {}} />);
+    expect(screen.getByRole('treeitem', { name: /^Research/ })).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('treeitem', { name: /^Labs/ })).toBeInTheDocument();
+    rerender(<OrgChart nodes={grown} selectedId="eng" onSelect={() => {}} focusRequest={{ id: 'ops', nonce: 1 }} />);
+    expect(screen.getByRole('treeitem', { name: /^Ops/ })).toHaveFocus();
+  });
 });
