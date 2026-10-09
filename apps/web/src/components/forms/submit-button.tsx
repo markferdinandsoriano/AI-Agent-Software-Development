@@ -24,7 +24,10 @@ export function SubmitButton({
   }
   return (
     <>
-      <Button type="submit" aria-disabled={blocked || undefined} onClick={handleClick}
+      <Button
+        type="submit"
+        aria-disabled={blocked || undefined}
+        onClick={handleClick}
         className={cn('aria-disabled:cursor-not-allowed aria-disabled:opacity-50', className)}
         {...props}
       >

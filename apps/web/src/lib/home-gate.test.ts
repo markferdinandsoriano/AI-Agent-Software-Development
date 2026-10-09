@@ -15,7 +15,7 @@ describe('homeGate', () => {
 
 describe('unavailableHeading', () => {
   it('distinguishes an unreachable API from other errors', () => {
-    expect(unavailableHeading('API_UNREACHABLE')).toBe("Can't reach the API");
+    expect(unavailableHeading('API_UNREACHABLE')).toBe('Can’t reach the API');
     expect(unavailableHeading('NO_ORGANIZATION')).toBe('Something went wrong');
     expect(unavailableHeading('INTERNAL')).toBe('Something went wrong');
   });
