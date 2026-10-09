@@ -12,6 +12,8 @@ import { authRoutes } from './modules/auth/routes.ts';
 import { agentRoutes } from './modules/agents/routes.ts';
 import { departmentRoutes } from './modules/departments/routes.ts';
 import { healthRoutes } from './modules/health/routes.ts';
+import { invitationRoutes } from './modules/invitations/routes.ts';
+import { memberRoutes } from './modules/members/routes.ts';
 import { registerAuth } from './plugins/auth.ts';
 import { registerCsrfProtection } from './plugins/csrf.ts';
 
@@ -31,6 +33,8 @@ const routes: { plugin: FastifyPluginAsyncZod; prefix: string }[] = [
   { plugin: authRoutes, prefix: '/auth' },
   { plugin: departmentRoutes, prefix: '/departments' },
   { plugin: agentRoutes, prefix: '/agents' },
+  { plugin: memberRoutes, prefix: '/members' },
+  { plugin: invitationRoutes, prefix: '/invitations' },
 ];
 
 /** Fastify's types reject a bare hop count, so express it as the equivalent trust function. */
