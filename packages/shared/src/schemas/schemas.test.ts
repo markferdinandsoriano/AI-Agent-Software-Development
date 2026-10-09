@@ -20,6 +20,14 @@ const validConfig = {
   dailyCostLimitUsd: '25.50',
 };
 
+describe('nameSchema normalisation', () => {
+  it('NFC-normalises composed and decomposed forms identically', () => {
+    const composed = createDepartmentBodySchema.parse({ name: '\u00e9' }).name;
+    const decomposed = createDepartmentBodySchema.parse({ name: 'e\u0301' }).name;
+    expect(decomposed).toBe(composed);
+  });
+});
+
 describe('emailSchema', () => {
   it('trims and lowercases', () => {
     expect(emailSchema.parse('  Owner@Example.COM ')).toBe('owner@example.com');

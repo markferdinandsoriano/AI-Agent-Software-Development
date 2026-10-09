@@ -143,6 +143,7 @@ model Agent {
 
   @@index([organizationId, departmentId])
   @@index([organizationId, role])
+  @@index([departmentId])
 }
 
 model AgentConfigVersion {

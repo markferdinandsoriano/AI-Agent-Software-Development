@@ -1,3 +1,4 @@
+/** True when newParentId is departmentId or one of its descendants; fails closed (true) on pre-existing loops. */
 export function wouldCreateCycle(
   departments: readonly { id: string; parentDepartmentId: string | null }[],
   departmentId: string,

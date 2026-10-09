@@ -40,6 +40,7 @@ export function nameSchema(max: number) {
   return z
     .string()
     .trim()
+    .normalize('NFC')
     .max(max, `Must be at most ${max} characters`)
     .refine(hasNoNullCharacters, { message: NULL_CHARACTER_MESSAGE })
     .refine((value) => /[^\s\p{Cf}]/u.test(value), { message: 'Required' });

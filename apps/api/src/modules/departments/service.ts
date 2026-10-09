@@ -124,6 +124,12 @@ export async function updateDepartment(
         throw conflict('A department cannot be moved under itself or one of its sub-departments.');
       }
     }
+    const changedFields: string[] = [];
+    if (name !== current.name) changedFields.push('name');
+    if (body.description !== undefined && body.description !== current.description) changedFields.push('description');
+    if (parentDepartmentId !== current.parentDepartmentId) changedFields.push('parentDepartmentId');
+    if (changedFields.length === 0) return toDepartment(current);
+
     await assertNameAvailable(tx, ctx, parentDepartmentId, name, id);
 
     const row = await tx.department.update({
@@ -141,7 +147,7 @@ export async function updateDepartment(
       action: AUDIT_ACTIONS.DEPARTMENT_UPDATED,
       targetType: 'department',
       targetId: id,
-      metadata: { changedFields: Object.keys(body) },
+      metadata: { changedFields },
       ip,
     });
     return toDepartment(row);
@@ -152,7 +158,7 @@ export async function deleteDepartment(prisma: PrismaClient, ctx: OrgContext, id
   await prisma.$transaction(async (tx) => {
     await lockOrganization(tx, ctx.organizationId);
     const current = await findInOrg(tx, ctx, id);
-    const childCount = await tx.department.count({ where: { parentDepartmentId: id } });
+    const childCount = await tx.department.count({ where: { parentDepartmentId: id, organizationId: ctx.organizationId } });
     if (current._count.agents > 0 || childCount > 0) {
       throw conflict('Move or delete this department’s agents and sub-departments first.', {
         agentCount: current._count.agents,

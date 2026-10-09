@@ -134,4 +134,105 @@ describe('departments', () => {
   it('requires authentication', async () => {
     expect((await app.inject({ method: 'GET', url: url() })).statusCode).toBe(401);
   });
+
+  const patch = (session: TestSession, id: string, payload: Record<string, unknown>) =>
+    app.inject({ method: 'PATCH', url: url(id), headers: authed(session.cookie), payload });
+
+  it('serializes concurrent creates of the same name', async () => {
+    const owner = await signUp(app);
+    const responses = await Promise.all(Array.from({ length: 5 }, () => create(owner, { name: 'Ops' })));
+    expect(responses.map((r) => r.statusCode).sort()).toEqual([201, 409, 409, 409, 409]);
+    expect((await list(owner)).filter((d) => d.name === 'Ops')).toHaveLength(1);
+  });
+
+  it('rejects renaming into a sibling name but allows a case-only self-rename', async () => {
+    const owner = await signUp(app);
+    const items = await list(owner);
+    const sales = items.find((d) => d.name === 'Product Management')!;
+    const engineering = items.find((d) => d.name === 'Engineering')!;
+    expect((await patch(owner, sales.id, { name: 'engineering' })).statusCode).toBe(409);
+    const renamed = await patch(owner, engineering.id, { name: 'ENGINEERING' });
+    expect(renamed.statusCode).toBe(200);
+    expect(departmentSchema.parse(renamed.json()).name).toBe('ENGINEERING');
+  });
+
+  it('returns 404 when moving under another organization’s or a missing department', async () => {
+    const owner = await signUp(app);
+    const stranger = await signUp(app);
+    const [mine] = await list(owner);
+    const [foreign] = await list(stranger);
+    expect((await patch(owner, mine!.id, { parentDepartmentId: foreign!.id })).statusCode).toBe(404);
+    expect(
+      (await patch(owner, mine!.id, { parentDepartmentId: '0190a000-0000-7000-8000-000000000000' })).statusCode,
+    ).toBe(404);
+  });
+
+  it('refuses to delete a department that still has agents', async () => {
+    const owner = await signUp(app);
+    const qa = (await list(owner)).find((d) => d.name === 'Quality Assurance')!;
+    await testPrisma.agent.create({
+      data: { organizationId: owner.organizationId, departmentId: qa.id, name: 'Tester', role: 'QA' },
+    });
+    const blocked = await app.inject({ method: 'DELETE', url: url(qa.id), headers: authed(owner.cookie) });
+    expect(blocked.statusCode).toBe(409);
+    expect(errorResponseSchema.parse(blocked.json()).error.details).toMatchObject({ agentCount: 1, childCount: 0 });
+  });
+
+  it('audits updates and deletions with metadata', async () => {
+    const owner = await signUp(app);
+    const qa = (await list(owner)).find((d) => d.name === 'Quality Assurance')!;
+    await patch(owner, qa.id, { name: 'QA Team', description: 'Testing' });
+    await app.inject({ method: 'DELETE', url: url(qa.id), headers: authed(owner.cookie) });
+    const updated = await testPrisma.auditLog.findFirstOrThrow({
+      where: { organizationId: owner.organizationId, action: 'department.updated', targetId: qa.id },
+    });
+    expect(updated.metadata).toEqual({ changedFields: ['name', 'description'] });
+    const deleted = await testPrisma.auditLog.findFirstOrThrow({
+      where: { organizationId: owner.organizationId, action: 'department.deleted', targetId: qa.id },
+    });
+    expect(deleted.metadata).toEqual({ name: 'QA Team' });
+  });
+
+  it('skips writes and audit rows when an update changes nothing', async () => {
+    const owner = await signUp(app);
+    const qa = (await list(owner)).find((d) => d.name === 'Quality Assurance')!;
+    const response = await patch(owner, qa.id, { name: qa.name, parentDepartmentId: qa.parentDepartmentId });
+    expect(response.statusCode).toBe(200);
+    expect(departmentSchema.parse(response.json()).updatedAt).toBe(qa.updatedAt);
+    expect(await testPrisma.auditLog.count({ where: { organizationId: owner.organizationId, action: 'department.updated' } })).toBe(0);
+    await patch(owner, qa.id, { name: qa.name, description: 'Only description' });
+    const audit = await testPrisma.auditLog.findFirstOrThrow({
+      where: { organizationId: owner.organizationId, action: 'department.updated' },
+    });
+    expect(audit.metadata).toEqual({ changedFields: ['description'] });
+  });
+
+  it('keeps children attached when a subtree moves, and clears descriptions with null', async () => {
+    const owner = await signUp(app);
+    const items = await list(owner);
+    const engineering = items.find((d) => d.name === 'Engineering')!;
+    const sales = items.find((d) => d.name === 'Product Management')!;
+    const children = items.filter((d) => d.parentDepartmentId === engineering.id);
+    expect((await patch(owner, engineering.id, { parentDepartmentId: sales.id })).statusCode).toBe(200);
+    const after = await list(owner);
+    expect(after.filter((d) => d.parentDepartmentId === engineering.id)).toHaveLength(children.length);
+
+    await patch(owner, sales.id, { description: 'Revenue' });
+    const cleared = await patch(owner, sales.id, { description: null });
+    expect(departmentSchema.parse(cleared.json()).description).toBeNull();
+  });
+
+  it('validates path ids and update names', async () => {
+    const owner = await signUp(app);
+    const [first] = await list(owner);
+    expect((await app.inject({ method: 'GET', url: url('not-a-uuid'), headers: authed(owner.cookie) })).statusCode).toBe(400);
+    expect((await patch(owner, first!.id, { name: '     ' })).statusCode).toBe(400);
+    expect((await patch(owner, first!.id, { name: 'n'.repeat(80) })).statusCode).toBe(200);
+  });
+
+  it('treats canonically equivalent Unicode names as duplicates', async () => {
+    const owner = await signUp(app);
+    expect((await create(owner, { name: 'Caf\u00e9' })).statusCode).toBe(201);
+    expect((await create(owner, { name: 'Cafe\u0301' })).statusCode).toBe(409);
+  });
 });
