@@ -31,7 +31,7 @@ export async function createInvitationAction(_previous: ActionState, formData: F
   return {
     status: 'success',
     message: `Invitation created for ${result.data.invitation.email}.${replacing ? ' The earlier pending invitation for this email was revoked and its link no longer works.' : ''}`,
-    data: { acceptPath: result.data.acceptPath, email: result.data.invitation.email },
+    data: { acceptPath: result.data.acceptPath, email: result.data.invitation.email, ...(replacing ? { replaced: 'true' } : {}) },
   };
 }
 

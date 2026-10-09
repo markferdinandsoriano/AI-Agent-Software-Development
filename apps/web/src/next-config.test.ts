@@ -19,7 +19,7 @@ describe('security headers', () => {
     expect(headers['X-Content-Type-Options']).toBe('nosniff');
   });
 
-  it.each(['/login', '/signup'])('serves no-referrer on %s (the token travels in ?next=)', async (path) => {
+  it.each(['/login', '/signup', '/login/', '/signup/'])('serves no-referrer on %s (the token travels in ?next=)', async (path) => {
     const headers = await headersFor(path);
     expect(headers['Referrer-Policy']).toBe('no-referrer');
     expect(headers['Content-Security-Policy']).toBeDefined();

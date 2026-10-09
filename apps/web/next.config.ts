@@ -26,7 +26,7 @@ const contentSecurityPolicy = [
 ].join('; ');
 
 const TOKEN_SOURCES = ['/invite/:path+', '/login', '/signup'];
-const NORMAL_SOURCE = '/:path((?!invite/|login$|signup$).*)';
+const NORMAL_SOURCE = '/:path((?!invite/|login/?$|signup/?$).*)';
 
 const securityHeaders = (referrerPolicy: string) => [
   { key: 'Content-Security-Policy', value: contentSecurityPolicy },

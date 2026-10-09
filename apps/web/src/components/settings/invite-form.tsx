@@ -15,9 +15,9 @@ const createWithToast = withSuccessToast(createInvitationAction);
 export function InviteForm({ roles }: { roles: MemberRole[] }) {
   const [state, formAction, pending] = useActionState(createWithToast, idleState);
   // The link exists only in the creation response, so keep it when a later submission fails validation.
-  const [created, setCreated] = useState<{ source: typeof state; path: string; email: string } | null>(null);
+  const [created, setCreated] = useState<{ source: typeof state; path: string; email: string; replaced: boolean } | null>(null);
   if (state.status === 'success' && state.data?.acceptPath && created?.source !== state) {
-    setCreated({ source: state, path: state.data.acceptPath, email: state.data.email ?? '' });
+    setCreated({ source: state, path: state.data.acceptPath, email: state.data.email ?? '', replaced: state.data.replaced === 'true' });
   }
   return (
     <div className="grid gap-4">
@@ -56,6 +56,9 @@ export function InviteForm({ roles }: { roles: MemberRole[] }) {
           <p className="text-sm">
             Share this link with <strong>{created.email}</strong>. Email is not sent.
           </p>
+          {created.replaced ? (
+            <p className="text-sm">The earlier pending invitation for this email was revoked and its link no longer works.</p>
+          ) : null}
           <InviteLink path={created.path} />
         </section>
       ) : null}
