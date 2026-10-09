@@ -2,7 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { apiGet, apiSend, apiSendNoContent } from '../api/client';
-import { createAgentAction, createConfigVersionAction, deleteAgentAction, toggleAgentEnabledAction } from './agents';
+import {
+  createAgentAction,
+  createConfigVersionAction,
+  deleteAgentAction,
+  toggleAgentEnabledAction,
+  updateAgentDetailsAction,
+} from './agents';
 import { BAD_SUBMISSION, idleState } from './state';
 
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
@@ -123,5 +129,55 @@ describe('agent actions', () => {
     form.set('enabled', 'false');
     expect(await toggleAgentEnabledAction(idleState, form)).toEqual({ status: 'success', message: 'Agent disabled.' });
     expect(apiSend).toHaveBeenCalledWith('PATCH', `/api/v1/agents/${id}`, { enabled: false }, expect.anything());
+  });
+
+  describe('updateAgentDetailsAction', () => {
+    const departmentId = '0190a000-0000-7000-8000-0000000000dd';
+    const otherDepartmentId = '0190a000-0000-7000-8000-0000000000ee';
+    function detailsForm(overrides: Record<string, string | null> = {}) {
+      const data = new FormData();
+      const fields: Record<string, string | null> = {
+        agentId: id,
+        name: 'Ada',
+        departmentId,
+        enabled: 'on',
+        originalName: 'Ada',
+        originalDepartmentId: departmentId,
+        originalEnabled: 'true',
+        ...overrides,
+      };
+      for (const [key, value] of Object.entries(fields)) if (value !== null) data.set(key, value);
+      return data;
+    }
+
+    it('sends only the fields that differ from the originals', async () => {
+      vi.mocked(apiSend).mockResolvedValue({ ok: true, data: {} } as never);
+      const state = await updateAgentDetailsAction(idleState, detailsForm({ name: 'Grace' }));
+      expect(state).toEqual({ status: 'success', message: 'Agent details saved.' });
+      expect(apiSend).toHaveBeenCalledWith('PATCH', `/api/v1/agents/${id}`, { name: 'Grace' }, expect.anything());
+    });
+
+    it('sends a department move and an enabled flip together, nothing else', async () => {
+      vi.mocked(apiSend).mockResolvedValue({ ok: true, data: {} } as never);
+      await updateAgentDetailsAction(idleState, detailsForm({ departmentId: otherDepartmentId, enabled: null }));
+      expect(apiSend).toHaveBeenCalledWith(
+        'PATCH',
+        `/api/v1/agents/${id}`,
+        { departmentId: otherDepartmentId, enabled: false },
+        expect.anything(),
+      );
+    });
+
+    it('does not call the API when nothing differs', async () => {
+      const state = await updateAgentDetailsAction(idleState, detailsForm());
+      expect(state).toMatchObject({ status: 'error', message: 'No changes to save.' });
+      expect(apiSend).not.toHaveBeenCalled();
+    });
+
+    it('still validates changed fields', async () => {
+      const state = await updateAgentDetailsAction(idleState, detailsForm({ name: '   ' }));
+      expect(state).toMatchObject({ status: 'error' });
+      expect(apiSend).not.toHaveBeenCalled();
+    });
   });
 });

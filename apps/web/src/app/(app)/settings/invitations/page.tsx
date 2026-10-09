@@ -1,5 +1,5 @@
 import type { Metadata } from 'next';
-import { invitationListResponseSchema, type InvitationStatus, MEMBER_ROLE_LABELS } from '@aico/shared';
+import { INVITATION_LIST_CAP, invitationListResponseSchema, type InvitationStatus, MEMBER_ROLE_LABELS } from '@aico/shared';
 import { Alert, Badge, Card, CardContent, CardHeader, CardTitle, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableRowHeader } from '@aico/ui';
 import { InviteForm } from '@/components/settings/invite-form';
 import { RevokeInvitationButton } from '@/components/settings/revoke-invitation-button';
@@ -20,9 +20,6 @@ const STATUS_VARIANT: Record<InvitationStatus, 'success' | 'neutral' | 'warning'
   EXPIRED: 'neutral',
 };
 const STATUS_LABEL: Record<InvitationStatus, string> = { PENDING: 'Pending', ACCEPTED: 'Accepted', REVOKED: 'Revoked', EXPIRED: 'Expired' };
-
-/** The API returns at most this many invitations (newest first) with no cursor. */
-const INVITATION_LIST_CAP = 200;
 
 export default async function InvitationsPage() {
   // Started before the role check resolves so the two requests are not serialised; the result is ignored for viewers.

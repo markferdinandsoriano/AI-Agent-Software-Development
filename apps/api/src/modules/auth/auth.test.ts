@@ -94,6 +94,13 @@ describe('POST /auth/login', () => {
     expect(meResponseSchema.parse(response.json()).user.id).toBe(owner.userId);
   });
 
+  it('audits a successful login', async () => {
+    const owner = await signUp(app);
+    const before = await testPrisma.auditLog.count({ where: { action: 'user.logged_in', actorUserId: owner.userId } });
+    expect((await login(owner.email)).statusCode).toBe(200);
+    expect(await testPrisma.auditLog.count({ where: { action: 'user.logged_in', actorUserId: owner.userId } })).toBe(before + 1);
+  });
+
   it('returns the same error for a wrong password and an unknown email', async () => {
     const owner = await signUp(app);
     const wrongPassword = await login(owner.email, 'definitely wrong password');

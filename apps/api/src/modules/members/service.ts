@@ -57,6 +57,7 @@ export async function updateMemberRole(
     const target = await findMembership(tx, ctx, id);
     if ((target.role === 'OWNER' || role === 'OWNER') && actorRole !== 'OWNER') throw forbidden(OWNER_ONLY);
     if (target.role === 'OWNER' && role !== 'OWNER') await assertAnotherOwnerRemains(tx, ctx);
+    if (target.role === role) return toMember(target);
     const row = await tx.membership.update({ where: { id }, data: { role }, include: withUser });
     await recordAudit(tx, {
       organizationId: ctx.organizationId,
@@ -81,6 +82,29 @@ export async function removeMember(prisma: PrismaClient, ctx: OrgContext, id: st
       await assertAnotherOwnerRemains(tx, ctx);
     }
     await tx.membership.delete({ where: { id } });
+    const now = new Date();
+    const pending = await tx.invitation.findMany({
+      where: {
+        organizationId: ctx.organizationId,
+        invitedById: target.userId,
+        acceptedAt: null,
+        revokedAt: null,
+        expiresAt: { gt: now },
+      },
+      select: { id: true, email: true },
+    });
+    for (const invitation of pending) {
+      await tx.invitation.update({ where: { id: invitation.id }, data: { revokedAt: now } });
+      await recordAudit(tx, {
+        organizationId: ctx.organizationId,
+        actorUserId: ctx.userId,
+        action: AUDIT_ACTIONS.INVITATION_REVOKED,
+        targetType: 'invitation',
+        targetId: invitation.id,
+        metadata: { email: invitation.email, superseded: false },
+        ip,
+      });
+    }
     await recordAudit(tx, {
       organizationId: ctx.organizationId,
       actorUserId: ctx.userId,

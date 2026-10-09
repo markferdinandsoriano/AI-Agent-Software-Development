@@ -24,6 +24,7 @@ Monorepo, shared contract, PostgreSQL and Prisma with integrity constraints, ses
 - Dynamic-import the organization dialogs.
 - Optimistic concurrency for agent configuration versions, plus a server-side guard against no-op versions.
 - Invitations: cursor pagination (the list is capped at 200), and have the create response say whether it superseded a pending invitation. The web app currently lists invitations first to detect this.
+- Interactive transactions use Prisma's default 5 s timeout with a pool of 10, so bursts of more than about 10 concurrent mutations on one organization queue on the organization row lock. Tune the timeout and pool, or add retry on `CONFLICT`, before production.
 - Redact `actor.id` in audit entries returned to Viewers (it is not rendered today).
 - Next.js trailing-slash 308 redirects carry no security headers. The bodies are empty, so this is low priority.
 - The dev database collects test users because the API has no user deletion. Consider an account-deletion flow, with audit implications.

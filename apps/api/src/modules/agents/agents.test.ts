@@ -334,3 +334,17 @@ describe('agents', () => {
     expect(await testPrisma.agent.count({ where: { organizationId: owner.organizationId, role: 'CEO' } })).toBe(1);
   });
 });
+
+describe('agent audit coverage', () => {
+  it('audits config version creation and agent deletion', async () => {
+    const owner = await signUp(app);
+    const agent = agentSchema.parse((await createAgent(owner)).json());
+    expect((await newVersion(owner, agent.id, { ...config, model: 'claude-opus-5-5' })).statusCode).toBe(201);
+    expect(await testPrisma.auditLog.count({ where: { organizationId: owner.organizationId, action: 'agent.config_version_created' } })).toBe(1);
+    expect(await testPrisma.auditLog.count({ where: { organizationId: owner.organizationId, action: 'agent.deleted' } })).toBe(0);
+    await app.inject({ method: 'DELETE', url: `/api/v1/agents/${agent.id}`, headers: authed(owner.cookie) });
+    const deleted = await testPrisma.auditLog.findMany({ where: { organizationId: owner.organizationId, action: 'agent.deleted' } });
+    expect(deleted).toHaveLength(1);
+    expect(deleted[0]).toMatchObject({ targetId: agent.id, actorUserId: owner.userId });
+  });
+});

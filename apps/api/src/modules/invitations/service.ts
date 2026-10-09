@@ -5,6 +5,7 @@ import {
   type CreateInvitationBody,
   type Invitation,
   type InvitationLookup,
+  INVITATION_LIST_CAP,
   type InvitationStatus,
 } from '@aico/shared';
 import { recordAudit } from '../../lib/audit.ts';
@@ -52,7 +53,7 @@ export async function listInvitations(prisma: PrismaClient, ctx: OrgContext): Pr
     where: { organizationId: ctx.organizationId },
     include: withInviter,
     orderBy: { id: 'desc' },
-    take: 200,
+    take: INVITATION_LIST_CAP,
   });
   return rows.map(toInvitation);
 }

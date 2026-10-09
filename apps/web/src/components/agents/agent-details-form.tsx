@@ -22,6 +22,9 @@ export function AgentDetailsForm({
   return (
     <ActionForm action={formAction} state={state}>
       <input type="hidden" name="agentId" value={agent.id} />
+      <input type="hidden" name="originalName" value={agent.name} />
+      <input type="hidden" name="originalDepartmentId" value={agent.departmentId} />
+      <input type="hidden" name="originalEnabled" value={String(agent.enabled)} />
       <TextField
         name="name"
         label="Name"

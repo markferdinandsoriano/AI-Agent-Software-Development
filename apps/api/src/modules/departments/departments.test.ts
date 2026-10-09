@@ -236,3 +236,31 @@ describe('departments', () => {
     expect((await create(owner, { name: 'Cafe\u0301' })).statusCode).toBe(409);
   });
 });
+
+describe('department name matching', () => {
+  async function seededUiUx(owner: TestSession) {
+    const found = (await list(owner)).find((d) => d.name === 'UI/UX');
+    expect(found).toBeDefined();
+    return found!;
+  }
+  const rename = (owner: TestSession, id: string, name: string) =>
+    app.inject({ method: 'PATCH', url: url(id), headers: authed(owner.cookie), payload: { name } });
+
+  it('treats _ and % literally on create, and still matches case-insensitively', async () => {
+    const owner = await signUp(app);
+    await seededUiUx(owner);
+    expect((await create(owner, { name: 'UI_UX' })).statusCode).toBe(201);
+    expect((await create(owner, { name: '%' })).statusCode).toBe(201);
+    expect((await create(owner, { name: '%' })).statusCode).toBe(409);
+    expect((await create(owner, { name: 'ui/ux' })).statusCode).toBe(409);
+  });
+
+  it('treats _ and % literally on rename, and still matches case-insensitively', async () => {
+    const owner = await signUp(app);
+    await seededUiUx(owner);
+    const extra = departmentSchema.parse((await create(owner, { name: 'Scratch' })).json());
+    expect((await rename(owner, extra.id, 'UI_UX')).statusCode).toBe(200);
+    expect((await rename(owner, extra.id, '%')).statusCode).toBe(200);
+    expect((await rename(owner, extra.id, 'ui/ux')).statusCode).toBe(409);
+  });
+});

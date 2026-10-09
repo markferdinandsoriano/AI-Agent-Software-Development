@@ -43,16 +43,15 @@ async function assertNameAvailable(
   name: string,
   excludeId?: string,
 ): Promise<void> {
-  const clash = await tx.department.findFirst({
-    where: {
-      organizationId: ctx.organizationId,
-      parentDepartmentId,
-      name: { equals: name, mode: 'insensitive' },
-      ...(excludeId ? { id: { not: excludeId } } : {}),
-    },
-    select: { id: true },
-  });
-  if (clash) throw conflict('A department with this name already exists at this level.');
+  // Exact, case-insensitive comparison: LIKE/ILIKE would treat `_` and `%` in names as wildcards.
+  const clash = await tx.$queryRaw<{ id: string }[]>`
+    SELECT id FROM "Department"
+    WHERE "organizationId" = ${ctx.organizationId}::uuid
+      AND "parentDepartmentId" IS NOT DISTINCT FROM ${parentDepartmentId}::uuid
+      AND lower(name) = lower(${name})
+      AND (${excludeId ?? null}::uuid IS NULL OR id <> ${excludeId ?? null}::uuid)
+    LIMIT 1`;
+  if (clash.length > 0) throw conflict('A department with this name already exists at this level.');
 }
 
 export async function listDepartments(prisma: PrismaClient, ctx: OrgContext): Promise<Department[]> {

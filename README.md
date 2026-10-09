@@ -6,7 +6,7 @@ A platform where a human company owner runs a software development company staff
 
 **Phase 1 of 6: Platform Foundation.** The owner can sign up, sign in, view the company dashboard, manage departments, register AI agents with versioned configurations, invite members with roles, and review an append-only audit log. Agents are **registered but do not run yet**. Agent execution begins in Phase 2. Sections that depend on later phases are visible in the navigation and say which phase delivers them; they show no simulated data.
 
-Verified on 2026-10-09: unit and integration tests pass (database 7, shared 41, api 145, ui 6, web 206) and 9 end-to-end tests pass (7 desktop, 2 mobile), including axe accessibility scans.
+Verified on 2026-10-09: unit and integration tests pass (database 7, shared 41, api 158, ui 6, web 210) and 9 end-to-end tests pass (7 desktop, 2 mobile), including axe accessibility scans.
 
 See [`docs/backlog.md`](docs/backlog.md) for what comes next and [`docs/architecture/overview.md`](docs/architecture/overview.md) for the target architecture.
 

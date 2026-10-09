@@ -40,11 +40,18 @@ export async function updateAgentDetailsAction(_previous: ActionState, formData:
   const values = formValues(formData);
   const id = agentIdSchema.safeParse(formText(formData, 'agentId'));
   if (!id.success) return formErrorState('Invalid agent.', values);
-  const parsed = updateAgentBodySchema.safeParse({
+  // Send only what this form changed, so a stale form cannot undo a concurrent enable/disable or move.
+  const submitted = {
     name: formText(formData, 'name'),
     departmentId: formText(formData, 'departmentId'),
     enabled: formData.get('enabled') === 'on',
-  });
+  };
+  const changes: { name?: string; departmentId?: string; enabled?: boolean } = {};
+  if (submitted.name !== formText(formData, 'originalName')) changes.name = submitted.name;
+  if (submitted.departmentId !== formText(formData, 'originalDepartmentId')) changes.departmentId = submitted.departmentId;
+  if (submitted.enabled !== (formText(formData, 'originalEnabled') === 'true')) changes.enabled = submitted.enabled;
+  if (Object.keys(changes).length === 0) return formErrorState('No changes to save.', values);
+  const parsed = updateAgentBodySchema.safeParse(changes);
   if (!parsed.success) return zodErrorState(parsed.error, values);
   const result = await apiSend('PATCH', `/api/v1/agents/${id.data}`, parsed.data, agentSchema);
   if (!result.ok) return apiErrorState(result.error, values);

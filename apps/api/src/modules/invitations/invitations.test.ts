@@ -301,3 +301,18 @@ describe('invitations', () => {
     expect(response.statusCode).toBe(404);
   });
 });
+
+describe('invitation audit coverage', () => {
+  it('audits acceptance', async () => {
+    const owner = await signUp(app);
+    const email = uniqueEmail('audited');
+    const response = await accept({ token: await inviteToken(owner, email, 'VIEWER'), name: 'A', password: TEST_PASSWORD });
+    expect(response.statusCode).toBe(200);
+    const user = await testPrisma.user.findUniqueOrThrow({ where: { email } });
+    const entries = await testPrisma.auditLog.findMany({
+      where: { organizationId: owner.organizationId, action: 'invitation.accepted' },
+    });
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ actorUserId: user.id, metadata: { email, role: 'VIEWER' } });
+  });
+});

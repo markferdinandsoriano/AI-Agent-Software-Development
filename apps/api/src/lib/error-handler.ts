@@ -3,7 +3,7 @@ import { hasZodFastifySchemaValidationErrors } from 'fastify-type-provider-zod';
 import { Prisma } from '@aico/database';
 import type { ErrorCode, ErrorResponse } from '@aico/shared';
 import { AppError } from './errors.ts';
-import { isUniqueConstraintError } from './prisma-errors.ts';
+import { isLockConflictError, isUniqueConstraintError } from './prisma-errors.ts';
 
 function errorBody(code: ErrorCode, message: string, details?: unknown): ErrorResponse {
   return {
@@ -37,6 +37,9 @@ export function registerErrorHandling(app: FastifyInstance): void {
     }
     if (isUniqueConstraintError(error)) {
       return reply.status(409).send(errorBody('CONFLICT', 'A record with these values already exists.'));
+    }
+    if (isLockConflictError(error)) {
+      return reply.status(409).send(errorBody('CONFLICT', 'The system is busy with a conflicting change. Please retry.'));
     }
     if (error.statusCode !== undefined && error.statusCode >= 400 && error.statusCode < 500) {
       const code: ErrorCode = error.statusCode === 400 ? 'VALIDATION_FAILED' : 'BAD_REQUEST';

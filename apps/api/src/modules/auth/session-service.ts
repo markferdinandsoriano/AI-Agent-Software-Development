@@ -1,12 +1,10 @@
 import type { Prisma, PrismaClient } from '@aico/database';
-import type { Me, MembershipSummary } from '@aico/shared';
+import { type Me, type MembershipSummary, SESSION_ABSOLUTE_LIFETIME_MS, SESSION_ABSOLUTE_LIFETIME_SECONDS } from '@aico/shared';
 import { generateToken, hashToken } from './tokens.ts';
 
 export const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const SESSION_REFRESH_INTERVAL_MS = 60 * 60 * 1000;
-export const SESSION_COOKIE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
-/** Absolute lifetime: no session outlives this, however recently it was used. */
-export const SESSION_ABSOLUTE_LIFETIME_MS = SESSION_COOKIE_MAX_AGE_SECONDS * 1000;
+export const SESSION_COOKIE_MAX_AGE_SECONDS = SESSION_ABSOLUTE_LIFETIME_SECONDS;
 
 export interface ResolvedSession {
   sessionId: string;

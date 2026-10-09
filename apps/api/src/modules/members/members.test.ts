@@ -141,3 +141,61 @@ describe('members', () => {
     expect((await remove(coOwner, await membershipId(owner.organizationId, owner.userId))).statusCode).toBe(403);
   });
 });
+
+describe('member change edge cases', () => {
+  it('writes nothing when the role is unchanged', async () => {
+    const owner = await signUp(app);
+    const admin = await createMemberSession(app, owner.organizationId, 'ADMIN');
+    const id = await membershipId(owner.organizationId, admin.userId);
+    const before = await testPrisma.auditLog.count({ where: { organizationId: owner.organizationId, action: 'member.role_changed' } });
+    const row = await testPrisma.membership.findUniqueOrThrow({ where: { id } });
+    const response = await setRole(owner, id, 'ADMIN');
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ id, role: 'ADMIN' });
+    expect(await testPrisma.auditLog.count({ where: { organizationId: owner.organizationId, action: 'member.role_changed' } })).toBe(before);
+    expect(await testPrisma.membership.findUniqueOrThrow({ where: { id } })).toEqual(row);
+  });
+
+  it('revokes the removed member’s pending invitations and audits each one', async () => {
+    const owner = await signUp(app);
+    const admin = await createMemberSession(app, owner.organizationId, 'ADMIN');
+    const invite = async (email: string, cookie: string) => {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/api/v1/invitations',
+        headers: authed(cookie),
+        payload: { email, role: 'VIEWER' },
+      });
+      expect(response.statusCode).toBe(201);
+      return (response.json() as { acceptPath: string }).acceptPath.replace('/invite/', '');
+    };
+    const emailA = `a-${admin.userId}@example.com`;
+    const emailB = `b-${admin.userId}@example.com`;
+    const emailOwner = `o-${admin.userId}@example.com`;
+    const tokenA = await invite(emailA, admin.cookie);
+    await invite(emailB, admin.cookie);
+    const ownerToken = await invite(emailOwner, owner.cookie);
+
+    expect((await remove(owner, await membershipId(owner.organizationId, admin.userId))).statusCode).toBe(204);
+
+    const accept = (token: string) =>
+      app.inject({
+        method: 'POST',
+        url: '/api/v1/invitations/accept',
+        headers: { 'x-requested-with': 'ai-company-web' },
+        payload: { token, name: 'Late', password: 'correct horse battery staple' },
+      });
+    expect((await accept(tokenA)).statusCode).toBe(410);
+    expect((await accept(ownerToken)).statusCode).toBe(200);
+
+    const revoked = await testPrisma.auditLog.findMany({
+      where: { organizationId: owner.organizationId, action: 'invitation.revoked' },
+    });
+    expect(revoked).toHaveLength(2);
+    for (const entry of revoked) {
+      expect(entry.actorUserId).toBe(owner.userId);
+      expect(entry.metadata).toMatchObject({ superseded: false });
+    }
+    expect(await testPrisma.invitation.count({ where: { invitedById: admin.userId, revokedAt: null } })).toBe(0);
+  });
+});
