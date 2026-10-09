@@ -36,8 +36,9 @@ async function createDepartmentTree(
 export async function provisionOrganization(
   tx: Prisma.TransactionClient,
   input: { name: string; ownerUserId: string; ip: string | null },
+  makeSlug: (name: string) => string = slugify,
 ): Promise<{ id: string }> {
-  const organization = await tx.organization.create({ data: { name: input.name, slug: slugify(input.name) } });
+  const organization = await tx.organization.create({ data: { name: input.name, slug: makeSlug(input.name) } });
   await tx.membership.create({ data: { organizationId: organization.id, userId: input.ownerUserId, role: 'OWNER' } });
   await createDepartmentTree(tx, organization.id, DEFAULT_DEPARTMENT_TREE, null);
   await recordAudit(tx, {
@@ -54,26 +55,44 @@ export async function provisionOrganization(
 
 const EMAIL_TAKEN = 'An account with this email already exists. Sign in instead.';
 
-export async function signUp(prisma: PrismaClient, body: SignupBody, ip: string | null): Promise<{ token: string }> {
+const MAX_SIGNUP_ATTEMPTS = 3;
+
+export async function signUp(
+  prisma: PrismaClient,
+  body: SignupBody,
+  ip: string | null,
+  makeSlug: (name: string) => string = slugify,
+): Promise<{ token: string }> {
   if (await prisma.user.findUnique({ where: { email: body.email }, select: { id: true } })) throw conflict(EMAIL_TAKEN);
   const passwordHash = await hashPassword(body.password);
-  try {
-    return await prisma.$transaction(async (tx) => {
-      const user = await tx.user.create({ data: { email: body.email, name: body.name, passwordHash } });
-      const organization = await provisionOrganization(tx, { name: body.organizationName, ownerUserId: user.id, ip });
-      const session = await createSession(tx, user.id, organization.id);
-      await recordAudit(tx, {
-        organizationId: organization.id,
-        actorUserId: user.id,
-        action: AUDIT_ACTIONS.USER_SIGNED_UP,
-        targetType: 'user',
-        targetId: user.id,
-        ip,
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await prisma.$transaction(async (tx) => {
+        const user = await tx.user.create({ data: { email: body.email, name: body.name, passwordHash } });
+        const organization = await provisionOrganization(
+          tx,
+          { name: body.organizationName, ownerUserId: user.id, ip },
+          makeSlug,
+        );
+        const session = await createSession(tx, user.id, organization.id);
+        await recordAudit(tx, {
+          organizationId: organization.id,
+          actorUserId: user.id,
+          action: AUDIT_ACTIONS.USER_SIGNED_UP,
+          targetType: 'user',
+          targetId: user.id,
+          ip,
+        });
+        return { token: session.token };
       });
-      return { token: session.token };
-    });
-  } catch (error) {
-    if (isUniqueConstraintError(error)) throw conflict(EMAIL_TAKEN);
-    throw error;
+    } catch (error) {
+      if (!isUniqueConstraintError(error)) throw error;
+      // The driver adapter reports no constraint target, so decide by re-querying: a taken email is final,
+      // anything else is treated as a slug collision and retried with a fresh slug.
+      if (await prisma.user.findUnique({ where: { email: body.email }, select: { id: true } })) {
+        throw conflict(EMAIL_TAKEN);
+      }
+      if (attempt >= MAX_SIGNUP_ATTEMPTS) throw error;
+    }
   }
 }

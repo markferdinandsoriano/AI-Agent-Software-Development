@@ -5,6 +5,8 @@ import { generateToken, hashToken } from './tokens.ts';
 export const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const SESSION_REFRESH_INTERVAL_MS = 60 * 60 * 1000;
 export const SESSION_COOKIE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
+/** Absolute lifetime: no session outlives this, however recently it was used. */
+export const SESSION_ABSOLUTE_LIFETIME_MS = SESSION_COOKIE_MAX_AGE_SECONDS * 1000;
 
 export interface ResolvedSession {
   sessionId: string;
@@ -42,6 +44,8 @@ export async function resolveSession(db: PrismaClient, token: string, now = new 
     },
   });
   if (!session || session.revokedAt !== null || session.expiresAt <= now) return null;
+  const absoluteExpiry = new Date(session.createdAt.getTime() + SESSION_ABSOLUTE_LIFETIME_MS);
+  if (absoluteExpiry <= now) return null;
 
   const memberships: MembershipSummary[] = session.user.memberships.map((membership) => ({
     organizationId: membership.organizationId,
@@ -59,7 +63,7 @@ export async function resolveSession(db: PrismaClient, token: string, now = new 
   }
   if (now.getTime() - session.lastUsedAt.getTime() >= SESSION_REFRESH_INTERVAL_MS) {
     updates.lastUsedAt = now;
-    updates.expiresAt = new Date(now.getTime() + SESSION_TTL_MS);
+    updates.expiresAt = new Date(Math.min(now.getTime() + SESSION_TTL_MS, absoluteExpiry.getTime()));
   }
   if (Object.keys(updates).length > 0) await db.session.update({ where: { id: session.id }, data: updates });
 
@@ -71,8 +75,10 @@ export async function resolveSession(db: PrismaClient, token: string, now = new 
   };
 }
 
-export async function revokeSession(db: Prisma.TransactionClient, sessionId: string): Promise<void> {
-  await db.session.update({ where: { id: sessionId }, data: { revokedAt: new Date() } });
+/** Returns false when the session was already revoked or removed (e.g. concurrently). */
+export async function revokeSession(db: Prisma.TransactionClient, sessionId: string): Promise<boolean> {
+  const { count } = await db.session.updateMany({ where: { id: sessionId, revokedAt: null }, data: { revokedAt: new Date() } });
+  return count > 0;
 }
 
 export function toMe(session: ResolvedSession): Me {

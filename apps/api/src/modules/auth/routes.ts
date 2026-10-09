@@ -13,6 +13,7 @@ import { clearSessionCookie, setSessionCookie } from './cookies.ts';
 import { logIn } from './login-service.ts';
 import { resolveSession, revokeSession, toMe } from './session-service.ts';
 import { signUp } from './signup-service.ts';
+import { fingerprint } from './tokens.ts';
 
 export const authRoutes: FastifyPluginAsyncZod = async (app) => {
   const { prisma, env } = app.deps;
@@ -39,17 +40,21 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
     { config: { rateLimit }, schema: { body: loginBodySchema, response: { 200: meResponseSchema } } },
     async (request, reply) => {
       const result = await logIn(prisma, request.body, request.ip);
-      if (!result) throw unauthenticated('Incorrect email or password.');
+      if (!result) {
+        request.log.warn({ event: 'auth.login_failed', emailHash: fingerprint(request.body.email), ip: request.ip });
+        throw unauthenticated('Incorrect email or password.');
+      }
       setSessionCookie(reply, env, result.token);
       return meFor(result.token);
     },
   );
 
   app.post('/logout', async (request, reply) => {
-    const session = requireUser(request);
-    await prisma.$transaction(async (tx) => {
-      await revokeSession(tx, session.sessionId);
-      if (session.activeMembership) {
+    // Idempotent: a missing, expired or revoked session still gets its cookie cleared.
+    const session = request.auth;
+    if (session) {
+      await prisma.$transaction(async (tx) => {
+        if (!(await revokeSession(tx, session.sessionId)) || !session.activeMembership) return;
         await recordAudit(tx, {
           organizationId: session.activeMembership.organizationId,
           actorUserId: session.user.id,
@@ -58,8 +63,8 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
           targetId: session.sessionId,
           ip: request.ip,
         });
-      }
-    });
+      });
+    }
     clearSessionCookie(reply, env);
     return reply.status(204).send();
   });
@@ -73,14 +78,21 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
       const session = requireUser(request);
       const target = session.memberships.find((m) => m.organizationId === request.body.organizationId);
       if (!target) throw notFound('Organization');
+      const fromOrganizationId = session.activeMembership?.organizationId ?? null;
+      if (target.organizationId === fromOrganizationId) return toMe(session);
       await prisma.$transaction(async (tx) => {
-        await tx.session.update({ where: { id: session.sessionId }, data: { activeOrganizationId: target.organizationId } });
+        const { count } = await tx.session.updateMany({
+          where: { id: session.sessionId, revokedAt: null },
+          data: { activeOrganizationId: target.organizationId },
+        });
+        if (count === 0) throw unauthenticated();
         await recordAudit(tx, {
           organizationId: target.organizationId,
           actorUserId: session.user.id,
           action: AUDIT_ACTIONS.SESSION_ORGANIZATION_SWITCHED,
           targetType: 'session',
           targetId: session.sessionId,
+          metadata: { fromOrganizationId },
           ip: request.ip,
         });
       });

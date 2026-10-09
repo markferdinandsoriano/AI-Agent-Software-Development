@@ -13,5 +13,10 @@ export function setSessionCookie(reply: FastifyReply, env: Env, token: string): 
 }
 
 export function clearSessionCookie(reply: FastifyReply, env: Env): void {
-  reply.clearCookie(env.SESSION_COOKIE_NAME, { path: '/' });
+  reply.clearCookie(env.SESSION_COOKIE_NAME, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: env.NODE_ENV === 'production',
+    path: '/',
+  });
 }

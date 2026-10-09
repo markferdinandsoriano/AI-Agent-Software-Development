@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { errorResponseSchema, meResponseSchema } from '@aico/shared';
@@ -14,7 +15,8 @@ import {
 } from '../../../test/helpers.ts';
 import { hashPassword } from './password.ts';
 import { requireOrg } from '../../plugins/auth.ts';
-import { hashToken } from './tokens.ts';
+import { signUp as signUpService } from './signup-service.ts';
+import { fingerprint, hashToken } from './tokens.ts';
 
 let app: FastifyInstance;
 beforeAll(async () => {
@@ -323,6 +325,187 @@ describe('requireOrg guard', () => {
       expect(errorResponseSchema.parse(noOrg.json()).error.code).toBe('NO_ORGANIZATION');
     } finally {
       await guarded.close();
+    }
+  });
+});
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const sessionWhere = (cookie: string) => ({ tokenHash: hashToken(tokenOf(cookie)) });
+const meWith = (cookie: string) => app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: { cookie } });
+
+describe('fix round 1', () => {
+  it('retries signup with a fresh slug on an organization slug collision', async () => {
+    const taken = `clash-${randomUUID().slice(0, 8)}`;
+    await testPrisma.organization.create({ data: { name: 'Existing', slug: taken } });
+    const slugs = [taken, `fresh-${randomUUID().slice(0, 8)}`];
+    const calls: string[] = [];
+    const email = uniqueEmail('slug');
+    await signUpService(
+      testPrisma,
+      { name: 'Slug', email, password: TEST_PASSWORD, organizationName: 'Whatever' },
+      null,
+      () => {
+        const slug = slugs[Math.min(calls.length, 1)]!;
+        calls.push(slug);
+        return slug;
+      },
+    );
+    expect(calls).toEqual(slugs);
+    const user = await testPrisma.user.findUniqueOrThrow({ where: { email }, include: { memberships: { include: { organization: true } } } });
+    expect(user.memberships[0]?.organization.slug).toBe(slugs[1]);
+  });
+
+  it('gives up after three slug collisions and still reports an email clash as a conflict', async () => {
+    const taken = `clash-${randomUUID().slice(0, 8)}`;
+    await testPrisma.organization.create({ data: { name: 'Existing', slug: taken } });
+    let calls = 0;
+    await expect(
+      signUpService(
+        testPrisma,
+        { name: 'Slug', email: uniqueEmail('slug'), password: TEST_PASSWORD, organizationName: 'X' },
+        null,
+        () => {
+          calls += 1;
+          return taken;
+        },
+      ),
+    ).rejects.toThrow();
+    expect(calls).toBe(3);
+  });
+
+  it('rejects a session older than 30 days even when recently used', async () => {
+    const owner = await signUp(app);
+    await testPrisma.session.update({
+      where: sessionWhere(owner.cookie),
+      data: { createdAt: new Date(Date.now() - 31 * DAY_MS), lastUsedAt: new Date(), expiresAt: new Date(Date.now() + DAY_MS) },
+    });
+    expect((await meWith(owner.cookie)).statusCode).toBe(401);
+  });
+
+  it('never refreshes expiry beyond createdAt + 30 days', async () => {
+    const owner = await signUp(app);
+    const createdAt = new Date(Date.now() - 29 * DAY_MS);
+    await testPrisma.session.update({
+      where: sessionWhere(owner.cookie),
+      data: { createdAt, lastUsedAt: new Date(Date.now() - 2 * 60 * 60 * 1000), expiresAt: new Date(Date.now() + 60_000) },
+    });
+    expect((await meWith(owner.cookie)).statusCode).toBe(200);
+    const row = await testPrisma.session.findUniqueOrThrow({ where: sessionWhere(owner.cookie) });
+    expect(row.expiresAt.getTime()).toBe(createdAt.getTime() + 30 * DAY_MS);
+  });
+
+  it('logout is idempotent and always clears the cookie', async () => {
+    const owner = await signUp(app);
+    const first = await app.inject({ method: 'POST', url: '/api/v1/auth/logout', headers: authed(owner.cookie) });
+    expect(first.statusCode).toBe(204);
+    const again = await app.inject({ method: 'POST', url: '/api/v1/auth/logout', headers: authed(owner.cookie) });
+    expect(again.statusCode).toBe(204);
+    expect(again.cookies.find((c) => c.name === 'aico_session')).toMatchObject({ value: '', httpOnly: true, sameSite: 'Lax', path: '/' });
+    const none = await app.inject({ method: 'POST', url: '/api/v1/auth/logout', headers: CLIENT_HEADERS });
+    expect(none.statusCode).toBe(204);
+    const logouts = await testPrisma.auditLog.count({ where: { organizationId: owner.organizationId, action: 'user.logged_out' } });
+    expect(logouts).toBe(1);
+  });
+
+  it('clears the cookie with Secure in production', async () => {
+    const prodApp = await createTestApp({ NODE_ENV: 'production', WEB_ORIGIN: 'https://app.example.com' });
+    try {
+      const response = await prodApp.inject({ method: 'POST', url: '/api/v1/auth/logout', headers: CLIENT_HEADERS });
+      expect(response.statusCode).toBe(204);
+      expect(response.cookies.find((c) => c.name === 'aico_session')).toMatchObject({ secure: true, httpOnly: true, sameSite: 'Lax' });
+    } finally {
+      await prodApp.close();
+    }
+  });
+
+  it('logs failed logins with a hashed email only', async () => {
+    const warnings: unknown[] = [];
+    const logged = await createTestApp(
+      {},
+      {
+        configure: (a) => {
+          a.addHook('onRequest', async (request) => {
+            request.log = Object.assign(Object.create(request.log) as typeof request.log, {
+              warn: (entry: unknown) => void warnings.push(entry),
+            });
+          });
+        },
+      },
+    );
+    try {
+      const email = uniqueEmail('ghost');
+      const response = await logged.inject({
+        method: 'POST',
+        url: '/api/v1/auth/login',
+        headers: CLIENT_HEADERS,
+        payload: { email, password: 'whatever password' },
+      });
+      expect(response.statusCode).toBe(401);
+      expect(warnings).toEqual([{ event: 'auth.login_failed', emailHash: fingerprint(email), ip: expect.any(String) }]);
+      expect(JSON.stringify(warnings)).not.toContain(email);
+      expect(fingerprint(email)).toMatch(/^[0-9a-f]{16}$/);
+    } finally {
+      await logged.close();
+    }
+  });
+
+  it('switching to the already-active organization writes nothing', async () => {
+    const owner = await signUp(app);
+    const before = await testPrisma.auditLog.count({ where: { organizationId: owner.organizationId } });
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/switch-organization',
+      headers: authed(owner.cookie),
+      payload: { organizationId: owner.organizationId },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(meResponseSchema.parse(response.json()).activeOrganization?.organizationId).toBe(owner.organizationId);
+    expect(await testPrisma.auditLog.count({ where: { organizationId: owner.organizationId } })).toBe(before);
+  });
+
+  it('audits a real switch with the previous organization', async () => {
+    const owner = await signUp(app);
+    const other = await signUp(app);
+    await testPrisma.membership.create({ data: { organizationId: other.organizationId, userId: owner.userId, role: 'VIEWER' } });
+    await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/switch-organization',
+      headers: authed(owner.cookie),
+      payload: { organizationId: other.organizationId },
+    });
+    const audit = await testPrisma.auditLog.findFirstOrThrow({
+      where: { organizationId: other.organizationId, action: 'session.organization_switched' },
+    });
+    expect(audit.metadata).toEqual({ fromOrganizationId: owner.organizationId });
+  });
+
+  it('responds 401 when the session is revoked between the auth hook and the handler', async () => {
+    const owner = await signUp(app);
+    const other = await signUp(app);
+    await testPrisma.membership.create({ data: { organizationId: other.organizationId, userId: owner.userId, role: 'VIEWER' } });
+    const racing = await createTestApp(
+      {},
+      {
+        configure: (a) => {
+          a.addHook('onRequest', async (request) => {
+            if (request.auth) await testPrisma.session.update({ where: { id: request.auth.sessionId }, data: { revokedAt: new Date() } });
+          });
+        },
+      },
+    );
+    try {
+      const response = await racing.inject({
+        method: 'POST',
+        url: '/api/v1/auth/switch-organization',
+        headers: authed(owner.cookie),
+        payload: { organizationId: other.organizationId },
+      });
+      expect(response.statusCode).toBe(401);
+      expect(errorResponseSchema.parse(response.json()).error.code).toBe('UNAUTHENTICATED');
+      const logout = await racing.inject({ method: 'POST', url: '/api/v1/auth/logout', headers: authed(owner.cookie) });
+      expect(logout.statusCode).toBe(204);
+    } finally {
+      await racing.close();
     }
   });
 });
