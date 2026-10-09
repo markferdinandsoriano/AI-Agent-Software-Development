@@ -27,6 +27,12 @@ const FIELD_LABELS: Record<DiffableConfigField, string> = {
   dailyCostLimitUsd: 'Daily cost limit (USD)',
 };
 
+function comparable(field: DiffableConfigField, value: DiffableConfig[DiffableConfigField]): string {
+  if (value === null) return 'null';
+  if (field === 'dailyCostLimitUsd') return JSON.stringify(Number(value).toFixed(2));
+  return JSON.stringify(value);
+}
+
 function display(field: DiffableConfigField, value: DiffableConfig[DiffableConfigField]): string {
   if (value === null) return 'Not set';
   if (Array.isArray(value)) return value.length === 0 ? 'None' : value.join(', ');
@@ -37,8 +43,14 @@ function display(field: DiffableConfigField, value: DiffableConfig[DiffableConfi
 
 export function diffAgentConfig(before: DiffableConfig, after: DiffableConfig): ConfigFieldChange[] {
   return DIFFABLE_CONFIG_FIELDS.flatMap((field) => {
-    const previous = display(field, before[field]);
-    const next = display(field, after[field]);
-    return previous === next ? [] : [{ field, label: FIELD_LABELS[field], before: previous, after: next }];
+    if (comparable(field, before[field]) === comparable(field, after[field])) return [];
+    return [
+      {
+        field,
+        label: FIELD_LABELS[field],
+        before: display(field, before[field]),
+        after: display(field, after[field]),
+      },
+    ];
   });
 }

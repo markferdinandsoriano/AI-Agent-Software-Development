@@ -1,8 +1,21 @@
 import { z } from 'zod';
 import { AGENT_ROLES, isKnownModel, MODEL_PROVIDERS } from '../agents.ts';
-import { isoDateTimeSchema, nameSchema, paginatedSchema, paginationQuerySchema } from './common.ts';
+import {
+  hasDefinedValue,
+  hasNoNullCharacters,
+  isoDateTimeSchema,
+  NULL_CHARACTER_MESSAGE,
+  nameSchema,
+  paginatedSchema,
+  paginationQuerySchema,
+} from './common.ts';
 
-const capabilitySchema = z.string().trim().min(1, 'Required').max(60, 'Must be at most 60 characters');
+const capabilitySchema = z
+  .string()
+  .trim()
+  .min(1, 'Required')
+  .max(60, 'Must be at most 60 characters')
+  .refine(hasNoNullCharacters, { message: NULL_CHARACTER_MESSAGE });
 
 export const usdAmountSchema = z
   .string()
@@ -13,7 +26,12 @@ export const agentConfigInputSchema = z
   .object({
     provider: z.enum(MODEL_PROVIDERS),
     model: z.string(),
-    systemInstructions: z.string().trim().min(1, 'Required').max(20_000, 'Must be at most 20000 characters'),
+    systemInstructions: z
+      .string()
+      .trim()
+      .min(1, 'Required')
+      .max(20_000, 'Must be at most 20000 characters')
+      .refine(hasNoNullCharacters, { message: NULL_CHARACTER_MESSAGE }),
     capabilities: z
       .array(capabilitySchema)
       .max(30, 'At most 30 capabilities')
@@ -77,7 +95,7 @@ export const updateAgentBodySchema = z
     departmentId: z.uuid().optional(),
     enabled: z.boolean().optional(),
   })
-  .refine((value) => Object.keys(value).length > 0, { message: 'Provide at least one field' });
+  .refine(hasDefinedValue, { message: 'Provide at least one field' });
 export type UpdateAgentBody = z.infer<typeof updateAgentBodySchema>;
 
 export const configVersionListResponseSchema = z.object({ items: z.array(agentConfigVersionSchema) });

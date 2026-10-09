@@ -34,4 +34,9 @@ describe('diffAgentConfig', () => {
       { field: 'dailyCostLimitUsd', label: 'Daily cost limit (USD)', before: '10.00', after: 'Not set' },
     ]);
   });
+
+  it('distinguishes capability lists that render identically', () => {
+    expect(diffAgentConfig({ ...base, capabilities: ['a, b'] }, { ...base, capabilities: ['a', 'b'] })).toHaveLength(1);
+    expect(diffAgentConfig({ ...base, capabilities: [] }, { ...base, capabilities: ['None'] })).toHaveLength(1);
+  });
 });

@@ -7,6 +7,7 @@ import {
   paginationQuerySchema,
   passwordSchema,
   signupBodySchema,
+  updateAgentBodySchema,
   updateDepartmentBodySchema,
 } from './index.ts';
 
@@ -90,5 +91,31 @@ describe('paginationQuerySchema', () => {
     expect(paginationQuerySchema.parse({}).limit).toBe(25);
     expect(paginationQuerySchema.parse({ limit: '50' }).limit).toBe(50);
     expect(paginationQuerySchema.safeParse({ limit: '101' }).success).toBe(false);
+  });
+});
+
+describe('input hardening', () => {
+  it('rejects NUL characters in names, descriptions, capabilities and instructions', () => {
+    expect(createDepartmentBodySchema.safeParse({ name: 'a\u0000b' }).success).toBe(false);
+    expect(createDepartmentBodySchema.safeParse({ name: 'Ops', description: 'a\u0000b' }).success).toBe(false);
+    expect(agentConfigInputSchema.safeParse({ ...validConfig, capabilities: ['a\u0000b'] }).success).toBe(false);
+    expect(agentConfigInputSchema.safeParse({ ...validConfig, systemInstructions: 'a\u0000b' }).success).toBe(false);
+  });
+  it('rejects names made only of zero-width characters', () => {
+    expect(createDepartmentBodySchema.safeParse({ name: '\u200B' }).success).toBe(false);
+    expect(createDepartmentBodySchema.safeParse({ name: '\u200B\u200D' }).success).toBe(false);
+    expect(createDepartmentBodySchema.safeParse({ name: 'Ops\u200B' }).success).toBe(true);
+  });
+  it('requires a defined value on update bodies', () => {
+    expect(updateDepartmentBodySchema.safeParse({ name: undefined }).success).toBe(false);
+    expect(updateAgentBodySchema.safeParse({ name: undefined }).success).toBe(false);
+    expect(updateAgentBodySchema.safeParse({ enabled: false }).success).toBe(true);
+  });
+  it('accepts only plain digit strings or numbers for limit', () => {
+    for (const bad of ['0', '101', 'abc', '0x10', '1e1', ' 5 ', '-1', '1.5']) {
+      expect(paginationQuerySchema.safeParse({ limit: bad }).success, bad).toBe(false);
+    }
+    expect(paginationQuerySchema.parse({ limit: 7 }).limit).toBe(7);
+    expect(paginationQuerySchema.parse({ limit: '100' }).limit).toBe(100);
   });
 });

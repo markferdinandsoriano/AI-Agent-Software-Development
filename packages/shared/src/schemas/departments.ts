@@ -1,5 +1,11 @@
 import { z } from 'zod';
-import { isoDateTimeSchema, nameSchema } from './common.ts';
+import {
+  hasDefinedValue,
+  hasNoNullCharacters,
+  isoDateTimeSchema,
+  NULL_CHARACTER_MESSAGE,
+  nameSchema,
+} from './common.ts';
 
 export const departmentSchema = z.object({
   id: z.uuid(),
@@ -18,6 +24,7 @@ const descriptionSchema = z
   .string()
   .trim()
   .max(500, 'Must be at most 500 characters')
+  .refine(hasNoNullCharacters, { message: NULL_CHARACTER_MESSAGE })
   .transform((value) => (value.length === 0 ? null : value))
   .nullable();
 
@@ -30,5 +37,5 @@ export type CreateDepartmentBody = z.infer<typeof createDepartmentBodySchema>;
 
 export const updateDepartmentBodySchema = createDepartmentBodySchema
   .partial()
-  .refine((value) => Object.keys(value).length > 0, { message: 'Provide at least one field' });
+  .refine(hasDefinedValue, { message: 'Provide at least one field' });
 export type UpdateDepartmentBody = z.infer<typeof updateDepartmentBodySchema>;
