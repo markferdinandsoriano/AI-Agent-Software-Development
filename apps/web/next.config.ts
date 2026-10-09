@@ -28,6 +28,7 @@ const contentSecurityPolicy = [
 const nextConfig: NextConfig = {
   transpilePackages: ['@aico/shared', '@aico/ui'],
   poweredByHeader: false,
+  agentRules: false,
   async headers() {
     return [
       {

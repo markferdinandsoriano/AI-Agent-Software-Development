@@ -14,3 +14,4 @@ apps/web/next-env.d.ts
 .superpowers/
 
 .playwright-mcp/
+apps/web/AGENTS.md

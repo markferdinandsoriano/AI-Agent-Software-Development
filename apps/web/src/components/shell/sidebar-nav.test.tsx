@@ -10,6 +10,6 @@ describe('SidebarNav', () => {
     render(<SidebarNav />);
     expect(screen.getByRole('link', { name: /Organization/ })).toHaveAttribute('aria-current', 'page');
     expect(screen.getByRole('link', { name: /Company Overview/ })).not.toHaveAttribute('aria-current');
-    expect(screen.getByRole('link', { name: /Projects.*Phase 2/ })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /^Projects, available in Phase 2$/ })).toBeInTheDocument();
   });
 });

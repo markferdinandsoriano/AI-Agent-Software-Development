@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { AUDIT_ACTIONS, type AuditLogEntry } from '@aico/shared';
-import { describeAuditEntry } from './format';
+import { describeAuditEntry, formatDateTime } from './format';
 
 const entry = (action: string, metadata: Record<string, unknown> = {}): AuditLogEntry => ({
   id: '0190a000-0000-7000-8000-000000000000',
@@ -14,10 +14,41 @@ const entry = (action: string, metadata: Record<string, unknown> = {}): AuditLog
 });
 
 describe('describeAuditEntry', () => {
-  it('describes every known action', () => {
-    for (const action of Object.values(AUDIT_ACTIONS)) {
-      expect(describeAuditEntry(entry(action)), action).not.toMatch(/^Unknown/);
-    }
+  const A = AUDIT_ACTIONS;
+  const cases: Array<[string, Record<string, unknown>, string]> = [
+    [A.USER_SIGNED_UP, {}, 'Ada created their account'],
+    [A.USER_LOGGED_IN, {}, 'Ada signed in'],
+    [A.USER_LOGGED_OUT, {}, 'Ada signed out'],
+    [A.ORGANIZATION_CREATED, { name: 'Acme' }, 'Ada created the organization “Acme”'],
+    [A.ORGANIZATION_CREATED, {}, 'Ada created the organization'],
+    [A.SESSION_ORGANIZATION_SWITCHED, {}, 'Ada switched to this organization'],
+    [A.DEPARTMENT_CREATED, { name: 'Eng' }, 'Ada created department “Eng”'],
+    [A.DEPARTMENT_CREATED, {}, 'Ada created department'],
+    [A.DEPARTMENT_UPDATED, {}, 'Ada updated a department'],
+    [A.DEPARTMENT_DELETED, { name: 'Eng' }, 'Ada deleted department “Eng”'],
+    [A.AGENT_CREATED, { name: 'CEO' }, 'Ada registered agent “CEO”'],
+    [A.AGENT_UPDATED, {}, 'Ada updated an agent'],
+    [A.AGENT_CONFIG_VERSION_CREATED, { version: 3 }, 'Ada saved agent configuration version 3'],
+    [A.AGENT_CONFIG_VERSION_CREATED, { version: '4' }, 'Ada saved agent configuration version 4'],
+    [A.AGENT_CONFIG_VERSION_CREATED, {}, 'Ada saved a new agent configuration version'],
+    [A.AGENT_DELETED, { name: 'CEO' }, 'Ada deleted agent “CEO”'],
+    [A.INVITATION_CREATED, { email: 'a@b.co', role: 'ADMIN' }, 'Ada invited a@b.co as Admin'],
+    [A.INVITATION_CREATED, { role: 'ADMIN' }, 'Ada invited someone as Admin'],
+    [A.INVITATION_REVOKED, { email: 'a@b.co' }, 'Ada revoked the invitation for a@b.co'],
+    [A.INVITATION_REVOKED, {}, 'Ada revoked the invitation for someone'],
+    [A.INVITATION_ACCEPTED, { role: 'VIEWER' }, 'Ada joined as Viewer'],
+    [A.MEMBER_ROLE_CHANGED, { from: 'VIEWER', to: 'ADMIN' }, 'Ada changed a member’s role from Viewer to Admin'],
+    [A.MEMBER_REMOVED, { email: 'a@b.co' }, 'Ada removed a@b.co'],
+    [A.MEMBER_REMOVED, {}, 'Ada removed a member'],
+  ];
+
+  it.each(cases)('describes %s %j', (action, metadata, expected) => {
+    expect(describeAuditEntry(entry(action, metadata))).toBe(expected);
+  });
+
+  it('covers every known action in the table', () => {
+    const covered = new Set(cases.map(([action]) => action));
+    for (const action of Object.values(A)) expect(covered.has(action), action).toBe(true);
   });
 
   it('includes useful metadata', () => {
@@ -36,5 +67,11 @@ describe('describeAuditEntry', () => {
 
   it('falls back for unknown actions', () => {
     expect(describeAuditEntry(entry('something.new'))).toBe('Unknown action: something.new');
+  });
+});
+
+describe('formatDateTime', () => {
+  it('formats in UTC with a label', () => {
+    expect(formatDateTime('2026-10-09T12:00:00.000Z')).toBe('Oct 9, 2026, 12:00 PM UTC');
   });
 });

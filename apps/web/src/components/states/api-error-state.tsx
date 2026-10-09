@@ -11,7 +11,7 @@ export function ApiErrorState({ error, title, as: Heading = 'h2' }: { error: Api
   const unreachable = error.code === 'API_UNREACHABLE';
   return (
     <div role="alert" className="grid justify-items-start gap-3 rounded-lg border border-border bg-card p-6">
-      <Heading className="text-base font-semibold">{unreachable ? unavailableHeading(error.code) : (title ?? unavailableHeading(error.code))}</Heading>
+      <Heading className="text-base font-semibold">{!unreachable && title ? title : unavailableHeading(error.code)}</Heading>
       <p className="text-sm text-muted-foreground">
         {unreachable
           ? 'The dashboard is running, but the API server is not responding. Check that it is running, then try again.'

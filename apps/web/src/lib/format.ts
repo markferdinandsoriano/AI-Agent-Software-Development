@@ -12,6 +12,11 @@ function text(metadata: Record<string, unknown>, key: string): string | undefine
   return typeof value === 'string' ? value : undefined;
 }
 
+function textOrNumber(metadata: Record<string, unknown>, key: string): string | undefined {
+  const value = metadata[key];
+  return typeof value === 'string' || typeof value === 'number' ? String(value) : undefined;
+}
+
 function isMemberRole(value: string | undefined): value is MemberRole {
   return value !== undefined && (MEMBER_ROLES as readonly string[]).includes(value);
 }
@@ -25,6 +30,7 @@ const quoted = (value: string | undefined) => (value ? ` “${value}”` : '');
 export function describeAuditEntry(entry: AuditLogEntry): string {
   const actor = entry.actor?.name ?? 'System';
   const m = entry.metadata;
+  const version = textOrNumber(m, 'version');
   switch (entry.action) {
     case AUDIT_ACTIONS.USER_SIGNED_UP:
       return `${actor} created their account`;
@@ -47,7 +53,7 @@ export function describeAuditEntry(entry: AuditLogEntry): string {
     case AUDIT_ACTIONS.AGENT_UPDATED:
       return `${actor} updated an agent`;
     case AUDIT_ACTIONS.AGENT_CONFIG_VERSION_CREATED:
-      return `${actor} saved agent configuration version ${String(m.version ?? '')}`.trimEnd();
+      return version === undefined ? `${actor} saved a new agent configuration version` : `${actor} saved agent configuration version ${version}`;
     case AUDIT_ACTIONS.AGENT_DELETED:
       return `${actor} deleted agent${quoted(text(m, 'name'))}`;
     case AUDIT_ACTIONS.INVITATION_CREATED:

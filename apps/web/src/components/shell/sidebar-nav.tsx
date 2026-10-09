@@ -27,7 +27,10 @@ export function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
                 <Icon aria-hidden="true" className="size-4 shrink-0" />
                 <span className="min-w-0 flex-1 truncate">{item.label}</span>
                 {item.availableInPhase !== null ? (
-                  <span className="text-[11px] text-muted-foreground">Phase {item.availableInPhase}</span>
+                  <span className="text-[11px] text-muted-foreground">
+                    <span className="sr-only">, available in</span>{' '}
+                    Phase {item.availableInPhase}
+                  </span>
                 ) : null}
               </Link>
             </li>

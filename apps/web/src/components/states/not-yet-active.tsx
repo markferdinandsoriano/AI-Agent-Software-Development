@@ -1,10 +1,12 @@
+import { useId } from 'react';
 import { Badge } from '@aico/ui';
 
 export function NotYetActive({ title, phase, description, items }: { title: string; phase: number; description: string; items?: string[] }) {
+  const titleId = useId();
   return (
-    <section aria-labelledby="not-yet-active-title" className="grid gap-3 rounded-lg border border-dashed border-border p-6">
+    <section aria-labelledby={titleId} className="grid gap-3 rounded-lg border border-dashed border-border p-6">
       <div className="flex flex-wrap items-center gap-2">
-        <h2 id="not-yet-active-title" className="text-base font-semibold">
+        <h2 id={titleId} className="text-base font-semibold">
           {title}
         </h2>
         <Badge variant="outline">Available in Phase {phase}</Badge>

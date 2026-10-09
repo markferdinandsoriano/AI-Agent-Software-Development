@@ -7,26 +7,14 @@ import { EmptyState } from '@/components/states/empty-state';
 import { NotYetActive } from '@/components/states/not-yet-active';
 import { PageHeader } from '@/components/states/page-header';
 import { apiGet } from '@/lib/api/client';
+import { getMe } from '@/lib/session';
 import { describeAuditEntry, formatDateTime } from '@/lib/format';
+import { OverviewStats } from './overview-stats';
 
 export const metadata: Metadata = { title: 'Company Overview' };
 
-function Stat({ label, value, detail, href }: { label: string; value: number; detail?: string; href: string }) {
-  return (
-    <Card>
-      <CardContent className="grid gap-1 pt-5">
-        <p className="text-sm text-muted-foreground">{label}</p>
-        <p className="text-3xl font-semibold tabular-nums">{value}</p>
-        <Link href={href} className="text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground">
-          {detail ?? 'View'}
-        </Link>
-      </CardContent>
-    </Card>
-  );
-}
-
 export default async function OverviewPage() {
-  const overview = await apiGet('/api/v1/overview', overviewResponseSchema);
+  const [overview, me] = await Promise.all([apiGet('/api/v1/overview', overviewResponseSchema), getMe()]);
   if (!overview.ok) {
     return (
       <>
@@ -35,17 +23,14 @@ export default async function OverviewPage() {
       </>
     );
   }
+  if (!me.ok || !me.data.activeOrganization) return <ApiErrorState error={me.ok ? { status: 403, code: 'NO_ORGANIZATION', message: 'No active organization.' } : me.error} />;
   const { counts, recentActivity } = overview.data;
+  const role = me.data.activeOrganization.role;
 
   return (
     <>
       <PageHeader title="Company Overview" description="Live configuration of your AI organization." />
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <Stat label="Departments" value={counts.departments} href="/organization" detail="View organization" />
-        <Stat label="Agents" value={counts.agents} href="/organization" detail={`${counts.enabledAgents} enabled`} />
-        <Stat label="Members" value={counts.members} href="/settings/members" detail="Manage members" />
-        <Stat label="Pending invitations" value={counts.pendingInvitations} href="/settings/invitations" detail="Manage invitations" />
-      </div>
+      <OverviewStats counts={counts} memberRole={role} />
 
       <div className="mt-6 grid gap-6 lg:grid-cols-[1fr_22rem]">
         <Card>
