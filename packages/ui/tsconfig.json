@@ -1,0 +1,1 @@
+{ "extends": "@aico/config/tsconfig.react.json", "include": ["src", "test", "vitest.config.ts"] }

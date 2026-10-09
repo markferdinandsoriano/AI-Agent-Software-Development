@@ -1,0 +1,80 @@
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --background: oklch(0.99 0 0);
+  --foreground: oklch(0.21 0.012 260);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.21 0.012 260);
+  --muted: oklch(0.965 0.004 260);
+  --muted-foreground: oklch(0.47 0.012 260);
+  --border: oklch(0.91 0.006 260);
+  --input: oklch(0.86 0.008 260);
+  --ring: oklch(0.5 0.16 265);
+  --primary: oklch(0.45 0.16 265);
+  --primary-foreground: oklch(0.99 0 0);
+  --secondary: oklch(0.95 0.01 265);
+  --secondary-foreground: oklch(0.3 0.06 265);
+  --destructive: oklch(0.52 0.2 25);
+  --destructive-foreground: oklch(0.99 0 0);
+  --success: oklch(0.48 0.12 150);
+  --warning: oklch(0.55 0.13 70);
+}
+
+.dark {
+  --background: oklch(0.17 0.01 260);
+  --foreground: oklch(0.96 0.004 260);
+  --card: oklch(0.2 0.012 260);
+  --card-foreground: oklch(0.96 0.004 260);
+  --muted: oklch(0.25 0.012 260);
+  --muted-foreground: oklch(0.73 0.012 260);
+  --border: oklch(0.31 0.012 260);
+  --input: oklch(0.38 0.012 260);
+  --ring: oklch(0.74 0.13 265);
+  --primary: oklch(0.74 0.13 265);
+  --primary-foreground: oklch(0.17 0.01 260);
+  --secondary: oklch(0.28 0.03 265);
+  --secondary-foreground: oklch(0.92 0.02 265);
+  --destructive: oklch(0.68 0.19 25);
+  --destructive-foreground: oklch(0.17 0.01 260);
+  --success: oklch(0.75 0.14 150);
+  --warning: oklch(0.8 0.13 75);
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --font-sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+}
+
+@layer base {
+  *,
+  ::before,
+  ::after {
+    border-color: var(--color-border);
+  }
+  html {
+    color-scheme: light;
+  }
+  html.dark {
+    color-scheme: dark;
+  }
+  body {
+    background-color: var(--color-background);
+    color: var(--color-foreground);
+  }
+}
