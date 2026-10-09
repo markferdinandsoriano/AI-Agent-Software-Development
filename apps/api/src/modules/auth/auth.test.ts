@@ -15,6 +15,9 @@ import {
 } from '../../../test/helpers.ts';
 import { hashPassword } from './password.ts';
 import { requireOrg } from '../../plugins/auth.ts';
+import type { PrismaClient } from '@aico/database';
+import { AppError } from '../../lib/errors.ts';
+import { isUniqueConstraintError } from '../../lib/prisma-errors.ts';
 import { signUp as signUpService } from './signup-service.ts';
 import { fingerprint, hashToken } from './tokens.ts';
 
@@ -355,22 +358,40 @@ describe('fix round 1', () => {
     expect(user.memberships[0]?.organization.slug).toBe(slugs[1]);
   });
 
-  it('gives up after three slug collisions and still reports an email clash as a conflict', async () => {
+  it('gives up after three slug collisions', async () => {
     const taken = `clash-${randomUUID().slice(0, 8)}`;
     await testPrisma.organization.create({ data: { name: 'Existing', slug: taken } });
     let calls = 0;
-    await expect(
-      signUpService(
-        testPrisma,
-        { name: 'Slug', email: uniqueEmail('slug'), password: TEST_PASSWORD, organizationName: 'X' },
-        null,
-        () => {
-          calls += 1;
-          return taken;
-        },
-      ),
-    ).rejects.toThrow();
+    const error: unknown = await signUpService(
+      testPrisma,
+      { name: 'Slug', email: uniqueEmail('slug'), password: TEST_PASSWORD, organizationName: 'X' },
+      null,
+      () => {
+        calls += 1;
+        return taken;
+      },
+    ).catch((caught: unknown) => caught);
+    expect(isUniqueConstraintError(error)).toBe(true);
     expect(calls).toBe(3);
+  });
+
+  it('reports a conflict when the email is taken between the pre-check and the transaction', async () => {
+    const email = uniqueEmail('race');
+    // The email is claimed after signUp's pre-check passes, just before its transaction starts.
+    const racing = {
+      user: testPrisma.user,
+      $transaction: async (...args: Parameters<typeof testPrisma.$transaction>) => {
+        await testPrisma.user.create({ data: { email, name: 'Winner', passwordHash: 'x' } });
+        return testPrisma.$transaction(...args);
+      },
+    } as unknown as PrismaClient;
+    const error: unknown = await signUpService(
+      racing,
+      { name: 'Loser', email, password: TEST_PASSWORD, organizationName: 'X' },
+      null,
+    ).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(AppError);
+    expect(error).toMatchObject({ statusCode: 409, code: 'CONFLICT' });
   });
 
   it('rejects a session older than 30 days even when recently used', async () => {
