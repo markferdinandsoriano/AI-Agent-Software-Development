@@ -23,7 +23,15 @@ export default async function OverviewPage() {
       </>
     );
   }
-  if (!me.ok || !me.data.activeOrganization) return <ApiErrorState error={me.ok ? { status: 403, code: 'NO_ORGANIZATION', message: 'No active organization.' } : me.error} />;
+  if (!me.ok || !me.data.activeOrganization) {
+    const error = me.ok ? { status: 403, code: 'NO_ORGANIZATION' as const, message: 'No active organization.' } : me.error;
+    return (
+      <>
+        <PageHeader title="Company Overview" />
+        <ApiErrorState error={error} />
+      </>
+    );
+  }
   const { counts, recentActivity } = overview.data;
   const role = me.data.activeOrganization.role;
 

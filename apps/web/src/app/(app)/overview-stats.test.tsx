@@ -1,6 +1,6 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import { OverviewStats } from '../../app/(app)/overview-stats';
+import { OverviewStats } from './overview-stats';
 
 const counts = { departments: 9, agents: 2, enabledAgents: 1, members: 3, pendingInvitations: 4 };
 

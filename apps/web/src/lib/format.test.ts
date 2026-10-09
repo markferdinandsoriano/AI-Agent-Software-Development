@@ -72,6 +72,8 @@ describe('describeAuditEntry', () => {
 
 describe('formatDateTime', () => {
   it('formats in UTC with a label', () => {
-    expect(formatDateTime('2026-10-09T12:00:00.000Z')).toBe('Oct 9, 2026, 12:00 PM UTC');
+    // Newer ICU builds emit U+202F or U+00A0 around the time; normalise so any Node build passes.
+    const normalised = formatDateTime('2026-10-09T12:00:00.000Z').replace(/[\u202f\u00a0]/g, ' ');
+    expect(normalised).toBe('Oct 9, 2026, 12:00 PM UTC');
   });
 });
