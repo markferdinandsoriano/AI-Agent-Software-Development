@@ -8,10 +8,12 @@
     "start": "node dist/main.js",
     "typecheck": "tsc -p tsconfig.json",
     "lint": "eslint .",
-    "test": "vitest run"
+    "test": "vitest run",
+    "artifacts:gc": "tsx scripts/artifacts-gc.ts"
   },
   "dependencies": {
     "@aico/agent-runtime": "workspace:*",
+    "@aico/artifact-store": "workspace:*",
     "@aico/database": "workspace:*",
     "@aico/observability": "workspace:*",
     "@aico/orchestration": "workspace:*",

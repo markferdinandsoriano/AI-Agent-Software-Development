@@ -1,30 +1,50 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { TEST_DATABASE_URL } from '@aico/database/testing';
 
 const workerDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const scratch = mkdtempSync(path.join(tmpdir(), 'aico-worker-smoke-'));
+afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+
+function baseEnv(overrides: Record<string, string>): NodeJS.ProcessEnv {
+  return {
+    PATH: process.env.PATH,
+    NODE_ENV: 'test',
+    WORKER_SKIP_DOTENV: '1',
+    DATABASE_URL: TEST_DATABASE_URL,
+    // A private, empty queue: the smoke run can never claim another test's job.
+    WORKER_QUEUE: `smoke-${randomUUID()}`,
+    WORKER_CONCURRENCY: '1',
+    LOG_LEVEL: 'info',
+    ...overrides,
+  };
+}
+
+/** Runs the bundle until it exits (startup failures exit at once). */
+async function runToExit(env: NodeJS.ProcessEnv): Promise<{ code: number | null; stderr: string }> {
+  const child = spawn(process.execPath, ['dist/main.js'], { cwd: workerDir, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let stderr = '';
+  child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString()));
+  const timer = setTimeout(() => child.kill('SIGKILL'), 15_000);
+  const [code] = (await once(child, 'exit')) as [number | null];
+  clearTimeout(timer);
+  return { code, stderr };
+}
 
 /** `pnpm build` must produce a bundle that actually starts (bundled CommonJS dependencies can crash an ESM bundle). */
 describe('built worker bundle', () => {
   it('starts with node dist/main.js, serves /health and stops cleanly', async () => {
     execFileSync('pnpm', ['exec', 'tsup'], { cwd: workerDir, stdio: 'pipe' });
+    const artifacts = path.join(scratch, 'artifacts-test');
     const child = spawn(process.execPath, ['dist/main.js'], {
       cwd: workerDir,
-      env: {
-        PATH: process.env.PATH,
-        NODE_ENV: 'test',
-        WORKER_SKIP_DOTENV: '1',
-        DATABASE_URL: TEST_DATABASE_URL,
-        // A private, empty queue: the smoke run can never claim another test's job.
-        WORKER_QUEUE: `smoke-${randomUUID()}`,
-        WORKER_CONCURRENCY: '1',
-        WORKER_HEALTH_PORT: '0',
-        LOG_LEVEL: 'info',
-      },
+      env: baseEnv({ WORKER_HEALTH_PORT: '0', ARTIFACT_STORE_DIR: artifacts }),
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stdout = '';
@@ -55,5 +75,29 @@ describe('built worker bundle', () => {
     }
     const [code] = exited ? [child.exitCode] : ((await once(child, 'exit')) as [number | null]);
     expect(code).toBe(0);
+    // REQ-17: the startup probe created the store root, private to this user.
+    expect(existsSync(artifacts)).toBe(true);
+    expect(statSync(artifacts).mode & 0o777).toBe(0o700);
+  });
+
+  it('exits 1 with a clear message when the artifact store root cannot be written (AC-12)', async () => {
+    const locked = path.join(scratch, 'locked');
+    mkdirSync(locked, { mode: 0o500 });
+    try {
+      const { code, stderr } = await runToExit(baseEnv({ ARTIFACT_STORE_DIR: path.join(locked, 'artifacts') }));
+      expect(code).toBe(1);
+      expect(stderr).toMatch(/Artifact store unavailable/);
+    } finally {
+      chmodSync(locked, 0o700);
+    }
+  });
+
+  it('exits 1 when the reserved s3 driver is selected or the root is relative', async () => {
+    const s3 = await runToExit(baseEnv({ ARTIFACT_STORE_DRIVER: 's3' }));
+    expect(s3.code).toBe(1);
+    expect(s3.stderr).toMatch(/s3 is not implemented/);
+    const relative = await runToExit(baseEnv({ ARTIFACT_STORE_DIR: 'relative/artifacts' }));
+    expect(relative.code).toBe(1);
+    expect(relative.stderr).toMatch(/ARTIFACT_STORE_DIR/);
   });
 });

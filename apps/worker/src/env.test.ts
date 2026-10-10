@@ -21,9 +21,17 @@ describe('loadWorkerEnv', () => {
       WORKER_HEARTBEAT_MS: 30_000,
       WORKER_QUEUE: 'orchestration',
       LOG_LEVEL: 'info',
+      ARTIFACT_STORE_DRIVER: 'filesystem',
     });
+    expect(loadWorkerEnv({ ...base, NODE_ENV: 'test' }).ARTIFACT_STORE_DIR).toBeUndefined();
     expect(loadWorkerEnv({ ...base, NODE_ENV: 'test' }).WORKER_HEALTH_PORT).toBeUndefined();
     expect(loadWorkerEnv({ ...base, NODE_ENV: 'development' }).WORKER_MODEL_TRANSPORT).toBe('claude-cli');
+  });
+
+  it('accepts an absolute artifact store root and refuses a relative one or the s3 driver (REQ-16)', () => {
+    expect(loadWorkerEnv({ ...base, ARTIFACT_STORE_DIR: '/srv/artifacts' }).ARTIFACT_STORE_DIR).toBe('/srv/artifacts');
+    expect(() => loadWorkerEnv({ ...base, ARTIFACT_STORE_DIR: 'data/artifacts' })).toThrow(/ARTIFACT_STORE_DIR/);
+    expect(() => loadWorkerEnv({ ...base, ARTIFACT_STORE_DRIVER: 's3' })).toThrow(/s3 is not implemented/);
   });
 
   it('requires DATABASE_URL and validates numbers and amounts', () => {

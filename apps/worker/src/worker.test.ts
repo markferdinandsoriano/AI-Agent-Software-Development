@@ -4,7 +4,7 @@ import { createPrismaClient } from '@aico/database';
 import { TEST_DATABASE_URL } from '@aico/database/testing';
 import { createLogger } from '@aico/observability';
 import { cancelProject, Orchestrator } from '@aico/orchestration';
-import { createCompany, createProject, uniqueQueue } from '@aico/orchestration/testing';
+import { createCompany, createProject, testArtifactStore, uniqueQueue } from '@aico/orchestration/testing';
 import { startHealthServer } from './health.ts';
 import { Worker } from './worker.ts';
 
@@ -13,7 +13,7 @@ afterAll(() => prisma.$disconnect());
 const logger = createLogger({ name: 'worker-test', level: 'silent' });
 
 function worker(transport = new FakeTransport(), concurrency = 2, heartbeatMs?: number) {
-  const orchestrator = new Orchestrator({ prisma, transport, logger, queue: uniqueQueue('worker'), workerId: 'test-worker', heartbeatMs });
+  const orchestrator = new Orchestrator({ prisma, transport, artifactStore: testArtifactStore(), logger, queue: uniqueQueue('worker'), workerId: 'test-worker', heartbeatMs });
   return { orchestrator, worker: new Worker({ orchestrator, concurrency, pollIntervalMs: 50, logger }) };
 }
 
@@ -27,7 +27,7 @@ async function waitFor<T>(read: () => Promise<T>, done: (value: T) => boolean, t
 }
 
 describe('worker end to end (fake transport)', () => {
-  it('takes a project from brief to completed: CEO → BA', async () => {
+  it('takes a project from brief to completed: CEO → BA → PM → Eng Lead', async () => {
     const { orchestrator, worker: w } = worker();
     const company = await createCompany(prisma);
     const { project } = await createProject(prisma, { ...company, ceoId: company.ceo.id, queue: orchestrator.queue });
@@ -42,10 +42,16 @@ describe('worker end to end (fake transport)', () => {
       await w.stop();
     }
     const tasks = await prisma.task.findMany({ where: { projectId: project.id }, orderBy: { id: 'asc' } });
-    expect(tasks.filter((t) => t.status === 'succeeded').map((t) => t.assigneeRole)).toEqual(['CEO', 'BUSINESS_ANALYST']);
+    expect(tasks.filter((t) => t.status === 'succeeded').map((t) => t.assigneeRole)).toEqual([
+      'CEO',
+      'ENGINEERING_LEAD',
+      'PRODUCT_MANAGER',
+      'BUSINESS_ANALYST',
+    ]);
     const runs = await prisma.agentRun.findMany({ where: { projectId: project.id } });
-    expect(runs).toHaveLength(2);
-    expect(await prisma.costRecord.count({ where: { projectId: project.id } })).toBe(2);
+    expect(runs).toHaveLength(4);
+    expect(await prisma.costRecord.count({ where: { projectId: project.id } })).toBe(4);
+    expect(await prisma.artifact.count({ where: { projectId: project.id } })).toBe(3);
   });
 
   it('runs several projects concurrently without double-processing', async () => {
@@ -65,7 +71,7 @@ describe('worker end to end (fake transport)', () => {
       await w.stop();
     }
     const runs = await prisma.agentRun.findMany({ where: { projectId: { in: projects.map((p) => p.id) } } });
-    expect(runs).toHaveLength(8);
+    expect(runs).toHaveLength(16);
     expect(runs.every((r) => r.attempt === 1 && r.status === 'succeeded')).toBe(true);
   });
 

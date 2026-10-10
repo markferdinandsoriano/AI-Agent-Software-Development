@@ -1,4 +1,6 @@
+import path from 'node:path';
 import { z } from 'zod';
+import { ARTIFACT_STORE_DRIVERS } from '@aico/artifact-store';
 import { DEFAULT_DAILY_LIMIT_USD, DEFAULT_RUN_BUDGET_USD, MODEL_TRANSPORTS, ORCHESTRATION_QUEUE } from '@aico/shared';
 
 const int = (min: number, max: number) => z.coerce.number().int().min(min).max(max);
@@ -43,6 +45,14 @@ export const workerEnvSchema = z
     WORKER_HEALTH_PORT: int(0, 65_535).optional(),
     WORKER_HEALTH_HOST: z.string().min(1).default('127.0.0.1'),
     LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+    /** Artifact store driver (ADR 0009): `filesystem`; `s3` is reserved and refused. */
+    ARTIFACT_STORE_DRIVER: z.enum(ARTIFACT_STORE_DRIVERS).default('filesystem'),
+    /** Absolute root of the filesystem store; default `<repo>/.data/artifacts` (A-8). Must match the API's. */
+    ARTIFACT_STORE_DIR: z
+      .string()
+      .min(1)
+      .refine((value) => path.isAbsolute(value), 'Must be an absolute path')
+      .optional(),
   })
   .transform((env) => ({
     ...env,
@@ -54,6 +64,13 @@ export const workerEnvSchema = z
         code: 'custom',
         path: ['WORKER_MODEL_TRANSPORT'],
         message: 'anthropic-api is not implemented yet (ADR 0007); use claude-cli',
+      });
+    }
+    if (env.ARTIFACT_STORE_DRIVER === 's3') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['ARTIFACT_STORE_DRIVER'],
+        message: 's3 is not implemented yet (ADR 0009); use filesystem',
       });
     }
     if (env.WORKER_MODEL_TRANSPORT === 'fake' && env.NODE_ENV === 'production') {
