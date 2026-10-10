@@ -241,7 +241,7 @@ describe('Phase 5 sandbox steps (REQ-23, REQ-26, AC-18, AC-20)', () => {
       expect(joined).toContain(flag);
     }
     expect(args.slice(-AUDIT_COMMAND.length)).toEqual([...AUDIT_COMMAND]);
-    expect(AUDIT_COMMAND).toEqual(['npm', 'audit', '--json', '--package-lock-only', '--ignore-scripts']);
+    expect(AUDIT_COMMAND).toEqual(['npm', 'audit', '--json', '--package-lock-only', '--ignore-scripts', '--fetch-retries=1', '--fetch-timeout=10000']);
     expect(joined).not.toMatch(/TOKEN|--env-host|--privileged/);
     expect(() => buildAuditPodmanArgs({ manifestDir: '/a:/etc', runId, containerName: 'x', image: base.image, timeoutSeconds: 1 })).toThrow(/absolute path/);
   });

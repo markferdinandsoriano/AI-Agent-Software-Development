@@ -71,8 +71,12 @@ export interface SandboxRunner {
   killRun?(runId: string): Promise<void>;
 }
 
-/** The audit command (never a shell string). `npm audit` runs no lifecycle scripts; ignore-scripts is set as well. */
-export const AUDIT_COMMAND: readonly string[] = ['npm', 'audit', '--json', '--package-lock-only', '--ignore-scripts'];
+/**
+ * The audit command (never a shell string). `npm audit` runs no lifecycle scripts; ignore-scripts is set as well. One
+ * retry and a 10 s fetch timeout (P-5): a slow registry fails the audit fast (the orchestrator falls back to a recent
+ * cached result) instead of holding a container for npm's default retries.
+ */
+export const AUDIT_COMMAND: readonly string[] = ['npm', 'audit', '--json', '--package-lock-only', '--ignore-scripts', '--fetch-retries=1', '--fetch-timeout=10000'];
 /** The audit report is capped at this many bytes; a larger one is an error. */
 export const AUDIT_REPORT_MAX_BYTES = 4 * 1024 * 1024;
 

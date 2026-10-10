@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DEFAULT_PODMAN_LIMITS, listManagedContainers, PodmanSandboxRunner, preparePodman, sweepManagedContainers } from '../src/podman.ts';
+import { AUDIT_COMMAND } from '../src/types.ts';
 
 /**
  * The real podman driver (AC-9, AC-20) against a tiny fixture repository with no dependencies, so `npm ci` needs no
@@ -201,7 +202,7 @@ describe.skipIf(!imageAvailable)('podman sandbox (integration)', () => {
     const { buildAuditPodmanArgs } = await import('../src/podman.ts');
     const args = buildAuditPodmanArgs({ manifestDir: dir, runId: randomUUID(), containerName: `aico-it-${randomUUID().slice(0, 8)}`, image: (await preparePodman({ image: IMAGE })).image, timeoutSeconds: 60 });
     // Same container shape, a different command: touching the mount fails.
-    const probe = [...args.slice(0, -5), 'sh', '-c', 'touch /audit/x 2>&1; ls /audit'];
+    const probe = [...args.slice(0, -AUDIT_COMMAND.length), 'sh', '-c', 'touch /audit/x 2>&1; ls /audit'];
     const out = execFileSync('podman', probe, { encoding: 'utf8' });
     expect(out).toMatch(/Read-only file system/);
     expect(out).toContain('package.json');
