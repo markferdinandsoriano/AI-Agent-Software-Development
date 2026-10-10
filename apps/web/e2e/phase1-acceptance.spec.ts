@@ -44,11 +44,13 @@ test('owner signs up, creates a department, registers an agent, edits it, and ev
   await page.getByLabel('Model').selectOption('claude-sonnet-5-5');
   await page.getByRole('button', { name: 'Save as version 2' }).click();
   await expect(page.getByText('Current configuration · version 2')).toBeVisible();
+  await expect(skillLink).toBeVisible();
   await expect(page.getByText('Version 1', { exact: true })).toBeVisible();
   await expectAccessible(page);
 
   await page.reload();
   await expect(page.getByText('Current configuration · version 2')).toBeVisible();
+  await expect(skillLink).toBeVisible();
   await page.goto('/organization');
   await page.getByRole('treeitem', { name: /Executive Office/ }).locator('> div').first().click();
   await expect(page.getByRole('link', { name: 'Chief Executive' })).toBeVisible();

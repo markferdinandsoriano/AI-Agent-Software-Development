@@ -34,6 +34,7 @@ Monorepo, shared contract, PostgreSQL and Prisma with integrity constraints, ses
 - `GET /projects/:id` returns every task output (worst case about 0.7 MB with 11 tasks at the 64 KB cap) and the project page polls it every 3 s while work is active. Phase 2B replaces polling with SSE (LISTEN/NOTIFY) and a status-only payload, loading outputs on demand.
 - Create delegated tasks with `createMany` instead of one insert per delegation (at most 10 today).
 - Re-probe the `claude` CLI on every upgrade to confirm user memory (`~/.claude/CLAUDE.md`) stays out of agent prompts (ADR 0007).
+- Load agent skill links during agent execution: fetch and snapshot the linked SKILL.md at run time, with SSRF protections and size limits. Today links are stored and shown only.
 
 ## Phase 2: Functional Agent Orchestration
 1. Spike and ADR: durable workflow engine (Temporal vs a PostgreSQL job table with an outbox).

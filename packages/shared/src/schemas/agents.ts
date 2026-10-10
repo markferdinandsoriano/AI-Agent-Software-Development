@@ -20,11 +20,16 @@ const capabilitySchema = z
 
 const SKILL_LINK_MESSAGE = 'Enter an https:// link';
 
+// The WHATWG URL parser silently strips tab/CR/LF, so reject them (and any other whitespace or control character) up front.
+const hasWhitespaceOrControl = (value: string): boolean =>
+  /\s/.test(value) || [...value].some((char) => char.charCodeAt(0) <= 0x1f || char.charCodeAt(0) === 0x7f);
+
 const skillLinkSchema = z
   .string()
   .trim()
   .max(2_048, 'Must be at most 2048 characters')
   .refine(hasNoNullCharacters, { message: NULL_CHARACTER_MESSAGE })
+  .refine((value) => !hasWhitespaceOrControl(value), { message: SKILL_LINK_MESSAGE })
   .superRefine((value, ctx) => {
     let url: URL;
     try {

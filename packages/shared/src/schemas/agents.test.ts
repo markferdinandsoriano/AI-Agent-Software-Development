@@ -53,6 +53,13 @@ describe('agent config skills', () => {
     expect(messages(['https://user@example.com/skill'])).toContain('Links must not contain credentials');
   });
 
+  it.each(['https://git\nhub.com/x', 'https://example.com/a b', 'https://example.com/\tx'])(
+    'rejects whitespace and control characters inside %j',
+    (link) => {
+      expect(messages([link])).toContain('Enter an https:// link');
+    },
+  );
+
   it('rejects over-long links and null characters', () => {
     expect(messages([`https://example.com/${'a'.repeat(2_048)}`])).toContain('Must be at most 2048 characters');
     expect(parseSkills(['https://example.com/a\u0000b']).success).toBe(false);
