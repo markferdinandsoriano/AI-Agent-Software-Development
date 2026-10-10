@@ -68,13 +68,13 @@ describe('TechnicalPlanCard (Phase 4 ux §6.2)', () => {
     expect(card).toHaveTextContent('Traces to: US-1, ST-2');
     const wont = within(card).getByText('2 tasks won’t run now').closest('details')!;
     expect(wont).not.toHaveAttribute('open');
-    expect(wont).toHaveTextContent('Task security-review · Security Engineer · runs in Phase 5');
-    expect(card).not.toHaveTextContent('Tasks that depend on a Phase 5 task');
+    expect(wont).toHaveTextContent('Task security-review · Security Engineer · no Security Engineer agent is available, so it will be blocked');
+    expect(card).not.toHaveTextContent('Phase 5');
     expect(within(card).getByRole('heading', { name: 'What happens next' })).toBeInTheDocument();
-    expect(within(card).getAllByRole('listitem').at(-1)).toHaveTextContent('No person reviews the code first; security and QA review arrive in Phase 5.');
-    expect(card).toHaveTextContent(
-      'Approving starts paid runs for the UI/UX, frontend and backend agents. Coding runs take longer and usually cost more than planning runs',
+    expect(within(card).getAllByRole('listitem').at(-1)).toHaveTextContent(
+      'A pull request merges into main automatically once its quality gate passes and the tasks it depends on have merged.',
     );
+    expect(card).toHaveTextContent('Approving starts paid runs for the UI/UX, frontend and backend agents. Each pull request also starts a security and a QA review run');
     expect(card).toHaveTextContent('Today: $0.123400 of $10.00 organization limit.');
     expect(within(card).getByRole('button', { name: 'Approve technical plan for “Spring launch”' })).toHaveTextContent('Approve technical plan');
     expect(within(card).getByRole('button', { name: 'Reject technical plan for “Spring launch”…' })).toHaveTextContent('Reject…');
@@ -120,14 +120,29 @@ describe('TechnicalPlanCard (Phase 4 ux §6.2)', () => {
     expect(within(dialog).getByRole('button', { name: 'Keep reviewing' })).toBeInTheDocument();
   });
 
-  it('names only the roles that run, and the Phase 5 dependency line', () => {
-    const backendOnly: TechnicalPlanPayload = {
+  it('lists the test plan first with no estimate, and warns when no QA agent can write it (§8)', () => {
+    const withPlan: TechnicalPlanPayload = {
       ...payload,
-      tasks: [task('api', 'BACKEND'), task('qa', 'QA', { runnable: false }), task('docs', 'FRONTEND', { dependsOn: ['qa'], runnable: true })],
+      tasks: [task('api', 'BACKEND', { dependsOn: ['qa-test-plan'] }), task('qa-test-plan', 'QA', { title: 'Plan the tests', estimate: null, traceIds: [] })],
     };
-    render(<TechnicalPlanCard {...base} payload={backendOnly} spend={null} manage={false} headingLevel="h3" focusAfter="next-approval" />);
-    expect(screen.getByText(/^Approving starts paid runs for the frontend and backend agents\./)).toBeInTheDocument();
-    expect(screen.queryByText(/design spec/)).not.toBeInTheDocument();
-    expect(screen.getByText('Tasks that depend on a Phase 5 task wait for it and don’t run in this phase.')).toBeInTheDocument();
+    const { rerender } = render(<TechnicalPlanCard {...base} payload={withPlan} manage headingLevel="h3" focusAfter="next-approval" />);
+    const items = screen.getAllByRole('listitem');
+    expect(items[0]).toHaveTextContent('Plan the tests· QA· Agent qa-test-plan· Estimate: —no estimate');
+    expect(items[0]).not.toHaveTextContent('Traces to');
+    expect(screen.getByText('What it does')).toBeInTheDocument();
+    expect(screen.getByText(/^2 tasks will run when the technical plan is approved: 1 test plan and 1 backend\./)).toBeInTheDocument();
+    expect(items[1]).toHaveTextContent('After: “Plan the tests”');
+    expect(screen.queryByText('No QA agent is available')).not.toBeInTheDocument();
+
+    const noQa: TechnicalPlanPayload = { ...withPlan, tasks: [withPlan.tasks[0]!, { ...withPlan.tasks[1]!, runnable: false, agentName: null }] };
+    rerender(
+      <TechnicalPlanCard {...base} payload={noQa} readiness={{ policy: { maxRounds: 1, reviewsOn: true }, missing: ['QA'] }} manage headingLevel="h3" focusAfter="next-approval" />,
+    );
+    const note = screen.getByText('No QA agent is available').closest('[role="note"]')!;
+    expect(note).toHaveTextContent('Without one the test plan can’t be written');
+    expect(note).toHaveTextContent('Reviews need a QA agent: without it, coding tasks stop before any model call.');
+    expect(within(note as HTMLElement).getByRole('link', { name: 'Register a QA agent' })).toHaveAttribute('href', '/organization/agents/new');
+    expect(screen.getByText('Plan the tests').closest('li')).toHaveTextContent('no QA agent is available, so it will be blocked, and every coding task waits on it');
+    expect(screen.getByText(/for up to 1 fix round;/)).toBeInTheDocument();
   });
 });

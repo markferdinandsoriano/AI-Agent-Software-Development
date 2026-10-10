@@ -85,13 +85,13 @@ describe('HandoffTimeline', () => {
   it('groups the Eng Lead’s engineering tasks into one closed disclosure after its entry', () => {
     const items = chain();
     render(<HandoffTimeline projectId={projectId} projectName="Spring launch" items={items} />);
-    const summary = screen.getByText('2 engineering tasks handed off, 1 for roles that run in Phase 5');
+    const summary = screen.getByText('2 engineering tasks handed off');
     const details = summary.closest('details')!;
     expect(details).not.toHaveAttribute('open');
     const rows = within(details).getByRole('list', { name: 'Engineering tasks from Eli' });
     expect(within(rows).getAllByRole('listitem')).toHaveLength(2);
     expect(within(rows).getByText('Build the API')).toBeInTheDocument();
-    expect(within(rows).getByText('Runs in Phase 5')).toBeInTheDocument();
+    expect(within(rows).queryByText(/Phase 5/)).not.toBeInTheDocument();
     expect(within(rows).getByRole('link', { name: 'View task: “Build the API”' })).toHaveTextContent(/^View task/);
     expect(document.getElementById(`handoff-${items[5]!.task.id}`)).toBeInTheDocument();
     const order = Array.from(document.querySelectorAll('[id^="handoff-"]')).map((el) => el.id).filter((id) => !id.endsWith('-title'));

@@ -1,6 +1,6 @@
 import { AGENT_ROLE_LABELS, type EngineeringLeadTechnicalPlanOutput } from '@aico/shared';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableRowHeader } from '@aico/ui';
-import { engineeringTasksIntro, estimateLabel, phaseForRole } from '@/lib/artifacts/format';
+import { engineeringTasksIntro, estimateLabel } from '@/lib/artifacts/format';
 import { AnchorLink } from './anchor';
 import { ANCHOR_TARGET, Criteria, type DocSectionSpec, listSection, MUTED_LABEL, NoneListed, PROSE, TextList } from './document';
 import { LabelledList, type RefContext, RefList } from './ref-list';
@@ -134,7 +134,6 @@ function NonFunctional({ items }: { items: Plan['nonFunctional'] }) {
 
 function EngineeringTaskBlock({ task, byKey, context }: { task: EngineeringTask; byKey: ReadonlyMap<string, EngineeringTask>; context: RefContext }) {
   const anchor = engAnchor(task.key);
-  const phase = phaseForRole(task.role);
   return (
     <article id={anchor} tabIndex={-1} aria-labelledby={`${anchor}-heading`} className={`grid gap-2 rounded-lg border border-border p-4 ${ANCHOR_TARGET}`}>
       <h3 id={`${anchor}-heading`} className="text-base font-semibold [overflow-wrap:anywhere]">
@@ -144,12 +143,6 @@ function EngineeringTaskBlock({ task, byKey, context }: { task: EngineeringTask;
         <span>{AGENT_ROLE_LABELS[task.role]}</span>
         <span aria-hidden="true">·</span>
         <span>{estimateLabel(task.estimate)}</span>
-        {phase ? (
-          <>
-            <span aria-hidden="true">·</span>
-            <span>Runs in Phase {phase}</span>
-          </>
-        ) : null}
       </p>
       <p className="font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">Key: {task.key}</p>
       <div className="grid gap-1">

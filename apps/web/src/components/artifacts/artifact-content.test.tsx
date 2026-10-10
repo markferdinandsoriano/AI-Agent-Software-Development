@@ -157,7 +157,7 @@ describe('ArtifactContent: technical plan', () => {
     expect(screen.getByRole('heading', { level: 4, name: 'Brief' })).toBeInTheDocument();
     expect(screen.getByRole('region', { name: 'Non-functional approach' })).toHaveTextContent('axe on every page.');
     expect(
-      screen.getByText('3 engineering tasks: 2 for UI/UX, Frontend and Backend run in this phase, and 1 for Security and QA runs in Phase 5.'),
+      screen.getByText('3 engineering tasks: 1 UI/UX, 1 frontend and 1 QA.'),
     ).toBeInTheDocument();
     const web = document.getElementById('eng-web')!;
     expect(web).toHaveAttribute('tabindex', '-1');

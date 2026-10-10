@@ -3,6 +3,31 @@ import { describeRunEvent, formatElapsed } from './format';
 
 const e = (type: string, payload: Record<string, unknown> = {}) => ({ type, payload });
 
+describe('describeRunEvent: Phase 5 (§13.3)', () => {
+  it('words the quality-gate events from ids, counts and codes only', () => {
+    expect(describeRunEvent(e('secrets.scanned', { hits: 0, blockingHits: 0 }), 'Bo')).toBe('Secret scan: nothing found.');
+    expect(describeRunEvent(e('secrets.scanned', { hits: 2, blockingHits: 0 }), 'Bo')).toBe('Secret scan: 2 low-severity findings, tracked as defects.');
+    expect(describeRunEvent(e('secrets.scanned', { hits: 1, blockingHits: 1 }), 'Bo')).toBe('Secret scan blocked the change: 1 possible secret. Nothing was pushed.');
+    expect(describeRunEvent(e('audit.finished', { status: 'passed', cached: false, stale: false }), 'Bo')).toBe('Dependency audit passed.');
+    expect(describeRunEvent(e('audit.finished', { status: 'failed', blockingAdvisoryCount: 2, stale: true }), 'Bo')).toBe('Dependency audit found 2 blocking advisories (saved result).');
+    expect(describeRunEvent(e('audit.finished', { status: 'error' }), 'Bo')).toBe('Dependency audit couldn’t run.');
+    expect(describeRunEvent(e('review.started', { purpose: 'qa_review', round: 1 }), 'Bo')).toBe('QA review started (round 1).');
+    expect(describeRunEvent(e('review.started', { purpose: 'security_review', round: 0 }), 'Bo')).toBe('Security review started (first review).');
+    expect(describeRunEvent(e('review.finished', { purpose: 'security_review', verdict: 'passed' }), 'Bo')).toBe('Security review: passed.');
+    expect(describeRunEvent(e('review.finished', { purpose: 'qa_review', verdict: 'changes_requested', counts: { critical: 0, high: 2, medium: 1, low: 0 } }), 'Bo')).toBe(
+      'QA review: changes requested, 3 findings.',
+    );
+    expect(describeRunEvent(e('review.finished', { purpose: 'qa_review', verdict: 'error' }), 'Bo')).toBe('QA review: output invalid.');
+    expect(describeRunEvent(e('defects.recorded', { defectCount: 3, fixedCount: 1 }), 'Bo')).toBe('3 defects recorded; 1 earlier defect reported fixed.');
+    expect(describeRunEvent(e('defects.recorded', { defectCount: 1, fixedCount: 0 }), 'Bo')).toBe('1 defect recorded.');
+    expect(describeRunEvent(e('remediation.started', { round: 1, defectCount: 2 }), 'Bo')).toBe('Fix round 1 started for 2 defects.');
+    expect(describeRunEvent(e('gate.decided', { defectCount: 4 }), 'Bo')).toBe('Waiting for an owner or admin decision: 4 blocking defects.');
+    expect(describeRunEvent(e('diff.rejected', { reasons: [{ code: 'secret_detected', path: 'a.ts', line: 3, ruleId: 'npm_token' }] }), 'Bo')).toContain(
+      'it contains what looks like a secret (npm token) in a.ts, line 3. The value isn’t stored or shown',
+    );
+  });
+});
+
 describe('describeRunEvent', () => {
   it('words each event type from the preview fields only', () => {
     expect(describeRunEvent(e('run.started', { attempt: 2 }), 'Bea')).toBe('Run started (attempt 2).');

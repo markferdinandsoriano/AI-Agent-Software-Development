@@ -13,6 +13,7 @@ const KIND_LABELS: Record<ArtifactKind, string> = {
   requirements: 'Requirements',
   backlog: 'Backlog',
   technical_plan: 'Technical plan',
+  test_plan: 'Test plan',
   design_spec: 'Design spec',
   code_change: 'Code change',
 };
@@ -90,42 +91,31 @@ export function backlogCountSentence(backlog: { epics: readonly { stories: reado
   return `${plural(backlog.epics.length, 'epic', 'epics')} and ${plural(stories.length, 'story', 'stories')}: ${count('must')} must, ${count('should')} should, ${count('could')} could, ${count('wont')} won’t.`;
 }
 
-const LEGACY_PHASE_4: TaskBlockedReason = 'role_not_runnable_until_phase_4';
+/** Rows written before their role could run (legacy blocks; every role runs from Phase 5). */
+const LEGACY_ROLE_REASONS: readonly (TaskBlockedReason | null | undefined)[] = ['role_not_runnable_until_phase_4', 'role_not_runnable_until_phase_5'];
 
-/** Engineering tasks that run in this phase, wait for Phase 5, or are legacy rows recorded before their role ran. */
-function phaseCounts(tasks: readonly { role: AgentRole; blockedReason?: TaskBlockedReason | null }[]) {
-  let now = 0;
-  let phase5 = 0;
-  let legacy = 0;
-  for (const task of tasks) {
-    if (task.blockedReason === LEGACY_PHASE_4) legacy += 1;
-    else if (phaseForRole(task.role) === 5) phase5 += 1;
-    else now += 1;
-  }
-  return { now, phase5, legacy };
-}
+const ROLE_WORDS: [AgentRole, string][] = [
+  ['UI_UX', 'UI/UX'],
+  ['FRONTEND', 'frontend'],
+  ['BACKEND', 'backend'],
+  ['SECURITY', 'security'],
+  ['QA', 'QA'],
+];
 
-const runVerb = (n: number) => (n === 1 ? 'runs' : 'run');
-
-/** The technical plan's "Engineering tasks" intro; zero parts are left out. */
+/** The technical plan's "Engineering tasks" intro: "{n} engineering tasks: {a} UI/UX, …"; zero parts are left out. */
 export function engineeringTasksIntro(tasks: readonly { role: AgentRole }[]): string {
   const head = plural(tasks.length, 'engineering task', 'engineering tasks');
-  const { now, phase5 } = phaseCounts(tasks);
-  const parts: string[] = [];
-  if (now > 0) parts.push(`${now} for UI/UX, Frontend and Backend ${runVerb(now)} in this phase`);
-  if (phase5 > 0) parts.push(`${phase5} for Security and QA ${runVerb(phase5)} in Phase 5`);
-  return parts.length === 0 ? `${head}.` : `${head}: ${parts.join(', and ')}.`;
+  const parts = ROLE_WORDS.map(([role, word]) => [tasks.filter((t) => t.role === role).length, word] as const)
+    .filter(([n]) => n > 0)
+    .map(([n, word]) => `${n} ${word}`);
+  return parts.length === 0 ? `${head}.` : `${head}: ${joinWords(parts)}.`;
 }
 
-/** The line above the engineering tasks on the project page (Phase 4 ux spec §7.2); zero parts are left out. */
+/** The line above the engineering tasks on the project page; legacy rows are counted. */
 export function projectEngineeringIntro(tasks: readonly { role: AgentRole; blockedReason?: TaskBlockedReason | null }[]): string {
   const head = `${plural(tasks.length, 'engineering task', 'engineering tasks')} proposed in the technical plan`;
-  const { now, phase5, legacy } = phaseCounts(tasks);
-  const parts: string[] = [];
-  if (now > 0) parts.push(`${now} ${runVerb(now)} in this phase`);
-  if (legacy > 0) parts.push(`${legacy} recorded before their roles could run`);
-  if (phase5 > 0) parts.push(parts.length === 0 ? `${phase5} ${runVerb(phase5)} in Phase 5` : `${phase5} in Phase 5`);
-  return parts.length === 0 ? `${head}.` : `${head}: ${joinWords(parts)}.`;
+  const legacy = tasks.filter((t) => LEGACY_ROLE_REASONS.includes(t.blockedReason)).length;
+  return legacy === 0 ? `${head}.` : `${head}: ${legacy} recorded before their roles could run.`;
 }
 
 /** A filter result for a paged list: "N artifacts." or, when a next page exists, "25 artifacts shown, more on the next page." */

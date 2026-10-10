@@ -18,7 +18,7 @@ export function RetryTask({
 }: {
   view: RetryView;
   projectId: string;
-  task: { id: string; title: string; assignee: { id: string; name: string } | null };
+  task: { id: string; title: string; assignee: { id: string; name: string } | null; assigneeRole?: string };
 }) {
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
   const [state, formAction, pending] = useActionState(async (previous: ActionState, formData: FormData) => {
@@ -54,6 +54,7 @@ export function RetryTask({
             <input type="hidden" name="taskId" value={task.id} />
             <input type="hidden" name="agentId" value={task.assignee?.id ?? ''} />
             <input type="hidden" name="agentName" value={task.assignee?.name ?? ''} />
+            <input type="hidden" name="taskRole" value={task.assigneeRole ?? ''} />
             <SubmitButton variant="outline" size="sm" pending={pending} pendingLabel="Retrying…">
               Retry{' '}<span className="sr-only">“{task.title}”</span>
             </SubmitButton>

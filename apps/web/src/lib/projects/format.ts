@@ -1,6 +1,6 @@
 import { isCodingRole, LATER_PHASE_BLOCKED_REASONS, type AgentRole, type ProjectStatus, type RunFailureCategory, type RunStatus, type TaskStatus } from '@aico/shared';
 import { formatLimit, stepLabel } from '../repositories/format';
-import { guardrailReasonText } from '../runs/engineering';
+import { type GuardrailReasonInput, guardrailReasonText } from '../runs/engineering';
 
 export type StatusVariant = 'neutral' | 'outline' | 'success' | 'warning' | 'destructive';
 export interface StatusBadge {
@@ -36,6 +36,7 @@ const RUN_STATUS: Record<RunStatus, StatusBadge> = {
   timed_out: { label: 'Timed out', variant: 'destructive' },
   budget_exceeded: { label: 'Budget limit reached', variant: 'warning' },
   cancelled: { label: 'Cancelled', variant: 'neutral' },
+  needs_input: { label: 'Waiting for decision', variant: 'warning' },
 };
 
 /** Unknown values (a newer API) render as a neutral badge with the raw value instead of crashing. */
@@ -107,6 +108,8 @@ export interface FailureContext {
   /** Only the task's latest run says what happens next. */
   latest?: boolean;
   taskStatus?: string;
+  /** The task's blocked reason, when it is blocked (Phase 5 `review_unavailable` wording). */
+  blockedReason?: string | null;
   /** Attempts the task has made so far, and its limit. */
   attempts?: number;
   maxAttempts?: number;
@@ -134,7 +137,7 @@ function engineeringFailureText(
   run: {
     failureDetail?: string | null;
     failureMessage: string | null;
-    guardrailReasons?: readonly { code: string; path?: string | undefined }[];
+    guardrailReasons?: readonly GuardrailReasonInput[];
     failedStep?: string | null;
   },
   context: FailureContext | undefined,
@@ -149,6 +152,7 @@ function engineeringFailureText(
       return `${lead} on the agent’s change, and failed again after one correction. Nothing was merged.${retryTail(context)}`;
     }
     case 'check_infrastructure':
+      if (run.failedStep === 'audit') return `The dependency audit couldn’t reach the package registry and no recent saved result exists. Nothing was merged.${retryTail(context)}`;
       return `${step ?? 'A check'} couldn’t run (the package registry or container runtime was unavailable). Nothing was merged.${retryTail(context)}`;
     case 'merge_conflict':
       return `The change conflicted with work merged into main while this task ran, so its pull request was closed.${retryTail(context, true)}`;
@@ -166,6 +170,19 @@ function engineeringFailureText(
       return 'This project’s repository was created with a different Git provider than the worker now uses. Switch the worker back to that provider, or ask an admin to move the repository.';
     case 'sandbox_unavailable':
       return `The isolated container for checks couldn’t start on the worker. Nothing was merged.${retryTail(context)}`;
+    case 'review_unavailable':
+      if (context?.taskStatus === 'blocked' && context.blockedReason === 'org_budget_exceeded') {
+        return 'The organization reached its daily limit before a review could start. Nothing was merged. The task can be retried once the limit resets or is raised.';
+      }
+      if (context?.taskStatus === 'blocked') {
+        const lead = 'No enabled Security or QA agent could review the change (missing, disabled, suspended or at its daily limit), so the run stopped. Nothing was merged.';
+        return context.manage ? `${lead} Register or enable one, then retry the task.` : lead;
+      }
+      return `A review agent didn’t respond or its model call failed. Nothing was merged.${retryTail(context)}`;
+    case 'review_invalid':
+      return 'A review agent’s output was invalid even after one correction, so the review couldn’t be used and the pull request was closed. Nothing was merged. Retrying runs the task again from the latest main.';
+    case 'gate_rejected':
+      return 'An owner or admin rejected the quality gate. The pull request was closed and its open defects were marked obsolete. Retrying runs the task again from the latest main.';
     default:
       return null;
   }
@@ -192,7 +209,7 @@ export function failureExplanation(
     costUnknown?: boolean;
     storageFailure?: string | null;
     failureDetail?: string | null;
-    guardrailReasons?: readonly { code: string; path?: string | undefined }[];
+    guardrailReasons?: readonly GuardrailReasonInput[];
     runTimeoutSeconds?: number | null;
     failedStep?: string | null;
   },
@@ -209,6 +226,12 @@ export function failureExplanation(
     engineeringCategoryText(category, run, context?.role) ??
     (category !== null && Object.hasOwn(FAILURE_TEXT, category) ? FAILURE_TEXT[category as RunFailureCategory] : 'The run failed.');
   return `Why it failed: ${text}${run.failureMessage ? ` Details: ${run.failureMessage}` : ''}`;
+}
+
+/** The explanation row of a `needs_input` run (§1.13); the count when known. */
+export function needsInputExplanation(blocking?: number): string {
+  const what = blocking === undefined ? 'blocking defects' : `${blocking} blocking ${blocking === 1 ? 'defect' : 'defects'}`;
+  return `The run stopped with ${what} for an owner or admin to decide. It made no further model calls.`;
 }
 
 const LATER_PHASE = new Set<string>(LATER_PHASE_BLOCKED_REASONS);

@@ -35,7 +35,8 @@ const SCOPE_TYPES: Record<Exclude<LiveScope, 'project' | 'conversations' | 'repo
   tasks: ['task.status', 'project.status', 'approval.status', 'pull_request.status'],
   repositories: ['repository.status', 'pull_request.status'],
   activity: ['run.status', 'run.cost'],
-  approvals: ['approval.status', 'project.status'],
+  // Quality-gate cards also refresh when their pull request closes while waiting (Phase 5 ux §2.1).
+  approvals: ['approval.status', 'project.status', 'pull_request.status'],
   budget: ['run.cost', 'budget.org_limit', 'agent.status'],
   nav: ['approval.status'],
 };
@@ -142,7 +143,17 @@ export function describeActivityChanges(previous: ActivitySnapshot, next: Activi
 
 export interface ApprovalsSnapshot {
   /** `kind` is absent on project plans recorded by older snapshots; it reads as a project plan. */
-  items: { id: string; project: string; status: string; kind?: string }[];
+  items: { id: string; project: string; status: string; kind?: string; task?: string | null }[];
+}
+
+function qualityGateSentence(item: ApprovalsSnapshot['items'][number], old: string | undefined): string | null {
+  const task = item.task ?? 'a task';
+  if (item.status === 'pending') return old === undefined ? `New quality gate waiting for a decision: “${task}” in “${item.project}”.` : null;
+  if (old !== 'pending') return null;
+  if (item.status === 'approved') return `Quality gate for “${task}” accepted.`;
+  if (item.status === 'rejected') return `Quality gate for “${task}” rejected.`;
+  if (item.status === 'cancelled') return `Quality gate for “${task}” was withdrawn because the project was cancelled.`;
+  return null;
 }
 
 /** The project-plan sentences are unchanged; technical plans say so (Phase 4 ux §6.7). */
@@ -153,6 +164,11 @@ export function describeApprovalChanges(previous: ApprovalsSnapshot, next: Appro
   for (const item of next.items) {
     const old = before.get(item.id);
     if (old === item.status) continue;
+    if (item.kind === 'quality_gate') {
+      const sentence = qualityGateSentence(item, old);
+      if (sentence) (item.status === 'pending' ? created : decided).push(sentence);
+      continue;
+    }
     const technical = item.kind === 'technical_plan';
     const plan = technical ? 'Technical plan' : 'Plan';
     if (item.status === 'pending') {

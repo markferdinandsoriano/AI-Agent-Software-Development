@@ -8,7 +8,9 @@ import { formatUsd, sumUsd, taskAnchorId } from '@/lib/projects/format';
 import { retryView } from '@/lib/projects/retry';
 import { mergeShort, pullRequestStatusWord } from '@/lib/repositories/format';
 import { CheckSummaryText } from '@/components/repositories/parts';
-import { BlockedNote, phase5DependencyContent } from './blocked-note';
+import { EstimateText } from '@/components/approvals/technical-plan-details';
+import { gateStateText } from '@/lib/quality/format';
+import { BlockedNote, isTestPlanProjectTask } from './blocked-note';
 import { RetryTask } from './retry-task';
 import { RunHistory } from './run-history';
 import { TaskStatusBadge } from './status-badges';
@@ -40,16 +42,39 @@ function joinLinks(tasks: readonly ProjectTask[]): ReactNode {
   ));
 }
 
+/** The task's latest run (highest attempt, then newest). */
+function latestRun(runs: readonly ProjectRun[]): ProjectRun | undefined {
+  return [...runs].sort((a, b) => b.attempt - a.attempt || b.createdAt.localeCompare(a.createdAt))[0];
+}
+
+function decisionHref(task: ProjectTask): string {
+  return task.latestPullRequest ? `/pull-requests/${task.latestPullRequest.id}#decision-heading` : '/approvals';
+}
+
+/** Waiting behind a quality gate (§9.2): told apart by the task's approval kind, or (fallback) its pull request. */
+const waitsOnQualityGate = (task: ProjectTask) => task.approvalKind === 'quality_gate' || task.latestPullRequest?.mergeState === 'awaiting_decision';
+
 function attemptText(task: ProjectTask): string {
   // A shutdown requeue can push the attempt past the maximum; then "of {max}" would be false and is dropped.
   const attempt = Math.max(task.attempts, 1);
   return `Running — attempt ${attempt}${attempt <= task.maxAttempts ? ` of ${task.maxAttempts}` : ''}.`;
 }
 
-/** The status line of a UI/UX, frontend or backend task (Phase 4 ux §7.2 item 1). */
-function StatusLine({ task, ctx }: { task: ProjectTask; ctx: EngineeringContext }) {
+/** The status line of an engineering task (Phase 4 ux §7.2 item 1, Phase 5 ux §9.2). */
+function StatusLine({ task, ctx, runs }: { task: ProjectTask; ctx: EngineeringContext; runs: readonly ProjectRun[] }) {
+  const pr = task.latestPullRequest;
   switch (task.status) {
     case 'awaiting_approval':
+      if (waitsOnQualityGate(task)) {
+        return (
+          <p className="text-sm">
+            Waiting for an owner or admin to accept or reject the quality gate{pr ? ` of pull request #${pr.number}` : ''}: blocking defects remain.{' '}
+            <Link href={decisionHref(task)} className={LINK}>
+              {ctx.manage ? 'Review the decision' : 'View the decision'}
+            </Link>
+          </p>
+        );
+      }
       return (
         <p className="text-sm">
           Waiting for the technical plan to be approved.{' '}
@@ -70,16 +95,52 @@ function StatusLine({ task, ctx }: { task: ProjectTask; ctx: EngineeringContext 
     }
     case 'queued':
       return <p className="text-sm">Queued. It starts when the worker picks it up.</p>;
-    case 'running':
-      return <p className="text-sm">{task.assigneeRole === 'UI_UX' ? `${attemptText(task)} The agent is writing the design spec.` : attemptText(task)}</p>;
-    case 'succeeded':
-      return isCodingRole(task.assigneeRole) ? <p className="text-sm">Merged into main.</p> : null;
-    case 'failed':
+    case 'running': {
+      let detail = '';
+      if (task.assigneeRole === 'UI_UX') detail = ' The agent is writing the design spec.';
+      else if (isTestPlanProjectTask(task)) detail = ' The QA agent is writing the test plan.';
+      else if (pr?.mergeState === 'reviewing') detail = ' The pull request is being reviewed.';
+      else if (pr?.mergeState === 'remediating') detail = ' The agent is fixing review findings.';
+      return <p className="text-sm">{`${attemptText(task)}${detail}`}</p>;
+    }
+    case 'succeeded': {
+      if (!isCodingRole(task.assigneeRole) || isTestPlanProjectTask(task)) return null;
+      if (pr?.status === 'merged') return <p className="text-sm">Merged into main.</p>;
+      const change = [...task.artifacts].filter((artifact) => artifact.kind === 'code_change').sort((a, b) => b.version - a.version)[0];
       return (
         <p className="text-sm">
-          Failed after {task.attempts} {task.attempts === 1 ? 'attempt' : 'attempts'}.
+          Finished without a change: the agent explained why none was needed.
+          {change ? (
+            <>
+              {' '}
+              <Link href={`/artifacts/${change.id}#no-change`} aria-label={`Read why “${task.title}” needed no change`} className={LINK}>
+                Read why
+              </Link>
+            </>
+          ) : null}
         </p>
       );
+    }
+    case 'failed': {
+      const failed = (
+        <>
+          Failed after {task.attempts} {task.attempts === 1 ? 'attempt' : 'attempts'}.
+        </>
+      );
+      if (pr?.closedReason === 'gate_rejected') {
+        const approvalId = [...runs].reverse().find((run) => run.qualityGateApprovalId)?.qualityGateApprovalId;
+        return (
+          <p className="text-sm">
+            An owner or admin rejected the quality gate.{' '}
+            <Link href={approvalId ? `/approvals#approval-${approvalId}` : '/approvals'} className={LINK}>
+              View the decision
+            </Link>{' '}
+            {failed}
+          </p>
+        );
+      }
+      return <p className="text-sm">{failed}</p>;
+    }
     case 'cancelled':
       return task.blockedReason === 'plan_rejected' ? (
         <p className="text-sm">
@@ -92,32 +153,54 @@ function StatusLine({ task, ctx }: { task: ProjectTask; ctx: EngineeringContext 
         <p className="text-sm">Not run: the project was cancelled.</p>
       );
     case 'blocked':
-      return <BlockedNote task={task} tasksById={ctx.tasksById} manage={ctx.manage} />;
+      if (task.blockedReason === 'role_not_runnable_until_phase_4') {
+        return <p className="text-sm">Recorded before {AGENT_ROLE_LABELS[task.assigneeRole]} agents could run.</p>;
+      }
+      return <BlockedNote task={task} tasksById={ctx.tasksById} manage={ctx.manage} failureDetail={latestRun(runs)?.failureDetail ?? null} />;
     default:
       return null;
   }
 }
 
-/** The one-line note of a task that can't run in this phase (security, QA, or legacy and dependent rows). */
-function PhaseLine({ task, ctx }: { task: ProjectTask; ctx: EngineeringContext }) {
-  const role = AGENT_ROLE_LABELS[task.assigneeRole];
-  switch (task.blockedReason) {
-    case 'role_not_runnable_until_phase_5':
-      return (
-        <p className="text-sm">
-          <span className="font-medium">Runs in Phase 5.</span> {role} agents don’t run yet.
-        </p>
-      );
-    case 'role_not_runnable_until_phase_4':
-      return <p className="text-sm">Recorded before {role} agents could run.</p>;
-    case 'dependency_not_runnable_until_phase_5':
-      return <p className="text-sm [overflow-wrap:anywhere]">{phase5DependencyContent(task, ctx.tasksById)}</p>;
-    default:
-      return null;
-  }
+/** "· Quality gate: …" and "· Open defects: {n}" (Phase 5 ux §9.1); nothing before Phase 5 or before any review. */
+function GateParts({ task }: { task: ProjectTask }) {
+  const pr = task.latestPullRequest;
+  if (!pr) return null;
+  const gate = gateStateText(pr.gateState);
+  if (!gate) return null;
+  const ran = pr.gateState !== 'pending';
+  return (
+    <>
+      <span aria-hidden="true">·</span>
+      {pr.gateState === 'awaiting_decision' ? (
+        <Link href={`/pull-requests/${pr.id}#decision-heading`} className={LINK}>
+          {gate}
+        </Link>
+      ) : (
+        <span>{gate}</span>
+      )}
+      {pr.openDefectCount > 0 ? (
+        <>
+          <span aria-hidden="true">·</span>
+          <Link
+            href={`/defects?taskId=${task.id}&status=open`}
+            aria-label={`${pr.openDefectCount} open ${pr.openDefectCount === 1 ? 'defect' : 'defects'} for “${task.title}”`}
+            className={LINK}
+          >
+            Open defects: {pr.openDefectCount}
+          </Link>
+        </>
+      ) : ran ? (
+        <>
+          <span aria-hidden="true">·</span>
+          <span>No open defects</span>
+        </>
+      ) : null}
+    </>
+  );
 }
 
-/** Branch, pull request, checks and merge state of the latest pull request (Phase 4 ux §7.2 item 2, A-9). */
+/** Branch, pull request, checks, merge state and the quality gate of the latest pull request (Phase 4 ux §7.2 item 2, A-9). */
 function CodeLine({ task }: { task: ProjectTask }) {
   const pr = task.latestPullRequest;
   if (!pr) return task.status === 'running' ? <p className="text-sm text-muted-foreground">No pull request yet.</p> : null;
@@ -136,6 +219,7 @@ function CodeLine({ task }: { task: ProjectTask }) {
       <span>
         <span className="text-muted-foreground">Merge:</span> {mergeShort(pr.mergeState)}
       </span>
+      <GateParts task={task} />
     </p>
   );
 }
@@ -175,12 +259,11 @@ function ArtifactsLine({ task }: { task: ProjectTask }) {
  */
 export function EngineeringTaskBlock({ task, ctx }: { task: ProjectTask; ctx: EngineeringContext }) {
   const anchor = taskAnchorId(task.id);
-  const role = AGENT_ROLE_LABELS[task.assigneeRole];
+  const testPlan = isTestPlanProjectTask(task);
+  const role = testPlan ? 'QA' : AGENT_ROLE_LABELS[task.assigneeRole];
   const runnable = isEngineeringRunnableRole(task.assigneeRole);
-  const phaseReason =
-    task.status === 'blocked' &&
-    (task.blockedReason === 'role_not_runnable_until_phase_5' || task.blockedReason === 'role_not_runnable_until_phase_4' || task.blockedReason === 'dependency_not_runnable_until_phase_5');
   const dependencies = task.dependsOnTaskIds.map((id) => ctx.tasksById.get(id)).filter((t): t is ProjectTask => t !== undefined);
+  const dependenciesSucceeded = dependencies.every((dependency) => dependency.status === 'succeeded');
   const runs = ctx.runs.filter((run) => run.taskId === task.id);
   return (
     <article
@@ -204,10 +287,10 @@ export function EngineeringTaskBlock({ task, ctx }: { task: ProjectTask; ctx: En
         )}
         <span aria-hidden="true">·</span>
         <TaskStatusBadge status={task.status} />
-        {task.estimate ? (
+        {task.estimate || testPlan ? (
           <>
             <span aria-hidden="true">·</span>
-            <span>{estimateLabel(task.estimate)}</span>
+            <span>{task.estimate ? estimateLabel(task.estimate) : <EstimateText estimate={null} />}</span>
           </>
         ) : null}
         {runs.length > 0 ? (
@@ -217,12 +300,12 @@ export function EngineeringTaskBlock({ task, ctx }: { task: ProjectTask; ctx: En
           </>
         ) : null}
       </p>
-      {phaseReason ? <PhaseLine task={task} ctx={ctx} /> : runnable ? <StatusLine task={task} ctx={ctx} /> : null}
-      {runnable && isCodingRole(task.assigneeRole) ? <CodeLine task={task} /> : null}
-      {runnable ? <EarlierPullRequests task={task} /> : null}
+      {runnable ? <StatusLine task={task} ctx={ctx} runs={runs} /> : null}
+      {runnable && isCodingRole(task.assigneeRole) && !testPlan ? <CodeLine task={task} /> : null}
+      {runnable && !testPlan ? <EarlierPullRequests task={task} /> : null}
       <ArtifactsLine task={task} />
-      {runnable ? <RetryTask view={retryView(task, ctx.projectStatus, ctx.manage)} projectId={ctx.projectId} task={task} /> : null}
-      <RefList label="Traces to:" ids={task.traceIds} context={ctx.refs} />
+      {runnable ? <RetryTask view={retryView(task, ctx.projectStatus, ctx.manage, dependenciesSucceeded)} projectId={ctx.projectId} task={task} /> : null}
+      {testPlan ? null : <RefList label="Traces to:" ids={task.traceIds} context={ctx.refs} />}
       <LabelledList label="Depends on:">
         {dependencies.map((dependency) => (
           <TaskLink key={dependency.id} taskId={dependency.id}>

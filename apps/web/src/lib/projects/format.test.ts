@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { GUARDRAIL_LIMITS, RUN_FAILURE_DETAILS } from '@aico/shared';
 import {
   failureExplanation,
+  needsInputExplanation,
   formatDuration,
   formatTokens,
   formatUsd,
@@ -184,6 +185,40 @@ describe('failureExplanation: engineering runs (Phase 4 ux §9)', () => {
       'Why it failed: This project’s repository was created with a different Git provider than the worker now uses. Switch the worker back to that provider, or ask an admin to move the repository.';
     expect(failureExplanation(run('provider_mismatch'), queued)).toBe(text);
     expect(failureExplanation(run('provider_mismatch'), failed)).toBe(text);
+  });
+  it('words the Phase 5 failures (§13.2)', () => {
+    expect(failureExplanation(run('review_unavailable', { status: 'failed' }), { ...queued, taskStatus: 'blocked', blockedReason: 'agent_unavailable' })).toBe(
+      'Why it failed: No enabled Security or QA agent could review the change (missing, disabled, suspended or at its daily limit), so the run stopped. Nothing was merged. Register or enable one, then retry the task.',
+    );
+    expect(failureExplanation(run('review_unavailable'), { ...queued, taskStatus: 'blocked', blockedReason: 'agent_unavailable', manage: false })).toBe(
+      'Why it failed: No enabled Security or QA agent could review the change (missing, disabled, suspended or at its daily limit), so the run stopped. Nothing was merged.',
+    );
+    expect(failureExplanation(run('review_unavailable'), { ...queued, taskStatus: 'blocked', blockedReason: 'org_budget_exceeded' })).toBe(
+      'Why it failed: The organization reached its daily limit before a review could start. Nothing was merged. The task can be retried once the limit resets or is raised.',
+    );
+    expect(failureExplanation(run('review_unavailable'), queued)).toBe(
+      'Why it failed: A review agent didn’t respond or its model call failed. Nothing was merged. The task runs again automatically (attempt 2 of 3).',
+    );
+    expect(failureExplanation(run('review_invalid'))).toBe(
+      'Why it failed: A review agent’s output was invalid even after one correction, so the review couldn’t be used and the pull request was closed. Nothing was merged. Retrying runs the task again from the latest main.',
+    );
+    expect(failureExplanation(run('gate_rejected'))).toBe(
+      'Why it failed: An owner or admin rejected the quality gate. The pull request was closed and its open defects were marked obsolete. Retrying runs the task again from the latest main.',
+    );
+    expect(failureExplanation(run('check_infrastructure', { failedStep: 'audit' }))).toBe(
+      'Why it failed: The dependency audit couldn’t reach the package registry and no recent saved result exists. Nothing was merged.',
+    );
+  });
+  it('words the secret and role-scope guardrails without a value (§13.2)', () => {
+    const reasons = [{ code: 'secret_detected', path: 'src/config.ts', line: 12, ruleId: 'github_token' }, { code: 'secret_detected', path: 'agent:summary', ruleId: 'jwt' }, { code: 'outside_role_scope', path: 'src/app.ts' }];
+    expect(failureExplanation(run('guardrail_rejected', { failureCategory: 'validation_error', guardrailReasons: reasons }))).toContain(
+      'it contains what looks like a secret (GitHub token) in src/config.ts, line 12. The value isn’t stored or shown; it contains what looks like a secret (JSON Web Token) in the agent’s summary. The value isn’t stored or shown; a QA agent may change only test files and documentation, but it changed src/app.ts. Nothing was pushed',
+    );
+  });
+  it('explains a run waiting for a decision (§1.13)', () => {
+    expect(runStatusBadge('needs_input')).toEqual({ label: 'Waiting for decision', variant: 'warning' });
+    expect(needsInputExplanation()).toBe('The run stopped with blocking defects for an owner or admin to decide. It made no further model calls.');
+    expect(needsInputExplanation(3)).toBe('The run stopped with 3 blocking defects for an owner or admin to decide. It made no further model calls.');
   });
   it('has its own text for every failure detail in the contract', () => {
     const fallback = failureExplanation(run(null));

@@ -46,6 +46,28 @@ function record(metadata: Record<string, unknown>, key: string): Record<string, 
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
+const POLICY_SWITCHES: [string, string][] = [
+  ['lint', 'lint'],
+  ['audit', 'dependency audit'],
+  ['securityReview', 'security review'],
+  ['qaReview', 'QA review'],
+];
+
+/** "…: dependency audit off, block at critical, fix rounds 2 → 0" from the policy before and after. */
+function qualityPolicyChanges(metadata: Record<string, unknown>): string {
+  const from = record(metadata, 'from');
+  const to = record(metadata, 'to');
+  const parts: string[] = [];
+  for (const [key, word] of POLICY_SWITCHES) {
+    if (typeof to[key] === 'boolean' && from[key] !== to[key]) parts.push(`${word} ${to[key] ? 'on' : 'off'}`);
+  }
+  if (typeof to.blockSeverity === 'string' && from.blockSeverity !== to.blockSeverity) parts.push(`block at ${to.blockSeverity}`);
+  if (typeof to.maxRemediationRounds === 'number' && from.maxRemediationRounds !== to.maxRemediationRounds) {
+    parts.push(typeof from.maxRemediationRounds === 'number' ? `fix rounds ${from.maxRemediationRounds} → ${to.maxRemediationRounds}` : `fix rounds ${to.maxRemediationRounds}`);
+  }
+  return parts.length > 0 ? `: ${parts.join(', ')}` : '';
+}
+
 const limitText = (value: unknown) => (typeof value === 'string' ? `$${value}` : 'no limit');
 
 /** "…: daily cost limit $10.00 → $20.00, turned plan approval off" from viewer-visible before and after values. */
@@ -117,13 +139,25 @@ export function describeAuditEntry(entry: AuditLogEntry): string {
     }
     case AUDIT_ACTIONS.APPROVAL_APPROVED: {
       const project = text(m, 'projectName');
+      if (text(m, 'kind') === 'quality_gate') return project ? `${actor} accepted a quality gate in “${project}”` : `${actor} accepted a quality gate`;
       return project ? `${actor} approved the plan for “${project}”` : `${actor} approved a plan`;
     }
     case AUDIT_ACTIONS.APPROVAL_REJECTED: {
-      // The rejection reason is never shown here (it is not on the viewer allowlist either).
+      // The decision reason is never shown here (it is not on the viewer allowlist either).
       const project = text(m, 'projectName');
+      if (text(m, 'kind') === 'quality_gate') return project ? `${actor} rejected a quality gate in “${project}”` : `${actor} rejected a quality gate`;
       return project ? `${actor} rejected the plan for “${project}”` : `${actor} rejected a plan`;
     }
+    case AUDIT_ACTIONS.DEFECT_RESOLVED: {
+      const severity = text(m, 'severity');
+      const subject = severity ? `a ${severity}-severity defect` : 'a defect';
+      const status = text(m, 'status');
+      if (status === 'accepted') return `${actor} accepted ${subject}`;
+      if (status === 'wont_fix') return `${actor} marked ${subject} won’t fix`;
+      return `${actor} resolved ${subject}`;
+    }
+    case AUDIT_ACTIONS.ORGANIZATION_QUALITY_POLICY_UPDATED:
+      return `${actor} changed the quality policy${qualityPolicyChanges(m)}`;
     case AUDIT_ACTIONS.ORGANIZATION_SETTINGS_UPDATED:
       return `${actor} changed the organization’s limits${settingsChanges(m)}`;
     case AUDIT_ACTIONS.INVITATION_CREATED:

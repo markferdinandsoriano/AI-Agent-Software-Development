@@ -3,6 +3,9 @@ import { at, uuid } from './project-fixtures';
 
 export const sha = (c: string) => c.repeat(40);
 
+export const zeroSeverities = () => ({ critical: 0, high: 0, medium: 0, low: 0 });
+export const noDefectCounts = () => ({ open: 0, blockingOpen: 0, openBySeverity: zeroSeverities(), blockingOpenBySeverity: zeroSeverities() });
+
 export function repository(overrides: Partial<RepositorySummary> = {}): RepositorySummary {
   return {
     id: uuid(),
@@ -103,6 +106,19 @@ export function pullRequestDetail(overrides: Partial<PullRequestDetail> = {}): P
       { path: 'api/src/briefs.test.ts', change: 'added', additions: 12, deletions: 0, bytes: 300, binary: false },
     ],
     checkRuns: [],
+    prePhase5: true,
+    gates: [],
+    mergeReady: false,
+    reviews: [],
+    defectCounts: noDefectCounts(),
+    gatePolicy: null,
+    remediationRounds: 0,
+    reviewedHeadSha: null,
+    cost: { codingUsd: '0.004200', reviewUsd: '0.000000' },
+    pendingApprovalId: null,
+    acceptedGate: null,
+    acceptanceCriteria: ['Persists briefs.'],
+    testPlanArtifactId: null,
     ...overrides,
   };
 }

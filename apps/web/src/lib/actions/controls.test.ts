@@ -110,6 +110,30 @@ describe('retryTaskAction', () => {
     expect(await retryTaskAction(idleState, retryForm())).toMatchObject({ status: 'error', message });
   });
 
+  it('words the Phase 5 retry refusals with the task’s role (§10.3)', async () => {
+    const withRole = () => {
+      const data = retryForm();
+      data.set('taskRole', 'QA');
+      return data;
+    };
+    failWith('TASK_NOT_RETRYABLE', { reason: 'not_engineering_task' });
+    expect(await retryTaskAction(idleState, withRole())).toMatchObject({
+      message: 'This task was delegated by the CEO before QA Engineer agents could run, so it can’t be retried. A new project can include this work.',
+    });
+    failWith('TASK_NOT_RETRYABLE', { reason: 'dependencies_not_done' });
+    expect(await retryTaskAction(idleState, withRole())).toMatchObject({
+      message: 'Can’t retry yet: a task it depends on hasn’t succeeded. Retry that task first; this one reopens when you do.',
+    });
+    failWith('AGENT_UNAVAILABLE', { reason: 'agent_unavailable', agentState: 'unassigned' });
+    expect(await retryTaskAction(idleState, withRole())).toEqual({
+      status: 'error',
+      message: 'No QA Engineer agent can take this task: none is registered, or each one is disabled, suspended or archived. Register or enable one, then retry.',
+      fieldErrors: {},
+      values: {},
+      link: { href: '/organization/agents/new', label: 'Register an agent' },
+    });
+  });
+
   it('links to the agent for agent refusals', async () => {
     failWith('AGENT_UNAVAILABLE', { reason: 'agent_unavailable' });
     expect(await retryTaskAction(idleState, retryForm())).toMatchObject({ link: { href: `/organization/agents/${agentId}`, label: 'Open Bea Analyst' } });

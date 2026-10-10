@@ -52,6 +52,30 @@ describe('describeActivityChanges', () => {
   });
 });
 
+describe('describeApprovalChanges: quality gates (Phase 5 ux §7.6)', () => {
+  it('names the task in each sentence', () => {
+    const before = {
+      items: [
+        { id: 'a', project: 'Launch', status: 'pending', kind: 'quality_gate', task: 'Build the API' },
+        { id: 'b', project: 'Launch', status: 'pending', kind: 'quality_gate', task: 'Build the web' },
+      ],
+    };
+    const after = {
+      items: [
+        { id: 'a', project: 'Launch', status: 'approved', kind: 'quality_gate', task: 'Build the API' },
+        { id: 'b', project: 'Launch', status: 'cancelled', kind: 'quality_gate', task: 'Build the web' },
+        { id: 'c', project: 'Spring', status: 'pending', kind: 'quality_gate', task: 'Harden auth' },
+      ],
+    };
+    expect(describeApprovalChanges(before, after)).toBe(
+      'Quality gate for “Build the API” accepted. Quality gate for “Build the web” was withdrawn because the project was cancelled. New quality gate waiting for a decision: “Harden auth” in “Spring”.',
+    );
+    expect(describeApprovalChanges({ items: [{ ...before.items[0]! }] }, { items: [{ ...before.items[0]!, status: 'rejected' }] })).toBe(
+      'Quality gate for “Build the API” rejected.',
+    );
+  });
+});
+
 describe('describeApprovalChanges: technical plans (Phase 4 ux §6.7)', () => {
   it('names the technical plan in each sentence', () => {
     const before = {

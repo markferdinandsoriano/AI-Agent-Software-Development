@@ -82,7 +82,7 @@ describe('ReadinessNotes', () => {
   });
 
   it('names the CEO and its daily limit when ready', () => {
-    const team = () => [agent('BUSINESS_ANALYST'), agent('PRODUCT_MANAGER'), agent('ENGINEERING_LEAD'), agent('UI_UX'), agent('FRONTEND'), agent('BACKEND')];
+    const team = () => [agent('BUSINESS_ANALYST'), agent('PRODUCT_MANAGER'), agent('ENGINEERING_LEAD'), agent('UI_UX'), agent('FRONTEND'), agent('BACKEND'), agent('SECURITY'), agent('QA')];
     const { rerender } = render(<ReadinessNotes agents={[agent('CEO', {}, '1.00'), ...team()]} />);
     expect(screen.getByText('Chief Executive (CEO) will receive this brief. Daily cost limit: $1.00.')).toBeInTheDocument();
     rerender(<ReadinessNotes agents={[agent('CEO'), ...team()]} />);
@@ -92,7 +92,8 @@ describe('ReadinessNotes', () => {
   });
 
   it('notes missing engineering agents after the planning note, at most two notes in all (Phase 4 ux §8.2)', () => {
-    const planning = [agent('CEO'), agent('BUSINESS_ANALYST'), agent('PRODUCT_MANAGER'), agent('ENGINEERING_LEAD')];
+    // Phase 5: Security and QA agents are engineering roles too (the test plan and the reviews need them).
+    const planning = [agent('CEO'), agent('BUSINESS_ANALYST'), agent('PRODUCT_MANAGER'), agent('ENGINEERING_LEAD'), agent('SECURITY'), agent('QA')];
     const { rerender } = render(<ReadinessNotes agents={[...planning, agent('UI_UX')]} />);
     expect(screen.getByText('Some engineering agents aren’t available')).toBeInTheDocument();
     expect(

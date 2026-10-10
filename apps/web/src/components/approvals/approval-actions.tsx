@@ -14,11 +14,13 @@ import { focusWhenReady } from '@/lib/focus';
 export const PENDING_HEADING_ID = 'pending-heading';
 /** The project page's Tasks heading: focus lands there after a decision on that page (Phase 4 ux §6.5). */
 export const TASKS_HEADING_ID = 'tasks-heading';
+/** The pull request page's Merge state heading: focus lands there after a quality-gate decision (Phase 5 ux §7.4). */
+export const MERGE_STATE_HEADING_ID = 'merge-state-heading';
 const count = new Intl.NumberFormat('en-US');
 
 export type DecisionKind = 'project_plan' | 'technical_plan';
-/** Where focus goes once the card leaves: the next pending card (Approvals) or the Tasks heading (project page). */
-export type FocusAfter = 'next-approval' | 'tasks';
+/** Where focus goes once the card leaves: the next pending card (Approvals), the Tasks heading or the Merge state heading. */
+export type FocusAfter = 'next-approval' | 'tasks' | 'merge-state';
 
 /** Labels per approval kind (2B §5.2–5.3; Phase 4 ux §6.2, §6.4). */
 function copy(kind: DecisionKind, projectName: string, tasks: number) {
@@ -42,10 +44,14 @@ function copy(kind: DecisionKind, projectName: string, tasks: number) {
   };
 }
 
-/** After a decision the card leaves: focus the next pending card or the pending heading (§5.4), or the Tasks heading. */
+/** After a decision the card leaves: focus the next pending card or the pending heading (§5.4), or a page heading. */
 function focusNext(nextApprovalId: string | null, focusAfter: FocusAfter = 'next-approval') {
   if (focusAfter === 'tasks') {
     focusWhenReady(() => document.getElementById(TASKS_HEADING_ID));
+    return;
+  }
+  if (focusAfter === 'merge-state') {
+    focusWhenReady(() => document.getElementById(MERGE_STATE_HEADING_ID));
     return;
   }
   focusWhenReady(() => (nextApprovalId ? document.getElementById(`approval-${nextApprovalId}`) : null) ?? document.getElementById(PENDING_HEADING_ID));
@@ -62,14 +68,36 @@ interface ActionProps {
   focusAfter?: FocusAfter;
 }
 
-function RejectDialog({ approvalId, projectId, projectName, delegated, nextApprovalId, kind = 'project_plan', focusAfter }: ActionProps) {
-  const text = copy(kind, projectName, delegated);
+interface ReasonDialogProps {
+  /** Visible trigger text ("Reject…") and its accessible name. */
+  triggerLabel: string;
+  triggerName: string;
+  triggerClassName?: string;
+  title: string;
+  description: string;
+  hint: string;
+  submitLabel: string;
+  submitVariant: 'primary' | 'destructive';
+  pendingLabel: string;
+  action: (previous: ActionState, formData: FormData) => Promise<ActionState>;
+  /** Hidden fields sent with the reason. */
+  fields: Record<string, string>;
+  /** Moves focus once the dialog closed after a success (the card is gone by then). */
+  onSuccess: () => void;
+}
+
+/**
+ * A decision that needs a reason (2B §5.3; Phase 5 ux §7.3): the reason field takes focus, the counter is static text,
+ * and the typed reason survives errors and live refreshes while the page stays mounted. Escape, Close and "Keep
+ * reviewing" return focus to the trigger; after a success focus goes where `onSuccess` says.
+ */
+export function ReasonDialog(props: ReasonDialogProps) {
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState('');
   const succeeded = useRef(false);
   const fieldId = useId();
   const [state, formAction, pending] = useActionState(async (previous: ActionState, formData: FormData) => {
-    const result = await rejectPlanAction(previous, formData);
+    const result = await props.action(previous, formData);
     if (result.status === 'success') {
       succeeded.current = true;
       setOpen(false);
@@ -88,13 +116,13 @@ function RejectDialog({ approvalId, projectId, projectName, delegated, nextAppro
       }}
     >
       <DialogTrigger asChild>
-        <Button variant="outline" aria-label={text.rejectName}>
-          Reject…
+        <Button variant="outline" aria-label={props.triggerName} className={props.triggerClassName}>
+          {props.triggerLabel}
         </Button>
       </DialogTrigger>
       <DialogContent
-        title={text.dialogTitle}
-        description={text.dialogDescription}
+        title={props.title}
+        description={props.description}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           document.querySelector<HTMLTextAreaElement>(`[data-reason-field="${fieldId}"]`)?.focus();
@@ -102,13 +130,13 @@ function RejectDialog({ approvalId, projectId, projectName, delegated, nextAppro
         onCloseAutoFocus={(event) => {
           if (!succeeded.current) return;
           event.preventDefault();
-          focusNext(nextApprovalId, focusAfter);
+          props.onSuccess();
         }}
       >
         <ActionForm action={formAction} state={state}>
-          <input type="hidden" name="approvalId" value={approvalId} />
-          <input type="hidden" name="projectId" value={projectId} />
-          <input type="hidden" name="kind" value={kind} />
+          {Object.entries(props.fields).map(([name, value]) => (
+            <input key={name} type="hidden" name={name} value={value} />
+          ))}
           <p className="text-sm text-muted-foreground">Fields marked * are required.</p>
           <div className="grid gap-1">
             <TextareaField
@@ -120,7 +148,7 @@ function RejectDialog({ approvalId, projectId, projectName, delegated, nextAppro
               onChange={(event) => setReason(event.target.value)}
               data-reason-field={fieldId}
               describedBy={`${fieldId}-count`}
-              hint="Everyone in the organization can read this on the Approvals page. Up to 1,000 characters."
+              hint={props.hint}
               errors={errorsFor(state, 'reason')}
             />
             <p id={`${fieldId}-count`} className={`text-xs tabular-nums ${tooLong ? 'text-destructive' : 'text-muted-foreground'}`}>
@@ -131,13 +159,88 @@ function RejectDialog({ approvalId, projectId, projectName, delegated, nextAppro
             <DialogClose asChild>
               <Button variant="outline">Keep reviewing</Button>
             </DialogClose>
-            <SubmitButton variant="destructive" pending={pending} pendingLabel="Rejecting…">
-              {text.submitReject}
+            <SubmitButton variant={props.submitVariant} pending={pending} pendingLabel={props.pendingLabel}>
+              {props.submitLabel}
             </SubmitButton>
           </DialogFooter>
         </ActionForm>
       </DialogContent>
     </Dialog>
+  );
+}
+
+function RejectDialog({ approvalId, projectId, projectName, delegated, nextApprovalId, kind = 'project_plan', focusAfter }: ActionProps) {
+  const text = copy(kind, projectName, delegated);
+  return (
+    <ReasonDialog
+      triggerLabel="Reject…"
+      triggerName={text.rejectName}
+      title={text.dialogTitle}
+      description={text.dialogDescription}
+      hint="Everyone in the organization can read this on the Approvals page. Up to 1,000 characters."
+      submitLabel={text.submitReject}
+      submitVariant="destructive"
+      pendingLabel="Rejecting…"
+      action={rejectPlanAction}
+      fields={{ approvalId, projectId, kind }}
+      onSuccess={() => focusNext(nextApprovalId, focusAfter)}
+    />
+  );
+}
+
+/** The quality gate's two decisions (Phase 5 ux §7.2 item 8, §7.3): both outline triggers, both need a reason (U-5). */
+export function QualityGateActions({
+  approvalId,
+  projectId,
+  pullRequestId,
+  pullRequestNumber,
+  taskTitle,
+  defectCount,
+  nextApprovalId,
+  focusAfter,
+}: {
+  approvalId: string;
+  projectId: string;
+  pullRequestId: string;
+  pullRequestNumber: number;
+  taskTitle: string;
+  defectCount: number;
+  nextApprovalId: string | null;
+  focusAfter: FocusAfter;
+}) {
+  const fields = { approvalId, projectId, pullRequestId, kind: 'quality_gate' };
+  const onSuccess = () => focusNext(nextApprovalId, focusAfter);
+  return (
+    <div className="flex flex-col gap-2 sm:flex-row">
+      <ReasonDialog
+        triggerLabel="Accept and merge…"
+        triggerName={`Accept quality gate and merge pull request #${pullRequestNumber} for “${taskTitle}”…`}
+        triggerClassName="w-full sm:w-auto"
+        title={`Accept ${defectCount} blocking ${defectCount === 1 ? 'defect' : 'defects'} and merge pull request #${pullRequestNumber}?`}
+        description="Each listed defect is marked accepted with your reason, and the change merges into main without another review. You can’t undo a merge from here."
+        hint="Saved on each accepted defect. Members of the organization can read it there. Up to 1,000 characters."
+        submitLabel="Accept and merge"
+        submitVariant="primary"
+        pendingLabel="Accepting…"
+        action={approvePlanAction}
+        fields={fields}
+        onSuccess={onSuccess}
+      />
+      <ReasonDialog
+        triggerLabel="Reject…"
+        triggerName={`Reject pull request #${pullRequestNumber} for “${taskTitle}”…`}
+        triggerClassName="w-full sm:w-auto"
+        title={`Reject pull request #${pullRequestNumber} for “${taskTitle}”?`}
+        description="The pull request closes without merging, its open defects are marked obsolete, and the task fails. You can’t undo this, but an owner or admin can retry the task from the latest main."
+        hint="Everyone in the organization can read this on the Approvals page. Up to 1,000 characters."
+        submitLabel="Reject pull request"
+        submitVariant="destructive"
+        pendingLabel="Rejecting…"
+        action={rejectPlanAction}
+        fields={fields}
+        onSuccess={onSuccess}
+      />
+    </div>
   );
 }
 

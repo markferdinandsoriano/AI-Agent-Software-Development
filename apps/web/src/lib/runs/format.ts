@@ -1,7 +1,8 @@
 import { artifactRefLabel } from '../artifacts/format';
 import { formatTokens, formatUsd, runStatusBadge } from '../projects/format';
 import { formatStepDuration, shortSha, stepLabel } from '../repositories/format';
-import { guardrailReasonText } from './engineering';
+import { plural, reviewKindWord, roundWord } from '../quality/format';
+import { type GuardrailReasonInput, guardrailReasonText } from './engineering';
 
 /** "under 1 min", "7 min", "2 h 5 min": whole minutes, so the figure changes at most once a minute. */
 export function formatElapsed(startedAt: string, now: number): string {
@@ -28,17 +29,27 @@ const sha7 = (value: unknown) => {
   return text && /^[0-9a-f]{7,40}$/.test(text) ? shortSha(text) : null;
 };
 
-const CHECK_VERBS: Record<string, string> = { passed: 'passed', failed: 'failed', timed_out: 'timed out', error: 'couldn’t run' };
+const CHECK_VERBS: Record<string, string> = { passed: 'passed', failed: 'failed', timed_out: 'timed out', error: 'couldn’t run', skipped: 'skipped' };
 
-function guardrailReasons(value: unknown): { code: string; path?: string }[] {
+function guardrailReasons(value: unknown): GuardrailReasonInput[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((item) => {
     const reason = object(item);
     const code = str(reason.code);
     if (!code) return [];
     const path = str(reason.path);
-    return [path ? { code, path } : { code }];
+    const line = num(reason.line);
+    const ruleId = str(reason.ruleId);
+    return [{ code, ...(path ? { path } : {}), ...(line !== null ? { line } : {}), ...(ruleId ? { ruleId } : {}) }];
   });
+}
+
+const purposeKind = (purpose: string | null) => (purpose === 'security_review' ? reviewKindWord('security') : purpose === 'qa_review' ? reviewKindWord('qa') : null);
+
+function totalCount(value: unknown): number | null {
+  const counts = object(value);
+  const values = Object.values(counts).filter((v): v is number => typeof v === 'number');
+  return values.length === 0 ? null : values.reduce((sum, v) => sum + v, 0);
 }
 
 /** " The agent tried to reach {n} {file|files} outside its workspace and was refused." (a footprint, never alarming). */
@@ -131,6 +142,52 @@ export function describeRunEvent(event: { type: string; payload: Record<string, 
     }
     case 'merge.conflict':
       return 'Couldn’t update the branch with main: it conflicts. The pull request was closed.';
+    case 'secrets.scanned': {
+      const hits = num(p.hits) ?? 0;
+      const blocking = num(p.blockingHits) ?? 0;
+      if (blocking > 0) return `Secret scan blocked the change: ${plural(blocking, 'possible secret', 'possible secrets')}. Nothing was pushed.`;
+      if (hits > 0) return `Secret scan: ${plural(hits, 'low-severity finding', 'low-severity findings')}, tracked as defects.`;
+      return 'Secret scan: nothing found.';
+    }
+    case 'audit.finished': {
+      const saved = p.stale === true ? ' (saved result)' : '';
+      if (p.status === 'error') return 'Dependency audit couldn’t run.';
+      if (p.status === 'failed') {
+        const n = num(p.blockingAdvisoryCount);
+        return n === null ? `Dependency audit found blocking advisories${saved}.` : `Dependency audit found ${plural(n, 'blocking advisory', 'blocking advisories')}${saved}.`;
+      }
+      return `Dependency audit passed${saved}.`;
+    }
+    case 'review.started': {
+      const kind = purposeKind(str(p.purpose));
+      const round = num(p.round);
+      return `${kind ?? 'A'} review started${round === null ? '' : ` (${roundWord(round)})`}.`;
+    }
+    case 'review.finished': {
+      const kind = purposeKind(str(p.purpose)) ?? 'A';
+      if (p.verdict === 'passed') return `${kind} review: passed.`;
+      if (p.verdict === 'error') return `${kind} review: output invalid.`;
+      if (p.verdict === 'skipped') return `${kind} review: skipped.`;
+      if (p.verdict === 'changes_requested') {
+        const n = totalCount(p.counts);
+        return n === null ? `${kind} review: changes requested.` : `${kind} review: changes requested, ${plural(n, 'finding', 'findings')}.`;
+      }
+      return `${kind} review finished.`;
+    }
+    case 'defects.recorded': {
+      const n = num(p.defectCount) ?? 0;
+      const fixed = num(p.fixedCount) ?? 0;
+      return `${plural(n, 'defect', 'defects')} recorded${fixed > 0 ? `; ${plural(fixed, 'earlier defect', 'earlier defects')} reported fixed` : ''}.`;
+    }
+    case 'remediation.started': {
+      const round = num(p.round);
+      const n = num(p.defectCount);
+      return `Fix round${round === null ? '' : ` ${round}`} started${n === null ? '' : ` for ${plural(n, 'defect', 'defects')}`}.`;
+    }
+    case 'gate.decided': {
+      const n = num(p.defectCount);
+      return n === null ? 'Waiting for an owner or admin decision.' : `Waiting for an owner or admin decision: ${plural(n, 'blocking defect', 'blocking defects')}.`;
+    }
     case 'run.finished': {
       const status = str(p.status);
       return status ? `Run finished: ${runStatusBadge(status).label.toLowerCase()}.` : 'Run finished.';

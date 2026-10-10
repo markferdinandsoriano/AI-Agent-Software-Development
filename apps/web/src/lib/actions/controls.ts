@@ -2,7 +2,7 @@
 
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
-import { MAX_ACTIVE_PROJECTS_PER_ORGANIZATION, projectDetailSchema, retryTaskResponseSchema } from '@aico/shared';
+import { AGENT_ROLE_LABELS, AGENT_ROLES, MAX_ACTIVE_PROJECTS_PER_ORGANIZATION, projectDetailSchema, retryTaskResponseSchema } from '@aico/shared';
 import { apiSend } from '../api/client';
 import type { ApiError } from '../api/request';
 import { projectStatusBadge } from '../projects/format';
@@ -91,19 +91,31 @@ export async function cancelProjectAction(_previous: ActionState, formData: Form
   return control('cancel', formData);
 }
 
-function retryErrorState(error: ApiError, agent: { id: string | null; name: string }): ActionState {
+function retryErrorState(error: ApiError, agent: { id: string | null; name: string }, role: string | null): ActionState {
   switch (error.code) {
-    case 'TASK_NOT_RETRYABLE':
+    case 'TASK_NOT_RETRYABLE': {
+      const reason = detail(error.details, 'reason');
+      if (reason === 'not_engineering_task') {
+        return formErrorState(`This task was delegated by the CEO before ${role ?? 'its role’s'} agents could run, so it can’t be retried. A new project can include this work.`, {});
+      }
+      if (reason === 'dependencies_not_done') {
+        return formErrorState('Can’t retry yet: a task it depends on hasn’t succeeded. Retry that task first; this one reopens when you do.', {});
+      }
       return formErrorState(
-        detail(error.details, 'reason') === 'blocked_reason'
-          ? 'Tasks blocked for this reason can’t be retried.'
-          : 'This task can’t be retried now because its status changed. The page has been refreshed.',
+        reason === 'blocked_reason' ? 'Tasks blocked for this reason can’t be retried.' : 'This task can’t be retried now because its status changed. The page has been refreshed.',
         {},
       );
+    }
     case 'AGENT_UNAVAILABLE': {
       const state = detail(error.details, 'agentState');
       if (state === 'archived') {
         return withLink('This agent is archived. Assign the work to another agent.', { href: '/organization', label: 'Open Organization' });
+      }
+      if (state === 'unassigned' && role) {
+        return withLink(`No ${role} agent can take this task: none is registered, or each one is disabled, suspended or archived. Register or enable one, then retry.`, {
+          href: '/organization/agents/new',
+          label: 'Register an agent',
+        });
       }
       if (state === 'unassigned') {
         return withLink('No agent can take this task. Assign the work to an enabled agent.', { href: '/organization', label: 'Open Organization' });
@@ -147,10 +159,12 @@ export async function retryTaskAction(_previous: ActionState, formData: FormData
   if (!projectId.success || !taskId.success) return formErrorState(BAD_SUBMISSION, {});
   const agentId = z.uuid().safeParse(formText(formData, 'agentId'));
   const agent = { id: agentId.success ? agentId.data : null, name: formText(formData, 'agentName') || 'The assigned agent' };
+  const rawRole = formText(formData, 'taskRole');
+  const role = (AGENT_ROLES as readonly string[]).includes(rawRole) ? AGENT_ROLE_LABELS[rawRole as (typeof AGENT_ROLES)[number]] : null;
   const result = await apiSend('POST', `/api/v1/tasks/${taskId.data}/retry`, undefined, retryTaskResponseSchema);
   if (!result.ok) {
     if (result.error.status === 409) revalidateProject(projectId.data);
-    return retryErrorState(result.error, agent);
+    return retryErrorState(result.error, agent, role);
   }
   revalidateProject(projectId.data);
   return SUCCESS;

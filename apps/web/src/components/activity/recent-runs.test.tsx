@@ -39,6 +39,10 @@ const activity = (overrides: Partial<ActivityRun> = {}): ActivityRun => ({
   guardrailReasons: [],
   runTimeoutSeconds: null,
   failedStep: null,
+  purpose: 'task',
+  parentRunId: null,
+  round: 0,
+  qualityGateApprovalId: null,
   createdAt: '2026-10-10T09:00:00.000Z',
   ...overrides,
 });

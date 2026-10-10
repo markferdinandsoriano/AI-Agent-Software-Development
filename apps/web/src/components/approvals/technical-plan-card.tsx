@@ -2,13 +2,19 @@ import Link from 'next/link';
 import type { ProjectStatus, TechnicalPlanPayload } from '@aico/shared';
 import { Alert, Badge } from '@aico/ui';
 import { ProjectStatusBadge } from '@/components/projects/status-badges';
-import { costNote, nextSteps } from '@/lib/approvals/technical-plan';
+import { costNote, isTestPlanTask, missingReviewerLine, nextSteps, type PlanPolicy } from '@/lib/approvals/technical-plan';
 import { formatDateTime } from '@/lib/format';
 import { formatUsd } from '@/lib/projects/format';
 import { ApprovalActions, type FocusAfter } from './approval-actions';
 import { TechnicalPlanDetails } from './technical-plan-details';
 
 const LINK = 'underline underline-offset-4';
+
+/** The current quality policy and the reviewers it needs that have no enabled agent; null when unknown (fallback copy). */
+export interface ReviewerReadiness {
+  policy: PlanPolicy;
+  missing: ('SECURITY' | 'QA')[];
+}
 
 export interface Spend {
   spentTodayUsd: string;
@@ -35,6 +41,7 @@ export function TechnicalPlanCard({
   nextApprovalId,
   headingLevel,
   focusAfter,
+  readiness = null,
 }: {
   approvalId: string;
   project: { id: string; name: string; status: ProjectStatus };
@@ -45,12 +52,15 @@ export function TechnicalPlanCard({
   nextApprovalId: string | null;
   headingLevel: 'h2' | 'h3';
   focusAfter: FocusAfter;
+  readiness?: ReviewerReadiness | null;
 }) {
   const Heading = headingLevel;
   const Sub = headingLevel === 'h2' ? 'h3' : 'h4';
   const onApprovals = headingLevel === 'h3';
   const runnable = payload.tasks.filter((task) => task.runnable).length;
-  const steps = nextSteps(payload.tasks);
+  const steps = nextSteps(payload.tasks, readiness?.policy ?? null);
+  const noQaAgent = payload.tasks.some((task) => isTestPlanTask(task) && !task.runnable);
+  const reviewerLine = readiness ? missingReviewerLine(readiness.missing) : null;
   const cost = costNote(payload.tasks);
   const titleId = `approval-${approvalId}-title`;
   return (
@@ -106,6 +116,32 @@ export function TechnicalPlanCard({
           {cost}
           {spendLine(spend)}
         </p>
+      ) : null}
+      {noQaAgent ? (
+        <Alert variant="warning" role="note" title="No QA agent is available">
+          Without one the test plan can’t be written, so no frontend, backend, security or QA task can start and the project will fail. Register a QA agent
+          before approving, or retry “Plan the tests” after registering one.{reviewerLine ? ` ${reviewerLine}` : null}
+          {manage ? (
+            <>
+              {' '}
+              <Link href="/organization/agents/new" className={LINK}>
+                Register a QA agent
+              </Link>
+            </>
+          ) : null}
+        </Alert>
+      ) : reviewerLine ? (
+        <Alert variant="warning" role="note" title="Reviewers aren’t available">
+          {reviewerLine}
+          {manage ? (
+            <>
+              {' '}
+              <Link href="/organization/agents/new" className={LINK}>
+                Register an agent
+              </Link>
+            </>
+          ) : null}
+        </Alert>
       ) : null}
       {manage ? (
         <ApprovalActions
