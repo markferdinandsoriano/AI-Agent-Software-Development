@@ -77,6 +77,7 @@ The test and e2e helpers drop and recreate the `public` schema before each run. 
 | `CLAUDE_CLI_PATH` | worker | `claude` | The `claude` executable (resolved through `PATH` when bare) |
 | `WORKER_CONCURRENCY` | worker | `2` | Jobs processed at once (1–8). The worker's database pool is sized to this plus 3 |
 | `WORKER_POLL_INTERVAL_MS` | worker | `1000` | Idle delay between queue polls |
+| `WORKER_QUEUE` | worker | `orchestration` | Job queue to poll. Keep the default (the API enqueues there); tests use a private queue |
 | `WORKER_DEFAULT_DAILY_LIMIT_USD` | worker, api | `5.00` | Daily cost ceiling for agents whose configuration has no daily cost limit, enforced by the worker like an agent's own limit. The API reads it only to report effective limits on the Budget page and to refuse retries: **set the same value for both** |
 | `WORKER_DEFAULT_RUN_BUDGET_USD` | worker | `0.50` | `--max-budget-usd` for agents without a daily cost limit (with a limit, the remaining daily budget is used) |
 | `WORKER_RUN_TIMEOUT_SECONDS` | worker | `300` | Deadline for one run, including the corrective call |

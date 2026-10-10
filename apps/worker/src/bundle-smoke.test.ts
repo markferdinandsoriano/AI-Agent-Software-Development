@@ -1,4 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,8 +19,8 @@ describe('built worker bundle', () => {
         NODE_ENV: 'test',
         WORKER_SKIP_DOTENV: '1',
         DATABASE_URL: TEST_DATABASE_URL,
-        // A private queue name is not configurable; poll rarely so the smoke run does not touch shared jobs.
-        WORKER_POLL_INTERVAL_MS: '60000',
+        // A private, empty queue: the smoke run can never claim another test's job.
+        WORKER_QUEUE: `smoke-${randomUUID()}`,
         WORKER_CONCURRENCY: '1',
         WORKER_HEALTH_PORT: '0',
         LOG_LEVEL: 'info',
@@ -46,6 +47,7 @@ describe('built worker bundle', () => {
       }
       expect(stderr).toBe('');
       expect(port).not.toBeNull();
+      expect(stdout).not.toContain('Job processed');
       const status = await fetch(`http://127.0.0.1:${port}/health`).then((r) => r.status);
       expect([200, 503]).toContain(status);
     } finally {

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { DEFAULT_DAILY_LIMIT_USD, DEFAULT_RUN_BUDGET_USD, MODEL_TRANSPORTS } from '@aico/shared';
+import { DEFAULT_DAILY_LIMIT_USD, DEFAULT_RUN_BUDGET_USD, MODEL_TRANSPORTS, ORCHESTRATION_QUEUE } from '@aico/shared';
 
 const int = (min: number, max: number) => z.coerce.number().int().min(min).max(max);
 
@@ -11,6 +11,14 @@ export const workerEnvSchema = z
     WORKER_MODEL_TRANSPORT: z.enum(MODEL_TRANSPORTS).optional(),
     /** Capped at 8: each in-flight run holds a model call and needs pool headroom (see workerPoolSize). */
     WORKER_CONCURRENCY: int(1, 8).default(2),
+    /**
+     * The job queue to poll. Must stay `orchestration` (where the API enqueues) in every deployment; tests start the
+     * built worker on a private queue so it never claims another test's jobs.
+     */
+    WORKER_QUEUE: z
+      .string()
+      .regex(/^[a-z0-9][a-z0-9_-]{0,63}$/, 'Lowercase letters, digits, - and _ (at most 64)')
+      .default(ORCHESTRATION_QUEUE),
     WORKER_POLL_INTERVAL_MS: int(50, 60_000).default(1000),
     CLAUDE_CLI_PATH: z.string().min(1).default('claude'),
     /** Transport cap per run for agents without a daily cost limit (A-6). */
