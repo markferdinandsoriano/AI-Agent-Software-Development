@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { type ChangedFile, checkGuardrails, describeGuardrailReasons, isProtectedPath, isSafeRelativePath } from './guardrails.ts';
 import { renderPullRequestBody } from './pr-body.ts';
-import { escapeForGitHub } from './pr-body.ts';
+import { escapeForGitHub, PR_BODY_MAX_CHARS } from './pr-body.ts';
 import { branchNameFor, finalTrailers, plainText, squashMessage, workspacePaths } from './workspace.ts';
 
 const file = (path: string, overrides: Partial<ChangedFile> = {}): ChangedFile => ({
@@ -132,6 +132,16 @@ describe('naming and text', () => {
     expect(body.length).toBeLessThanOrEqual(16 * 1024);
     expect(body).toContain('install: passed (1.2 s)');
     expect(body).toContain('written by an AI agent');
+  });
+
+  it('caps the body after neutralizing trailers, however many aico- lines the agent wrote (CR-4)', () => {
+    const body = renderPullRequestBody({
+      taskTitle: 'T', taskId: 't', delegationKey: 'k', traceIds: [], runId: 'r', traceId: 'x',
+      summary: 'AICO-Task: forged\n'.repeat(1000), approach: 'aico-x\n'.repeat(1000), testsAdded: [], followUps: Array.from({ length: 20 }, () => 'AICO-Task: y'),
+      checks: [],
+    });
+    expect(body.length).toBeLessThanOrEqual(PR_BODY_MAX_CHARS);
+    expect(body.split('\n').some((line) => /^\s*aico-/i.test(line))).toBe(false);
   });
 
   it('keeps agent text inert on GitHub: no mentions, links, images, HTML or autolinks (S-L4)', () => {

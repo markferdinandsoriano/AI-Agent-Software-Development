@@ -14,6 +14,11 @@ export interface FakeSandboxOptions {
   respond?: FakeSandboxResponder;
   /** Simulated duration of each step (lets e2e observe running checks, and cancel tests abort one). */
   delayMs?: number;
+  /**
+   * Holds a step until the returned promise settles (or the step's signal aborts): lets tests order concurrent runs
+   * deterministically instead of relying on delays (a held step ignores `delayMs`). Return undefined to not hold it.
+   */
+  gate?: (request: SandboxRunRequest, index: number) => Promise<unknown> | undefined;
   /** Defaults to process.env.NODE_ENV; `production` is refused. */
   nodeEnv?: string;
 }
@@ -25,8 +30,11 @@ export interface FakeSandboxOptions {
 export class FakeSandboxRunner implements SandboxRunner {
   readonly name = 'fake' as const;
   readonly requests: SandboxRunRequest[] = [];
+  /** Runs whose containers were killed (killRun). */
+  readonly killed: string[] = [];
   private readonly respond: FakeSandboxResponder;
   private readonly delayMs: number;
+  private readonly gate: FakeSandboxOptions['gate'];
 
   constructor(options: FakeSandboxOptions = {}) {
     if ((options.nodeEnv ?? process.env.NODE_ENV) === 'production') {
@@ -34,6 +42,11 @@ export class FakeSandboxRunner implements SandboxRunner {
     }
     this.respond = options.respond ?? (() => ({ status: 'passed' }));
     this.delayMs = options.delayMs ?? 0;
+    this.gate = options.gate;
+  }
+
+  async killRun(runId: string): Promise<void> {
+    this.killed.push(runId);
   }
 
   async run(request: SandboxRunRequest): Promise<SandboxRunResult> {
@@ -42,8 +55,24 @@ export class FakeSandboxRunner implements SandboxRunner {
     const started = Date.now();
     const command = STEP_COMMANDS[request.step].join(' ');
     const log = new CappedLog(DEFAULT_LOG_CAP_BYTES);
+    const gate = this.gate?.(request, index);
     const aborted = await new Promise<boolean>((resolve) => {
       if (request.signal.aborted) return resolve(true);
+      if (gate) {
+        const onAbort = () => resolve(true);
+        request.signal.addEventListener('abort', onAbort, { once: true });
+        void gate.then(
+          () => {
+            request.signal.removeEventListener('abort', onAbort);
+            resolve(false);
+          },
+          () => {
+            request.signal.removeEventListener('abort', onAbort);
+            resolve(false);
+          },
+        );
+        return;
+      }
       const timer = setTimeout(() => {
         request.signal.removeEventListener('abort', onAbort);
         resolve(false);

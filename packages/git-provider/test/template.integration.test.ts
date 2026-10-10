@@ -19,8 +19,25 @@ const podmanAvailable = (() => {
     return false;
   }
 })();
-const skip = !podmanAvailable || process.env.AICO_SKIP_REGISTRY_TESTS === '1';
-if (skip) console.warn('[git-provider] podman or registry access unavailable: skipping the template sandbox test (AC-21).');
+const IMAGE = process.env.WORKER_SANDBOX_IMAGE ?? 'docker.io/library/node:24-alpine';
+/** Present, or pullable now; an offline host without the image skips (CR-13). */
+const imageAvailable =
+  podmanAvailable &&
+  (() => {
+    try {
+      execFileSync('podman', ['image', 'exists', IMAGE], { stdio: 'pipe' });
+      return true;
+    } catch {
+      try {
+        execFileSync('podman', ['pull', '--quiet', IMAGE], { stdio: 'pipe', timeout: 120_000 });
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  })();
+const skip = !imageAvailable || process.env.AICO_SKIP_REGISTRY_TESTS === '1';
+if (skip) console.warn('[git-provider] podman, the sandbox image or registry access unavailable: skipping the template sandbox tests (AC-21).');
 
 const scratch = mkdtempSync(path.join(tmpdir(), 'aico-template-it-'));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));

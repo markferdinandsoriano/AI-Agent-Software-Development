@@ -1,9 +1,7 @@
-/** Limits of one engineering task's change (spec "Engineering run" 3, REQ-19). */
-export const GUARDRAIL_LIMITS = {
-  maxFiles: 60,
-  maxFileBytes: 1024 * 1024,
-  maxTotalBytes: 400 * 1024,
-} as const;
+import { GUARDRAIL_LIMITS } from '@aico/shared';
+
+/** Limits of one engineering task's change (spec "Engineering run" 3, REQ-19), shared with the UI (CR-10). */
+export { GUARDRAIL_LIMITS };
 
 /** Mirrors GUARDRAIL_REASON_CODES in @aico/shared. */
 export type GuardrailCode =

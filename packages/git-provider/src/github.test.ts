@@ -33,7 +33,7 @@ describe('GitHub driver request shapes (AC-15)', () => {
       externalUrl: 'https://github.com/aico-sandbox/r/pull/7',
     });
     await github.publishStatus({ name: 'r', sha, state: 'success', description: 'install, build and test passed' });
-    const merged = await github.merge({ name: 'r', number: 7, headSha: sha, title: 'API', message: 'm\n\nAICO-Task: t', workspace: {} as never });
+    const merged = await github.merge({ name: 'r', number: 7, headSha: sha, title: 'API', message: 'API\n\nAICO-Task: t', workspace: {} as never });
     expect(merged.mergedSha).toBe(sha);
     expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
       'POST https://api.github.com/repos/aico-sandbox/r/pulls',
@@ -43,7 +43,7 @@ describe('GitHub driver request shapes (AC-15)', () => {
     expect(calls[0]?.body).toMatchObject({ head: 'task/api-1', base: 'main' });
     expect(calls[0]?.body).toMatchObject({ title: 'API', body: 'B' });
     expect(calls[1]?.body).toEqual({ state: 'success', context: 'aico/checks', description: 'install, build and test passed' });
-    expect(calls[2]?.body).toMatchObject({ merge_method: 'squash', sha });
+    expect(calls[2]?.body).toMatchObject({ merge_method: 'squash', sha, commit_title: 'API', commit_message: 'AICO-Task: t' });
     for (const call of calls) {
       expect(call.headers.authorization).toBe(`Bearer ${TOKEN}`);
       expect(call.url).not.toContain(TOKEN);
@@ -124,6 +124,21 @@ describe('GitHub driver request shapes (AC-15)', () => {
     await github.deleteBranch({ name: 'r', branch: 'task/api-1' });
     expect(calls[1]).toMatchObject({ method: 'DELETE', url: 'https://api.github.com/repos/aico-sandbox/r/git/refs/heads/task/api-1' });
     await expect(github.deleteBranch({ name: 'r', branch: 'main' })).rejects.toThrow();
+  });
+
+  it('stops requests when the run is cancelled and gives every request a deadline (CR-1)', async () => {
+    const seen: (AbortSignal | undefined)[] = [];
+    const hanging: FetchLike = (_url, init) => {
+      seen.push(init.signal);
+      return new Promise((_resolve, reject) => init.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true }));
+    };
+    const controller = new AbortController();
+    const pending = new GitHubGitProvider({ token: TOKEN, owner: 'aico-sandbox', fetch: hanging }).ensureRepository({ projectId: '01920000-0000-7000-8000-000000000001', projectName: 'Todo', signal: controller.signal });
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ failure: 'provider_unavailable', message: expect.stringMatching(/stopped/) });
+    const timed = new GitHubGitProvider({ token: TOKEN, owner: 'aico-sandbox', fetch: hanging, requestTimeoutMs: 50 });
+    await expect(timed.closePullRequest({ name: 'r', number: 1 })).rejects.toMatchObject({ failure: 'provider_unavailable', retryable: true });
+    expect(seen.every((signal) => signal instanceof AbortSignal)).toBe(true);
   });
 
   it('keeps the token out of the remote URL; git gets it through GIT_CONFIG_* env only', () => {

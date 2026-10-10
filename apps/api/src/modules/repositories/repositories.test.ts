@@ -67,13 +67,16 @@ describe('GET /repositories and /repositories/:id (REQ-27)', () => {
       externalUrl: null,
       templateVersion: 1,
       pullRequestCounts: { open: 0, merged: 2, closed: 0 },
-      openPullRequestCount: 0,
-      mergedPullRequestCount: 2,
       mainSha: prs[1]!.mergedSha,
       failureDetail: null,
     });
 
+    // The redundant per-status counts are gone (CR-9): pullRequestCounts is the one source.
+    expect(list.items[0]).not.toHaveProperty('openPullRequestCount');
+    expect(list.items[0]).not.toHaveProperty('mergedPullRequestCount');
+
     const detail = repositoryDetailSchema.parse((await get(viewer, `/repositories/${repository.id}`)).json());
+    expect(detail).not.toHaveProperty('openPullRequestCount');
     expect(detail.pullRequests.map((pr) => [pr.number, pr.status, pr.mergeState, pr.checks.state, pr.task.delegationKey, pr.changedFiles])).toEqual([
       [2, 'merged', 'merged', 'passed', 'web', 2],
       [1, 'merged', 'merged', 'passed', 'api', 2],
@@ -117,6 +120,7 @@ describe('GET /pull-requests/:id (REQ-27)', () => {
       ['BACKEND', 'succeeded'],
       ['UI_UX', 'succeeded'],
     ]);
+    expect(detail.checkRuns.every((c) => c.timeoutSeconds === 300 && c.stepLimitSeconds === 300)).toBe(true);
     expect(detail.checkRuns.map((c) => [c.step, c.status, c.trigger, c.exitCode, c.logTruncated])).toEqual([
       ['install', 'passed', 'initial', 0, false],
       ['build', 'passed', 'initial', 0, false],
@@ -138,6 +142,45 @@ describe('GET /pull-requests/:id (REQ-27)', () => {
     const specMarkdown = await get(viewer, `/artifacts/${spec.id}/markdown`);
     expect(specMarkdown.body).toContain('### SC-1: Submit a brief');
     expect(specMarkdown.headers['content-disposition']).toBe('attachment; filename="design_spec-v1.md"');
+  });
+});
+
+describe('step limits and closed pull requests (CR-8, QA-3)', () => {
+  it('reports the configured step limit, not a step shortened by the run deadline', async () => {
+    const { owner, prs } = await engineeredProject();
+    const pr = prs[1]!;
+    const last = pr.checkRuns.at(-1)!;
+    // A rebased re-check near the run deadline got only 42 s of the configured 300 s.
+    const id = 'ffff0000-0000-7000-8000-00000000c0de'; // sorts after every real UUIDv7: the latest check run
+    await testPrisma.checkRun.create({
+      data: {
+        id, organizationId: last.organizationId, projectId: last.projectId, pullRequestId: pr.id, runId: last.runId, headSha: pr.headSha,
+        step: 'test', status: 'timed_out', trigger: 'rebased', durationMs: 42_000, exitCode: null, timeoutSeconds: 42, stepLimitSeconds: 300,
+        logKey: last.logKey.replace(last.id, id), logSha256: last.logSha256, logSizeBytes: last.logSizeBytes, summary: 'npm test timed out',
+      },
+    });
+    const detail = pullRequestDetailSchema.parse((await get(owner, `/pull-requests/${pr.id}`)).json());
+    expect(detail.stepTimeoutSeconds).toBe(300);
+    expect(detail.checkRuns.at(-1)).toMatchObject({ id, status: 'timed_out', timeoutSeconds: 42, stepLimitSeconds: 300 });
+  });
+
+  it('shows checks that never ran on a closed pull request as not_run, never pending', async () => {
+    const { owner, project, repository, prs } = await engineeredProject();
+    const merged = prs[1]!;
+    // A second attempt closed by a cancel before any check ran on its head.
+    const pr = await testPrisma.pullRequest.create({
+      data: {
+        organizationId: merged.organizationId, projectId: merged.projectId, repositoryId: merged.repositoryId, taskId: merged.taskId, runId: merged.runId,
+        attempt: 2, number: 3, branch: 'task/web-2', title: merged.title, headSha: 'f'.repeat(40), baseSha: merged.baseSha, body: 'B',
+        codeChange: merged.codeChange as object, diffStats: [], status: 'closed', closedReason: 'cancelled', closedAt: new Date(),
+      },
+    });
+    const detail = pullRequestDetailSchema.parse((await get(owner, `/pull-requests/${pr.id}`)).json());
+    expect(detail).toMatchObject({ status: 'closed', mergeState: 'closed_cancelled', checks: { state: 'not_run' } });
+    const repo = repositoryDetailSchema.parse((await get(owner, `/repositories/${repository.id}`)).json());
+    expect(repo.pullRequests.find((p) => p.id === pr.id)?.checks.state).toBe('not_run');
+    const project_ = projectDetailSchema.parse((await get(owner, `/projects/${project.id}`)).json());
+    expect(project_.tasks.find((t) => t.latestPullRequest?.id === pr.id)?.latestPullRequest?.checkSummary.state).toBe('not_run');
   });
 });
 

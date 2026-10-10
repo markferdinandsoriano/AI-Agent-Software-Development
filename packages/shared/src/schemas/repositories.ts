@@ -5,6 +5,7 @@ import {
   CHECK_RUN_STATUSES,
   CHECK_STEPS,
   MERGE_STATES,
+  type PullRequestStatus,
   RUN_FAILURE_DETAILS,
   TASK_MAX_ATTEMPTS,
   type CheckRunStatus,
@@ -57,8 +58,6 @@ export const repositorySummarySchema = z.object({
   /** Version of the project template the repository started from. */
   templateVersion: z.number().int().positive(),
   pullRequestCounts: pullRequestCountsSchema,
-  openPullRequestCount: z.number().int().nonnegative(),
-  mergedPullRequestCount: z.number().int().nonnegative(),
   /** The default branch's current commit as last recorded by the orchestrator (null before provisioning finished). */
   mainSha: shaSchema.nullable(),
   /** `failed` repositories: why (provider_refused, provider_not_found, branch_protection_unavailable, provider_unavailable). */
@@ -75,10 +74,11 @@ export type RepositoryListResponse = z.infer<typeof repositoryListResponseSchema
 
 /**
  * The checks of a pull request's current head: the latest result of each step on `headSha`. `state` is `pending`
- * while a step has no result yet (and none failed), `failed` when any step did not pass (failed, timed_out, error),
- * `passed` when all three passed.
+ * while a step of an open pull request has no result yet (and none failed), `not_run` when a merged or closed pull
+ * request has steps that never ran (for example closed by a cancel mid-checks), `failed` when any step did not pass
+ * (failed, timed_out, error), `passed` when all three passed.
  */
-export const CHECK_SUMMARY_STATES = ['pending', 'passed', 'failed'] as const;
+export const CHECK_SUMMARY_STATES = ['pending', 'not_run', 'passed', 'failed'] as const;
 export type CheckSummaryState = (typeof CHECK_SUMMARY_STATES)[number];
 export const checkSummarySchema = z.object({
   state: z.enum(CHECK_SUMMARY_STATES),
@@ -86,8 +86,14 @@ export const checkSummarySchema = z.object({
 });
 export type CheckSummary = z.infer<typeof checkSummarySchema>;
 
-/** Computes the check summary from a head's check runs (any order; the latest per step wins). */
-export function summarizeChecks(runs: readonly { step: CheckStep; status: CheckRunStatus; createdAt: string | Date; id: string }[]): CheckSummary {
+/**
+ * Computes the check summary from a head's check runs (any order; the latest per step wins). `pullRequestStatus`
+ * (default open) turns missing results of a merged or closed pull request into `not_run` instead of `pending`.
+ */
+export function summarizeChecks(
+  runs: readonly { step: CheckStep; status: CheckRunStatus; createdAt: string | Date; id: string }[],
+  pullRequestStatus: PullRequestStatus = 'open',
+): CheckSummary {
   const latest = new Map<CheckStep, { status: CheckRunStatus; key: string }>();
   for (const run of runs) {
     const key = `${new Date(run.createdAt).toISOString()}|${run.id}`;
@@ -99,7 +105,9 @@ export function summarizeChecks(runs: readonly { step: CheckStep; status: CheckR
     ? 'failed'
     : steps.every((s) => s.status === 'passed')
       ? 'passed'
-      : 'pending';
+      : pullRequestStatus === 'open'
+        ? 'pending'
+        : 'not_run';
   return { state, steps };
 }
 
@@ -177,8 +185,13 @@ export const checkRunSchema = z.object({
   summary: z.string(),
   /** Why it ran: the first commit, the corrected commit, or the head rebased on main. */
   trigger: z.enum(CHECK_RUN_TRIGGERS),
-  /** The step's time limit. */
+  /**
+   * The time this step was actually given: the configured step limit, or less when the run's deadline was nearer.
+   * Use it to explain a `timed_out` step; use `stepLimitSeconds` for "each step may run for at most …".
+   */
   timeoutSeconds: z.number().int().positive(),
+  /** The worker's configured step limit (WORKER_SANDBOX_STEP_TIMEOUT_SECONDS) when the step ran. */
+  stepLimitSeconds: z.number().int().positive(),
   logSizeBytes: z.number().int().nonnegative(),
   /** True when the stored log was capped (head and tail kept, a marker in between). */
   logTruncated: z.boolean(),
@@ -211,7 +224,7 @@ export const pullRequestDetailSchema = pullRequestSummarySchema.extend({
   codeChangeArtifactId: z.uuid().nullable(),
   /** That artifact's version (per task). */
   codeChangeArtifactVersion: z.number().int().positive().nullable(),
-  /** The sandbox step time limit the worker applies (null before any check ran). */
+  /** The worker's configured step limit, from the latest check run (null before any check ran). */
   stepTimeoutSeconds: z.number().int().positive().nullable(),
   /** The default-branch commit the head was based on when last checked. */
   baseSha: shaSchema,

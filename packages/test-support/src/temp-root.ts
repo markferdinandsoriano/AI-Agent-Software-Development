@@ -14,21 +14,23 @@ import path from 'node:path';
  */
 export const RUN_ROOT_PREFIX = 'aico-test-run-';
 
-/** Temp-directory prefixes created by the backend packages and their tests. Add a new one here when you add it in code. */
+/**
+ * Temp-directory prefixes created only by the backend tests. Add a new one here when you add it in a test. Prefixes
+ * production code also uses (`aico-run-` of the claude-cli transport, `aico-github-template-`, `aico-template-index-`)
+ * are deliberately absent: a worker running on the same host creates them, and its entries are not this run's leaks.
+ */
 export const OWN_PREFIXES = [
   'aico-api-artifacts-',
   'aico-api-smoke-',
   'aico-artifacts-',
+  'aico-cache-wait-',
   'aico-eng-',
   'aico-fake-cli-',
-  'aico-github-template-',
   'aico-git-it-',
   'aico-reset-',
-  'aico-run-',
   'aico-runtime-p4-',
   'aico-sandbox-it-',
   'aico-store-',
-  'aico-template-index-',
   'aico-template-it-',
   'aico-worker-eng-',
   'aico-worker-p4-',

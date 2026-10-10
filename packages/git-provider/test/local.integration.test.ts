@@ -148,6 +148,11 @@ describe('local git provider end to end (AC-10)', () => {
     execFileSync('git', ['init', '--quiet', path.join(workspace.dir, 'vendor', 'lib')]);
     const nested = await workspace.collectChanges(base);
     expect(checkGuardrails(nested)).toEqual([{ code: 'protected_path', path: 'vendor/lib' }]);
+    rmSync(path.join(workspace.dir, 'vendor'), { recursive: true, force: true });
+    // A bare nested `.git` directory alone is not an empty diff: it is a protected path (QA-4).
+    mkdirSync(path.join(workspace.dir, 'api', 'src', '.git', 'hooks'), { recursive: true });
+    writeFileSync(path.join(workspace.dir, 'api', 'src', '.git', 'config'), '[core]\n');
+    expect(checkGuardrails(await workspace.collectChanges(base))).toEqual([{ code: 'protected_path', path: 'api/src/.git' }]);
     await workspace.remove();
   });
 

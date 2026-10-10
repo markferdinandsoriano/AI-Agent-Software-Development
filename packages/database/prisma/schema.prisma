@@ -720,7 +720,10 @@ model CheckRun {
   trigger        String
   durationMs     Int
   exitCode       Int?
+  /// The time the step was actually given (the configured limit, or less near the run deadline).
   timeoutSeconds Int
+  /// The configured step limit (WORKER_SANDBOX_STEP_TIMEOUT_SECONDS) when the step ran.
+  stepLimitSeconds Int
   logKey         String         @unique
   logSha256      String
   logSizeBytes   Int

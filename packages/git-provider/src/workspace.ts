@@ -1,4 +1,4 @@
-import { lstat, mkdir, rm } from 'node:fs/promises';
+import { lstat, mkdir, readdir, rm } from 'node:fs/promises';
 import { GUARDRAIL_LIMITS } from './guardrails.ts';
 import path from 'node:path';
 import { git, GitError, type GitOptions, type GitProtocol, gitText, SHA_PATTERN } from './git.ts';
@@ -44,9 +44,9 @@ export function neutralizeTrailers(text: string): string {
 
 export function squashMessage(input: { title: string; summary: string; taskId: string; pullRequestNumber: number }): string {
   return [
-    neutralizeTrailers(plainText(input.title, 200).replace(/\n/g, ' ')),
+    plainText(neutralizeTrailers(input.title).replace(/\n/g, ' '), 200),
     '',
-    neutralizeTrailers(plainText(input.summary, 4000)),
+    plainText(neutralizeTrailers(input.summary), 4000),
     '',
     `AICO-Pull-Request: #${input.pullRequestNumber}`,
     taskTrailer(input.taskId),
@@ -149,6 +149,8 @@ export class GitWorkspace {
   async collectChanges(base: string, limits: { maxWorkspaceBytes?: number } = {}): Promise<ChangedFile[]> {
     if (!SHA_PATTERN.test(base)) throw new Error('Invalid base.');
     const dotGit = await lstat(path.join(this.dir, '.git')).catch(() => null);
+    // A `.git` directory anywhere below the top is invisible to `git add` as content (QA-4): report it as a protected path.
+    const nestedGit = await findNestedGitDirs(this.dir);
     // Before `git add` hashes anything (S-M1): oversized candidates are reported from their size on disk, and nothing
     // is staged. Candidates are modified tracked files and untracked, not ignored, files.
     const precheck = await this.precheckSizes(limits.maxWorkspaceBytes);
@@ -187,6 +189,11 @@ export class GitWorkspace {
       };
     });
     if (dotGit) result.push({ path: '.git', rawPath: '.git', change: 'added', mode: '100644', additions: 0, deletions: 0, binary: false, bytes: 0 });
+    for (const nested of nestedGit) {
+      if (!result.some((r) => r.path === nested || r.path === path.posix.dirname(nested))) {
+        result.push({ path: nested, rawPath: nested, change: 'added', mode: '100644', additions: 0, deletions: 0, binary: false, bytes: 0 });
+      }
+    }
     return result;
   }
 
@@ -313,6 +320,31 @@ export class GitWorkspace {
 export function finalTrailers(message: string): string[] {
   const paragraphs = message.replace(/\r\n?/g, '\n').trim().split(/\n[ \t]*\n/);
   return (paragraphs.at(-1) ?? '').split('\n').map((line) => line.trim());
+}
+
+/**
+ * Repository-relative paths of `.git` entries below the top level (the top-level one is handled separately), skipping
+ * `node_modules`. Bounded: stops after 20 hits or 20,000 directories.
+ */
+async function findNestedGitDirs(root: string): Promise<string[]> {
+  const found: string[] = [];
+  const queue: string[] = [''];
+  let visited = 0;
+  while (queue.length > 0 && found.length < 20 && visited < 20_000) {
+    const relative = queue.shift() as string;
+    visited++;
+    const entries = await readdir(path.join(root, relative), { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (entry.name === 'node_modules') continue;
+      const child = relative ? `${relative}/${entry.name}` : entry.name;
+      if (entry.name === '.git') {
+        if (relative) found.push(child);
+        continue;
+      }
+      if (entry.isDirectory()) queue.push(child);
+    }
+  }
+  return found;
 }
 
 export async function removeWorkspace(root: string, runId: string): Promise<void> {

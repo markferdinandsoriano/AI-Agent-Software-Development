@@ -25,6 +25,8 @@ export interface GitHubProviderOptions {
   templateDir?: string;
   /** Repository visibility (a private repository needs a plan with branch protection). Default true. */
   privateRepositories?: boolean;
+  /** Deadline of one REST request. Default 30 s. */
+  requestTimeoutMs?: number;
 }
 
 const OWNER_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
@@ -53,6 +55,7 @@ export class GitHubGitProvider implements GitProvider {
   private readonly gitHost: string;
   private readonly fetch: FetchLike;
   private readonly templateDir: string;
+  private readonly requestTimeoutMs: number;
   /** A true private field: the token never appears when the provider is logged or serialized. */
   readonly #token: string;
   private readonly options: Omit<GitHubProviderOptions, 'token'>;
@@ -67,6 +70,7 @@ export class GitHubGitProvider implements GitProvider {
     this.gitHost = options.gitHost ?? 'github.com';
     this.fetch = options.fetch ?? (globalThis.fetch as unknown as FetchLike);
     this.templateDir = options.templateDir ?? defaultTemplateDir();
+    this.requestTimeoutMs = options.requestTimeoutMs ?? 30_000;
   }
 
   remoteUrl(name: string): string {
@@ -99,10 +103,20 @@ export class GitHubGitProvider implements GitProvider {
     throw new GitProviderError('provider_unavailable', `GitHub rejected the request while ${what} (status ${status}).`, false);
   }
 
-  private async call<T>(method: string, route: string, what: string, body?: unknown, ok: number[] = []): Promise<{ status: number; data: T }> {
+  private async call<T>(
+    method: string,
+    route: string,
+    what: string,
+    body?: unknown,
+    ok: number[] = [],
+    signal?: AbortSignal,
+  ): Promise<{ status: number; data: T }> {
     let response;
+    // Every request has a deadline, and stops at once when the run is cancelled or the worker stops (CR-1).
+    const requestSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(this.requestTimeoutMs)]) : AbortSignal.timeout(this.requestTimeoutMs);
     try {
       response = await this.fetch(`${this.apiUrl}${route}`, {
+        signal: requestSignal,
         method,
         headers: {
           accept: 'application/vnd.github+json',
@@ -114,6 +128,7 @@ export class GitHubGitProvider implements GitProvider {
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
     } catch {
+      if (signal?.aborted) throw new GitProviderError('provider_unavailable', `The run was stopped while ${what}.`, true);
       throw new GitProviderError('provider_unavailable', `GitHub did not respond while ${what}.`, true);
     }
     if ((response.status >= 200 && response.status < 300) || ok.includes(response.status)) {
@@ -123,14 +138,15 @@ export class GitHubGitProvider implements GitProvider {
     return this.fail(response.status, response.headers, what);
   }
 
-  async ensureRepository(input: { projectId: string; projectName: string }): Promise<RepositoryInfo> {
+  async ensureRepository(input: { projectId: string; projectName: string; signal?: AbortSignal }): Promise<RepositoryInfo> {
     const name = githubRepositoryName(input.projectName, input.projectId);
     const owner = this.options.owner;
-    const existing = await this.call<{ html_url?: string; default_branch?: string }>('GET', `/repos/${owner}/${name}`, 'looking up the repository', undefined, [404]);
+    const signal = input.signal;
+    const existing = await this.call<{ html_url?: string; default_branch?: string }>('GET', `/repos/${owner}/${name}`, 'looking up the repository', undefined, [404], signal);
     let created = false;
     let htmlUrl = existing.data?.html_url ?? `https://${this.gitHost}/${owner}/${name}`;
     if (existing.status === 404) {
-      const account = await this.call<{ type?: string }>('GET', `/users/${owner}`, 'looking up the owner');
+      const account = await this.call<{ type?: string }>('GET', `/users/${owner}`, 'looking up the owner', undefined, [], signal);
       const route = account.data?.type === 'Organization' ? `/orgs/${owner}/repos` : '/user/repos';
       const made = await this.call<{ html_url?: string }>('POST', route, 'creating the repository', {
         name,
@@ -138,14 +154,14 @@ export class GitHubGitProvider implements GitProvider {
         auto_init: false,
         has_wiki: false,
         description: `AI Company project ${input.projectId}`,
-      });
+      }, [], signal);
       htmlUrl = made.data?.html_url ?? htmlUrl;
       created = true;
     }
-    let mainSha = await this.branchSha(name, 'main');
+    let mainSha = await this.branchSha(name, 'main', signal);
     if (mainSha && !created) {
       // Adopt only a repository created from the template (S-L5).
-      const marker = await this.call('GET', `/repos/${owner}/${name}/contents/${TEMPLATE_MARKER_PATH}?ref=main`, 'checking the template marker', undefined, [404]);
+      const marker = await this.call('GET', `/repos/${owner}/${name}/contents/${TEMPLATE_MARKER_PATH}?ref=main`, 'checking the template marker', undefined, [404], signal);
       if (marker.status === 404) {
         throw new GitProviderError('repository_not_adopted', 'A GitHub repository with this name already exists and was not created by AI Company (no template marker); it is not used.', false);
       }
@@ -161,6 +177,7 @@ export class GitHubGitProvider implements GitProvider {
           protocol: 'https',
           env: this.gitAuthEnv(),
           timeoutMs: 120_000,
+          signal,
         }).catch(() => {
           throw new GitProviderError('provider_unavailable', 'Pushing the project template to GitHub failed.', true);
         });
@@ -169,18 +186,18 @@ export class GitHubGitProvider implements GitProvider {
         await rm(scratch, { recursive: true, force: true });
       }
     }
-    await this.protectMain(name);
+    await this.protectMain(name, signal);
     return { name, defaultBranch: 'main', externalUrl: htmlUrl, mainSha, created };
   }
 
-  private async branchSha(name: string, branch: string): Promise<string | null> {
-    const result = await this.call<{ commit?: { sha?: string } }>('GET', `/repos/${this.options.owner}/${name}/branches/${branch}`, 'reading the default branch', undefined, [404]);
+  private async branchSha(name: string, branch: string, signal?: AbortSignal): Promise<string | null> {
+    const result = await this.call<{ commit?: { sha?: string } }>('GET', `/repos/${this.options.owner}/${name}/branches/${branch}`, 'reading the default branch', undefined, [404], signal);
     const sha = result.status === 404 ? null : (result.data?.commit?.sha ?? null);
     return sha && SHA_PATTERN.test(sha) ? sha : null;
   }
 
   /** Pull request required, `aico/checks` required and up to date. Fails closed (A-13). */
-  private async protectMain(name: string): Promise<void> {
+  private async protectMain(name: string, signal?: AbortSignal): Promise<void> {
     try {
       await this.call('PUT', `/repos/${this.options.owner}/${name}/branches/main/protection`, 'protecting main', {
         required_status_checks: { strict: true, contexts: [CHECKS_STATUS_CONTEXT] },
@@ -189,7 +206,7 @@ export class GitHubGitProvider implements GitProvider {
         restrictions: null,
         allow_force_pushes: false,
         allow_deletions: false,
-      });
+      }, [], signal);
     } catch (error) {
       if (error instanceof GitProviderError && !error.retryable) {
         throw new GitProviderError(
@@ -230,7 +247,8 @@ export class GitHubGitProvider implements GitProvider {
       'PUT',
       `/repos/${this.options.owner}/${input.name}/pulls/${input.number}/merge`,
       'merging the pull request',
-      { merge_method: 'squash', sha: input.headSha, commit_title: input.title.slice(0, 250), commit_message: input.message },
+      // The title is the squash commit's first line; the message carries only the body and trailers (CR-5).
+      { merge_method: 'squash', sha: input.headSha, commit_title: input.title.slice(0, 250), commit_message: messageBody(input.message) },
       [405, 409],
     );
     if (result.status === 405 || result.status === 409 || !result.data?.merged || !result.data.sha || !SHA_PATTERN.test(result.data.sha)) {
@@ -254,4 +272,12 @@ export class GitHubGitProvider implements GitProvider {
   async closePullRequest(input: { name: string; number: number }): Promise<void> {
     await this.call('PATCH', `/repos/${this.options.owner}/${input.name}/pulls/${input.number}`, 'closing the pull request', { state: 'closed' });
   }
+}
+
+/** A commit message without its subject line and the blank line after it. */
+export function messageBody(message: string): string {
+  const lines = message.replace(/\r\n?/g, '\n').split('\n');
+  let start = 1;
+  while (start < lines.length && lines[start]?.trim() === '') start++;
+  return lines.slice(start).join('\n');
 }

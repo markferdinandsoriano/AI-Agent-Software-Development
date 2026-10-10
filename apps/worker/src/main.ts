@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { createPrismaClient } from '@aico/database';
 import { createLogger } from '@aico/observability';
 import { Orchestrator } from '@aico/orchestration';
-import { prepareEngineering, sandboxCapacityWarning, sweepContainers, sweepWorkspaces } from './engineering.ts';
+import { prepareEngineering, sandboxCapacityWarning, startLeftoverSweep, sweepContainers, sweepWorkspaces } from './engineering.ts';
 import { type WorkerEnv, loadWorkerEnv, workerPoolSize } from './env.ts';
 import { type HealthServer, startHealthServer } from './health.ts';
 import { createWorkerArtifactStore } from './store.ts';
@@ -62,6 +62,7 @@ const orchestrator = new Orchestrator({
 });
 const worker = new Worker({ orchestrator, concurrency: env.WORKER_CONCURRENCY, pollIntervalMs: env.WORKER_POLL_INTERVAL_MS, logger });
 let health: HealthServer | undefined;
+let leftoverSweep: ReturnType<typeof startLeftoverSweep> | undefined;
 let stopping = false;
 
 async function shutdown(signal: string): Promise<void> {
@@ -72,6 +73,7 @@ async function shutdown(signal: string): Promise<void> {
   let exitCode = 0;
   try {
     // Aborting in-flight runs kills their containers (podman kill, rm -f) and deletes their workspaces.
+    await leftoverSweep?.stop();
     await worker.stop();
     if (env.WORKER_SANDBOX_DRIVER === 'podman') await sweepContainers(prisma, engineering.instanceId).catch(() => undefined);
     await health?.close();
@@ -94,6 +96,13 @@ try {
   const workspaces = await sweepWorkspaces(prisma, engineering.options.workspaceRoot);
   if (containers.length + workspaces.length > 0) logger.warn({ containers: containers.length, workspaces: workspaces.length }, 'Removed leftovers of stopped runs');
   worker.start();
+  // While running (QA-1): leftovers of runs reaped after their worker stopped, every 10 minutes.
+  leftoverSweep = startLeftoverSweep({
+    prisma,
+    workspaceRoot: engineering.options.workspaceRoot,
+    instanceId: env.WORKER_SANDBOX_DRIVER === 'podman' ? engineering.instanceId : null,
+    logger,
+  });
   if (env.WORKER_HEALTH_PORT !== undefined) {
     health = await startHealthServer({ worker, host: env.WORKER_HEALTH_HOST, port: env.WORKER_HEALTH_PORT });
   }

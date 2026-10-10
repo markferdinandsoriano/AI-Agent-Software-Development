@@ -5,6 +5,7 @@ import {
   ARTIFACT_KINDS,
   isCodingRole,
   LATER_PHASE_BLOCKED_REASONS,
+  GUARDRAIL_LIMITS,
   mergeStateFor,
   RUN_FAILURE_DETAILS,
   TASK_BLOCKED_REASONS,
@@ -21,6 +22,7 @@ import {
   artifactStableIds,
 } from './agent-outputs.ts';
 import { approvalSchema, approvalTaskIds, pendingApprovalSchema } from './approvals.ts';
+import { MAX_CHANGED_FILES } from './diff-stats.ts';
 import { engineeringRunFieldsSchema } from './projects.ts';
 import { liveEventSchema } from './events.ts';
 import { checkLogFilename, pullRequestDetailSchema, repositoryListQuerySchema, summarizeChecks, taskPullRequestSchema } from './repositories.ts';
@@ -173,6 +175,21 @@ describe('repositories, pull requests and checks', () => {
     expect(summarizeChecks([passed('test', 'failed', now), passed('test', 'passed', '2026-10-10T12:00:01.000Z'), passed('install'), passed('build')]).state).toBe('passed');
   });
 
+  it('reports checks that never ran on a closed or merged pull request as not_run, not pending (QA-3)', () => {
+    const one = [{ id, step: 'install' as const, status: 'passed' as const, createdAt: now }];
+    expect(summarizeChecks(one).state).toBe('pending');
+    expect(summarizeChecks(one, 'open').state).toBe('pending');
+    expect(summarizeChecks(one, 'closed').state).toBe('not_run');
+    expect(summarizeChecks([], 'merged').state).toBe('not_run');
+    expect(summarizeChecks([{ ...one[0]!, status: 'failed' }], 'closed').state).toBe('failed');
+  });
+
+  it('shares the guardrail limits and new failure details (CR-3, CR-10)', () => {
+    expect(GUARDRAIL_LIMITS).toEqual({ maxFiles: 60, maxFileBytes: 1024 * 1024, maxTotalBytes: 400 * 1024 });
+    expect(MAX_CHANGED_FILES).toBe(GUARDRAIL_LIMITS.maxFiles);
+    expect(RUN_FAILURE_DETAILS).toContain('provider_mismatch');
+  });
+
   it('pages repositories by 50 by default', () => {
     expect(repositoryListQuerySchema.parse({}).limit).toBe(50);
     expect(repositoryListQuerySchema.safeParse({ limit: '101' }).success).toBe(false);
@@ -204,7 +221,7 @@ describe('repositories, pull requests and checks', () => {
       maxAttempts: 3, traceIds: ['ST-1'], agent: { id, name: 'Bea', role: 'BACKEND' }, dependencies: [], otherAttempts: [],
       codeChangeArtifactId: id, codeChangeArtifactVersion: 1, stepTimeoutSeconds: 300, baseSha: sha, body: 'Body', codeChange,
       diffStats: [{ path: 'a.ts', change: 'added', additions: 1, deletions: 0, bytes: 10, binary: false }],
-      checkRuns: [{ id, step: 'install', status: 'passed', headSha: sha, durationMs: 10, exitCode: 0, summary: 'ok', trigger: 'initial', timeoutSeconds: 300, logSizeBytes: 5, logTruncated: false, createdAt: now }],
+      checkRuns: [{ id, step: 'install', status: 'passed', headSha: sha, durationMs: 10, exitCode: 0, summary: 'ok', trigger: 'initial', timeoutSeconds: 300, stepLimitSeconds: 300, logSizeBytes: 5, logTruncated: false, createdAt: now }],
     };
     const parsed = pullRequestDetailSchema.parse(detail);
     expect(parsed.checkRuns).toHaveLength(1);

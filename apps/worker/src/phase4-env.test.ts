@@ -10,7 +10,7 @@ import { FakeSandboxRunner } from '@aico/execution-sandbox';
 import { GitHubGitProvider, LocalGitProvider } from '@aico/git-provider';
 import { createCompany, createProject, testArtifactStore, uniqueQueue } from '@aico/orchestration/testing';
 import { ARTIFACT_GC_GRACE_MS, runArtifactsGc } from './artifacts-gc.ts';
-import { createGitProvider, engineeringDirectories, prepareEngineering, sandboxCapacityWarning, sweepWorkspaces, workerInstanceId } from './engineering.ts';
+import { createGitProvider, engineeringDirectories, prepareEngineering, sandboxCapacityWarning, startLeftoverSweep, sweepWorkspaces, workerInstanceId } from './engineering.ts';
 import { loadWorkerEnv } from './env.ts';
 
 const prisma = createPrismaClient(TEST_DATABASE_URL);
@@ -116,6 +116,28 @@ describe('startup sweeps (AC-20)', () => {
     expect(existsSync(path.join(root, 'ws', run.id))).toBe(true);
     expect(existsSync(path.join(root, 'ws', stale)) || existsSync(path.join(root, 'git', stale))).toBe(false);
     expect(existsSync(path.join(root, 'ws', 'not-a-run'))).toBe(true);
+  });
+});
+
+describe('periodic leftover sweep (QA-1)', () => {
+  it('removes workspaces of runs that are no longer running while the worker runs, until stopped', async () => {
+    const root = path.join(scratch, randomUUID());
+    const stale = randomUUID();
+    for (const sub of ['ws', 'git']) mkdirSync(path.join(root, sub, stale), { recursive: true });
+    const warnings: string[] = [];
+    const sweep = startLeftoverSweep({ prisma, workspaceRoot: root, instanceId: null, logger: { warn: (_data, message) => warnings.push(message) }, intervalMs: 20 });
+    const deadline = Date.now() + 10_000;
+    while ((existsSync(path.join(root, 'ws', stale)) || existsSync(path.join(root, 'git', stale))) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    await sweep.stop();
+    expect(existsSync(path.join(root, 'ws', stale)) || existsSync(path.join(root, 'git', stale))).toBe(false);
+    expect(warnings).toContain('Removed leftovers of runs that are no longer running');
+    // Stopped: a new leftover stays.
+    const later = randomUUID();
+    mkdirSync(path.join(root, 'ws', later), { recursive: true });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(existsSync(path.join(root, 'ws', later))).toBe(true);
   });
 });
 

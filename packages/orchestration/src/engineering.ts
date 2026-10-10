@@ -52,6 +52,8 @@ export interface EngineeringOptions {
   mergeLeaseMs?: number;
   /** How often a waiting run retries the lease. Default 1 s. */
   mergePollMs?: number;
+  /** How often a held lease is renewed. Default a third of the lease, at least 1 s (tests set it shorter). */
+  leaseRenewMs?: number;
   /** A change is rejected before `git add` when the workspace's changed files exceed this (S-M1). Default 2 GiB. */
   maxWorkspaceBytes?: number;
 }
@@ -139,10 +141,6 @@ export class EngineeringPipeline {
     this.mergePollMs = options.mergePollMs ?? 1_000;
   }
 
-  get stepTimeoutSeconds(): number {
-    return Math.round(this.stepTimeoutMs / 1000);
-  }
-
   async run(input: CodingRunInput, transport: ModelTransport, signal: AbortSignal): Promise<{ result: AgentRunResult; outcome: CodingOutcome }> {
     const deadline = Date.now() + input.timeoutMs;
     const log = runLogger(this.logger, { organizationId: input.organizationId, runId: input.runId, traceId: input.traceId });
@@ -190,7 +188,7 @@ export class EngineeringPipeline {
       const delegationKey = task.delegationKey ?? 'task';
       const branch = branchNameFor(delegationKey, input.attempt);
       await ws.checkoutBranch(branch, base);
-      await this.supersedeOlderPullRequests(input, repository.name);
+      await this.supersedeOlderPullRequests(input);
       emitTo(pre)('workspace.prepared', { baseSha: base });
       const files = capRepositoryFileList((await ws.listFiles(100_000)).paths);
       const handoff: TaskHandoff = {
@@ -199,8 +197,14 @@ export class EngineeringPipeline {
       };
 
       // Written by the postValidate hook (a closure), read after the agent finished.
-      const state: { head: string | null; diffStats: DiffStat[]; codeChange: EngineerCodeChangeOutput | null } = { head: null, diffStats: [], codeChange: null };
-      const postValidate = async (output: unknown, ctx: { callIndex: number; lastCall: boolean; emit: (t: RuntimeEvent['type'], p: Record<string, unknown>) => void }): Promise<PostValidateResult> => {
+      const state: {
+        head: string | null;
+        diffStats: DiffStat[];
+        codeChange: EngineerCodeChangeOutput | null;
+        /** The failure the hook last reported (to tell whether the run ended on it, CR-6). */
+        hookFailure: RunFailure | null;
+      } = { head: null, diffStats: [], codeChange: null, hookFailure: null };
+      const checkChange = async (output: unknown, ctx: { callIndex: number; lastCall: boolean; emit: (t: RuntimeEvent['type'], p: Record<string, unknown>) => void }): Promise<PostValidateResult> => {
         try {
           const codeChange = output as EngineerCodeChangeOutput;
           state.codeChange = codeChange;
@@ -273,6 +277,12 @@ export class EngineeringPipeline {
         }
       };
 
+      const postValidate = async (output: unknown, ctx: Parameters<typeof checkChange>[1]): Promise<PostValidateResult> => {
+        const checked = await checkChange(output, ctx);
+        state.hookFailure = checked.ok ? null : checked.failure;
+        return checked;
+      };
+
       result = await runAgentTask({
         handoff,
         role: input.role,
@@ -287,7 +297,16 @@ export class EngineeringPipeline {
         workspace: { dir: ws.dir },
         postValidate,
       });
-      if (result.status !== 'succeeded') return finish(result);
+      if (result.status !== 'succeeded') {
+        // The run ended on something else than the hook's last report (e.g. the corrective call's output failed its
+        // schema, or the model call failed): the hook's details do not describe this failure (CR-6).
+        if (!state.hookFailure || result.failure !== state.hookFailure) {
+          outcome.failureDetail = null;
+          outcome.guardrailReasons = [];
+          outcome.failedStep = null;
+        }
+        return finish(result);
+      }
       const { head, codeChange, diffStats } = state;
       if (!head || !codeChange) throw new Fatal({ category: 'tool_error', message: 'The run produced no commit.', retryable: true }, null);
       // ---- Merge (REQ-21): checks passed on the head; serialized per repository; rebased on current main. ----
@@ -317,10 +336,25 @@ export class EngineeringPipeline {
       if (fatal.failedStep) outcome.failedStep = fatal.failedStep;
       return finish({ ...result, status: fatal.status, output: undefined, failure: fatal.failure });
     } finally {
-      if (outcome.pullRequestId && !outcome.merged) await this.closeIfOpen(outcome.pullRequestId, this.closedReasonFor(outcome, signal)).catch(() => undefined);
-      if (workspace) await workspace.remove().catch((error: unknown) => log.warn({ error: describeError(error) }, 'Could not remove the workspace'));
-      else await removeWorkspace(this.options.workspaceRoot, input.runId).catch(() => undefined);
+      if (outcome.pullRequestId && !outcome.merged) {
+        await this.closeIfOpen(outcome.pullRequestId, this.closedReasonFor(outcome, signal)).catch((error: unknown) =>
+          log.warn({ error: describeError(error) }, 'Could not close the pull request'),
+        );
+      }
+      const removal = workspace ? workspace.remove() : removeWorkspace(this.options.workspaceRoot, input.runId);
+      await removal.catch((error: unknown) => log.warn({ error: describeError(error) }, 'Could not remove the workspace'));
     }
+  }
+
+  /**
+   * Removes what a run abandoned by a stopped worker left behind (QA-1): its workspace and git dir, and its containers.
+   * Safe to call for any run; errors are logged, never thrown.
+   */
+  async cleanupRun(runId: string): Promise<void> {
+    await removeWorkspace(this.options.workspaceRoot, runId).catch((error: unknown) =>
+      this.logger.warn({ runId, error: describeError(error) }, 'Could not remove an abandoned workspace'),
+    );
+    await this.options.sandbox.killRun?.(runId).catch((error: unknown) => this.logger.warn({ runId, error: describeError(error) }, 'Could not kill abandoned containers'));
   }
 
   private closedReasonFor(outcome: CodingOutcome, signal: AbortSignal): PullRequestClosedReason {
@@ -349,6 +383,17 @@ export class EngineeringPipeline {
       skipDuplicates: true,
     });
     let row = await this.prisma.repository.findUniqueOrThrow({ where: { projectId: input.projectId } });
+    // A repository made with another provider (the worker's configuration changed) is never used with this one (CR-3).
+    if (row.provider !== provider.kind) {
+      throw new Fatal(
+        {
+          category: 'tool_error',
+          message: `This project's repository was created with the ${row.provider} Git provider, but the worker now uses ${provider.kind}.`,
+          retryable: false,
+        },
+        'provider_mismatch',
+      );
+    }
     if (row.status === 'ready') return row;
     // Wait for the lease, but stop waiting as soon as another run has finished provisioning.
     const deadline = Date.now() + 10 * 60_000;
@@ -373,8 +418,10 @@ export class EngineeringPipeline {
       if (row.status === 'failed') {
         await this.prisma.repository.update({ where: { id: row.id }, data: { status: 'provisioning', failureDetail: null, provisioningTaskId: input.taskId } });
       }
+      // Stops when the run is cancelled or this run loses the lease (CR-1).
+      const providerSignal = AbortSignal.any([signal, held.lost]);
       try {
-        const info = await provider.ensureRepository({ projectId: input.projectId, projectName, signal });
+        const info = await provider.ensureRepository({ projectId: input.projectId, projectName, signal: providerSignal });
         return await this.prisma.repository.update({
           where: { id: row.id },
           data: {
@@ -388,6 +435,12 @@ export class EngineeringPipeline {
           },
         });
       } catch (error) {
+        // A cancel, a worker shutdown or a lost lease is not a provisioning failure: the row stays `provisioning` for the
+        // next attempt (or for the run that took the lease).
+        if (signal.aborted) throw cancelled();
+        if (held.lost.aborted) {
+          throw new Fatal({ category: 'tool_error', message: 'Another run took over creating the repository; the task will be retried.', retryable: true }, null);
+        }
         const fatal = providerFatal(error, 'The repository could not be created.');
         await this.prisma.repository.update({ where: { id: row.id }, data: { status: 'failed', failureDetail: fatal.detail } });
         throw fatal;
@@ -431,7 +484,7 @@ export class EngineeringPipeline {
           if (!held) controller.abort('merge_lease_lost');
         })
         .catch(() => undefined);
-    }, Math.max(1_000, Math.floor(this.mergeLeaseMs / 3)));
+    }, this.options.leaseRenewMs ?? Math.max(1_000, Math.floor(this.mergeLeaseMs / 3)));
     return { lost: controller.signal, stop: () => clearInterval(timer) };
   }
 
@@ -466,12 +519,10 @@ export class EngineeringPipeline {
   // ---------------------------------------------------------------------------------------------------------------
   // Pull requests and checks.
 
-  private async supersedeOlderPullRequests(input: CodingRunInput, repositoryName: string): Promise<void> {
+  private async supersedeOlderPullRequests(input: CodingRunInput): Promise<void> {
     const open = await this.prisma.pullRequest.findMany({ where: { taskId: input.taskId, status: 'open' }, select: { id: true, number: true } });
-    for (const pr of open) {
-      await this.closeIfOpen(pr.id, 'superseded');
-      await this.options.gitProvider.closePullRequest({ name: repositoryName, number: pr.number }).catch(() => undefined);
-    }
+    // closeIfOpen also closes it on GitHub.
+    for (const pr of open) await this.closeIfOpen(pr.id, 'superseded');
   }
 
   private async upsertPullRequest(
@@ -562,7 +613,9 @@ export class EngineeringPipeline {
     if (count === 0) return;
     const pr = await this.prisma.pullRequest.findUnique({ where: { id: pullRequestId }, select: { number: true, repository: { select: { name: true } } } });
     if (pr && this.options.gitProvider.kind === 'github') {
-      await this.options.gitProvider.closePullRequest({ name: pr.repository.name, number: pr.number }).catch(() => undefined);
+      await this.options.gitProvider
+        .closePullRequest({ name: pr.repository.name, number: pr.number })
+        .catch((error: unknown) => this.logger.warn({ pullRequestId, error: describeError(error) }, 'Could not close the pull request on GitHub'));
     }
   }
 
@@ -628,7 +681,9 @@ export class EngineeringPipeline {
             trigger: run.trigger,
             durationMs: Math.max(0, Math.round(outcome.durationMs)),
             exitCode: outcome.exitCode,
-            timeoutSeconds: Math.max(1, Math.round(timeoutMs / 1000)),
+            // The time this step got, and the configured limit (CR-8).
+            timeoutSeconds: Math.min(Math.max(1, Math.round(timeoutMs / 1000)), Math.max(1, Math.round(this.stepTimeoutMs / 1000))),
+            stepLimitSeconds: Math.max(1, Math.round(this.stepTimeoutMs / 1000)),
             logKey,
             logSha256: stored.sha256,
             logSizeBytes: stored.size,

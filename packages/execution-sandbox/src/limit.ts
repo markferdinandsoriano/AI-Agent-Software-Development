@@ -54,6 +54,7 @@ export function limitSandboxConcurrency(runner: SandboxRunner, concurrency: numb
   });
   return {
     name: runner.name,
+    ...(runner.killRun ? { killRun: (runId: string) => runner.killRun?.(runId) ?? Promise.resolve() } : {}),
     get active() {
       return active;
     },
@@ -62,12 +63,17 @@ export function limitSandboxConcurrency(runner: SandboxRunner, concurrency: numb
     },
     async run(request: SandboxRunRequest): Promise<SandboxRunResult> {
       const queuedAt = Date.now();
-      if (!(await acquire(request.signal, request.priority ?? 'normal'))) {
-        return empty('error', 'The step was stopped while waiting for a sandbox.', true, Date.now() - queuedAt);
+      // An already stopped run never queues (CR-7).
+      if (request.signal.aborted) return empty('error', 'The step was stopped before it started.', true, 0);
+      const waitLimit = AbortSignal.timeout(Math.max(0, request.timeoutMs));
+      if (!(await acquire(AbortSignal.any([request.signal, waitLimit]), request.priority ?? 'normal'))) {
+        if (request.signal.aborted) return empty('error', 'The step was stopped while waiting for a sandbox.', true, Date.now() - queuedAt);
+        return empty('error', 'No sandbox was free within the step limit; the step did not run.', false, Date.now() - queuedAt);
       }
       try {
         const remaining = request.timeoutMs - (Date.now() - queuedAt);
-        if (remaining <= 0) return empty('timed_out', 'The step waited for a free sandbox longer than its time limit and did not run.', false, Date.now() - queuedAt);
+        // Not the agent's fault (CR-2): an infrastructure error (check_infrastructure, retryable, no corrective call).
+        if (remaining <= 0) return empty('error', 'No sandbox was free within the step limit; the step did not run.', false, Date.now() - queuedAt);
         return await runner.run({ ...request, timeoutMs: remaining });
       } finally {
         release();

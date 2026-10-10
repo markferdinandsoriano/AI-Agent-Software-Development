@@ -10,6 +10,9 @@
     "lint": "eslint .",
     "test": "vitest run"
   },
+  "dependencies": {
+    "@aico/shared": "workspace:*"
+  },
   "devDependencies": {
     "@aico/config": "workspace:*",
     "@aico/execution-sandbox": "workspace:*",

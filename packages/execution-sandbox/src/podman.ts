@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { CappedLog, DEFAULT_LOG_CAP_BYTES } from './log.ts';
@@ -129,6 +129,11 @@ export function buildPodmanArgs(input: {
     'npm_config_update_notifier=false',
     '-e',
     'CI=1',
+    // Plain logs: no ANSI colour codes in stored check logs (QA-2).
+    '-e',
+    'NO_COLOR=1',
+    '-e',
+    'FORCE_COLOR=0',
     input.image,
     ...STEP_COMMANDS[input.step],
   ];
@@ -183,37 +188,36 @@ export class PodmanSandboxRunner implements SandboxRunner {
   async run(request: SandboxRunRequest): Promise<SandboxRunResult> {
     const started = Date.now();
     const log = new CappedLog(this.options.logCapBytes ?? DEFAULT_LOG_CAP_BYTES);
-    const result = (status: SandboxRunResult['status'], exitCode: number | null, summary: string, aborted = false): SandboxRunResult => ({
-      status,
-      exitCode,
-      durationMs: Date.now() - started,
-      log: log.toBuffer(),
-      logTruncated: log.truncated,
-      summary,
-      aborted,
-    });
+    const result = stepResult(started, log);
     if (request.signal.aborted) return result('error', null, 'The step was stopped before it started.', true);
     const cacheDir = request.step === 'install' ? await this.npmCacheDir(request.workspaceDir) : null;
-    if (cacheDir && !(await isWarm(cacheDir))) {
-      // Warm once per lockfile (P1): this install writes the cache; concurrent installs of the same lockfile wait.
+    let warm = cacheDir ? await isWarm(cacheDir) : false;
+    if (cacheDir && !warm) {
+      // Warm once per lockfile (P1): this install writes the cache; concurrent installs of the same lockfile wait, but
+      // never past their own signal or step limit (CR-7).
       const pending = warming.get(cacheDir);
       if (pending) {
-        await pending.catch(() => undefined);
+        const waited = await waitUntil(pending, request.signal, request.timeoutMs);
+        if (waited === 'aborted') return result('error', null, 'The step was stopped while the package cache was being prepared.', true);
+        if (waited === 'timeout') return result('error', null, 'The package cache was not ready within the step limit; the step did not run.');
+        warm = await isWarm(cacheDir);
       } else {
-        const warm = this.runContainer(request, started, log, { hostDir: cacheDir, readOnly: false }).then(async (result) => {
-          if (result.status === 'passed') await writeFile(path.join(cacheDir, WARM_MARKER), new Date().toISOString());
-          return result;
+        const warmup = this.runContainer(request, started, log, { hostDir: cacheDir, readOnly: false }).then(async (outcome) => {
+          if (outcome.status === 'passed') await writeFile(path.join(cacheDir, WARM_MARKER), new Date().toISOString());
+          return outcome;
         });
-        warming.set(cacheDir, warm);
+        warming.set(cacheDir, warmup);
         try {
-          return await warm;
+          return await warmup;
         } finally {
           warming.delete(cacheDir);
         }
       }
     }
-    const npmCache = cacheDir && (await isWarm(cacheDir)) ? { hostDir: cacheDir, readOnly: true } : undefined;
-    return this.runContainer(request, started, log, npmCache);
+    const npmCache = cacheDir && warm ? { hostDir: cacheDir, readOnly: true } : undefined;
+    const remaining = request.timeoutMs - (Date.now() - started);
+    if (remaining <= 0) return result('error', null, 'The package cache was not ready within the step limit; the step did not run.');
+    return this.runContainer({ ...request, timeoutMs: remaining }, started, log, npmCache);
   }
 
   /** `<npmCacheRoot>/<sha256 of package-lock.json>`, created (0700); null without a cache root or a lockfile. */
@@ -227,15 +231,7 @@ export class PodmanSandboxRunner implements SandboxRunner {
   }
 
   private runContainer(request: SandboxRunRequest, started: number, log: CappedLog, npmCache: NpmCacheMount | undefined): Promise<SandboxRunResult> {
-    const result = (status: SandboxRunResult['status'], exitCode: number | null, summary: string, aborted = false): SandboxRunResult => ({
-      status,
-      exitCode,
-      durationMs: Date.now() - started,
-      log: log.toBuffer(),
-      logTruncated: log.truncated,
-      summary,
-      aborted,
-    });
+    const result = stepResult(started, log);
     const containerName = `aico-${request.runId}-${request.step}-${randomBytes(4).toString('hex')}`;
     const args = buildPodmanArgs({
       step: request.step,
@@ -307,6 +303,14 @@ export class PodmanSandboxRunner implements SandboxRunner {
         return finish(result('failed', code, `${command} exited with code ${code}.`));
       });
     });
+  }
+
+  /** Kills this instance's containers of a run (only containers labelled with this instance's id, S-L2; QA-1). */
+  async killRun(runId: string): Promise<void> {
+    if (!this.options.instanceId) return;
+    for (const container of await listManagedContainers(this.podman, this.options.instanceId)) {
+      if (container.runId === runId) await this.killContainer(container.id);
+    }
   }
 
   /** `podman kill`, then `rm -f`; errors are ignored (the container may already be gone). */
@@ -408,16 +412,6 @@ export async function sweepManagedContainers(input: {
   return removed;
 }
 
-/** Kills every managed container of these runs (worker shutdown). */
-export async function killRunContainers(runIds: readonly string[], instanceId: string, podmanPath = 'podman'): Promise<void> {
-  if (runIds.length === 0) return;
-  const wanted = new Set(runIds);
-  const runner = new PodmanSandboxRunner({ image: 'unused', podmanPath });
-  for (const container of await listManagedContainers(podmanPath, instanceId)) {
-    if (container.runId && wanted.has(container.runId)) await runner.killContainer(container.id);
-  }
-}
-
 const WARM_MARKER = '.aico-warm';
 
 async function isWarm(cacheDir: string): Promise<boolean> {
@@ -427,9 +421,46 @@ async function isWarm(cacheDir: string): Promise<boolean> {
   );
 }
 
-/** Removes a cache directory (tests and maintenance). */
-export async function removeNpmCache(cacheDir: string): Promise<void> {
-  await rm(cacheDir, { recursive: true, force: true });
+/** A step result builder for one step (its start time and log). */
+function stepResult(started: number, log: CappedLog) {
+  return (status: SandboxRunResult['status'], exitCode: number | null, summary: string, aborted = false): SandboxRunResult => ({
+    status,
+    exitCode,
+    durationMs: Date.now() - started,
+    log: log.toBuffer(),
+    logTruncated: log.truncated,
+    summary,
+    aborted,
+  });
+}
+
+/** Waits for `promise`, but no longer than `timeoutMs` and not past `signal`. */
+async function waitUntil(promise: Promise<unknown>, signal: AbortSignal, timeoutMs: number): Promise<'done' | 'aborted' | 'timeout'> {
+  if (signal.aborted) return 'aborted';
+  let timer: NodeJS.Timeout | undefined;
+  let onAbort: (() => void) | undefined;
+  const outcome = await Promise.race([
+    promise.then(
+      () => 'done' as const,
+      () => 'done' as const,
+    ),
+    new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), Math.max(0, timeoutMs));
+    }),
+    new Promise<'aborted'>((resolve) => {
+      onAbort = () => resolve('aborted');
+      signal.addEventListener('abort', onAbort, { once: true });
+    }),
+  ]);
+  clearTimeout(timer);
+  if (onAbort) signal.removeEventListener('abort', onAbort);
+  return outcome;
+}
+
+/** Test hook: makes the next installs of `cacheDir` wait on `pending` as if another install were warming it. */
+export function simulateCacheWarmup(cacheDir: string, pending: Promise<unknown>): () => void {
+  warming.set(cacheDir, pending);
+  return () => warming.delete(cacheDir);
 }
 
 /** A stable id for one worker installation (S-L2): a hash of its database and workspace root. */

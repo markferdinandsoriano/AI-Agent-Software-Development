@@ -36,7 +36,8 @@ export function renderPullRequestBody(input: PullRequestBodyInput): string {
     `Tests added: ${input.testsAdded.map((t) => plainText(t, 300)).join(', ') || 'none'}`,
     ...(input.followUps.length > 0 ? ['', 'Follow-ups:', ...input.followUps.map((f) => `- ${plainText(f, 1000)}`)] : []),
   ];
-  return neutralizeTrailers(plainText(lines.join('\n'), PR_BODY_MAX_CHARS));
+  // Neutralize first, then cap: the prefixes neutralizing adds can never push the body past the cap (CR-4).
+  return plainText(neutralizeTrailers(lines.join('\n')), PR_BODY_MAX_CHARS);
 }
 
 const ZERO_WIDTH_SPACE = '\u200B';

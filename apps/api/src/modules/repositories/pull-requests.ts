@@ -37,14 +37,14 @@ export function mergeStateOf(row: { status: PullRequestRow['status']; closedReas
 }
 
 /** Check summaries of pull requests' current heads (one query for all of them). */
-export async function checkSummaries(db: Db, organizationId: string, prs: readonly { id: string; headSha: string }[]): Promise<Map<string, CheckSummary>> {
+export async function checkSummaries(db: Db, organizationId: string, prs: readonly { id: string; headSha: string; status: PullRequestRow['status'] }[]): Promise<Map<string, CheckSummary>> {
   const result = new Map<string, CheckSummary>();
   if (prs.length === 0) return result;
   const runs = await db.checkRun.findMany({
     where: { organizationId, pullRequestId: { in: prs.map((pr) => pr.id) } },
     select: { id: true, pullRequestId: true, headSha: true, step: true, status: true, createdAt: true },
   });
-  for (const pr of prs) result.set(pr.id, summarizeChecks(runs.filter((r) => r.pullRequestId === pr.id && r.headSha === pr.headSha)));
+  for (const pr of prs) result.set(pr.id, summarizeChecks(runs.filter((r) => r.pullRequestId === pr.id && r.headSha === pr.headSha), pr.status));
   return result;
 }
 
@@ -77,7 +77,7 @@ export async function taskPullRequests(
         status: latest.status,
         closedReason: latest.closedReason as PullRequestClosedReason | null,
         mergeState: mergeStateOf(latest),
-        checkSummary: summaries.get(latest.id) ?? summarizeChecks([]),
+        checkSummary: summaries.get(latest.id) ?? summarizeChecks([], latest.status),
         externalUrl: latest.externalUrl,
         mergedAt: latest.mergedAt?.toISOString() ?? null,
       },

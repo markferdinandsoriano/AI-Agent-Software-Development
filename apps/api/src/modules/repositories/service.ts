@@ -59,8 +59,6 @@ function toSummary(row: RepositoryRow, prCounts: { open: number; merged: number;
     externalUrl: row.externalUrl,
     templateVersion: row.templateVersion,
     pullRequestCounts: prCounts,
-    openPullRequestCount: prCounts.open,
-    mergedPullRequestCount: prCounts.merged,
     mainSha: row.mainSha,
     failureDetail: row.failureDetail as RunFailureDetail | null,
     provisioningTaskId: row.provisioningTaskId,
@@ -151,7 +149,7 @@ export async function getRepository(prisma: PrismaClient, ctx: OrgContext, id: s
   return {
     ...toSummary(row, prCounts.get(id) ?? { open: 0, merged: 0, closed: 0 }),
     branches: page.items.map((pr) => ({ name: pr.branch, pullRequestId: pr.id, pullRequestNumber: pr.number, status: pr.status, headSha: pr.headSha })),
-    pullRequests: page.items.map((pr) => toPullRequestSummary(pr, summaries.get(pr.id) ?? summarizeChecks([]))),
+    pullRequests: page.items.map((pr) => toPullRequestSummary(pr, summaries.get(pr.id) ?? summarizeChecks([], pr.status))),
     nextCursor: page.nextCursor,
   };
 }
@@ -180,6 +178,7 @@ export async function getPullRequest(prisma: PrismaClient, ctx: OrgContext, id: 
           summary: true,
           trigger: true,
           timeoutSeconds: true,
+          stepLimitSeconds: true,
           logSizeBytes: true,
           logTruncated: true,
           createdAt: true,
@@ -207,7 +206,7 @@ export async function getPullRequest(prisma: PrismaClient, ctx: OrgContext, id: 
   ]);
   const codeChange = engineerCodeChangeOutputSchema.safeParse(row.codeChange);
   const fallback: EngineerCodeChangeOutput = { summary: '', approach: '', testsAdded: [], followUps: [] };
-  const checks = summarizeChecks(row.checkRuns.filter((c) => c.headSha === row.headSha));
+  const checks = summarizeChecks(row.checkRuns.filter((c) => c.headSha === row.headSha), row.status);
   return {
     ...toPullRequestSummary(row, checks),
     repository: row.repository,
@@ -220,7 +219,8 @@ export async function getPullRequest(prisma: PrismaClient, ctx: OrgContext, id: 
     otherAttempts: others,
     codeChangeArtifactId: artifact?.id ?? null,
     codeChangeArtifactVersion: artifact?.version ?? null,
-    stepTimeoutSeconds: row.checkRuns.at(-1)?.timeoutSeconds ?? null,
+    // The configured limit, never the shortened time a step got near the run deadline (CR-8).
+    stepTimeoutSeconds: row.checkRuns.at(-1)?.stepLimitSeconds ?? null,
     baseSha: row.baseSha,
     body: row.body,
     codeChange: codeChange.success ? codeChange.data : fallback,
@@ -235,6 +235,7 @@ export async function getPullRequest(prisma: PrismaClient, ctx: OrgContext, id: 
       summary: c.summary,
       trigger: c.trigger as PullRequestDetail['checkRuns'][number]['trigger'],
       timeoutSeconds: c.timeoutSeconds,
+      stepLimitSeconds: c.stepLimitSeconds,
       logSizeBytes: c.logSizeBytes,
       logTruncated: c.logTruncated,
       createdAt: c.createdAt.toISOString(),

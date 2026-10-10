@@ -19,7 +19,24 @@ const podmanAvailable = (() => {
     return false;
   }
 })();
+/** The image is present, or can be pulled now (offline hosts without it skip, CR-13). */
+const imageAvailable =
+  podmanAvailable &&
+  (() => {
+    try {
+      execFileSync('podman', ['image', 'exists', IMAGE], { stdio: 'pipe' });
+      return true;
+    } catch {
+      try {
+        execFileSync('podman', ['pull', '--quiet', IMAGE], { stdio: 'pipe', timeout: 120_000 });
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  })();
 if (!podmanAvailable) console.warn('[execution-sandbox] podman not found: skipping the podman integration tests (AC-9, AC-20).');
+else if (!imageAvailable) console.warn(`[execution-sandbox] ${IMAGE} is not present and could not be pulled (offline?): skipping the podman integration tests.`);
 
 const scratch = mkdtempSync(path.join(tmpdir(), 'aico-sandbox-it-'));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
@@ -37,7 +54,7 @@ function fixture(scripts: Record<string, string>, files: Record<string, string> 
   return dir;
 }
 
-describe.skipIf(!podmanAvailable)('podman sandbox (integration)', () => {
+describe.skipIf(!imageAvailable)('podman sandbox (integration)', () => {
   let runner: PodmanSandboxRunner;
   beforeAll(async () => {
     const prepared = await preparePodman({ image: IMAGE });
@@ -120,6 +137,32 @@ describe.skipIf(!podmanAvailable)('podman sandbox (integration)', () => {
       execFileSync('podman', ['rm', '-f', `aico-${stale}-test-other`, `aico-${stale}-test-unlabelled`], { stdio: 'pipe' });
     }
     expect(await listManagedContainers()).toEqual([]);
+  });
+
+  it('kills the containers of one abandoned run of this instance only (QA-1)', async () => {
+    const instance = 'feedfacecafe0002';
+    const start = (name: string, labels: string[]) =>
+      execFileSync('podman', ['run', '-d', '--name', name, '--label', 'aico.managed=1', ...labels.flatMap((l) => ['--label', l]), IMAGE, 'sleep', '300'], { stdio: 'pipe' });
+    const abandoned = randomUUID();
+    const alive = randomUUID();
+    start(`aico-${abandoned}-test-mine`, [`aico.run=${abandoned}`, `aico.instance=${instance}`]);
+    start(`aico-${alive}-test-alive`, [`aico.run=${alive}`, `aico.instance=${instance}`]);
+    start(`aico-${abandoned}-test-other`, [`aico.run=${abandoned}`, 'aico.instance=0000000000000000']);
+    try {
+      await new PodmanSandboxRunner({ image: IMAGE, instanceId: instance }).killRun(abandoned);
+      expect((await listManagedContainers()).map((c) => c.name).sort()).toEqual([`aico-${abandoned}-test-other`, `aico-${alive}-test-alive`].sort());
+    } finally {
+      execFileSync('podman', ['rm', '-f', '--ignore', `aico-${abandoned}-test-mine`, `aico-${alive}-test-alive`, `aico-${abandoned}-test-other`], { stdio: 'pipe' });
+    }
+    expect(await listManagedContainers()).toEqual([]);
+  });
+
+  it('asks tools for plain logs: NO_COLOR=1 and FORCE_COLOR=0 (QA-2)', async () => {
+    const dir = fixture({ build: 'node -e "console.log(\'colour\', process.env.NO_COLOR, process.env.FORCE_COLOR)"' });
+    const result = await run('build', dir);
+    expect(result.status).toBe('passed');
+    expect(result.log.toString()).toContain('colour 1 0');
+    expect(result.log.toString()).not.toContain('\u001b[');
   });
 
   it('stops a step whose workspace grows past the limit (S-M1 watchdog)', async () => {

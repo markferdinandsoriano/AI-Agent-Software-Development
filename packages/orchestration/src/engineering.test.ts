@@ -1,13 +1,13 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { FAKE_OUTPUTS, FakeTransport, type FakeResponder, objectiveFromPrompt } from '@aico/agent-runtime';
 import { createPrismaClient, type Prisma } from '@aico/database';
 import { TEST_DATABASE_URL } from '@aico/database/testing';
-import { FakeSandboxRunner, type FakeSandboxResponder } from '@aico/execution-sandbox';
-import { type GitProvider, LocalGitProvider } from '@aico/git-provider';
+import { FakeSandboxRunner, type FakeSandboxResponder, limitSandboxConcurrency, type SandboxRunner, type SandboxRunRequest } from '@aico/execution-sandbox';
+import { type GitProvider, GitProviderError, LocalGitProvider } from '@aico/git-provider';
 import { createLogger } from '@aico/observability';
 import type { EngineeringLeadTechnicalPlanOutput, TechnicalPlanPayload } from '@aico/shared';
 import { createAgent, createCompany, createProject, testArtifactStore, uniqueQueue } from '../test/fixtures.ts';
@@ -29,10 +29,16 @@ interface SetupOptions {
   respond?: FakeResponder;
   sandbox?: FakeSandboxResponder;
   sandboxDelayMs?: number;
+  /** Holds sandbox steps until the promise settles (or the step aborts): deterministic ordering without delays. */
+  sandboxGate?: (request: SandboxRunRequest, index: number) => Promise<unknown> | undefined;
   plan?: EngineeringLeadTechnicalPlanOutput;
   gitProvider?: (provider: LocalGitProvider) => GitProvider;
   heartbeatMs?: number;
   mergeLeaseMs?: number;
+  leaseRenewMs?: number;
+  stepTimeoutMs?: number;
+  /** Wraps the fake sandbox (e.g. in limitSandboxConcurrency). */
+  wrapSandbox?: (sandbox: FakeSandboxRunner) => SandboxRunner;
 }
 
 async function setup(options: SetupOptions = {}) {
@@ -40,7 +46,7 @@ async function setup(options: SetupOptions = {}) {
   const reposDir = path.join(root, 'repos');
   const workspaceRoot = path.join(root, 'work');
   const local = new LocalGitProvider({ reposDir });
-  const sandbox = new FakeSandboxRunner({ respond: options.sandbox, delayMs: options.sandboxDelayMs ?? 0 });
+  const sandbox = new FakeSandboxRunner({ respond: options.sandbox, delayMs: options.sandboxDelayMs ?? 0, ...(options.sandboxGate ? { gate: options.sandboxGate } : {}) });
   const respond: FakeResponder = (request, i) => {
     if (request.outputSchemaId === 'engineering_lead.technical_plan' && options.plan) return { kind: 'output', output: options.plan };
     return options.respond?.(request, i) ?? { kind: 'fixture' };
@@ -57,11 +63,12 @@ async function setup(options: SetupOptions = {}) {
     heartbeatMs: options.heartbeatMs ?? 30_000,
     engineering: {
       gitProvider: options.gitProvider ? options.gitProvider(local) : local,
-      sandbox,
+      sandbox: options.wrapSandbox ? options.wrapSandbox(sandbox) : sandbox,
       workspaceRoot,
-      stepTimeoutMs: 60_000,
+      stepTimeoutMs: options.stepTimeoutMs ?? 60_000,
       mergePollMs: 20,
       ...(options.mergeLeaseMs ? { mergeLeaseMs: options.mergeLeaseMs } : {}),
+      ...(options.leaseRenewMs ? { leaseRenewMs: options.leaseRenewMs } : {}),
     },
   });
   const company = await createCompany(prisma, { org: { requirePlanApproval: options.approval ?? false } });
@@ -330,6 +337,51 @@ describe('corrections and failures of coding runs (AC-3, AC-11, REQ-22)', () => 
     expect(s.mainLog()).toHaveLength(1);
   });
 
+  it('a step that spent its whole limit waiting for a sandbox slot is check_infrastructure, retried, with no corrective call (CR-2)', async () => {
+    const holderRunId = '00000000-0000-4000-8000-0000000000dd';
+    const sandboxes: SandboxRunner[] = [];
+    const s = await setup({
+      plan: onlyApi(),
+      stepTimeoutMs: 300,
+      // The holder's step runs until it is aborted.
+      sandboxGate: (request) => (request.runId === holderRunId ? new Promise(() => undefined) : undefined),
+      wrapSandbox: (fake) => {
+        const limited = limitSandboxConcurrency(fake, 1);
+        sandboxes.push(limited);
+        return limited;
+      },
+    });
+    // Another run holds the only slot for longer than this run's step limit.
+    const occupy = new AbortController();
+    const held = sandboxes[0]!.run({ step: 'install', workspaceDir: s.workspaceRoot, runId: holderRunId, signal: occupy.signal, timeoutMs: 600_000 });
+    await runPlanning(s);
+    const [job] = await s.orch.claim(1);
+    expect(await s.orch.process(job!)).toBe('retry');
+    occupy.abort();
+    await held;
+    const task = await s.byKey('api');
+    const run = await prisma.agentRun.findFirstOrThrow({ where: { taskId: task.id } });
+    expect(run).toMatchObject({ status: 'failed', failureCategory: 'tool_error', retryable: true, failureDetail: 'check_infrastructure', failedStep: 'install' });
+    expect(s.transport.requests.filter((r) => r.outputSchemaId === 'engineer.code_change')).toHaveLength(1);
+    const check = await prisma.checkRun.findFirstOrThrow({ where: { runId: run.id } });
+    expect(check).toMatchObject({ step: 'install', status: 'error' });
+    expect(check.summary).toMatch(/No sandbox was free/);
+  });
+
+  it('a corrective call that fails before the change is checked reports its own failure, not the earlier checks (CR-6)', async () => {
+    let coding = 0;
+    const s = await setup({
+      plan: onlyApi(),
+      sandbox: (r) => (r.step === 'test' ? { status: 'failed', exitCode: 1 } : { status: 'passed' }),
+      respond: (r) => (r.outputSchemaId === 'engineer.code_change' && coding++ === 1 ? { kind: 'invalid' } : { kind: 'fixture' }),
+    });
+    await s.orch.drain();
+    const task = await s.byKey('api');
+    const run = await prisma.agentRun.findFirstOrThrow({ where: { taskId: task.id }, orderBy: { attempt: 'asc' } });
+    expect(run).toMatchObject({ failureCategory: 'validation_error', failureDetail: null, failedStep: null, guardrailReasons: [] });
+    expect(await prisma.pullRequest.findFirstOrThrow({ where: { runId: run.id } })).toMatchObject({ status: 'closed', closedReason: 'run_failed' });
+  });
+
   it('an empty diff is rejected, then corrected (AC-11)', async () => {
     let calls = 0;
     const s = await setup({ plan: onlyApi(), respond: (r) => (r.outputSchemaId === 'engineer.code_change' && calls++ === 0 ? { kind: 'files', files: {} } : { kind: 'fixture' }) });
@@ -415,47 +467,69 @@ describe('merge serialization, conflicts and crash recovery (AC-13)', () => {
   });
 });
 
+/** A promise with its resolve, for gating fakes (CR-14: no wall-clock sleeps in the lease tests). */
+function deferred<T = void>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+/** Polls a database condition (never a fixed sleep). */
+async function until(check: () => Promise<boolean>, timeoutMs = 20_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!(await check())) {
+    if (Date.now() > deadline) throw new Error('timed out waiting');
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+const onlyBackend = () => ({
+  ...FAKE_OUTPUTS['engineering_lead.technical_plan'],
+  engineeringTasks: [{ ...FAKE_OUTPUTS['engineering_lead.technical_plan'].engineeringTasks[1]!, dependsOn: [] }],
+});
+
+const runPlanning = async (s: Awaited<ReturnType<typeof setup>>) => {
+  for (let i = 0; i < 4; i++) {
+    const [job] = await s.orch.claim(1);
+    await s.orch.process(job!);
+  }
+};
+
 describe('merge lease fairness and loss (P2, P6)', () => {
   const backends = (n: number) => {
     const base = FAKE_OUTPUTS['engineering_lead.technical_plan'];
     const be = base.engineeringTasks[1]!;
     return { ...base, engineeringTasks: Array.from({ length: n }, (_, i) => ({ ...be, key: `be${i}`, objective: `be${i}`, dependsOn: [] })) };
   };
-  const planning = async (s: Awaited<ReturnType<typeof setup>>) => {
-    for (let i = 0; i < 4; i++) {
-      const [job] = await s.orch.claim(1);
-      await s.orch.process(job!);
-    }
-  };
-  const until = async (check: () => Promise<boolean>, timeoutMs = 20_000) => {
-    const deadline = Date.now() + timeoutMs;
-    while (!(await check())) {
-      if (Date.now() > deadline) throw new Error('timed out waiting');
-      await new Promise((r) => setTimeout(r, 25));
-    }
-  };
 
   it('gives the lease to the oldest waiter first', async () => {
-    const s = await setup({ plan: backends(3), sandboxDelayMs: 400 });
-    await planning(s);
+    const allAtChecks = deferred();
+    const checksMayRun = deferred();
+    const s = await setup({
+      plan: backends(3),
+      // Every run's first step waits until all three runs reached it: the repository is ready and its lease released.
+      sandboxGate: (_request, index) => {
+        if (index === 2) allAtChecks.resolve();
+        return checksMayRun.promise;
+      },
+    });
+    await runPlanning(s);
     const jobs = await s.orch.claim(3);
     expect(jobs).toHaveLength(3);
     const running = jobs.map((job) => s.orch.process(job));
-    // Hold the lease ourselves once the repository exists (checks take over a second), so all three runs queue for it.
-    await until(async () => (await prisma.repository.findUnique({ where: { projectId: s.project.id } }))?.status === 'ready');
+    await allAtChecks.promise;
+    // Hold the lease ourselves, so all three runs queue for it.
     const blocker = '00000000-0000-4000-8000-0000000000aa';
-    // Take it as soon as provisioning releases it.
-    await until(
-      async () =>
-        (
-          await prisma.repository.updateMany({
-            where: { projectId: s.project.id, mergeLeaseToken: null },
-            data: { mergeLeaseToken: blocker, mergeLeaseExpiresAt: new Date(Date.now() + 60_000) },
-          })
-        ).count === 1,
-    );
-    expect(await prisma.pullRequest.count({ where: { projectId: s.project.id, status: 'merged' } })).toBe(0);
+    const taken = await prisma.repository.updateMany({
+      where: { projectId: s.project.id, mergeLeaseToken: null },
+      data: { mergeLeaseToken: blocker, mergeLeaseExpiresAt: new Date(Date.now() + 60_000) },
+    });
+    expect(taken.count).toBe(1);
+    checksMayRun.resolve();
     await until(async () => (await prisma.pullRequest.count({ where: { projectId: s.project.id, mergeQueuedAt: { not: null } } })) === 3);
+    expect(await prisma.pullRequest.count({ where: { projectId: s.project.id, status: 'merged' } })).toBe(0);
     // Choose the queue order: be2 first, then be0, then be1.
     const prs = await prisma.pullRequest.findMany({ where: { projectId: s.project.id }, include: { task: true } });
     const t0 = Date.now() - 60_000;
@@ -468,12 +542,31 @@ describe('merge lease fairness and loss (P2, P6)', () => {
   });
 
   it('stops a merge whose lease is lost while checks rerun, closing the pull request; the retry merges', async () => {
-    const s = await setup({ plan: backends(2), sandboxDelayMs: 1_200, mergeLeaseMs: 3_000 });
-    await planning(s);
+    const bothAtChecks = deferred();
+    const rerunStarted = deferred();
+    let rerunHeld = false;
+    const s = await setup({
+      plan: backends(2),
+      leaseRenewMs: 50,
+      sandboxGate: (request, index) => {
+        // Both runs check their first commit before either merges, so the second merge must rebase and rerun.
+        if (index < 2) {
+          if (index === 1) bothAtChecks.resolve();
+          return bothAtChecks.promise;
+        }
+        // The rerun under the lease is held until the lost lease aborts it.
+        if (request.priority === 'high' && !rerunHeld) {
+          rerunHeld = true;
+          rerunStarted.resolve();
+          return new Promise(() => undefined);
+        }
+        return undefined;
+      },
+    });
+    await runPlanning(s);
     const jobs = await s.orch.claim(2);
     const running = jobs.map((job) => s.orch.process(job));
-    // The second merge rebases (main moved) and reruns its checks: steal its lease then.
-    await until(async () => (await prisma.pullRequest.count({ where: { projectId: s.project.id, phase: 'rerunning_checks' } })) === 1, 60_000);
+    await rerunStarted.promise;
     await prisma.repository.update({ where: { projectId: s.project.id }, data: { mergeLeaseToken: '00000000-0000-4000-8000-0000000000bb', mergeLeaseExpiresAt: new Date(Date.now() + 600_000) } });
     expect((await Promise.all(running)).sort()).toEqual(['retry', 'succeeded']);
     const lost = await prisma.agentRun.findFirstOrThrow({ where: { projectId: s.project.id, status: 'failed' } });
@@ -486,55 +579,112 @@ describe('merge lease fairness and loss (P2, P6)', () => {
     await s.orch.drain();
     expect(await projectStatus(s.project.id)).toBe('completed');
     expect(s.mainLog()).toHaveLength(3);
-  }, 120_000);
+  }, 60_000);
 });
 
-describe('provisioning lease renewal (P5)', () => {
+describe('repository provisioning: lease, cancel and provider (P5, CR-1, CR-3)', () => {
+  /** A provider whose ensureRepository waits for `release` and gives up (as GitHub's fetch would) when its signal aborts. */
+  const slowProvider = (started: { resolve: () => void }, release: Promise<void>) => (local: LocalGitProvider) =>
+    Object.assign(Object.create(local) as LocalGitProvider, {
+      ensureRepository: async (input: Parameters<GitProvider['ensureRepository']>[0]) => {
+        started.resolve();
+        await new Promise<void>((resolve, reject) => {
+          void release.then(resolve);
+          input.signal?.addEventListener('abort', () => reject(new GitProviderError('provider_unavailable', 'The run was stopped while creating the repository.', true)), {
+            once: true,
+          });
+        });
+        return local.ensureRepository(input);
+      },
+    });
+
   it('keeps renewing the lease while a slow provider creates the repository, so nobody else can take it', async () => {
-    let releaseProvider: () => void = () => undefined;
-    const providerStarted = new Promise<void>((resolve) => {
-      releaseProvider = resolve;
-    });
-    let finishProvider: () => void = () => undefined;
-    const providerMayFinish = new Promise<void>((resolve) => {
-      finishProvider = resolve;
-    });
-    const s = await setup({
-      plan: { ...FAKE_OUTPUTS['engineering_lead.technical_plan'], engineeringTasks: [{ ...FAKE_OUTPUTS['engineering_lead.technical_plan'].engineeringTasks[1]!, dependsOn: [] }] },
-      mergeLeaseMs: 1_500,
-      gitProvider: (local) =>
-        Object.assign(Object.create(local) as LocalGitProvider, {
-          ensureRepository: async (input: Parameters<LocalGitProvider['ensureRepository']>[0]) => {
-            releaseProvider();
-            await providerMayFinish;
-            return local.ensureRepository(input);
-          },
-        }),
-    });
-    for (let i = 0; i < 4; i++) {
-      const [job] = await s.orch.claim(1);
-      await s.orch.process(job!);
-    }
+    const started = deferred();
+    const release = deferred();
+    const s = await setup({ plan: onlyBackend(), mergeLeaseMs: 300, leaseRenewMs: 50, gitProvider: slowProvider(started, release.promise) });
+    await runPlanning(s);
     const [job] = await s.orch.claim(1);
     const running = s.orch.process(job!);
-    await providerStarted;
+    await started.promise;
     const first = await prisma.repository.findUniqueOrThrow({ where: { projectId: s.project.id } });
     expect(first.mergeLeaseToken).not.toBeNull();
-    // Wait well past the 1.5 s lease: renewals (every second) keep it ours.
-    await new Promise((resolve) => setTimeout(resolve, 4_000));
+    // Renewals carry the lease past its first expiry (a whole lease length later), and it stays ours.
+    await until(async () => {
+      const row = await prisma.repository.findUniqueOrThrow({ where: { projectId: s.project.id } });
+      return row.mergeLeaseExpiresAt!.getTime() > first.mergeLeaseExpiresAt!.getTime() + 300;
+    });
     const later = await prisma.repository.findUniqueOrThrow({ where: { projectId: s.project.id } });
     expect(later.mergeLeaseToken).toBe(first.mergeLeaseToken);
-    expect(later.mergeLeaseExpiresAt!.getTime()).toBeGreaterThan(first.mergeLeaseExpiresAt!.getTime());
-    expect(later.mergeLeaseExpiresAt!.getTime()).toBeGreaterThan(Date.now());
     // A second contender cannot take it.
-    const { count } = await prisma.$executeRaw`
+    const count = await prisma.$executeRaw`
       UPDATE "Repository" SET "mergeLeaseToken" = gen_random_uuid(), "mergeLeaseExpiresAt" = now() + interval '1 minute'
-      WHERE "projectId" = ${s.project.id}::uuid AND ("mergeLeaseToken" IS NULL OR "mergeLeaseExpiresAt" < now())`.then((n) => ({ count: n }));
+      WHERE "projectId" = ${s.project.id}::uuid AND ("mergeLeaseToken" IS NULL OR "mergeLeaseExpiresAt" < now())`;
     expect(count).toBe(0);
-    finishProvider();
+    release.resolve();
     expect(await running).toBe('succeeded');
     expect(await prisma.repository.findUniqueOrThrow({ where: { projectId: s.project.id } })).toMatchObject({ status: 'ready', mergeLeaseToken: null });
-  }, 60_000);
+  });
+
+  it('a cancel while the provider works stops it and leaves the repository provisioning, not failed', async () => {
+    const started = deferred();
+    const s = await setup({ plan: onlyBackend(), heartbeatMs: 50, gitProvider: slowProvider(started, new Promise(() => undefined)) });
+    await runPlanning(s);
+    const [job] = await s.orch.claim(1);
+    const running = s.orch.process(job!);
+    await started.promise;
+    await tx((db) => cancelProject(db, { organizationId: s.organizationId, projectId: s.project.id, userId: s.userId }));
+    expect(await running).toBe('cancelled');
+    expect(await prisma.repository.findUniqueOrThrow({ where: { projectId: s.project.id } })).toMatchObject({ status: 'provisioning', failureDetail: null, mergeLeaseToken: null });
+    expect(await projectStatus(s.project.id)).toBe('cancelled');
+  });
+
+  it('losing the provisioning lease stops the provider; the run is retried and the repository stays provisioning', async () => {
+    const started = deferred();
+    const s = await setup({ plan: onlyBackend(), leaseRenewMs: 50, gitProvider: slowProvider(started, new Promise(() => undefined)) });
+    await runPlanning(s);
+    const [job] = await s.orch.claim(1);
+    const running = s.orch.process(job!);
+    await started.promise;
+    await prisma.repository.update({ where: { projectId: s.project.id }, data: { mergeLeaseToken: '00000000-0000-4000-8000-0000000000cc', mergeLeaseExpiresAt: new Date(Date.now() + 600_000) } });
+    expect(await running).toBe('retry');
+    const run = await prisma.agentRun.findFirstOrThrow({ where: { projectId: s.project.id, status: 'failed' } });
+    expect(run).toMatchObject({ failureCategory: 'tool_error', retryable: true, failureDetail: null });
+    expect(run.failureMessage).toMatch(/took over creating the repository/);
+    expect(await prisma.repository.findUniqueOrThrow({ where: { projectId: s.project.id } })).toMatchObject({ status: 'provisioning', failureDetail: null });
+  });
+
+  it('refuses a ready repository created with another git provider, as a non-retryable provider_mismatch', async () => {
+    const s = await setup({ plan: onlyBackend() });
+    await prisma.repository.create({
+      data: { organizationId: s.organizationId, projectId: s.project.id, provider: 'github', name: 'todo-app', status: 'ready', templateVersion: 1, externalUrl: 'https://github.com/o/todo-app' },
+    });
+    await s.orch.drain();
+    const task = await s.byKey('api');
+    expect(task.status).toBe('failed');
+    const run = await prisma.agentRun.findFirstOrThrow({ where: { taskId: task.id } });
+    expect(run).toMatchObject({ failureCategory: 'tool_error', retryable: false, failureDetail: 'provider_mismatch' });
+    expect(run.failureMessage).toMatch(/created with the github Git provider, but the worker now uses local/);
+    expect(await prisma.pullRequest.count({ where: { taskId: task.id } })).toBe(0);
+    expect(s.transport.requests.filter((r) => r.outputSchemaId === 'engineer.code_change')).toHaveLength(0);
+  });
+});
+
+describe('a run abandoned by a stopped worker (QA-1)', () => {
+  it('the reaper removes its workspace and git dir and kills its containers', async () => {
+    const s = await setup({ plan: onlyBackend() });
+    await runPlanning(s);
+    const [job] = await s.orch.claim(1);
+    const started = await s.orch.startRun(job!);
+    if (started.kind !== 'started') throw new Error('expected a started run');
+    const runId = started.runId;
+    for (const sub of ['ws', 'git']) mkdirSync(path.join(s.workspaceRoot, sub, runId, 'x'), { recursive: true });
+    // The worker "crashes": its lease lapses.
+    await prisma.job.update({ where: { id: job!.id }, data: { leaseExpiresAt: new Date(Date.now() - 1000) } });
+    expect(await s.orch.reapExpiredLeases()).toBe(1);
+    expect(existsSync(path.join(s.workspaceRoot, 'ws', runId))).toBe(false);
+    expect(existsSync(path.join(s.workspaceRoot, 'git', runId))).toBe(false);
+    expect(s.sandbox.killed).toEqual([runId]);
+  });
 });
 
 describe('cancel during a sandbox step (AC-14, REQ-24)', () => {

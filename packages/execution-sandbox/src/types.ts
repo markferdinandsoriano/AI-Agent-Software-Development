@@ -36,6 +36,8 @@ export interface SandboxRunResult {
 export interface SandboxRunner {
   readonly name: 'podman' | 'fake';
   run(request: SandboxRunRequest): Promise<SandboxRunResult>;
+  /** Kills and removes every container of a run (a run abandoned by a crashed worker, QA-1). */
+  killRun?(runId: string): Promise<void>;
 }
 
 /** The command each step runs inside the container (never a shell string). */

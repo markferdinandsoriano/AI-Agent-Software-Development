@@ -35,6 +35,8 @@ describe('buildPodmanArgs (AC-8)', () => {
         '-w /workspace',
         '-e HOME=/tmp',
         '-e npm_config_cache=/tmp/.npm',
+        '-e NO_COLOR=1',
+        '-e FORCE_COLOR=0',
       ]) {
         expect(joined, `${step}: ${flag}`).toContain(flag);
       }
@@ -117,6 +119,30 @@ const request = (overrides: Partial<SandboxRunRequest> = {}): SandboxRunRequest 
 });
 
 describe('FakeSandboxRunner', () => {
+  it('holds a gated step until its gate opens or the step aborts, and records killed runs (tests, QA-1)', async () => {
+    let open: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    const fake = new FakeSandboxRunner({ gate: (r) => (r.step === 'test' ? gate : undefined) });
+    let settled = false;
+    const held = fake.run(request()).then((r) => {
+      settled = true;
+      return r;
+    });
+    expect(await fake.run(request({ step: 'build' }))).toMatchObject({ status: 'passed' });
+    expect(settled).toBe(false);
+    open();
+    expect(await held).toMatchObject({ status: 'passed', aborted: false });
+    const controller = new AbortController();
+    const stopped = new FakeSandboxRunner({ gate: () => new Promise(() => undefined) }).run(request({ signal: controller.signal }));
+    controller.abort();
+    expect(await stopped).toMatchObject({ status: 'error', aborted: true });
+    const limited = limitSandboxConcurrency(fake, 1);
+    await limited.killRun?.(runId);
+    expect(fake.killed).toEqual([runId]);
+  });
+
   it('passes by default and follows a script', async () => {
     expect((await new FakeSandboxRunner().run(request())).status).toBe('passed');
     const fake = new FakeSandboxRunner({ respond: (r) => (r.step === 'test' ? { status: 'failed', exitCode: 2, log: 'boom' } : { status: 'passed' }) });
@@ -137,7 +163,27 @@ describe('FakeSandboxRunner', () => {
   });
 });
 
-describe('limitSandboxConcurrency (P3)', () => {
+describe('limitSandboxConcurrency (P3, CR-2, CR-7)', () => {
+  it('never queues a step whose run is already stopped', async () => {
+    const inner = new FakeSandboxRunner();
+    const limited = limitSandboxConcurrency(inner, 1);
+    const controller = new AbortController();
+    controller.abort();
+    expect(await limited.run(request({ signal: controller.signal }))).toMatchObject({ status: 'error', aborted: true });
+    expect(limited.waiting).toBe(0);
+    expect(inner.requests).toHaveLength(0);
+  });
+
+  it('gives up waiting for a slot at the step limit, as an infrastructure error', async () => {
+    const limited = limitSandboxConcurrency(new FakeSandboxRunner({ delayMs: 500 }), 1);
+    const busy = limited.run(request({ timeoutMs: 10_000 }));
+    const started = Date.now();
+    expect(await limited.run(request({ timeoutMs: 50 }))).toMatchObject({ status: 'error', aborted: false });
+    expect(Date.now() - started).toBeLessThan(400);
+    expect(limited.waiting).toBe(0);
+    await busy;
+  });
+
   it('serves merge-lease holders first and gives a granted step only its remaining time', async () => {
     const inner = new FakeSandboxRunner({ delayMs: 60 });
     const limited = limitSandboxConcurrency(inner, 1);
@@ -153,8 +199,9 @@ describe('limitSandboxConcurrency (P3)', () => {
     expect(limited.waiting).toBe(2);
     const late = go('late', 'normal', 30);
     await Promise.all([first, normal, high]);
-    expect(order.slice(0, 3)).toEqual(['first', 'high', 'normal']);
-    expect(await late).toMatchObject({ status: 'timed_out', aborted: false });
+    expect(order.filter((name) => name !== 'late')).toEqual(['first', 'high', 'normal']);
+    // Waiting out the whole limit for a slot is infrastructure, not the agent's timeout (CR-2).
+    expect(await late).toMatchObject({ status: 'error', aborted: false, summary: expect.stringMatching(/No sandbox was free/) });
     expect(inner.requests).toHaveLength(3);
     expect(inner.requests[1]!.timeoutMs).toBeLessThan(10_000);
   });

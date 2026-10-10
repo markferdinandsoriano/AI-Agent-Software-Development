@@ -76,7 +76,7 @@ function checkRun(g: Awaited<ReturnType<typeof graph>>, overrides: Record<string
   return {
     id, organizationId: g.organization.id, projectId: g.project.id, pullRequestId: g.pullRequest.id, runId: g.run.id, headSha: sha('a'),
     step: 'install' as const, status: 'passed' as const, trigger: 'initial', durationMs: 5, exitCode: 0, timeoutSeconds: 300,
-    logKey: `org/${g.organization.id}/project/${g.project.id}/check-log/${id}.log`, logSha256: 'c'.repeat(64), logSizeBytes: 3, summary: 'ok',
+    logKey: `org/${g.organization.id}/project/${g.project.id}/check-log/${id}.log`, logSha256: 'c'.repeat(64), logSizeBytes: 3, stepLimitSeconds: 300, summary: 'ok',
     ...overrides,
   };
 }
@@ -98,6 +98,7 @@ describe('Phase 4 schema', () => {
     ).resolves.toBeDefined();
     await expect(prisma.agentRun.update({ where: { id: g.run.id }, data: { failureDetail: 'nope' } })).rejects.toThrow(/AgentRun_phase4_check/);
     await expect(prisma.agentRun.update({ where: { id: g.run.id }, data: { failureDetail: 'repository_not_adopted' } })).resolves.toBeDefined();
+    await expect(prisma.agentRun.update({ where: { id: g.run.id }, data: { failureDetail: 'provider_mismatch' } })).resolves.toBeDefined();
     await expect(
       prisma.repository.update({ where: { id: g.repository.id }, data: { status: 'failed', failureDetail: 'repository_not_adopted' } }),
     ).resolves.toBeDefined();
@@ -143,6 +144,7 @@ describe('Phase 4 schema', () => {
     await expect(prisma.checkRun.create({ data: checkRun(g, { logKey: '../etc/passwd' }) })).rejects.toThrow(/CheckRun_values_check/);
     await expect(prisma.checkRun.create({ data: checkRun(g, { trigger: 'whim' }) })).rejects.toThrow(/CheckRun_values_check/);
     await expect(prisma.checkRun.create({ data: checkRun(g, { logSizeBytes: 262_145 }) })).rejects.toThrow(/CheckRun_values_check/);
+    await expect(prisma.checkRun.create({ data: checkRun(g, { timeoutSeconds: 301 }) })).rejects.toThrow(/CheckRun_step_limit_check/);
   });
 
   it('notifies repository.status, pull_request.status and check_run.created with ids only', async () => {

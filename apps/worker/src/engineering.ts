@@ -46,10 +46,6 @@ export function createGitProvider(env: WorkerEnv, dirs: { reposDir: string; temp
 }
 
 /**
- * Worker start (REQ-13): the git provider, the sandbox (podman checked, its image pinned by digest) and the
- * directories. Throws with a clear message when anything is unavailable, so the worker never starts half-configured.
- */
-/**
  * This installation's id (S-L2): containers carry it and sweeps touch only containers that carry it, so two workers on
  * one host (another database or workspace root) never remove each other's containers.
  */
@@ -72,6 +68,10 @@ export function sandboxCapacityWarning(
   );
 }
 
+/**
+ * Worker start (REQ-13): the git provider, the sandbox (podman checked, its image pinned by digest) and the
+ * directories. Throws with a clear message when anything is unavailable, so the worker never starts half-configured.
+ */
 export async function prepareEngineering(env: WorkerEnv): Promise<{ options: EngineeringOptions; sandboxImage: string | null; instanceId: string }> {
   const dirs = engineeringDirectories(env);
   if (!existsSync(path.join(dirs.templateDir, 'package-lock.json'))) {
@@ -139,4 +139,47 @@ export async function sweepWorkspaces(prisma: PrismaClient, workspaceRoot: strin
 /** Kills and removes this instance's containers whose run is not running (startup and shutdown, AC-20, S-L2). */
 export function sweepContainers(prisma: PrismaClient, instanceId: string): Promise<string[]> {
   return sweepManagedContainers({ instanceId, isRunning: (ids) => runningRunIds(prisma, ids) });
+}
+
+/** How often a running worker removes leftovers of runs that are no longer running (QA-1). */
+export const LEFTOVER_SWEEP_INTERVAL_MS = 10 * 60_000;
+
+/**
+ * Periodic sweep (QA-1): every `intervalMs`, the workspaces and git dirs (and, with podman, this instance's containers)
+ * of runs that are no longer running, e.g. runs another worker reaped after this one lost its lease. Errors are logged
+ * and the next tick tries again. `stop()` cancels the timer and waits for a sweep in progress.
+ */
+export function startLeftoverSweep(input: {
+  prisma: PrismaClient;
+  workspaceRoot: string;
+  /** Set with the podman driver: its containers are swept too. */
+  instanceId: string | null;
+  logger: { warn: (data: Record<string, unknown>, message: string) => void };
+  intervalMs?: number;
+}): { stop: () => Promise<void> } {
+  let current: Promise<void> | null = null;
+  const sweep = async () => {
+    try {
+      const containers = input.instanceId ? await sweepContainers(input.prisma, input.instanceId) : [];
+      const workspaces = await sweepWorkspaces(input.prisma, input.workspaceRoot);
+      if (containers.length + workspaces.length > 0) {
+        input.logger.warn({ containers: containers.length, workspaces: workspaces.length }, 'Removed leftovers of runs that are no longer running');
+      }
+    } catch (error) {
+      input.logger.warn({ error: error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300) }, 'The leftover sweep failed');
+    }
+  };
+  const timer = setInterval(() => {
+    if (current) return;
+    current = sweep().finally(() => {
+      current = null;
+    });
+  }, input.intervalMs ?? LEFTOVER_SWEEP_INTERVAL_MS);
+  timer.unref();
+  return {
+    stop: async () => {
+      clearInterval(timer);
+      await current;
+    },
+  };
 }

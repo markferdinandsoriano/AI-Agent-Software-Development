@@ -315,6 +315,8 @@ export const RUN_FAILURE_DETAILS = [
   'sandbox_unavailable',
   /** A same-named repository exists that AI Company did not create (no template marker); it is never used. Not retryable. */
   'repository_not_adopted',
+  /** The project's repository was created with another Git provider than the worker now uses. Not retryable. */
+  'provider_mismatch',
 ] as const;
 export type RunFailureDetail = (typeof RUN_FAILURE_DETAILS)[number];
 
@@ -335,3 +337,13 @@ export interface GuardrailReason {
   /** The repository-relative path (agent-chosen: render as text), when the reason concerns one file. */
   path?: string;
 }
+
+/**
+ * Limits of one engineering task's change (diff guardrails, REQ-19): enforced by the orchestrator, shown in the UI.
+ * `maxTotalBytes` is the sum of the new contents of all changed files.
+ */
+export const GUARDRAIL_LIMITS = {
+  maxFiles: 60,
+  maxFileBytes: 1024 * 1024,
+  maxTotalBytes: 400 * 1024,
+} as const;

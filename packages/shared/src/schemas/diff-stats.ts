@@ -1,7 +1,8 @@
 import { z } from 'zod';
+import { GUARDRAIL_LIMITS } from '../orchestration.ts';
 
 /** At most this many files may change in one engineering task (diff guardrail, Phase 4 REQ-19). */
-export const MAX_CHANGED_FILES = 60;
+export const MAX_CHANGED_FILES = GUARDRAIL_LIMITS.maxFiles;
 
 export const DIFF_CHANGE_KINDS = ['added', 'modified', 'deleted'] as const;
 export type DiffChangeKind = (typeof DIFF_CHANGE_KINDS)[number];

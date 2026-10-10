@@ -1107,6 +1107,7 @@ export class Orchestrator {
   async reapExpiredLeases(limit = 20): Promise<number> {
     let reaped = 0;
     for (const jobId of await expiredLeaseJobIds(this.prisma, this.queue, limit)) {
+      const abandoned: string[] = [];
       const done = await this.prisma.$transaction(async (tx) => {
         const locked = await lockJob(tx, jobId);
         if (!locked || locked.status !== 'leased' || !locked.expired) return false;
@@ -1120,6 +1121,7 @@ export class Orchestrator {
         await lockProject(tx, task.projectId);
         const project = await tx.project.findUniqueOrThrow({ where: { id: task.projectId }, select: { status: true } });
         const stale = await tx.agentRun.findMany({ where: { taskId: task.id, status: 'running' } });
+        abandoned.push(...stale.map((run) => run.id));
         if (project.status === 'cancelling' || project.status === 'cancelled') {
           // The worker died while the owner was cancelling: finish the cancel (E9).
           for (const run of stale) {
@@ -1166,6 +1168,8 @@ export class Orchestrator {
       if (done) {
         reaped++;
         this.logger.warn({ jobId }, 'Reclaimed a job whose lease expired');
+        // The stopped worker's workspace, git dir and containers for those runs (QA-1), after the commit.
+        for (const runId of abandoned) await this.engineering?.cleanupRun(runId);
       }
     }
     return reaped;
