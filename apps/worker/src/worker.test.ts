@@ -1,0 +1,105 @@
+import { afterAll, describe, expect, it } from 'vitest';
+import { FakeTransport } from '@aico/agent-runtime';
+import { createPrismaClient } from '@aico/database';
+import { TEST_DATABASE_URL } from '@aico/database/testing';
+import { createLogger } from '@aico/observability';
+import { Orchestrator } from '@aico/orchestration';
+import { createCompany, createProject, uniqueQueue } from '@aico/orchestration/testing';
+import { startHealthServer } from './health.ts';
+import { Worker } from './worker.ts';
+
+const prisma = createPrismaClient(TEST_DATABASE_URL);
+afterAll(() => prisma.$disconnect());
+const logger = createLogger({ name: 'worker-test', level: 'silent' });
+
+function worker(transport = new FakeTransport(), concurrency = 2) {
+  const orchestrator = new Orchestrator({ prisma, transport, logger, queue: uniqueQueue('worker'), workerId: 'test-worker' });
+  return { orchestrator, worker: new Worker({ orchestrator, concurrency, pollIntervalMs: 50, logger }) };
+}
+
+async function waitFor<T>(read: () => Promise<T>, done: (value: T) => boolean, timeoutMs = 20_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = await read();
+    if (done(value) || Date.now() > deadline) return value;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+describe('worker end to end (fake transport)', () => {
+  it('takes a project from brief to completed: CEO → BA', async () => {
+    const { orchestrator, worker: w } = worker();
+    const company = await createCompany(prisma);
+    const { project } = await createProject(prisma, { ...company, ceoId: company.ceo.id, queue: orchestrator.queue });
+    w.start();
+    try {
+      const finished = await waitFor(
+        () => prisma.project.findUniqueOrThrow({ where: { id: project.id } }),
+        (p) => p.status !== 'active',
+      );
+      expect(finished.status).toBe('completed');
+    } finally {
+      await w.stop();
+    }
+    const tasks = await prisma.task.findMany({ where: { projectId: project.id }, orderBy: { id: 'asc' } });
+    expect(tasks.filter((t) => t.status === 'succeeded').map((t) => t.assigneeRole)).toEqual(['CEO', 'BUSINESS_ANALYST']);
+    const runs = await prisma.agentRun.findMany({ where: { projectId: project.id } });
+    expect(runs).toHaveLength(2);
+    expect(await prisma.costRecord.count({ where: { projectId: project.id } })).toBe(2);
+  });
+
+  it('runs several projects concurrently without double-processing', async () => {
+    const { orchestrator, worker: w } = worker(new FakeTransport({ delayMs: 30 }), 3);
+    const company = await createCompany(prisma);
+    const projects: { id: string }[] = [];
+    for (let i = 0; i < 4; i++) {
+      projects.push((await createProject(prisma, { ...company, ceoId: company.ceo.id, queue: orchestrator.queue })).project);
+    }
+    w.start();
+    try {
+      await waitFor(
+        () => prisma.project.count({ where: { id: { in: projects.map((p) => p.id) }, status: 'active' } }),
+        (active) => active === 0,
+      );
+    } finally {
+      await w.stop();
+    }
+    const runs = await prisma.agentRun.findMany({ where: { projectId: { in: projects.map((p) => p.id) } } });
+    expect(runs).toHaveLength(8);
+    expect(runs.every((r) => r.attempt === 1 && r.status === 'succeeded')).toBe(true);
+  });
+
+  it('stops gracefully: an in-flight run is put back in line', async () => {
+    const { orchestrator, worker: w } = worker(new FakeTransport({ delayMs: 60_000 }));
+    const company = await createCompany(prisma);
+    const { task, job } = await createProject(prisma, { ...company, ceoId: company.ceo.id, queue: orchestrator.queue });
+    w.start();
+    await waitFor(
+      () => prisma.task.findUniqueOrThrow({ where: { id: task.id } }),
+      (t) => t.status === 'running',
+    );
+    await w.stop();
+    expect(await prisma.job.findUniqueOrThrow({ where: { id: job.id } })).toMatchObject({ status: 'queued', attempts: 0 });
+    expect((await prisma.task.findUniqueOrThrow({ where: { id: task.id } })).status).toBe('queued');
+    expect(w.inFlight).toBe(0);
+  });
+});
+
+describe('health endpoint', () => {
+  it('reports ready while running and 503 once stopping', async () => {
+    const { worker: w } = worker();
+    const server = await startHealthServer({ worker: w, host: '127.0.0.1', port: 0 });
+    const url = `http://127.0.0.1:${server.port}/health`;
+    try {
+      w.start();
+      const ready = await waitFor(() => fetch(url).then((r) => r.status), (status) => status === 200, 5_000);
+      expect(ready).toBe(200);
+      expect(await (await fetch(url)).json()).toMatchObject({ status: 'ok' });
+      expect((await fetch(`http://127.0.0.1:${server.port}/other`)).status).toBe(404);
+      await w.stop();
+      expect((await fetch(url)).status).toBe(503);
+    } finally {
+      await server.close();
+    }
+  });
+});

@@ -1,0 +1,76 @@
+import { existsSync } from 'node:fs';
+import { hostname } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { createPrismaClient } from '@aico/database';
+import { createLogger } from '@aico/observability';
+import { Orchestrator } from '@aico/orchestration';
+import { ORCHESTRATION_QUEUE } from '@aico/shared';
+import { type WorkerEnv, loadWorkerEnv } from './env.ts';
+import { type HealthServer, startHealthServer } from './health.ts';
+import { createTransport } from './transport.ts';
+import { Worker } from './worker.ts';
+
+// Local development convenience: load the repo-root .env without overriding variables already set.
+const envFile = fileURLToPath(new URL('../../../.env', import.meta.url));
+if (!process.env.WORKER_SKIP_DOTENV && existsSync(envFile)) process.loadEnvFile(envFile);
+
+let env: WorkerEnv;
+try {
+  env = loadWorkerEnv();
+} catch (error) {
+  process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+  process.exit(1);
+}
+
+const logger = createLogger({ name: 'worker', level: env.LOG_LEVEL });
+const prisma = createPrismaClient(env.DATABASE_URL);
+const transport = createTransport(env);
+const orchestrator = new Orchestrator({
+  prisma,
+  transport,
+  logger,
+  queue: ORCHESTRATION_QUEUE,
+  workerId: `${hostname()}:${process.pid}`,
+  runTimeoutMs: env.WORKER_RUN_TIMEOUT_SECONDS * 1000,
+  defaultRunBudgetUsd: env.WORKER_DEFAULT_RUN_BUDGET_USD,
+});
+const worker = new Worker({ orchestrator, concurrency: env.WORKER_CONCURRENCY, pollIntervalMs: env.WORKER_POLL_INTERVAL_MS, logger });
+let health: HealthServer | undefined;
+let stopping = false;
+
+async function shutdown(signal: string): Promise<void> {
+  if (stopping) return;
+  stopping = true;
+  setTimeout(() => process.exit(1), 20_000).unref();
+  logger.info({ signal }, 'Shutting down');
+  let exitCode = 0;
+  try {
+    await worker.stop();
+    await health?.close();
+  } catch (error) {
+    exitCode = 1;
+    logger.error({ err: error }, 'Error while stopping');
+  } finally {
+    await prisma.$disconnect().catch(() => {
+      exitCode = 1;
+    });
+    process.exit(exitCode);
+  }
+}
+process.on('SIGINT', () => void shutdown('SIGINT'));
+process.on('SIGTERM', () => void shutdown('SIGTERM'));
+
+try {
+  worker.start();
+  if (env.WORKER_HEALTH_PORT !== undefined) {
+    health = await startHealthServer({ worker, host: env.WORKER_HEALTH_HOST, port: env.WORKER_HEALTH_PORT });
+  }
+  logger.info(
+    { transport: transport.name, concurrency: env.WORKER_CONCURRENCY, healthPort: health?.port ?? null },
+    'Worker started',
+  );
+} catch (error) {
+  process.stderr.write(`Failed to start: ${error instanceof Error ? error.message : String(error)}\n`);
+  await prisma.$disconnect().catch(() => undefined);
+  process.exit(1);
+}

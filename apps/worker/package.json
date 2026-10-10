@@ -1,0 +1,32 @@
+{
+  "name": "@aico/worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/main.ts",
+    "build": "tsup",
+    "start": "node dist/main.js",
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "eslint .",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@aico/agent-runtime": "workspace:*",
+    "@aico/database": "workspace:*",
+    "@aico/observability": "workspace:*",
+    "@aico/orchestration": "workspace:*",
+    "@aico/shared": "workspace:*",
+    "@prisma/adapter-pg": "7.10.0",
+    "@prisma/client": "7.10.0",
+    "pg": "8.23.1",
+    "pino": "10.4.0",
+    "zod": "4.6.5"
+  },
+  "devDependencies": {
+    "@aico/config": "workspace:*",
+    "@types/node": "24.19.1",
+    "tsup": "8.5.1",
+    "tsx": "4.23.15",
+    "vitest": "5.0.3"
+  }
+}

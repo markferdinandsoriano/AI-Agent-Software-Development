@@ -1,0 +1,66 @@
+import { execFile } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { describe, expect, it } from 'vitest';
+import { loadWorkerEnv } from './env.ts';
+import { createTransport } from './transport.ts';
+
+const base = { DATABASE_URL: 'postgresql://localhost/x' };
+
+describe('loadWorkerEnv', () => {
+  it('applies defaults (fake transport under test, claude-cli otherwise)', () => {
+    expect(loadWorkerEnv({ ...base, NODE_ENV: 'test' })).toMatchObject({
+      WORKER_MODEL_TRANSPORT: 'fake',
+      WORKER_CONCURRENCY: 2,
+      WORKER_POLL_INTERVAL_MS: 1000,
+      CLAUDE_CLI_PATH: 'claude',
+      WORKER_DEFAULT_RUN_BUDGET_USD: '0.50',
+      WORKER_RUN_TIMEOUT_SECONDS: 300,
+      LOG_LEVEL: 'info',
+    });
+    expect(loadWorkerEnv({ ...base, NODE_ENV: 'test' }).WORKER_HEALTH_PORT).toBeUndefined();
+    expect(loadWorkerEnv({ ...base, NODE_ENV: 'development' }).WORKER_MODEL_TRANSPORT).toBe('claude-cli');
+  });
+
+  it('requires DATABASE_URL and validates numbers and amounts', () => {
+    expect(() => loadWorkerEnv({})).toThrow(/DATABASE_URL/);
+    expect(() => loadWorkerEnv({ ...base, WORKER_CONCURRENCY: '0' })).toThrow(/WORKER_CONCURRENCY/);
+    expect(() => loadWorkerEnv({ ...base, WORKER_DEFAULT_RUN_BUDGET_USD: 'lots' })).toThrow(/WORKER_DEFAULT_RUN_BUDGET_USD/);
+  });
+
+  it('refuses the anthropic-api transport (not implemented)', () => {
+    expect(() => loadWorkerEnv({ ...base, WORKER_MODEL_TRANSPORT: 'anthropic-api' })).toThrow(/not implemented/);
+  });
+
+  it('refuses the fake transport in production', () => {
+    expect(() => loadWorkerEnv({ ...base, NODE_ENV: 'production', WORKER_MODEL_TRANSPORT: 'fake' })).toThrow(/production/);
+    expect(loadWorkerEnv({ ...base, NODE_ENV: 'production' }).WORKER_MODEL_TRANSPORT).toBe('claude-cli');
+  });
+});
+
+describe('createTransport', () => {
+  it('builds the configured transport', () => {
+    expect(createTransport(loadWorkerEnv({ ...base, NODE_ENV: 'test' })).name).toBe('fake');
+    expect(createTransport(loadWorkerEnv({ ...base, NODE_ENV: 'development' })).name).toBe('claude-cli');
+  });
+});
+
+describe('worker entry point', () => {
+  const run = promisify(execFile);
+  const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+  for (const [label, env] of [
+    ['anthropic-api', { WORKER_MODEL_TRANSPORT: 'anthropic-api', NODE_ENV: 'development' }],
+    ['fake in production', { WORKER_MODEL_TRANSPORT: 'fake', NODE_ENV: 'production' }],
+  ] as const) {
+    it(`exits non-zero with a clear message for ${label}`, async () => {
+      const error = await run('pnpm', ['exec', 'tsx', 'src/main.ts'], {
+        cwd: appDir,
+        env: { PATH: process.env.PATH, HOME: process.env.HOME, DATABASE_URL: base.DATABASE_URL, WORKER_SKIP_DOTENV: '1', ...env },
+      }).catch((caught: unknown) => caught as { code: number; stderr: string });
+      expect(error).toMatchObject({ code: 1 });
+      expect((error as { stderr: string }).stderr).toMatch(/WORKER_MODEL_TRANSPORT/);
+    });
+  }
+});
