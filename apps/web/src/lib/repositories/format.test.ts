@@ -225,6 +225,7 @@ describe('repositoryFailureText (ux §9.3)', () => {
   it('uses the first sentence of the provider failure, or a generic one', () => {
     expect(repositoryFailureText('provider_not_found')).toBe('GitHub couldn’t find the repository or the owner set for the worker.');
     expect(repositoryFailureText('provider_unavailable')).toBe('The Git provider didn’t respond or asked to slow down.');
+    expect(repositoryFailureText('repository_not_adopted')).toBe('A repository with this name already exists and wasn’t created by AI Company, so it wasn’t used.');
     expect(repositoryFailureText('checks_failed')).toBe('Creating the repository failed.');
     expect(repositoryFailureText(null)).toBe('Creating the repository failed.');
   });

@@ -167,6 +167,9 @@ describe('failureExplanation: engineering runs (Phase 4 ux §9)', () => {
     expect(failureExplanation(run('provider_refused'), queued)).toBe(
       'Why it failed: GitHub refused the worker’s access: the token is missing, expired, or lacks permission for this repository. An operator must fix the worker’s GitHub token; retrying before then fails the same way.',
     );
+    expect(failureExplanation(run('repository_not_adopted'), queued)).toBe(
+      'Why it failed: A repository with this name already exists and wasn’t created by AI Company, so it wasn’t used. Rename or remove it, then retry.',
+    );
     expect(failureExplanation(run('provider_not_found'))).toContain('GitHub couldn’t find the repository or the owner set for the worker.');
     expect(failureExplanation(run('branch_protection_unavailable'))).toContain('GitHub wouldn’t apply branch protection');
     expect(failureExplanation(run('sandbox_unavailable'), { ...queued, latest: false })).toBe(

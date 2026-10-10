@@ -1,6 +1,6 @@
 import { E2E_DATABASE_URL } from '@aico/database/testing';
 import { defineConfig, devices } from '@playwright/test';
-import { E2E_ARTIFACT_STORE_DIR } from './e2e/artifact-store';
+import { E2E_ARTIFACT_STORE_DIR, E2E_GIT_REPOS_DIR, E2E_WORKSPACE_DIR } from './e2e/artifact-store';
 
 export default defineConfig({
   testDir: './e2e',
@@ -54,6 +54,13 @@ export default defineConfig({
         WORKER_HEALTH_PORT: '4200',
         WORKER_HEALTH_HOST: '127.0.0.1',
         ARTIFACT_STORE_DIR: E2E_ARTIFACT_STORE_DIR,
+        // Phase 4 engineering runs: the fake sandbox (no Podman, no network) and the local git provider (bare
+        // repositories on this host), each in its own e2e directory. github is refused under NODE_ENV=test anyway.
+        WORKER_SANDBOX_DRIVER: 'fake',
+        WORKER_FAKE_SANDBOX_DELAY_MS: '300',
+        WORKER_GIT_PROVIDER: 'local',
+        WORKER_GIT_REPOS_DIR: E2E_GIT_REPOS_DIR,
+        WORKER_WORKSPACE_DIR: E2E_WORKSPACE_DIR,
         LOG_LEVEL: 'warn',
       },
     },

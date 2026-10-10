@@ -256,6 +256,7 @@ const REPOSITORY_FAILURES: Record<string, string> = {
   branch_protection_unavailable:
     'GitHub wouldn’t apply branch protection to the new repository, so it wasn’t used: without protection, main could be changed without passing checks.',
   provider_unavailable: 'The Git provider didn’t respond or asked to slow down.',
+  repository_not_adopted: 'A repository with this name already exists and wasn’t created by AI Company, so it wasn’t used.',
 };
 
 /** Why a repository couldn't be set up (§9.3): the first sentence of the provider failure, or a generic one. */

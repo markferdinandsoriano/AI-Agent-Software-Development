@@ -154,6 +154,8 @@ function engineeringFailureText(
       return 'GitHub couldn’t find the repository or the owner set for the worker. An operator must check the worker’s GitHub settings.';
     case 'branch_protection_unavailable':
       return 'GitHub wouldn’t apply branch protection to the new repository, so it wasn’t used: without protection, main could be changed without passing checks. Use a public repository or a plan that supports protected branches, then start a new project.';
+    case 'repository_not_adopted':
+      return 'A repository with this name already exists and wasn’t created by AI Company, so it wasn’t used. Rename or remove it, then retry.';
     case 'sandbox_unavailable':
       return `The isolated container for checks couldn’t start on the worker. Nothing was merged.${retryTail(context)}`;
     default:
