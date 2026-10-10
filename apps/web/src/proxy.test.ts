@@ -26,4 +26,17 @@ describe('proxy', () => {
     expect(url.pathname).toBe('/login');
     expect(url.searchParams.get('next')).toBe('/organization?tab=agents');
   });
+
+  it('answers /api/* without a session with 401 JSON instead of a redirect', async () => {
+    const response = call('/api/events');
+    expect(response.status).toBe(401);
+    expect(response.headers.get('location')).toBeNull();
+    expect(await response.json()).toEqual({ error: { code: 'UNAUTHENTICATED', message: 'Sign in to continue.' } });
+    expect(call('/api/events', 'aico_session=tok').headers.get('location')).toBeNull();
+    expect(call('/api/events', 'aico_session=tok').status).toBe(200);
+  });
+
+  it('still redirects look-alike /api prefixes as pages', () => {
+    expect(call('/apis').status).toBe(307);
+  });
 });
