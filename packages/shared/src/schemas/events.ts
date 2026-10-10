@@ -14,6 +14,8 @@ export const LIVE_EVENT_TYPES = [
   'approval.status',
   'agent.status',
   'budget.org_limit',
+  /** Phase 3: an artifact row was inserted (ids only; refetch the artifact list or detail). */
+  'artifact.created',
 ] as const;
 export type LiveEventType = (typeof LIVE_EVENT_TYPES)[number];
 
@@ -47,6 +49,8 @@ export const liveEventSchema = z.object({
   runId: z.uuid().optional(),
   approvalId: z.uuid().optional(),
   agentId: z.uuid().optional(),
+  /** `artifact.created` only. */
+  artifactId: z.uuid().optional(),
   /** The new status (project, task, run, approval) or agent state (enabled, disabled, suspended, archived). */
   status: z.string().optional(),
   at: isoDateTimeSchema,

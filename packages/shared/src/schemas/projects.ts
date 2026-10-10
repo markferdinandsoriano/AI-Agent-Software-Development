@@ -9,7 +9,8 @@ import {
   TASK_BLOCKED_REASONS,
   TASK_STATUSES,
 } from '../orchestration.ts';
-import { AGENT_OUTPUT_SCHEMA_IDS } from './agent-outputs.ts';
+import { AGENT_OUTPUT_SCHEMA_IDS, ESTIMATES } from './agent-outputs.ts';
+import { artifactRefSchema } from './artifact-ref.ts';
 import {
   hasNoNullCharacters,
   isoDateTimeSchema,
@@ -85,6 +86,12 @@ export const projectTaskSchema = z.object({
    * on demand from GET /projects/:id/tasks/:taskId/output.
    */
   hasOutput: z.boolean(),
+  /** Artifacts this task produced, oldest version first (Phase 3 planning tasks). */
+  artifacts: z.array(artifactRefSchema),
+  /** Engineering tasks: the requirement and story ids it fulfils ("Traces to"; not a run trace id). Empty otherwise. */
+  traceIds: z.array(z.string()),
+  /** Engineering tasks: relative size proposed by the Eng Lead. */
+  estimate: z.enum(ESTIMATES).nullable(),
   attempts: z.number().int().nonnegative(),
   maxAttempts: z.number().int().positive(),
   createdAt: isoDateTimeSchema,
@@ -92,6 +99,15 @@ export const projectTaskSchema = z.object({
   finishedAt: isoDateTimeSchema.nullable(),
 });
 export type ProjectTask = z.infer<typeof projectTaskSchema>;
+
+/**
+ * For runs failed with `storage_error`: `input_integrity` (an input document was missing or failed its integrity
+ * check; not retryable, no model call) or `write_failed` (the produced document could not be saved; retryable).
+ * Null for every other run.
+ */
+export const STORAGE_FAILURES = ['input_integrity', 'write_failed'] as const;
+export const storageFailureSchema = z.enum(STORAGE_FAILURES).nullable();
+export type StorageFailure = z.infer<typeof storageFailureSchema>;
 
 export const projectRunSchema = z.object({
   id: z.uuid(),
@@ -114,6 +130,7 @@ export const projectRunSchema = z.object({
   failureCategory: z.enum(RUN_FAILURE_CATEGORIES).nullable(),
   /** User-safe; never contains model CLI stderr. */
   failureMessage: z.string().nullable(),
+  storageFailure: storageFailureSchema,
   retryable: z.boolean().nullable(),
   /** True when a model call was stopped mid-flight (cancel or shutdown): its cost is unknown and not included (A-3). */
   costUnknown: z.boolean(),
@@ -157,7 +174,7 @@ export const projectTaskParamsSchema = z.object({ id: z.uuid(), taskId: z.uuid()
 /** GET /projects/:id/tasks/:taskId/output — the accepted output; 404 when the task has none. */
 export const taskOutputResponseSchema = z.object({
   taskId: z.uuid(),
-  /** Parse `output` with `AGENT_OUTPUT_SCHEMAS[outputSchemaId].schema`. */
+  /** Parse `output` with `parseAgentOutput(outputSchemaId, output)` (requirements may be v1 or v2). */
   outputSchemaId: z.enum(AGENT_OUTPUT_SCHEMA_IDS),
   output: z.unknown(),
 });

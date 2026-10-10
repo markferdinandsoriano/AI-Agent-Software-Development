@@ -19,9 +19,9 @@ const delegation = (key: string, dependsOn: string[] = [], role = 'BUSINESS_ANAL
 
 const validBa = {
   summary: 'Requirements for a todo app.',
-  userStories: [{ asA: 'user', iWant: 'to add todos', soThat: 'I remember', acceptanceCriteria: ['A todo is saved.'] }],
+  userStories: [{ id: 'US-1', asA: 'user', iWant: 'to add todos', soThat: 'I remember', acceptanceCriteria: ['A todo is saved.'] }],
   functionalRequirements: [{ id: 'FR-1', statement: 'Users can add todos.', priority: 'must' }],
-  nonFunctionalRequirements: ['Pages load in under 2 seconds.'],
+  nonFunctionalRequirements: [{ id: 'NFR-1', statement: 'Pages load in under 2 seconds.' }],
   assumptions: [],
   openQuestions: [],
 };
@@ -102,15 +102,20 @@ describe('businessAnalystRequirementsOutputSchema', () => {
     expect(
       businessAnalystRequirementsOutputSchema.safeParse({
         ...validBa,
-        userStories: Array.from({ length: 31 }, () => validBa.userStories[0]),
+        userStories: Array.from({ length: 31 }, (_, i) => ({ ...validBa.userStories[0], id: `US-${i + 1}` })),
       }).success,
     ).toBe(false);
   });
 });
 
 describe('output JSON schemas', () => {
-  it('registers both output schemas by id and version', () => {
-    expect(Object.keys(AGENT_OUTPUT_SCHEMAS).sort()).toEqual(['business_analyst.requirements', 'ceo.delegation']);
+  it('registers every output schema by id and version', () => {
+    expect(Object.keys(AGENT_OUTPUT_SCHEMAS).sort()).toEqual([
+      'business_analyst.requirements',
+      'ceo.delegation',
+      'engineering_lead.technical_plan',
+      'product_manager.backlog',
+    ]);
     expect(AGENT_OUTPUT_SCHEMAS['ceo.delegation'].version).toBe(1);
   });
 
@@ -120,8 +125,8 @@ describe('output JSON schemas', () => {
       expect(schema.type).toBe('object');
       expect(schema.additionalProperties).toBe(false);
       expect(JSON.stringify(schema)).not.toMatch(/"\$ref"/);
-      // Compact enough to pass as one argv entry.
-      expect(JSON.stringify(schema).length).toBeLessThan(8_000);
+      // Compact enough to pass as one argv entry (C-7).
+      expect(JSON.stringify(schema).length).toBeLessThan(32_000);
     }
   });
 

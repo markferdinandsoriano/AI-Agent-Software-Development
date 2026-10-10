@@ -33,11 +33,14 @@ export function isTerminalTaskStatus(status: TaskStatus): boolean {
 }
 
 /**
- * Why a task cannot run (or, for `plan_rejected`, why it was cancelled). `role_not_runnable_until_phase_3` and
- * `plan_rejected` do not count against project completion.
+ * Why a task cannot run (or, for `plan_rejected`, why it was cancelled). The `role_not_runnable_until_phase_*`
+ * reasons and `plan_rejected` do not count against project completion. `role_not_runnable_until_phase_3` is kept
+ * for rows written in Phase 2; new rows use `_phase_4` (UI/UX, frontend, backend) or `_phase_5` (security, QA).
  */
 export const TASK_BLOCKED_REASONS = [
   'role_not_runnable_until_phase_3',
+  'role_not_runnable_until_phase_4',
+  'role_not_runnable_until_phase_5',
   'no_eligible_agent',
   'dependency_not_satisfiable',
   'agent_unavailable',
@@ -46,6 +49,13 @@ export const TASK_BLOCKED_REASONS = [
   'plan_rejected',
 ] as const;
 export type TaskBlockedReason = (typeof TASK_BLOCKED_REASONS)[number];
+
+/** Reasons meaning "this role runs in a later phase": they count as complete for the project (REQ-12). */
+export const LATER_PHASE_BLOCKED_REASONS: readonly TaskBlockedReason[] = [
+  'role_not_runnable_until_phase_3',
+  'role_not_runnable_until_phase_4',
+  'role_not_runnable_until_phase_5',
+];
 
 /** Blocked reasons an admin may retry (A-12); `failed` tasks are always retryable. */
 export const RETRYABLE_BLOCKED_REASONS: readonly TaskBlockedReason[] = ['budget_exceeded', 'org_budget_exceeded', 'agent_unavailable'];
@@ -66,6 +76,11 @@ export const RUN_FAILURE_CATEGORIES = [
   'policy_violation',
   'timeout',
   'cancelled_by_owner',
+  /**
+   * Phase 3: an input artifact failed its integrity check or could not be read (not retryable, no model call), or
+   * the produced artifact could not be stored (retryable; the paid calls' cost is recorded).
+   */
+  'storage_error',
 ] as const;
 export type RunFailureCategory = (typeof RUN_FAILURE_CATEGORIES)[number];
 
@@ -77,6 +92,8 @@ export const AGENT_EVENT_TYPES = [
   'output.rejected',
   'budget.blocked',
   'run.finished',
+  /** Phase 3: an accepted planning output was stored as an artifact (`{ artifactId, kind, version, sizeBytes, sha256 }`). */
+  'artifact.created',
 ] as const;
 export type AgentEventType = (typeof AGENT_EVENT_TYPES)[number];
 
@@ -107,8 +124,48 @@ export const DEFAULT_DAILY_LIMIT_USD = '5.00';
 /** An agent or the organization is "near" its daily limit at this share of it (A-19). */
 export const BUDGET_NEAR_RATIO = '0.8';
 
-/** Roles the orchestrator can run in Phase 2A. Delegations to any other role are stored as blocked. */
-export const RUNNABLE_AGENT_ROLES: readonly AgentRole[] = ['CEO', 'BUSINESS_ANALYST'];
+/** Roles the orchestrator can run (Phase 3). Delegations to any other role are stored as blocked. */
+export const RUNNABLE_AGENT_ROLES: readonly AgentRole[] = ['CEO', 'BUSINESS_ANALYST', 'PRODUCT_MANAGER', 'ENGINEERING_LEAD'];
+
+/** The planning chain, in the order the orchestrator enforces (precedence BA → PM → ENGINEERING_LEAD). */
+export const PLANNING_ROLES = ['BUSINESS_ANALYST', 'PRODUCT_MANAGER', 'ENGINEERING_LEAD'] as const;
+export type PlanningRole = (typeof PLANNING_ROLES)[number];
+
+export function isPlanningRole(role: AgentRole): role is PlanningRole {
+  return (PLANNING_ROLES as readonly AgentRole[]).includes(role);
+}
+
+/**
+ * Why a delegation to a role that cannot run yet is blocked (REQ-7, A-22): UI/UX, frontend and backend run in
+ * Phase 4; security and QA in Phase 5. Null for roles that run now.
+ */
+export function blockedReasonForRole(role: AgentRole): TaskBlockedReason | null {
+  switch (role) {
+    case 'UI_UX':
+    case 'FRONTEND':
+    case 'BACKEND':
+      return 'role_not_runnable_until_phase_4';
+    case 'SECURITY':
+    case 'QA':
+      return 'role_not_runnable_until_phase_5';
+    default:
+      return null;
+  }
+}
+
+/** What a planning task stores (ADR 0009): one immutable, versioned document per accepted output. */
+export const ARTIFACT_KINDS = ['requirements', 'backlog', 'technical_plan'] as const;
+export type ArtifactKind = (typeof ARTIFACT_KINDS)[number];
+
+export const ROLE_ARTIFACT_KINDS: Record<PlanningRole, ArtifactKind> = {
+  BUSINESS_ANALYST: 'requirements',
+  PRODUCT_MANAGER: 'backlog',
+  ENGINEERING_LEAD: 'technical_plan',
+};
+
+/** Artifact content given to a downstream agent is capped per artifact and in total (REQ-9, A-13). */
+export const ARTIFACT_INPUT_MAX_BYTES = 48 * 1024;
+export const ARTIFACT_INPUTS_TOTAL_MAX_BYTES = 128 * 1024;
 
 export const TASK_MAX_ATTEMPTS = 3;
 

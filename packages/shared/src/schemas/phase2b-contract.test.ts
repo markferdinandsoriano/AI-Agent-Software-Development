@@ -149,6 +149,7 @@ describe('Agent Activity', () => {
       costUsd: '0.004200',
       failureCategory: 'cancelled_by_owner',
       failureMessage: 'Cancelled by the owner.',
+      storageFailure: null,
       costUnknown: true,
       createdAt: now,
     };
@@ -269,6 +270,7 @@ describe('live events', () => {
       'approval.status',
       'agent.status',
       'budget.org_limit',
+      'artifact.created',
     ]);
     const event = liveEventSchema.parse({ v: 1, organizationId: id, type: 'task.status', projectId: id, taskId: id, status: 'running', at: now });
     expect(event.type).toBe('task.status');

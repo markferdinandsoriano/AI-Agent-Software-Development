@@ -1,5 +1,7 @@
 export * from './agent-outputs.ts';
 export * from './agents.ts';
+export * from './artifact-ref.ts';
+export * from './artifacts.ts';
 export * from './audit.ts';
 export * from './auth.ts';
 export * from './common.ts';
