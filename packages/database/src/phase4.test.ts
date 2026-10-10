@@ -10,14 +10,25 @@ const received: Record<string, unknown>[] = [];
 beforeAll(async () => {
   listener = createNotificationListener(TEST_DATABASE_URL, { minBackoffMs: 50, maxBackoffMs: 200 });
   listener.on('notification', (payload) => received.push(JSON.parse(payload) as Record<string, unknown>));
+  // start() resolves even when the first connect fails (it retries in the background): wait for a confirmed LISTEN
+  // before any triggering write, so no notification of this file can be missed.
+  const listening = new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('LISTEN was not established within 15 s')), 15_000);
+    listener.once('connect', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
   await listener.start();
+  await listening;
 });
 afterAll(async () => {
   await listener.close();
   await prisma.$disconnect();
 });
 
-async function waitFor<T>(read: () => T | undefined, timeoutMs = 3_000): Promise<T | undefined> {
+/** Polls until `read` returns a value or the deadline passes (notifications arrive asynchronously after commit). */
+async function waitFor<T>(read: () => T | undefined, timeoutMs = 15_000): Promise<T | undefined> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const value = read();

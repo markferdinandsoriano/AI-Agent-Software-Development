@@ -31,6 +31,7 @@ const runSelect = {
   failureDetail: true,
   guardrailReasons: true,
   runTimeoutSeconds: true,
+  failedStep: true,
   agent: { select: agentRefSelect },
   task: { select: { title: true, maxAttempts: true } },
   project: { select: { name: true } },

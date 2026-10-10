@@ -156,6 +156,7 @@ describe('Agent Activity', () => {
       failureDetail: null,
       guardrailReasons: [],
       runTimeoutSeconds: null,
+      failedStep: null,
       createdAt: now,
     };
     expect(runListResponseSchema.parse({ items: [run], nextCursor: null }).items[0]?.failureCategory).toBe('cancelled_by_owner');

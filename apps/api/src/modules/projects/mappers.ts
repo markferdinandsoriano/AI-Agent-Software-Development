@@ -54,7 +54,12 @@ export const runInclude = {
 } as const;
 
 /** Phase 4 run fields (UX §9): the failure detail, the final guardrail reasons (codes and paths only) and the deadline. */
-export function engineeringRunFields(row: { failureDetail: string | null; guardrailReasons: Prisma.JsonValue; runTimeoutSeconds: number | null }): EngineeringRunFields {
+export function engineeringRunFields(row: {
+  failureDetail: string | null;
+  guardrailReasons: Prisma.JsonValue;
+  runTimeoutSeconds: number | null;
+  failedStep: EngineeringRunFields['failedStep'];
+}): EngineeringRunFields {
   const reasons = Array.isArray(row.guardrailReasons) ? row.guardrailReasons : [];
   return {
     failureDetail: row.failureDetail as RunFailureDetail | null,
@@ -66,6 +71,7 @@ export function engineeringRunFields(row: { failureDetail: string | null; guardr
       return [{ code: code as GuardrailReasonCode, ...(typeof path === 'string' ? { path: path.slice(0, 500) } : {}) }];
     }),
     runTimeoutSeconds: row.runTimeoutSeconds,
+    failedStep: row.failedStep,
   };
 }
 

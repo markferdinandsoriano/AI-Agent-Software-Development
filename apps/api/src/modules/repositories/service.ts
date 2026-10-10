@@ -167,10 +167,23 @@ export async function getPullRequest(prisma: PrismaClient, ctx: OrgContext, id: 
       body: true,
       codeChange: true,
       repository: { select: { id: true, name: true, provider: true, defaultBranch: true, externalUrl: true } },
-      project: { select: { id: true, name: true } },
+      project: { select: { id: true, name: true, status: true } },
       run: { select: { agent: { select: { id: true, name: true, role: true } } } },
       checkRuns: {
-        select: { id: true, step: true, status: true, headSha: true, durationMs: true, exitCode: true, summary: true, trigger: true, timeoutSeconds: true, logSizeBytes: true, createdAt: true },
+        select: {
+          id: true,
+          step: true,
+          status: true,
+          headSha: true,
+          durationMs: true,
+          exitCode: true,
+          summary: true,
+          trigger: true,
+          timeoutSeconds: true,
+          logSizeBytes: true,
+          logTruncated: true,
+          createdAt: true,
+        },
         orderBy: { id: 'asc' },
       },
     },
@@ -189,7 +202,7 @@ export async function getPullRequest(prisma: PrismaClient, ctx: OrgContext, id: 
       orderBy: { id: 'desc' },
     }),
     row.status === 'merged'
-      ? prisma.artifact.findFirst({ where: { organizationId: ctx.organizationId, taskId: row.task.id, kind: 'code_change' }, orderBy: { version: 'desc' }, select: { id: true } })
+      ? prisma.artifact.findFirst({ where: { organizationId: ctx.organizationId, taskId: row.task.id, kind: 'code_change' }, orderBy: { version: 'desc' }, select: { id: true, version: true } })
       : Promise.resolve(null),
   ]);
   const codeChange = engineerCodeChangeOutputSchema.safeParse(row.codeChange);
@@ -206,6 +219,7 @@ export async function getPullRequest(prisma: PrismaClient, ctx: OrgContext, id: 
     dependencies: dependencies.map((d) => d.dependsOn),
     otherAttempts: others,
     codeChangeArtifactId: artifact?.id ?? null,
+    codeChangeArtifactVersion: artifact?.version ?? null,
     stepTimeoutSeconds: row.checkRuns.at(-1)?.timeoutSeconds ?? null,
     baseSha: row.baseSha,
     body: row.body,
@@ -222,6 +236,7 @@ export async function getPullRequest(prisma: PrismaClient, ctx: OrgContext, id: 
       trigger: c.trigger as PullRequestDetail['checkRuns'][number]['trigger'],
       timeoutSeconds: c.timeoutSeconds,
       logSizeBytes: c.logSizeBytes,
+      logTruncated: c.logTruncated,
       createdAt: c.createdAt.toISOString(),
     })),
   };

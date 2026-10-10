@@ -885,6 +885,7 @@ export class Orchestrator {
         ? {
             failureDetail: result.status === 'succeeded' ? null : engineering.failureDetail,
             guardrailReasons: (result.status === 'succeeded' ? [] : engineering.guardrailReasons) as unknown as Prisma.InputJsonValue,
+            failedStep: result.status === 'succeeded' ? null : engineering.failedStep,
           }
         : {};
       const finishRun = (data: Prisma.AgentRunUpdateInput) =>

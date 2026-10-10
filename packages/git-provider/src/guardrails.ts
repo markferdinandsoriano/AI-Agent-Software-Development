@@ -46,6 +46,8 @@ const PROTECTED_BASENAMES = new Set([
   '.gitattributes',
   '.mcp.json',
   'agents.md',
+  // The adoption marker (S-L5): an agent change must not remove it.
+  '.aico-template',
 ]);
 const PROTECTED_DIRECTORIES = new Set(['.git', '.github', '.claude']);
 

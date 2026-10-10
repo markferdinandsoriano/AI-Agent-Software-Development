@@ -20,9 +20,10 @@ import {
   allowedReferenceIds,
   artifactStableIds,
 } from './agent-outputs.ts';
-import { approvalSchema, approvalTaskIds } from './approvals.ts';
+import { approvalSchema, approvalTaskIds, pendingApprovalSchema } from './approvals.ts';
+import { engineeringRunFieldsSchema } from './projects.ts';
 import { liveEventSchema } from './events.ts';
-import { checkLogFilename, pullRequestDetailSchema, repositoryListQuerySchema, summarizeChecks } from './repositories.ts';
+import { checkLogFilename, pullRequestDetailSchema, repositoryListQuerySchema, summarizeChecks, taskPullRequestSchema } from './repositories.ts';
 
 const id = '01920000-0000-7000-8000-000000000001';
 const now = '2026-10-10T12:00:00.000Z';
@@ -177,6 +178,14 @@ describe('repositories, pull requests and checks', () => {
     expect(repositoryListQuerySchema.safeParse({ limit: '101' }).success).toBe(false);
   });
 
+  it('accepts only https external URLs', () => {
+    const pr = { id, repositoryId: id, number: 1, branch: 'b', status: 'open', closedReason: null, mergeState: 'checks_running', checkSummary: summarizeChecks([]), mergedAt: null };
+    expect(taskPullRequestSchema.safeParse({ ...pr, externalUrl: 'https://github.com/o/r/pull/1' }).success).toBe(true);
+    for (const bad of ['http://github.com/o/r/pull/1', 'javascript:alert(1)', 'data:text/html,x']) {
+      expect(taskPullRequestSchema.safeParse({ ...pr, externalUrl: bad }).success, bad).toBe(false);
+    }
+  });
+
   it('names a log download from ids only', () => {
     expect(checkLogFilename({ pullRequestNumber: 3, step: 'test', checkRunId: id })).toBe('pr-3-test-01920000.log');
   });
@@ -191,12 +200,22 @@ describe('repositories, pull requests and checks', () => {
       id, repositoryId: id, number: 1, title: 'API', branch: 'task/api-1', status: 'merged', closedReason: null, mergeState: 'merged',
       task: { id, title: 'API', assigneeRole: 'BACKEND', status: 'succeeded', delegationKey: 'api' }, attempt: 1, headSha: sha, mergedSha: sha,
       externalUrl: null, checks: summarizeChecks([]), changedFiles: 1, createdAt: now, updatedAt: now, mergedAt: now, closedAt: null,
-      repository: { id, name: 'r', provider: 'local', defaultBranch: 'main', externalUrl: null }, project: { id, name: 'P' }, runId: id,
+      repository: { id, name: 'r', provider: 'local', defaultBranch: 'main', externalUrl: null }, project: { id, name: 'P', status: 'active' }, runId: id,
       maxAttempts: 3, traceIds: ['ST-1'], agent: { id, name: 'Bea', role: 'BACKEND' }, dependencies: [], otherAttempts: [],
-      codeChangeArtifactId: null, stepTimeoutSeconds: 300, baseSha: sha, body: 'Body', codeChange,
+      codeChangeArtifactId: id, codeChangeArtifactVersion: 1, stepTimeoutSeconds: 300, baseSha: sha, body: 'Body', codeChange,
       diffStats: [{ path: 'a.ts', change: 'added', additions: 1, deletions: 0, bytes: 10, binary: false }],
-      checkRuns: [{ id, step: 'install', status: 'passed', headSha: sha, durationMs: 10, exitCode: 0, summary: 'ok', trigger: 'initial', timeoutSeconds: 300, logSizeBytes: 5, createdAt: now }],
+      checkRuns: [{ id, step: 'install', status: 'passed', headSha: sha, durationMs: 10, exitCode: 0, summary: 'ok', trigger: 'initial', timeoutSeconds: 300, logSizeBytes: 5, logTruncated: false, createdAt: now }],
     };
-    expect(pullRequestDetailSchema.parse(detail).checkRuns).toHaveLength(1);
+    const parsed = pullRequestDetailSchema.parse(detail);
+    expect(parsed.checkRuns).toHaveLength(1);
+    expect(parsed).toMatchObject({ project: { status: 'active' }, codeChangeArtifactVersion: 1 });
+    expect(pullRequestDetailSchema.safeParse({ ...detail, checkRuns: [{ ...detail.checkRuns[0], logTruncated: undefined }] }).success).toBe(false);
+  });
+
+  it('carries failedStep on runs and createdAt on the pending approval', () => {
+    expect(engineeringRunFieldsSchema.parse({ failureDetail: 'checks_failed', guardrailReasons: [], runTimeoutSeconds: 3600, failedStep: 'test' }).failedStep).toBe('test');
+    expect(engineeringRunFieldsSchema.safeParse({ failureDetail: null, guardrailReasons: [], runTimeoutSeconds: null, failedStep: 'deploy' }).success).toBe(false);
+    expect(pendingApprovalSchema.parse({ id, kind: 'project_plan', createdAt: now, payload: { summary: 's', tasks: [] } }).createdAt).toBe(now);
+    expect(pendingApprovalSchema.safeParse({ id, kind: 'project_plan', payload: { summary: 's', tasks: [] } }).success).toBe(false);
   });
 });

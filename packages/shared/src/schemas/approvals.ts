@@ -84,8 +84,8 @@ export const approvalKindSchema = z.enum(APPROVAL_KINDS);
 
 /** A project's pending approval as embedded in the project detail. */
 export const pendingApprovalSchema = z.discriminatedUnion('kind', [
-  z.object({ id: z.uuid(), kind: z.literal('project_plan'), payload: projectPlanPayloadSchema }),
-  z.object({ id: z.uuid(), kind: z.literal('technical_plan'), payload: technicalPlanPayloadSchema }),
+  z.object({ id: z.uuid(), kind: z.literal('project_plan'), createdAt: isoDateTimeSchema, payload: projectPlanPayloadSchema }),
+  z.object({ id: z.uuid(), kind: z.literal('technical_plan'), createdAt: isoDateTimeSchema, payload: technicalPlanPayloadSchema }),
 ]);
 export type PendingApproval = z.infer<typeof pendingApprovalSchema>;
 

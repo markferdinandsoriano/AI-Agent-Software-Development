@@ -108,6 +108,8 @@ describe('GET /pull-requests/:id (REQ-27)', () => {
       agent: { role: 'FRONTEND', name: 'FRONTEND' },
       otherAttempts: [],
       stepTimeoutSeconds: 300,
+      codeChangeArtifactVersion: 1,
+      project: { status: 'completed' },
       repository: { provider: 'local', defaultBranch: 'main', externalUrl: null },
       checks: { state: 'passed' },
     });
@@ -115,10 +117,10 @@ describe('GET /pull-requests/:id (REQ-27)', () => {
       ['BACKEND', 'succeeded'],
       ['UI_UX', 'succeeded'],
     ]);
-    expect(detail.checkRuns.map((c) => [c.step, c.status, c.trigger, c.exitCode])).toEqual([
-      ['install', 'passed', 'initial', 0],
-      ['build', 'passed', 'initial', 0],
-      ['test', 'passed', 'initial', 0],
+    expect(detail.checkRuns.map((c) => [c.step, c.status, c.trigger, c.exitCode, c.logTruncated])).toEqual([
+      ['install', 'passed', 'initial', 0, false],
+      ['build', 'passed', 'initial', 0, false],
+      ['test', 'passed', 'initial', 0, false],
     ]);
     expect(detail.diffStats.map((d) => d.path.startsWith('web/src/'))).toEqual([true, true]);
     expect(detail.codeChange.testsAdded).toHaveLength(1);
@@ -173,12 +175,33 @@ describe('project detail, board and runs (UX §20 items 6–8)', () => {
     expect(web.earlierPullRequests).toEqual([]);
     expect(detail.tasks.find((t) => t.delegationKey === 'design-ui')!.latestPullRequest).toBeNull();
     const codingRun = detail.runs.find((r) => r.taskId === web.id)!;
-    expect(codingRun).toMatchObject({ failureDetail: null, guardrailReasons: [], runTimeoutSeconds: 3600 });
+    expect(codingRun).toMatchObject({ failureDetail: null, guardrailReasons: [], runTimeoutSeconds: 3600, failedStep: null });
 
     const board = taskListResponseSchema.parse((await get(owner, `/tasks?projectId=${project.id}&assigneeRole=FRONTEND`)).json());
     expect(board.items[0]!.latestPullRequest).toEqual({ id: prs[1]!.id, number: 2, mergeState: 'merged' });
     const runs = runListResponseSchema.parse((await get(owner, `/runs?projectId=${project.id}`)).json());
     expect(runs.items.every((r) => Array.isArray(r.guardrailReasons))).toBe(true);
+  });
+});
+
+describe('failed checks on runs and logs (frontend contract)', () => {
+  it('reports the failing step on the run and whether a log was capped', async () => {
+    const owner = await signUp(app);
+    await setOrganization(owner.organizationId, { requirePlanApproval: false });
+    await registerPlanningTeam(app, owner);
+    await registerEngineeringTeam(app, owner);
+    const project = await startProject(app, owner);
+    await runEngineeringWork(project.id, { sandbox: (r) => (r.step === 'test' ? { status: 'failed', exitCode: 1, log: 'x'.repeat(300 * 1024) } : { status: 'passed' }) });
+    const runs = runListResponseSchema.parse((await get(owner, `/runs?projectId=${project.id}`)).json());
+    const failed = runs.items.filter((r) => r.failureDetail === 'checks_failed');
+    expect(failed.length).toBeGreaterThan(0);
+    expect(failed.every((r) => r.failedStep === 'test')).toBe(true);
+    const detail = projectDetailSchema.parse((await get(owner, `/projects/${project.id}`)).json());
+    expect(detail.runs.find((r) => r.failureDetail === 'checks_failed')?.failedStep).toBe('test');
+    const pr = await testPrisma.pullRequest.findFirstOrThrow({ where: { projectId: project.id } });
+    const prDetail = pullRequestDetailSchema.parse((await get(owner, `/pull-requests/${pr.id}`)).json());
+    expect(prDetail.checkRuns.find((c) => c.step === 'test')).toMatchObject({ status: 'failed', logTruncated: true });
+    expect(prDetail.checkRuns.find((c) => c.step === 'install')).toMatchObject({ logTruncated: false });
   });
 });
 
@@ -211,7 +234,7 @@ describe('technical-plan approval through /approvals (AC-5)', () => {
     expect(planArtifact.kind).toBe('technical_plan');
 
     const detail = projectDetailSchema.parse((await get(owner, `/projects/${project.id}`)).json());
-    expect(detail.pendingApproval).toMatchObject({ id: technical.id, kind: 'technical_plan' });
+    expect(detail.pendingApproval).toMatchObject({ id: technical.id, kind: 'technical_plan', createdAt: technical.createdAt });
     expect(detail.tasks.find((t) => t.delegationKey === 'api')).toMatchObject({ status: 'awaiting_approval', approvalKind: 'technical_plan' });
     const board = taskListResponseSchema.parse((await get(owner, `/tasks?projectId=${project.id}&status=awaiting_approval`)).json());
     expect(board.items.map((t) => t.approvalKind)).toEqual(['technical_plan', 'technical_plan', 'technical_plan']);

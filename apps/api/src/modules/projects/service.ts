@@ -56,7 +56,7 @@ async function loadDetail(db: Prisma.TransactionClient, ctx: OrgContext, id: str
     }),
     db.approval.findFirst({
       where: { organizationId: ctx.organizationId, subjectType: 'project', subjectId: id, status: 'pending' },
-      select: { id: true, kind: true, payload: true },
+      select: { id: true, kind: true, payload: true, createdAt: true },
       orderBy: { id: 'asc' },
     }),
     db.repository.findFirst({ where: { organizationId: ctx.organizationId, projectId: id }, select: { id: true, name: true, provider: true, status: true } }),
@@ -80,8 +80,8 @@ async function loadDetail(db: Prisma.TransactionClient, ctx: OrgContext, id: str
   const pending: PendingApproval | null = !pendingApproval
     ? null
     : pendingApproval.kind === 'technical_plan'
-      ? { id: pendingApproval.id, kind: 'technical_plan', payload: technicalPlanPayloadSchema.parse(pendingApproval.payload) }
-      : { id: pendingApproval.id, kind: 'project_plan', payload: projectPlanPayloadSchema.parse(pendingApproval.payload) };
+      ? { id: pendingApproval.id, kind: 'technical_plan', createdAt: pendingApproval.createdAt.toISOString(), payload: technicalPlanPayloadSchema.parse(pendingApproval.payload) }
+      : { id: pendingApproval.id, kind: 'project_plan', createdAt: pendingApproval.createdAt.toISOString(), payload: projectPlanPayloadSchema.parse(pendingApproval.payload) };
   return toProjectDetail(project, tasks, runs, usageByRun, pending, { pullRequests, approvalKinds }, repository);
 }
 

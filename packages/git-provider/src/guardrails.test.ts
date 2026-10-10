@@ -39,6 +39,7 @@ describe('diff guardrails (AC-11)', () => {
     'api/Claude-Notes.md',
     'AGENTS.md',
     'web/agents.md',
+    '.aico-template',
     '.claude/settings.json',
     '.mcp.json',
     '.gitmodules',
@@ -48,6 +49,10 @@ describe('diff guardrails (AC-11)', () => {
   ])('rejects the protected path %s', (path) => {
     expect(isProtectedPath(path)).toBe(true);
     expect(codes([file(path)])).toContain('protected_path');
+  });
+
+  it('refuses deleting the template marker', () => {
+    expect(codes([file('.aico-template', { change: 'deleted', mode: null, bytes: 0 })])).toEqual(['protected_path']);
   });
 
   it('allows ordinary files that merely resemble protected ones', () => {

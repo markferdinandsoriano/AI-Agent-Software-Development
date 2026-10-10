@@ -473,6 +473,8 @@ model AgentRun {
   guardrailReasons     Json                @default("[]")
   /// The whole-run deadline this run was given (seconds).
   runTimeoutSeconds    Int?
+  /// The check step whose failure ended an engineering run (Phase 4).
+  failedStep           CheckStep?
   createdAt            DateTime            @default(now()) @db.Timestamptz(3)
   updatedAt            DateTime            @updatedAt @db.Timestamptz(3)
   organization         Organization        @relation(fields: [organizationId], references: [id], onDelete: Restrict)
@@ -722,6 +724,8 @@ model CheckRun {
   logKey         String         @unique
   logSha256      String
   logSizeBytes   Int
+  /// True when the stored log was capped (head and tail with a marker).
+  logTruncated   Boolean        @default(false)
   summary        String
   createdAt      DateTime       @default(now()) @db.Timestamptz(3)
   organization   Organization   @relation(fields: [organizationId], references: [id], onDelete: Restrict)

@@ -242,7 +242,8 @@ describe('engineering flow on the fake transport, local provider and fake sandbo
       'artifact.created',
       'run.finished',
     ]);
-    expect(run).toMatchObject({ status: 'succeeded', runTimeoutSeconds: 3600, failureDetail: null });
+    expect(run).toMatchObject({ status: 'succeeded', runTimeoutSeconds: 3600, failureDetail: null, failedStep: null });
+    expect(prs[0]!.checkRuns.every((c) => c.logTruncated === false)).toBe(true);
     expect(readdirSync(path.join(s.workspaceRoot, 'ws'))).toEqual([]);
     expect(readdirSync(path.join(s.workspaceRoot, 'git'))).toEqual([]);
     expect(s.sandbox.requests.map((r) => r.step)).toEqual(['install', 'build', 'test', 'install', 'build', 'test']);
@@ -304,7 +305,7 @@ describe('corrections and failures of coding runs (AC-3, AC-11, REQ-22)', () => 
     expect(await s.orch.process(api!)).toBe('retry');
     const task = await s.byKey('api');
     const run = await prisma.agentRun.findFirstOrThrow({ where: { taskId: task.id }, orderBy: { attempt: 'desc' } });
-    expect(run).toMatchObject({ status: 'failed', failureCategory: 'tool_error', retryable: true, failureDetail: 'checks_failed' });
+    expect(run).toMatchObject({ status: 'failed', failureCategory: 'tool_error', retryable: true, failureDetail: 'checks_failed', failedStep: 'build' });
     expect(await prisma.pullRequest.findFirstOrThrow({ where: { taskId: task.id } })).toMatchObject({ status: 'closed', closedReason: 'checks_failed' });
     expect(task.status).toBe('queued');
   });
@@ -318,7 +319,7 @@ describe('corrections and failures of coding runs (AC-3, AC-11, REQ-22)', () => 
     const task = await s.byKey('api');
     expect(task.status).toBe('failed');
     const run = await prisma.agentRun.findFirstOrThrow({ where: { taskId: task.id } });
-    expect(run).toMatchObject({ failureCategory: 'validation_error', retryable: false, failureDetail: 'guardrail_rejected' });
+    expect(run).toMatchObject({ failureCategory: 'validation_error', retryable: false, failureDetail: 'guardrail_rejected', failedStep: null });
     expect(run.guardrailReasons).toEqual([{ code: 'protected_path', path: 'package.json' }]);
     const coding = s.transport.requests.filter((r) => r.outputSchemaId === 'engineer.code_change');
     expect(coding).toHaveLength(2);

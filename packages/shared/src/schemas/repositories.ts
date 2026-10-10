@@ -27,6 +27,8 @@ import { diffStatsSchema } from './diff-stats.ts';
  */
 
 const shaSchema = z.string().regex(/^[0-9a-f]{40}$/);
+/** Links to the provider (GitHub only): https only, so a stored value can never be a `javascript:` or `http:` link. */
+const externalUrlSchema = z.url({ protocol: /^https$/ });
 
 /** GET /repositories: newest first, 50 per page by default (at most 100). */
 export const repositoryListQuerySchema = paginationQuerySchema.extend({
@@ -51,7 +53,7 @@ export const repositorySummarySchema = z.object({
   /** `provisioning` while the first coding run creates it; `failed` when that failed (the run is retried). */
   status: z.enum(REPOSITORY_STATUSES),
   /** The repository on GitHub; null for the local provider. */
-  externalUrl: z.url().nullable(),
+  externalUrl: externalUrlSchema.nullable(),
   /** Version of the project template the repository started from. */
   templateVersion: z.number().int().positive(),
   pullRequestCounts: pullRequestCountsSchema,
@@ -129,7 +131,7 @@ export const pullRequestSummarySchema = z.object({
   headSha: shaSchema,
   /** The squash commit on the default branch once merged. */
   mergedSha: shaSchema.nullable(),
-  externalUrl: z.url().nullable(),
+  externalUrl: externalUrlSchema.nullable(),
   checks: checkSummarySchema,
   /** Number of changed files (diff stats). */
   changedFiles: z.number().int().nonnegative(),
@@ -178,6 +180,8 @@ export const checkRunSchema = z.object({
   /** The step's time limit. */
   timeoutSeconds: z.number().int().positive(),
   logSizeBytes: z.number().int().nonnegative(),
+  /** True when the stored log was capped (head and tail kept, a marker in between). */
+  logTruncated: z.boolean(),
   createdAt: isoDateTimeSchema,
 });
 export type CheckRun = z.infer<typeof checkRunSchema>;
@@ -189,9 +193,9 @@ export const pullRequestDetailSchema = pullRequestSummarySchema.extend({
     name: z.string(),
     provider: z.enum(REPOSITORY_PROVIDERS),
     defaultBranch: z.string(),
-    externalUrl: z.url().nullable(),
+    externalUrl: externalUrlSchema.nullable(),
   }),
-  project: z.object({ id: z.uuid(), name: z.string() }),
+  project: z.object({ id: z.uuid(), name: z.string(), status: z.enum(PROJECT_STATUSES) }),
   runId: z.uuid(),
   /** The task's attempt limit, for "attempt n of max". */
   maxAttempts: z.number().int().positive(),
@@ -205,6 +209,8 @@ export const pullRequestDetailSchema = pullRequestSummarySchema.extend({
   otherAttempts: z.array(z.object({ id: z.uuid(), number: z.number().int().positive(), status: z.enum(PULL_REQUEST_STATUSES), attempt: z.number().int().positive() })),
   /** The `code_change` artifact, once merged. */
   codeChangeArtifactId: z.uuid().nullable(),
+  /** That artifact's version (per task). */
+  codeChangeArtifactVersion: z.number().int().positive().nullable(),
   /** The sandbox step time limit the worker applies (null before any check ran). */
   stepTimeoutSeconds: z.number().int().positive().nullable(),
   /** The default-branch commit the head was based on when last checked. */
@@ -236,7 +242,7 @@ export const taskPullRequestSchema = z.object({
   closedReason: z.enum(PULL_REQUEST_CLOSED_REASONS).nullable(),
   mergeState: z.enum(MERGE_STATES),
   checkSummary: checkSummarySchema,
-  externalUrl: z.url().nullable(),
+  externalUrl: externalUrlSchema.nullable(),
   mergedAt: isoDateTimeSchema.nullable(),
 });
 export type TaskPullRequest = z.infer<typeof taskPullRequestSchema>;

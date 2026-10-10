@@ -67,6 +67,8 @@ export interface CodingOutcome {
   merged: { sha: string; number: number; branch: string; diffStats: DiffStat[]; alreadyMerged: boolean } | null;
   failureDetail: RunFailureDetail | null;
   guardrailReasons: GuardrailReason[];
+  /** The check step whose failure ended the run. */
+  failedStep: SandboxStep | null;
 }
 
 /** The parts of a started run the pipeline needs. */
@@ -96,6 +98,7 @@ class Fatal extends Error {
     readonly failure: RunFailure,
     readonly detail: RunFailureDetail | null,
     readonly status: 'failed' | 'cancelled' | 'timed_out' = 'failed',
+    readonly failedStep: SandboxStep | null = null,
   ) {
     super(failure.message);
   }
@@ -147,7 +150,7 @@ export class EngineeringPipeline {
     const post: RuntimeEvent[] = [];
     const emitTo = (list: RuntimeEvent[]) => (type: RuntimeEvent['type'], payload: Record<string, unknown>) =>
       list.push({ type, payload: capEventPayload(payload), at: new Date().toISOString() });
-    const outcome: CodingOutcome = { pullRequestId: null, merged: null, failureDetail: null, guardrailReasons: [] };
+    const outcome: CodingOutcome = { pullRequestId: null, merged: null, failureDetail: null, guardrailReasons: [], failedStep: null };
     const provider = this.options.gitProvider;
     let workspace: GitWorkspace | null = null;
     let result: AgentRunResult = { status: 'failed', calls: [], events: [], costUnknown: false };
@@ -206,6 +209,7 @@ export class EngineeringPipeline {
           if (reasons.length > 0) {
             outcome.guardrailReasons = reasons;
             outcome.failureDetail = 'guardrail_rejected';
+            outcome.failedStep = null;
             ctx.emit('diff.rejected', { reasons, second: ctx.callIndex > 0, fileCount: changes.length });
             return {
               ok: false,
@@ -241,6 +245,7 @@ export class EngineeringPipeline {
           await this.updateBody(pr.id, input, { title: task.title, delegationKey, traceIds: task.traceIds, codeChange, checks: checks.results });
           if (checks.failed) {
             const failed = checks.failed;
+            outcome.failedStep = failed.step;
             if (failed.status === 'error') {
               outcome.failureDetail = 'check_infrastructure';
               return { ok: false, fatal: true, failure: { category: 'tool_error', message: `${STEP_WORDS[failed.step]} could not run in the sandbox.`, retryable: true } };
@@ -255,6 +260,7 @@ export class EngineeringPipeline {
             };
           }
           outcome.failureDetail = null;
+          outcome.failedStep = null;
           return { ok: true };
         } catch (error) {
           if (error instanceof Fatal) {
@@ -308,6 +314,7 @@ export class EngineeringPipeline {
             : new Fatal({ category: 'tool_error', message: 'A git or sandbox step failed.', retryable: true }, null);
       if (!(error instanceof Fatal)) log.error({ error: describeError(error) }, 'Engineering run failed');
       if (fatal.detail) outcome.failureDetail = fatal.detail;
+      if (fatal.failedStep) outcome.failedStep = fatal.failedStep;
       return finish({ ...result, status: fatal.status, output: undefined, failure: fatal.failure });
     } finally {
       if (outcome.pullRequestId && !outcome.merged) await this.closeIfOpen(outcome.pullRequestId, this.closedReasonFor(outcome, signal)).catch(() => undefined);
@@ -625,6 +632,7 @@ export class EngineeringPipeline {
             logKey,
             logSha256: stored.sha256,
             logSizeBytes: stored.size,
+            logTruncated: outcome.logTruncated,
             summary: outcome.summary.slice(0, 500),
           },
         });
@@ -780,6 +788,8 @@ export class EngineeringPipeline {
           throw new Fatal(
             { category: 'tool_error', message: `${STEP_WORDS[checks.failed.step]} ${checks.failed.status === 'timed_out' ? 'timed out' : 'failed'} after updating the branch with main.`, retryable: true },
             checks.failed.status === 'error' ? 'check_infrastructure' : 'checks_failed',
+            'failed',
+            checks.failed.step,
           );
         }
       }

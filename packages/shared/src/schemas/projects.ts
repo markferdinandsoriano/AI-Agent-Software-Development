@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { AGENT_ROLES } from '../agents.ts';
 import {
+  CHECK_STEPS,
   GUARDRAIL_REASON_CODES,
   MODEL_TRANSPORTS,
   RUN_FAILURE_DETAILS,
@@ -132,6 +133,8 @@ export const engineeringRunFieldsSchema = z.object({
   guardrailReasons: z.array(z.object({ code: z.enum(GUARDRAIL_REASON_CODES), path: z.string().optional() })),
   /** The whole-run deadline the run was given. */
   runTimeoutSeconds: z.number().int().positive().nullable(),
+  /** The check step whose failure ended the run (`checks_failed`, `check_infrastructure`); null otherwise. */
+  failedStep: z.enum(CHECK_STEPS).nullable(),
 });
 export type EngineeringRunFields = z.infer<typeof engineeringRunFieldsSchema>;
 
