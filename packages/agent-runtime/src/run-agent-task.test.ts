@@ -177,6 +177,22 @@ describe('runAgentTask', () => {
     expect(result.status).toBe('cancelled');
   });
 
+  it('marks the cost of a call stopped mid-flight as unknown, keeping completed calls (A-3)', async () => {
+    const controller = new AbortController();
+    const transport = new FakeTransport({ respond: sequence({ kind: 'invalid' }, { kind: 'timeout' }) });
+    setTimeout(() => controller.abort('owner_cancel'), 50);
+    const result = await runAgentTask(input(transport, { signal: controller.signal }));
+    expect(result).toMatchObject({ status: 'cancelled', costUnknown: true });
+    expect(result.calls).toHaveLength(1);
+    const aborted = result.events.filter((e) => e.type === 'model.result').at(-1);
+    expect(aborted?.payload).toMatchObject({ callIndex: 1, costUnknown: true, error: { category: 'aborted' } });
+  });
+
+  it('reports a known cost when no call was stopped mid-flight', async () => {
+    const result = await runAgentTask(input(new FakeTransport()));
+    expect(result.costUnknown).toBe(false);
+  });
+
   it('passes high usage through untouched for the orchestrator to judge', async () => {
     const transport = new FakeTransport({
       respond: sequence({ kind: 'fixture', usage: { inputTokens: 900_000, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 } }),

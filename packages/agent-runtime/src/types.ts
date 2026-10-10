@@ -130,4 +130,6 @@ export interface AgentRunResult {
   failure?: { category: RunFailureCategory; message: string; retryable: boolean };
   calls: CallRecord[];
   events: RuntimeEvent[];
+  /** True when a call was stopped mid-flight: its cost was never reported, so `calls` omits it (A-3). */
+  costUnknown: boolean;
 }

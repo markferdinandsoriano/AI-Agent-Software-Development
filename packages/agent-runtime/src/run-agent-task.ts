@@ -55,6 +55,12 @@ function validate(schemaId: TaskHandoff['expectedOutput']['schemaId'], output: u
  * and make one corrective call if the output is invalid. Returns usage per call and events; writes nothing.
  */
 export async function runAgentTask(input: RunAgentTaskInput): Promise<AgentRunResult> {
+  const state = { costUnknown: false };
+  const result = await run(input, state);
+  return { ...result, costUnknown: state.costUnknown };
+}
+
+async function run(input: RunAgentTaskInput, state: { costUnknown: boolean }): Promise<Omit<AgentRunResult, 'costUnknown'>> {
   const { handoff, transport } = input;
   const schemaId = handoff.expectedOutput.schemaId;
   const system = systemPromptFor(input.role, input.systemInstructions);
@@ -149,12 +155,17 @@ export async function runAgentTask(input: RunAgentTaskInput): Promise<AgentRunRe
           costSource: 'transport_reported',
         });
       }
+      // A call stopped mid-flight (abort) reports no usage: its cost is unknowable and is never estimated (A-3);
+      // `--max-budget-usd` bounds it.
+      const costUnknown = error.category === 'aborted' && !(error.usage && error.costUsd);
+      if (costUnknown) state.costUnknown = true;
       emit('model.result', {
         callIndex,
         durationMs: Date.now() - started,
         // `detail` may hold CLI stderr: operator-only (events and logs). Never expose it through an API route.
         error: { category: error.category, message: error.message, detail: summarizeText(error.detail ?? '', PREVIEW_CHARS) },
         ...(error.usage ? { usage: error.usage, costUsd: error.costUsd } : {}),
+        ...(costUnknown ? { costUnknown: true } : {}),
       });
       if (error.category === 'aborted') {
         return { status: 'cancelled', failure: { category: 'model_error', message: error.message, retryable: true }, calls, events };
