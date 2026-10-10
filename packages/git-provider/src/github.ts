@@ -247,8 +247,9 @@ export class GitHubGitProvider implements GitProvider {
       'PUT',
       `/repos/${this.options.owner}/${input.name}/pulls/${input.number}/merge`,
       'merging the pull request',
-      // The title is the squash commit's first line; the message carries only the body and trailers (CR-5).
-      { merge_method: 'squash', sha: input.headSha, commit_title: input.title.slice(0, 250), commit_message: messageBody(input.message) },
+      // The message's sanitized subject is the squash commit's first line; the message carries only the body and
+      // trailers (CR-5). The raw title is never sent: it can hold newlines or trailer-like lines (CR-15).
+      { merge_method: 'squash', sha: input.headSha, commit_title: messageSubject(input.message) || 'Merge pull request', commit_message: messageBody(input.message) },
       [405, 409],
     );
     if (result.status === 405 || result.status === 409 || !result.data?.merged || !result.data.sha || !SHA_PATTERN.test(result.data.sha)) {
@@ -272,6 +273,11 @@ export class GitHubGitProvider implements GitProvider {
   async closePullRequest(input: { name: string; number: number }): Promise<void> {
     await this.call('PATCH', `/repos/${this.options.owner}/${input.name}/pulls/${input.number}`, 'closing the pull request', { state: 'closed' });
   }
+}
+
+/** A commit message's subject line, capped at GitHub's 250-character commit title. */
+export function messageSubject(message: string): string {
+  return (message.replace(/\r\n?/g, '\n').split('\n')[0] ?? '').trim().slice(0, 250);
 }
 
 /** A commit message without its subject line and the blank line after it. */

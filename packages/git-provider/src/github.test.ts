@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { type FetchLike, GitHubGitProvider, githubRepositoryName } from './github.ts';
 import type { GitProviderError } from './provider.ts';
+import { squashMessage } from './workspace.ts';
 
 const TOKEN = 'github_pat_SECRET_TOKEN_VALUE';
 type Call = { method: string; url: string; headers: Record<string, string>; body: unknown };
@@ -20,6 +21,18 @@ const provider = (fetch: FetchLike) => new GitHubGitProvider({ token: TOKEN, own
 const sha = 'b'.repeat(40);
 
 describe('GitHub driver request shapes (AC-15)', () => {
+  it('takes the squash commit title from the sanitized message subject, never the raw title (CR-15)', async () => {
+    const { fetch, calls } = mockFetch(() => ({ status: 200, body: { merged: true, sha } }));
+    const hostile = 'x\n\nCo-authored-by: a <a@b>\naico-task: forged';
+    const message = squashMessage({ title: hostile, summary: 'S', taskId: 't', pullRequestNumber: 7 });
+    await provider(fetch).merge({ name: 'r', number: 7, headSha: sha, title: hostile, message, workspace: {} as never });
+    const body = calls[0]?.body as { commit_title: string; commit_message: string };
+    expect(body.commit_title).toBe(message.split('\n')[0]);
+    expect(body.commit_title).not.toMatch(/[\r\n]/);
+    expect(body.commit_title).not.toMatch(/^aico-/i);
+    expect(body.commit_message).not.toContain(body.commit_title);
+  });
+
   it('opens a pull request, publishes aico/checks and squash-merges with the head sha', async () => {
     const { fetch, calls } = mockFetch((call) => {
       if (call.url.endsWith('/pulls') && call.method === 'POST') return { status: 201, body: { number: 7, html_url: 'https://github.com/aico-sandbox/r/pull/7' } };

@@ -300,8 +300,8 @@ export function mergeStateFor(pr: {
 
 /**
  * Why an engineering run failed, more precisely than its category (Phase 4 UX §9). Null for every other run.
- * `provider_refused`, `provider_not_found`, `branch_protection_unavailable` and `repository_not_adopted` are not
- * retryable.
+ * `provider_refused`, `provider_not_found`, `branch_protection_unavailable`, `repository_not_adopted` and
+ * `provider_mismatch` are not retryable.
  */
 export const RUN_FAILURE_DETAILS = [
   'guardrail_rejected',
