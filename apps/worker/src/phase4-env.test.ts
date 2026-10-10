@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { checkLogStorageKey, uuidv7 } from '@aico/artifact-store';
 import { createPrismaClient } from '@aico/database';
 import { TEST_DATABASE_URL } from '@aico/database/testing';
@@ -138,6 +138,42 @@ describe('periodic leftover sweep (QA-1)', () => {
     mkdirSync(path.join(root, 'ws', later), { recursive: true });
     await new Promise((resolve) => setTimeout(resolve, 60));
     expect(existsSync(path.join(root, 'ws', later))).toBe(true);
+  });
+});
+
+describe('leftover sweep tick (R-4)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('on its tick removes an abandoned run’s workspace and git dir and keeps a running run’s', async () => {
+    const root = path.join(scratch, randomUUID());
+    const company = await createCompany(prisma);
+    const { task, project } = await createProject(prisma, { ...company, ceoId: company.ceo.id, queue: uniqueQueue('tick') });
+    const runData = (attempt: number, status: 'running' | 'failed') => ({
+      organizationId: company.organizationId, projectId: project.id, taskId: task.id, agentId: company.ceo.id,
+      agentConfigVersionId: company.ceo.currentConfigVersionId!, attempt, status, idempotencyKey: `task:${task.id}`,
+      traceId: 'b'.repeat(32), model: 'm', transport: 'fake' as const,
+      ...(status === 'failed' ? { finishedAt: new Date(), failureCategory: 'tool_error' as const, failureMessage: 'Lease expired.', retryable: true } : {}),
+    });
+    // A run another worker reaped (lease expired): its leftovers are on this worker's disk.
+    const abandoned = await prisma.agentRun.create({ data: runData(1, 'failed') });
+    const running = await prisma.agentRun.create({ data: runData(2, 'running') });
+    for (const id of [abandoned.id, running.id]) for (const sub of ['ws', 'git']) mkdirSync(path.join(root, sub, id), { recursive: true });
+    const leftovers = (id: string) => ['ws', 'git'].filter((sub) => existsSync(path.join(root, sub, id)));
+
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const warnings: string[] = [];
+    const sweep = startLeftoverSweep({ prisma, workspaceRoot: root, instanceId: null, logger: { warn: (_data, message) => warnings.push(message) }, intervalMs: 50 });
+    // Before the tick nothing is touched.
+    await vi.advanceTimersByTimeAsync(49);
+    expect(leftovers(abandoned.id)).toEqual(['ws', 'git']);
+    // The tick starts a sweep; stop() waits for it to finish.
+    await vi.advanceTimersByTimeAsync(1);
+    await sweep.stop();
+    expect(leftovers(abandoned.id)).toEqual([]);
+    expect(leftovers(running.id)).toEqual(['ws', 'git']);
+    expect(warnings).toEqual(['Removed leftovers of runs that are no longer running']);
   });
 });
 
