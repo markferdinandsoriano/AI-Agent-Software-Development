@@ -116,4 +116,13 @@ describe('retryTaskAction', () => {
     failWith('AGENT_BUDGET_EXCEEDED', { reason: 'agent_budget_exceeded' });
     expect(await retryTaskAction(idleState, retryForm())).toMatchObject({ link: { href: `/organization/agents/${agentId}/edit`, label: 'Edit Bea Analyst' } });
   });
+
+  it.each([
+    ['archived', 'This agent is archived. Assign the work to another agent.', { href: '/organization', label: 'Open Organization' }],
+    ['disabled', 'The assigned agent is disabled. Enable it first.', { href: `/organization/agents/${agentId}`, label: 'Open Bea Analyst' }],
+    ['suspended', 'The assigned agent is suspended. Re-enable it first.', { href: `/organization/agents/${agentId}`, label: 'Open Bea Analyst' }],
+  ])('words an unavailable agent that is %s', async (agentState, message, link) => {
+    failWith('AGENT_UNAVAILABLE', { reason: 'agent_unavailable', agentState });
+    expect(await retryTaskAction(idleState, retryForm())).toEqual({ status: 'error', message, fieldErrors: {}, values: {}, link });
+  });
 });
