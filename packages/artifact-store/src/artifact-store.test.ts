@@ -248,3 +248,26 @@ describe('check-log key family (Phase 4, A-14)', () => {
     expect(() => checkLogStorageKey({ ...value, checkRunId: '../x' })).toThrow(ArtifactStoreError);
   });
 });
+
+describe('review and audit key families (Phase 5, REQ-6, A-28)', () => {
+  it('stores and verifies review documents and audit logs, lists them for gc, and refuses other shapes', async () => {
+    const { auditLogStorageKey, reviewStorageKey } = await import('./index.ts');
+    const base = { organizationId: uuidv7(), projectId: uuidv7() };
+    const review = reviewStorageKey({ ...base, reviewId: uuidv7() });
+    const audit = auditLogStorageKey({ ...base, auditId: uuidv7() });
+    expect(review).toMatch(/\/review\/[0-9a-f-]{36}\.json$/);
+    expect(audit).toMatch(/\/audit\/[0-9a-f-]{36}\.json$/);
+    const store = new FilesystemArtifactStore({ root: tempRoot() });
+    const r = await store.put(review, bytes('{"summary":"ok"}'));
+    const a = await store.put(audit, bytes('{"vulnerabilities":{}}'));
+    expect((await store.get(review, r.sha256)).toString()).toBe('{"summary":"ok"}');
+    expect((await store.get(audit, a.sha256)).toString()).toBe('{"vulnerabilities":{}}');
+    const listed: (string | null)[] = [];
+    for await (const entry of store.list()) listed.push(entry.key);
+    expect(listed.sort()).toEqual([audit, review].sort());
+    expect(await errorCode(store.put(review.replace('.json', '.log'), bytes('x')))).toBe('invalid_key');
+    expect(await errorCode(store.put(audit.replace('/audit/', '/audits/'), bytes('x')))).toBe('invalid_key');
+    expect(() => reviewStorageKey({ ...base, reviewId: 'x/../y' })).toThrow(ArtifactStoreError);
+    expect(() => auditLogStorageKey({ ...base, auditId: 'X' })).toThrow(ArtifactStoreError);
+  });
+});
