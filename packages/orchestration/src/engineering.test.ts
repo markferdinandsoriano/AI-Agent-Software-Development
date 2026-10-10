@@ -373,6 +373,11 @@ describe('corrections and failures of coding runs (AC-3, AC-11, REQ-22)', () => 
     expect(coding).toHaveLength(2);
     expect(coding[1]!.prompt).toContain('Name at least one test file you added or changed');
     expect(task.status).toBe('succeeded');
+    const run = await prisma.agentRun.findFirstOrThrow({ where: { taskId: task.id } });
+    const rejected = await prisma.agentEvent.findMany({ where: { runId: run.id, type: 'output.rejected' } });
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0]!.payload).toMatchObject({ callIndex: 0, schemaId: 'engineer.code_change' });
+    expect(String((rejected[0]!.payload as { issues: string[] }).issues)).toContain('Name at least one test file you added or changed');
   });
 
   it('a step that spent its whole limit waiting for a sandbox slot is check_infrastructure, retried, with no corrective call (CR-2)', async () => {

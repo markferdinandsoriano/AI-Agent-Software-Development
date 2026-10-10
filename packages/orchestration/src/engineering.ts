@@ -231,6 +231,8 @@ export class EngineeringPipeline {
           if (testIssues.length > 0) {
             outcome.failureDetail = null;
             outcome.failedStep = null;
+            // The same event the runtime's acceptance step emits, so the rejection shows in the run's timeline.
+            ctx.emit('output.rejected', { callIndex: ctx.callIndex, schemaId: 'engineer.code_change', issues: testIssues });
             return {
               ok: false,
               issues: testIssues,
