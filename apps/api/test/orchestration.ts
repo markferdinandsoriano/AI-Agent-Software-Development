@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { FakeSandboxRunner, type FakeSandboxResponder } from '@aico/execution-sandbox';
@@ -32,6 +32,7 @@ export async function moveProjectJobs(projectId: string, queue: string): Promise
 
 /** One local repository root and workspace root per test process (the worker's roles, on temp directories). */
 const engineeringRoot = mkdtempSync(path.join(tmpdir(), 'aico-api-eng-'));
+process.once('exit', () => rmSync(engineeringRoot, { recursive: true, force: true }));
 export const testGitProvider = new LocalGitProvider({ reposDir: path.join(engineeringRoot, 'repos') });
 
 /**
