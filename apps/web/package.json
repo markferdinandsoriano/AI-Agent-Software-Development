@@ -9,7 +9,7 @@
     "typecheck": "next typegen && tsc -p tsconfig.json",
     "lint": "eslint .",
     "test": "vitest run",
-    "e2e": "pnpm --filter @aico/api build && NEXT_DIST_DIR=.next-e2e next build && tsx e2e/reset-db.ts && playwright test"
+    "e2e": "pnpm --filter @aico/api build && pnpm --filter @aico/worker build && NEXT_DIST_DIR=.next-e2e next build && tsx e2e/reset-db.ts && playwright test"
   },
   "dependencies": {
     "@aico/shared": "workspace:*",

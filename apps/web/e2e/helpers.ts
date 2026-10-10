@@ -94,3 +94,39 @@ export async function signUp(page: Page, input: { name: string; email: string; c
 export function mainNav(page: Page) {
   return page.getByRole('navigation', { name: 'Main' });
 }
+
+/** Registers an agent through the UI (the e2e organization is fresh; agents are not seeded). Returns its page URL. */
+export async function registerAgent(
+  page: Page,
+  input: { name: string; role: 'CEO' | 'BUSINESS_ANALYST' | 'QA'; department: string },
+): Promise<string> {
+  await page.goto('/organization/agents/new');
+  await page.getByLabel('Name').fill(input.name);
+  await page.getByLabel('Role').selectOption(input.role);
+  await page.getByLabel('Department').selectOption({ label: input.department });
+  await page.getByLabel('Model').selectOption('claude-haiku-5-5');
+  await page.getByLabel('System instructions').fill(`Act as the ${input.role} of this company.`);
+  await page.getByLabel('Daily cost limit (USD)').fill('1');
+  await page.getByRole('button', { name: 'Register agent' }).click();
+  await expect(page.getByRole('heading', { level: 1, name: input.name })).toBeVisible();
+  return page.url();
+}
+
+export async function registerCeoAndAnalyst(page: Page): Promise<void> {
+  await registerAgent(page, { name: 'Chief Executive', role: 'CEO', department: 'Executive Office' });
+  await registerAgent(page, { name: 'Bea Analyst', role: 'BUSINESS_ANALYST', department: 'Business Analysis' });
+}
+
+/** Submits a brief from /projects/new and waits for the project page. */
+export async function submitProject(page: Page, input: { name: string; brief: string }): Promise<void> {
+  await page.goto('/projects/new');
+  await page.getByLabel(/^Name/).fill(input.name);
+  await page.getByLabel(/^Brief/).fill(input.brief);
+  await page.getByRole('button', { name: 'Submit brief' }).click();
+  await expect(page.getByRole('heading', { level: 1, name: input.name })).toBeVisible();
+}
+
+/** The fake transport takes a few seconds per run; polling must carry the page to the finished state on its own. */
+export async function waitForProjectToFinish(page: Page): Promise<void> {
+  await expect(page.getByText('This project has finished. The page no longer updates.')).toBeVisible({ timeout: 45_000 });
+}

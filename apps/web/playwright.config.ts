@@ -31,6 +31,27 @@ export default defineConfig({
       },
     },
     {
+      // The worker always runs the deterministic `fake` transport here: e2e must never call the real model (claude-cli
+      // bills the owner's login). CLAUDE_CLI_PATH points nowhere as a second guard, and the repo .env is not loaded.
+      command: 'pnpm --filter @aico/worker start',
+      url: 'http://127.0.0.1:4200/health',
+      reuseExistingServer: false,
+      timeout: 60_000,
+      env: {
+        NODE_ENV: 'test',
+        DATABASE_URL: E2E_DATABASE_URL,
+        WORKER_SKIP_DOTENV: '1',
+        WORKER_MODEL_TRANSPORT: 'fake',
+        CLAUDE_CLI_PATH: '/nonexistent/claude-must-not-run-in-e2e',
+        WORKER_POLL_INTERVAL_MS: '200',
+        // Slow enough that the project page is seen in progress and then updated by polling.
+        WORKER_FAKE_DELAY_MS: '2500',
+        WORKER_HEALTH_PORT: '4200',
+        WORKER_HEALTH_HOST: '127.0.0.1',
+        LOG_LEVEL: 'warn',
+      },
+    },
+    {
       command: 'pnpm exec next start --port 3100',
       url: 'http://localhost:3100/login',
       reuseExistingServer: false,
