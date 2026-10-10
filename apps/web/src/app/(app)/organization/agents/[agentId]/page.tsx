@@ -3,9 +3,11 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { z } from 'zod';
 import { AGENT_ROLE_LABELS, configVersionListResponseSchema } from '@aico/shared';
-import { Badge, Button, Card, CardContent, CardHeader, CardTitle } from '@aico/ui';
+import { Button, Card, CardContent, CardHeader, CardTitle } from '@aico/ui';
+import { AgentStateNote } from '@/components/agents/agent-state-note';
+import { AgentStatusBadge } from '@/components/agents/agent-status-badge';
+import { ArchiveAgentDialog } from '@/components/agents/archive-agent-dialog';
 import { ConfigSummary } from '@/components/agents/config-summary';
-import { DeleteAgentDialog } from '@/components/agents/delete-agent-dialog';
 import { ToggleAgentForm } from '@/components/agents/toggle-agent-form';
 import { VersionHistory } from '@/components/agents/version-history';
 import { ApiErrorState } from '@/components/states/api-error-state';
@@ -36,6 +38,8 @@ export default async function AgentPage({ params }: { params: Promise<{ agentId:
   const role = getActiveRole(me);
   const manage = role !== undefined && canManage(role);
   const current = agent.data;
+  const archived = current.archivedAt !== null;
+  const suspended = current.suspendedAt !== null;
 
   return (
     <>
@@ -48,21 +52,23 @@ export default async function AgentPage({ params }: { params: Promise<{ agentId:
             <Link href="/organization" className="underline underline-offset-4">
               {current.department.name}
             </Link>
-            <Badge variant={current.enabled ? 'success' : 'neutral'}>{current.enabled ? 'Enabled' : 'Disabled'}</Badge>
+            <AgentStatusBadge enabled={current.enabled} archived={archived} suspended={suspended} />
           </span>
         }
         actions={
-          manage ? (
+          // Archived agents are read-only for everyone (the API answers 409 to any change).
+          manage && !archived ? (
             <>
-              <ToggleAgentForm agentId={current.id} enabled={current.enabled} />
+              <ToggleAgentForm agentId={current.id} enabled={current.enabled} suspended={suspended} />
               <Button asChild variant="outline">
                 <Link href={`/organization/agents/${current.id}/edit`}>Edit</Link>
               </Button>
-              <DeleteAgentDialog agentId={current.id} agentName={current.name} />
+              <ArchiveAgentDialog agentId={current.id} agentName={current.name} isCeo={current.role === 'CEO'} />
             </>
           ) : null
         }
       />
+      <AgentStateNote agent={current} manage={manage} />
       <div className="grid grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-2">
         <Card>
           <CardHeader>

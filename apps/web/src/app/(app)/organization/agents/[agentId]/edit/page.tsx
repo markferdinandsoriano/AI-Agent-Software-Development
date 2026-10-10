@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { z } from 'zod';
 import { departmentListResponseSchema } from '@aico/shared';
@@ -37,7 +38,14 @@ export default async function EditAgentPage({ params }: { params: Promise<{ agen
   return (
     <>
       <PageHeader title={`Edit ${current.name}`} />
-      {!role || !canManage(role) ? (
+      {current.archivedAt ? (
+        <Alert variant="warning" title="Not allowed">
+          <p>Archived agents can’t be edited.</p>
+          <Link href={`/organization/agents/${current.id}`} className="mt-1 inline-block py-1 underline underline-offset-4">
+            Back to {current.name}
+          </Link>
+        </Alert>
+      ) : !role || !canManage(role) ? (
         <Alert variant="warning" title="Not allowed">
           Only owners and admins can edit agents.
         </Alert>
@@ -49,7 +57,14 @@ export default async function EditAgentPage({ params }: { params: Promise<{ agen
               <CardDescription>Name, department and availability. These are not versioned.</CardDescription>
             </CardHeader>
             <CardContent>
-              <AgentDetailsForm agent={{ id: current.id, name: current.name, enabled: current.enabled, departmentId: current.department.id }} departments={departments.data.items} />
+              <AgentDetailsForm
+                agent={{
+                  id: current.id,
+                  name: current.name,
+                  enabled: current.enabled,
+                  suspended: current.suspendedAt !== null,
+                  departmentId: current.department.id,
+                }} departments={departments.data.items} />
             </CardContent>
           </Card>
           <Card>

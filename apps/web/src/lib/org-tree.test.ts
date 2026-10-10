@@ -89,7 +89,12 @@ describe('toAgentSummary', () => {
       role: 'QA',
       model: 'claude-haiku-5-5',
       enabled: true,
+      suspended: false,
       departmentId: 'fe',
+    });
+    expect(toAgentSummary({ ...agent('a2', 'fe'), enabled: false, suspendedAt: at, suspendedReason: 'daily_cost_limit' })).toMatchObject({
+      enabled: false,
+      suspended: true,
     });
   });
 });

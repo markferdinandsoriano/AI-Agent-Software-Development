@@ -86,20 +86,25 @@ export async function toggleAgentEnabledAction(_previous: ActionState, formData:
   const id = agentIdSchema.safeParse(formText(formData, 'agentId'));
   if (!id.success) return formErrorState('Invalid agent.', {});
   const enabled = formText(formData, 'enabled') === 'true';
+  // Re-enabling clears a budget suspension (the API does it); the flag only picks the confirmation wording.
+  const wasSuspended = formText(formData, 'suspended') === 'true';
   const result = await apiSend('PATCH', `/api/v1/agents/${id.data}`, { enabled }, agentSchema);
   if (!result.ok) return apiErrorState(result.error, {});
   revalidatePath(`/organization/agents/${id.data}`);
   revalidatePath(`/organization/agents/${id.data}/edit`);
   revalidatePath('/organization');
-  return { status: 'success', message: enabled ? 'Agent enabled.' : 'Agent disabled.' };
+  const message = !enabled ? 'Agent disabled.' : wasSuspended ? 'Agent re-enabled. Suspension cleared.' : 'Agent enabled.';
+  return { status: 'success', message };
 }
 
-export async function deleteAgentAction(_previous: ActionState, formData: FormData): Promise<ActionState> {
+/** DELETE /agents/:id archives (Phase 2A): history and config versions are kept. */
+export async function archiveAgentAction(_previous: ActionState, formData: FormData): Promise<ActionState> {
   if (!(formData instanceof FormData)) return formErrorState(BAD_SUBMISSION, {});
   const id = agentIdSchema.safeParse(formText(formData, 'agentId'));
   if (!id.success) return formErrorState('Invalid agent.', {});
   const result = await apiSendNoContent('DELETE', `/api/v1/agents/${id.data}`);
   if (!result.ok) return apiErrorState(result.error, {});
   revalidatePath('/organization');
-  redirect(`/organization${noticeQuery('agent-deleted')}`);
+  revalidatePath(`/organization/agents/${id.data}`);
+  redirect(`/organization${noticeQuery('agent-archived')}`);
 }

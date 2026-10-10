@@ -44,4 +44,16 @@ describe('AgentConfigFields', () => {
     render(<AgentConfigFields state={{ status: 'idle' }} errorPrefix="" defaults={defaults} />);
     expect(screen.getByLabelText('Capabilities')).toHaveValue('plan, then report\nreview');
   });
+  it('says limits are enforced on every run', () => {
+    render(<AgentConfigFields state={{ status: 'idle' }} errorPrefix="" />);
+    expect(
+      screen.getByText(
+        'Enforced on every run. A run that goes over a limit is stopped and the agent is suspended until an owner or admin re-enables it. Daily limits reset at 00:00 UTC.',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText('Max tokens per run')).toHaveAccessibleDescription('Input plus output tokens for one run. Leave empty for no limit.');
+    expect(screen.getByLabelText('Daily cost limit (USD)')).toHaveAccessibleDescription(
+      'For example 25 or 25.50. Leave empty for no daily limit; each run is still capped by the worker’s default per-run budget.',
+    );
+  });
 });
