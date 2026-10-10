@@ -66,11 +66,15 @@ export default async function OverviewPage() {
           </CardContent>
         </Card>
         <NotYetActive
-          title="Agent execution"
-          phase={2}
-          description="Agents are registered but do not run yet. These figures appear once real work is delegated."
-          items={['Running agents', 'Tasks in progress', 'Completed tasks', 'Blocked tasks', 'Pending approvals', 'AI spending']}
-        />
+          title="Company-wide agent activity"
+          phase="2B"
+          description="Agents now do real work on projects. Each project page shows its tasks, runs, tokens and cost. Company-wide live figures arrive in Phase 2B."
+          items={['Running agents', 'Tasks in progress', 'Blocked tasks', 'Pending approvals', 'AI spending']}
+        >
+          <Link href="/projects" className="w-fit py-1 text-sm underline underline-offset-4">
+            View projects
+          </Link>
+        </NotYetActive>
       </div>
     </>
   );
