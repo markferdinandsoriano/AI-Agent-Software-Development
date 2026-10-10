@@ -59,6 +59,34 @@ describe('interactive transactions send one query at a time on their connection'
     expect(overlapping).toEqual([]);
   });
 
+  it('queues the savepoints of nested transactions with the other statements (CR-3)', async () => {
+    const { organization, department } = await seed();
+    /* eslint-disable no-restricted-syntax -- the overlap this test proves the adapter serializes */
+    // Prisma runs one nested transaction at a time; each overlaps here with a statement of the outer one.
+    const [[kept, keptDept], [failed, failedDept]] = await prisma.$transaction(async (tx) => [
+      await Promise.all([
+        // SAVEPOINT, INSERT, RELEASE SAVEPOINT
+        tx.$transaction((inner) => inner.department.create({ data: { organizationId: organization.id, name: 'Nested kept' } })),
+        tx.department.findUniqueOrThrow({ where: { id: department.id } }),
+      ]),
+      await Promise.all([
+        // SAVEPOINT, INSERT, ROLLBACK TO SAVEPOINT
+        tx
+          .$transaction(async (inner) => {
+            await inner.department.create({ data: { organizationId: organization.id, name: 'Nested rolled back' } });
+            throw new Error('roll back the savepoint');
+          })
+          .catch((error: unknown) => (error as Error).message),
+        tx.department.findUniqueOrThrow({ where: { id: department.id } }),
+      ]),
+    ]);
+    /* eslint-enable no-restricted-syntax */
+    expect([kept.name, keptDept.id, failed, failedDept.id]).toEqual(['Nested kept', department.id, 'roll back the savepoint', department.id]);
+    expect(overlapping).toEqual([]);
+    const names = (await prisma.department.findMany({ where: { organizationId: organization.id } })).map((d) => d.name).sort();
+    expect(names).toEqual(['D', 'Nested kept']);
+  });
+
   it('still rolls back on a failed query and leaves the client usable', async () => {
     const { organization } = await seed();
     await expect(
