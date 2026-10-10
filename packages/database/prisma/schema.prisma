@@ -37,12 +37,22 @@ enum AgentSuspendedReason {
 
 enum ProjectStatus {
   active
+  paused
+  cancelling
+  cancelled
   completed
   failed
 }
 
+/// Why a project is paused: by an owner/admin, or by the orchestrator when the organization daily limit was reached.
+enum ProjectPausedReason {
+  owner
+  org_budget_exceeded
+}
+
 enum TaskStatus {
   pending
+  awaiting_approval
   queued
   running
   succeeded
@@ -57,6 +67,8 @@ enum TaskBlockedReason {
   dependency_not_satisfiable
   agent_unavailable
   budget_exceeded
+  org_budget_exceeded
+  plan_rejected
 }
 
 enum AgentRunStatus {
@@ -75,11 +87,27 @@ enum RunFailureCategory {
   validation_error
   policy_violation
   timeout
+  cancelled_by_owner
 }
 
 enum CostSource {
   price_table
   transport_reported
+}
+
+enum ApprovalKind {
+  project_plan
+}
+
+enum ApprovalSubjectType {
+  project
+}
+
+enum ApprovalStatus {
+  pending
+  approved
+  rejected
+  cancelled
 }
 
 enum JobKind {
@@ -99,6 +127,10 @@ model Organization {
   slug           String               @unique
   createdAt      DateTime             @default(now()) @db.Timestamptz(3)
   updatedAt      DateTime             @updatedAt @db.Timestamptz(3)
+  /// Organization-wide daily spend cap (UTC day); null means no organization cap (agent limits still apply).
+  dailyCostLimitUsd   Decimal?        @db.Decimal(10, 2)
+  /// When true, a CEO plan's delegated tasks wait for an owner/admin approval before running (Phase 2B).
+  requirePlanApproval Boolean         @default(true)
   memberships    Membership[]
   sessions       Session[]
   invitations    Invitation[]
@@ -113,6 +145,7 @@ model Organization {
   agentEvents    AgentEvent[]
   costRecords    CostRecord[]
   jobs           Job[]
+  approvals      Approval[]
 }
 
 model User {
@@ -129,6 +162,9 @@ model User {
   configVersionsCreated AgentConfigVersion[]
   auditLogs             AuditLog[]
   projectsCreated       Project[]
+  projectsCancelled     Project[]            @relation("ProjectCancelledBy")
+  projectsPaused        Project[]            @relation("ProjectPausedBy")
+  approvalsDecided      Approval[]
 }
 
 model Membership {
@@ -276,13 +312,21 @@ model Project {
   createdAt      DateTime      @default(now()) @db.Timestamptz(3)
   updatedAt      DateTime      @updatedAt @db.Timestamptz(3)
   completedAt    DateTime?     @db.Timestamptz(3)
+  pausedAt       DateTime?     @db.Timestamptz(3)
+  pausedById     String?       @db.Uuid
+  pausedReason   ProjectPausedReason?
+  cancelledAt    DateTime?     @db.Timestamptz(3)
+  cancelledById  String?       @db.Uuid
   organization   Organization  @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   createdBy      User          @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  cancelledBy    User?         @relation("ProjectCancelledBy", fields: [cancelledById], references: [id], onDelete: Restrict)
+  pausedBy       User?         @relation("ProjectPausedBy", fields: [pausedById], references: [id], onDelete: Restrict)
   tasks          Task[]
   runs           AgentRun[]
   costRecords    CostRecord[]
 
   @@index([organizationId, id])
+  @@index([organizationId, status])
 }
 
 /// A unit of delegated work. Only the orchestrator (and project creation) writes task status.
@@ -322,6 +366,7 @@ model Task {
 
   @@index([projectId])
   @@index([organizationId])
+  @@index([organizationId, status, id])
 }
 
 model TaskDependency {
@@ -357,6 +402,8 @@ model AgentRun {
   failureCategory      RunFailureCategory?
   failureMessage       String?
   retryable            Boolean?
+  /// True when a model call was stopped mid-flight: its cost was never reported and is not recorded (A-3).
+  costUnknown          Boolean             @default(false)
   createdAt            DateTime            @default(now()) @db.Timestamptz(3)
   updatedAt            DateTime            @updatedAt @db.Timestamptz(3)
   organization         Organization        @relation(fields: [organizationId], references: [id], onDelete: Restrict)
@@ -369,6 +416,8 @@ model AgentRun {
 
   @@unique([taskId, attempt])
   @@index([projectId])
+  @@index([organizationId, id])
+  @@index([organizationId, status])
 }
 
 /// Append-only (UPDATE, DELETE and TRUNCATE rejected by triggers).
@@ -412,8 +461,33 @@ model CostRecord {
   agentConfigVersion   AgentConfigVersion @relation(fields: [agentConfigVersionId], references: [id], onDelete: Restrict)
 
   @@index([organizationId, agentId, createdAt])
+  @@index([organizationId, createdAt])
   @@index([projectId])
   @@index([runId])
+}
+
+/// A decision the owner (or an admin) must take before work continues. Phase 2B: project plan approval.
+/// At most one pending approval per (subjectType, subjectId, kind), enforced by a partial unique index.
+model Approval {
+  id             String              @id @default(uuid(7)) @db.Uuid
+  organizationId String              @db.Uuid
+  kind           ApprovalKind
+  subjectType    ApprovalSubjectType
+  subjectId      String              @db.Uuid
+  status         ApprovalStatus      @default(pending)
+  /// Snapshot taken at creation (A-24): `{ summary, tasks: [...] }` for project_plan.
+  payload        Json
+  decidedById    String?             @db.Uuid
+  decidedAt      DateTime?           @db.Timestamptz(3)
+  reason         String?
+  createdAt      DateTime            @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime            @updatedAt @db.Timestamptz(3)
+  organization   Organization        @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  decidedBy      User?               @relation(fields: [decidedById], references: [id], onDelete: Restrict)
+
+  @@unique([subjectType, subjectId, kind], where: raw("status = 'pending'::\"ApprovalStatus\""), map: "Approval_pending_subject_key")
+  @@index([organizationId, status, id])
+  @@index([subjectType, subjectId])
 }
 
 /// Durable work queue (ADR 0005). Claimed with FOR UPDATE SKIP LOCKED under a renewable lease.
