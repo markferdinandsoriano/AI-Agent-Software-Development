@@ -418,6 +418,10 @@ model AgentRun {
   @@index([projectId])
   @@index([organizationId, id])
   @@index([organizationId, status])
+  @@index([organizationId, agentId, id])
+  @@index([organizationId, projectId, id])
+  /// GET /usage run counts by start time.
+  @@index([organizationId, createdAt])
 }
 
 /// Append-only (UPDATE, DELETE and TRUNCATE rejected by triggers).

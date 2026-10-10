@@ -9,6 +9,15 @@ export interface NotificationListenerOptions {
   /** First reconnect delay; doubles up to `maxBackoffMs` (defaults 1 s and 30 s). */
   minBackoffMs?: number;
   maxBackoffMs?: number;
+  /**
+   * Liveness probe interval (default 30 s). TCP keepalive alone may take minutes to notice a half-open
+   * connection; a probe that fails or does not answer within `probeTimeoutMs` (default 10 s) counts as a lost
+   * connection: reconnect, and listeners get `disconnect` then `connect({ reconnect: true })`.
+   */
+  probeIntervalMs?: number;
+  probeTimeoutMs?: number;
+  /** The probe query (tests substitute a failing one). */
+  probeSql?: string;
 }
 
 interface ListenerEvents {
@@ -25,12 +34,16 @@ interface ListenerEvents {
 export class NotificationListener extends EventEmitter<ListenerEvents> {
   private client: pg.Client | null = null;
   private timer: NodeJS.Timeout | null = null;
+  private probe: NodeJS.Timeout | null = null;
   private closed = false;
   private everConnected = false;
   private backoffMs: number;
   private readonly channel: string;
   private readonly minBackoffMs: number;
   private readonly maxBackoffMs: number;
+  private readonly probeIntervalMs: number;
+  private readonly probeTimeoutMs: number;
+  private readonly probeSql: string;
 
   constructor(
     private readonly connectionString: string,
@@ -42,6 +55,9 @@ export class NotificationListener extends EventEmitter<ListenerEvents> {
     this.minBackoffMs = options.minBackoffMs ?? 1_000;
     this.maxBackoffMs = options.maxBackoffMs ?? 30_000;
     this.backoffMs = this.minBackoffMs;
+    this.probeIntervalMs = options.probeIntervalMs ?? 30_000;
+    this.probeTimeoutMs = options.probeTimeoutMs ?? 10_000;
+    this.probeSql = options.probeSql ?? 'SELECT 1';
   }
 
   get connected(): boolean {
@@ -57,6 +73,7 @@ export class NotificationListener extends EventEmitter<ListenerEvents> {
     this.closed = true;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+    this.stopProbe();
     const client = this.client;
     this.client = null;
     await client?.end().catch(() => undefined);
@@ -64,11 +81,19 @@ export class NotificationListener extends EventEmitter<ListenerEvents> {
 
   private async connect(): Promise<void> {
     if (this.closed) return;
-    const client = new pg.Client({ connectionString: this.connectionString, options: '-c TimeZone=UTC', connectionTimeoutMillis: 5_000 });
+    const client = new pg.Client({
+      connectionString: this.connectionString,
+      options: '-c TimeZone=UTC',
+      connectionTimeoutMillis: 5_000,
+      // The connection is idle except for notifications: keep NAT/firewall state alive and detect dead peers.
+      keepAlive: true,
+      keepAliveInitialDelayMillis: 10_000,
+    });
     let lost = false;
     const onLost = (error?: Error) => {
       if (lost) return;
       lost = true;
+      if (this.client === client) this.stopProbe();
       client.removeAllListeners('notification');
       void client.end().catch(() => undefined);
       if (this.client === client) this.client = null;
@@ -93,10 +118,33 @@ export class NotificationListener extends EventEmitter<ListenerEvents> {
       if (message.channel === this.channel && message.payload !== undefined) this.emit('notification', message.payload);
     });
     this.client = client;
+    this.startProbe(client, onLost);
     this.backoffMs = this.minBackoffMs;
     const reconnect = this.everConnected;
     this.everConnected = true;
     this.emit('connect', { reconnect });
+  }
+
+  private startProbe(client: pg.Client, onLost: (error?: Error) => void): void {
+    this.stopProbe();
+    this.probe = setInterval(() => {
+      let timeout: NodeJS.Timeout | undefined;
+      const timedOut = new Promise<never>((_, reject) => {
+        timeout = setTimeout(() => reject(new Error('Liveness probe timed out')), this.probeTimeoutMs);
+      });
+      Promise.race([client.query(this.probeSql), timedOut])
+        .then(
+          () => undefined,
+          (error: unknown) => onLost(error instanceof Error ? error : new Error(String(error))),
+        )
+        .finally(() => clearTimeout(timeout));
+    }, this.probeIntervalMs);
+    this.probe.unref();
+  }
+
+  private stopProbe(): void {
+    if (this.probe) clearInterval(this.probe);
+    this.probe = null;
   }
 
   private scheduleReconnect(): void {

@@ -135,6 +135,27 @@ describe('createNotificationListener', () => {
     expect(received.filter((raw) => raw.includes(agent.id) && raw.includes('agent.status'))).toHaveLength(1);
   });
 
+  it('treats a failed liveness probe as a lost connection and reconnects (perf F3)', async () => {
+    const probing = createNotificationListener(TEST_DATABASE_URL, {
+      minBackoffMs: 20,
+      probeIntervalMs: 50,
+      // Fails on the server while the socket stays open: stands in for a half-open connection.
+      probeSql: 'SELECT 1/0',
+    });
+    let disconnects = 0;
+    let reconnects = 0;
+    probing.on('disconnect', () => disconnects++);
+    probing.on('connect', ({ reconnect }) => {
+      if (reconnect) reconnects++;
+    });
+    await probing.start();
+    try {
+      expect(await waitFor(() => (disconnects > 0 && reconnects > 0 ? true : undefined), 3_000)).toBe(true);
+    } finally {
+      await probing.close();
+    }
+  });
+
   it('reconnects after the connection is killed and reports it', async () => {
     let reconnects = 0;
     listener.on('connect', ({ reconnect }) => {
