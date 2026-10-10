@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { resetArtifactDirectory } from './testing.ts';
@@ -37,5 +38,21 @@ describe('resetArtifactDirectory (e2e reset, A-8)', () => {
     symlinkSync(target, link);
     expect(() => resetArtifactDirectory(link)).toThrow(/symbolic link/);
     expect(existsSync(path.join(target, 'keep.json'))).toBe(true);
+  });
+
+  it('refuses a wipe redirected by a symlinked parent to a directory outside the allowed roots', () => {
+    const packageDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+    const outside = mkdtempSync(path.join(packageDir, '.reset-target-'));
+    try {
+      const victim = path.join(outside, 'artifacts-e2e');
+      mkdirSync(victim);
+      writeFileSync(path.join(victim, 'keep.json'), '{}');
+      const fakeData = path.join(parent, 'fake-data');
+      symlinkSync(outside, fakeData);
+      expect(() => resetArtifactDirectory(path.join(fakeData, 'artifacts-e2e'))).toThrow(/real path is outside/);
+      expect(existsSync(path.join(victim, 'keep.json'))).toBe(true);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
   });
 });

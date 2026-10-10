@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { lstatSync, rmSync } from 'node:fs';
+import { lstatSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -43,8 +43,9 @@ export async function resetDatabase(url: string): Promise<void> {
   });
 }
 
-/** The repository's `.data` directory (development and e2e state). */
-const repoDataDir = path.resolve(packageDir, '..', '..', '.data');
+/** The repository root and its `.data` directory (development and e2e state). */
+const repoRoot = path.resolve(packageDir, '..', '..');
+const repoDataDir = path.join(repoRoot, '.data');
 
 function isInside(parent: string, child: string): boolean {
   const relative = path.relative(parent, child);
@@ -64,15 +65,33 @@ export function resetArtifactDirectory(dir: string): void {
   if (!name.endsWith('-e2e') && !name.endsWith('-test')) {
     throw new Error(`Refusing to reset artifact directory "${name}": its name must end with "-e2e" or "-test".`);
   }
-  if (!isInside(repoDataDir, resolved) && !isInside(path.resolve(tmpdir()), resolved)) {
+  if (![repoDataDir, path.resolve(tmpdir())].some((root) => isInside(root, resolved))) {
     throw new Error('Refusing to reset an artifact directory outside <repo>/.data and the OS temp directory.');
+  }
+  // Real allowed roots: the repository's real location plus a literal `.data` (never following a symlinked `.data`),
+  // and the real OS temp directory.
+  const allowedRoots = [path.join(realpathSync(repoRoot), '.data'), realpathSync(tmpdir())];
+  const insideAllowed = (candidate: string) => allowedRoots.some((root) => isInside(root, candidate));
+  // Re-check on the real path: a symlinked parent (for example `.data`) must not redirect the wipe.
+  let realParent: string;
+  try {
+    realParent = realpathSync(path.dirname(resolved));
+  } catch {
+    return; // The parent does not exist: nothing to wipe.
+  }
+  const real = path.join(realParent, name);
+  if (!insideAllowed(real)) {
+    throw new Error('Refusing to reset an artifact directory whose real path is outside <repo>/.data and the OS temp directory.');
   }
   let isLink = false;
   try {
-    isLink = lstatSync(resolved).isSymbolicLink();
+    isLink = lstatSync(real).isSymbolicLink();
   } catch {
     return; // Nothing to wipe.
   }
   if (isLink) throw new Error('Refusing to reset an artifact directory that is a symbolic link.');
-  rmSync(resolved, { recursive: true, force: true });
+  if (realpathSync(real) !== real || !insideAllowed(realpathSync(real))) {
+    throw new Error('Refusing to reset an artifact directory whose real path is outside <repo>/.data and the OS temp directory.');
+  }
+  rmSync(real, { recursive: true, force: true });
 }
