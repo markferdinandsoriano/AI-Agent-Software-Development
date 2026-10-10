@@ -5,6 +5,7 @@ import {
   type Estimate,
   type RequirementPriority,
   STABLE_ID_PATTERNS,
+  type TaskBlockedReason,
 } from '@aico/shared';
 
 /** One word per kind, used in badges, headings, link text and announcements (ux spec §0.4). Kinds are not colour-coded. */
@@ -30,10 +31,16 @@ export function estimateLabel(estimate: Estimate): string {
   return `Estimate: ${estimate.toUpperCase()}`;
 }
 
+/** The phase a task blocked "until Phase 4/5" waits for; null for every other reason (including legacy Phase 3). */
+export function phaseForReason(reason: TaskBlockedReason | null): 4 | 5 | null {
+  if (reason === 'role_not_runnable_until_phase_4') return 4;
+  if (reason === 'role_not_runnable_until_phase_5') return 5;
+  return null;
+}
+
 /** The phase a later-phase role runs in (UI/UX, frontend, backend: 4; security, QA: 5); null for roles that run now. */
 export function phaseForRole(role: AgentRole): 4 | 5 | null {
-  const reason = blockedReasonForRole(role);
-  return reason === 'role_not_runnable_until_phase_4' ? 4 : reason === 'role_not_runnable_until_phase_5' ? 5 : null;
+  return phaseForReason(blockedReasonForRole(role));
 }
 
 /** "A", "A and B", "A, B and C". */
@@ -74,11 +81,11 @@ export function backlogCountSentence(backlog: { epics: readonly { stories: reado
   return `${plural(backlog.epics.length, 'epic', 'epics')} and ${plural(stories.length, 'story', 'stories')}: ${count('must')} must, ${count('should')} should, ${count('could')} could, ${count('wont')} won’t.`;
 }
 
-function phaseCounts(tasks: readonly { role: string }[]) {
+function phaseCounts(tasks: readonly { role: AgentRole }[]) {
   let phase4 = 0;
   let phase5 = 0;
   for (const task of tasks) {
-    const phase = phaseForRole(task.role as AgentRole);
+    const phase = phaseForRole(task.role);
     if (phase === 4) phase4 += 1;
     else if (phase === 5) phase5 += 1;
   }
@@ -88,7 +95,7 @@ function phaseCounts(tasks: readonly { role: string }[]) {
 const runVerb = (n: number) => (n === 1 ? 'runs' : 'run');
 
 /** The technical plan's "Engineering tasks" intro (ux spec §4.5); zero parts are left out. */
-export function engineeringTasksIntro(tasks: readonly { role: string }[]): string {
+export function engineeringTasksIntro(tasks: readonly { role: AgentRole }[]): string {
   const head = `${plural(tasks.length, 'engineering task', 'engineering tasks')}.`;
   const { phase4, phase5 } = phaseCounts(tasks);
   const parts: string[] = [];
@@ -98,7 +105,7 @@ export function engineeringTasksIntro(tasks: readonly { role: string }[]): strin
 }
 
 /** The line above the engineering tasks on the project page (ux spec §6.3); zero parts are left out. */
-export function projectEngineeringIntro(tasks: readonly { role: string }[]): string {
+export function projectEngineeringIntro(tasks: readonly { role: AgentRole }[]): string {
   const head = `${plural(tasks.length, 'engineering task', 'engineering tasks')} proposed in the technical plan.`;
   const { phase4, phase5 } = phaseCounts(tasks);
   const tasksRun = (n: number) => `${plural(n, 'task', 'tasks')} ${runVerb(n)}`;

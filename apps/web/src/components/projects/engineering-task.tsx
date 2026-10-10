@@ -1,13 +1,12 @@
 import { AGENT_ROLE_LABELS, type ProjectTask } from '@aico/shared';
 import { LabelledList, type RefContext, RefList } from '@/components/artifacts/ref-list';
-import { estimateLabel } from '@/lib/artifacts/format';
+import { estimateLabel, phaseForReason } from '@/lib/artifacts/format';
 import { taskAnchorId } from '@/lib/projects/format';
 import { TaskStatusBadge } from './status-badges';
 import { SUMMARY_ROW } from './task-output';
 import { TaskLink } from './task-link';
 
 const PROSE = 'max-w-prose whitespace-pre-wrap text-sm [overflow-wrap:anywhere]';
-const PHASES: Record<string, number> = { role_not_runnable_until_phase_4: 4, role_not_runnable_until_phase_5: 5 };
 
 /**
  * An engineering task proposed by the Eng Lead (ux spec §6.3): compact, with a one-line phase note instead of the
@@ -16,7 +15,7 @@ const PHASES: Record<string, number> = { role_not_runnable_until_phase_4: 4, rol
 export function EngineeringTaskBlock({ task, tasksById, refs }: { task: ProjectTask; tasksById: ReadonlyMap<string, ProjectTask>; refs: RefContext }) {
   const anchor = taskAnchorId(task.id);
   const role = AGENT_ROLE_LABELS[task.assigneeRole];
-  const phase = task.status === 'blocked' && task.blockedReason !== null ? PHASES[task.blockedReason] : undefined;
+  const phase = task.status === 'blocked' ? phaseForReason(task.blockedReason) : null;
   const dependencies = task.dependsOnTaskIds.map((id) => tasksById.get(id)).filter((t): t is ProjectTask => t !== undefined);
   return (
     <article

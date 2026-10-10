@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { AgentRole } from '@aico/shared';
 import {
   artifactRefLabel,
   backlogCountSentence,
@@ -8,6 +9,7 @@ import {
   kindLabel,
   kindLower,
   pageCountSentence,
+  phaseForReason,
   phaseForRole,
   projectEngineeringIntro,
   referenceHref,
@@ -39,6 +41,16 @@ describe('phaseForRole', () => {
     expect(phaseForRole('SECURITY')).toBe(5);
     expect(phaseForRole('QA')).toBe(5);
     expect(phaseForRole('PRODUCT_MANAGER')).toBeNull();
+  });
+});
+
+describe('phaseForReason', () => {
+  it('names the phase of a later-phase block, and null for any other reason', () => {
+    expect(phaseForReason('role_not_runnable_until_phase_4')).toBe(4);
+    expect(phaseForReason('role_not_runnable_until_phase_5')).toBe(5);
+    expect(phaseForReason('role_not_runnable_until_phase_3')).toBeNull();
+    expect(phaseForReason('no_eligible_agent')).toBeNull();
+    expect(phaseForReason(null)).toBeNull();
   });
 });
 
@@ -94,7 +106,7 @@ describe('pageCountSentence', () => {
 });
 
 describe('engineering intros', () => {
-  const t = (role: string) => ({ role });
+  const t = (role: AgentRole) => ({ role });
   it('words the technical plan intro and omits zero parts', () => {
     expect(engineeringTasksIntro([t('UI_UX'), t('BACKEND'), t('FRONTEND'), t('SECURITY'), t('QA')])).toBe(
       '5 engineering tasks. None runs yet: 3 for Frontend, Backend and UI/UX run in Phase 4, and 2 for Security and QA run in Phase 5.',

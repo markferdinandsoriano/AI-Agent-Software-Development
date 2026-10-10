@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { AGENT_ROLE_LABELS, isPlanningRole, type ProjectTask } from '@aico/shared';
-import { phaseForRole } from '@/lib/artifacts/format';
+import { phaseForReason, phaseForRole } from '@/lib/artifacts/format';
 import { Alert } from '@aico/ui';
 import { TaskLink } from './task-link';
 
@@ -25,7 +25,7 @@ function reasonContent(task: ProjectTask, tasksById: ReadonlyMap<string, Project
   switch (task.blockedReason) {
     case 'role_not_runnable_until_phase_4':
     case 'role_not_runnable_until_phase_5': {
-      const phase = task.blockedReason === 'role_not_runnable_until_phase_4' ? 4 : 5;
+      const phase = phaseForReason(task.blockedReason);
       return `${role} agents don’t run yet. Planning agents (Business Analyst, Product Manager and Engineering Team Lead) run now; ${role} tasks start in Phase ${phase}. The task is kept so you can see the full plan.`;
     }
     case 'role_not_runnable_until_phase_3': {
