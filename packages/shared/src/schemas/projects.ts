@@ -74,8 +74,11 @@ export const projectTaskSchema = z.object({
   dependsOnTaskIds: z.array(z.uuid()),
   status: z.enum(TASK_STATUSES),
   blockedReason: z.enum(TASK_BLOCKED_REASONS).nullable(),
-  /** Which output schema `output` follows; parse it with `AGENT_OUTPUT_SCHEMAS[outputSchemaId].schema`. */
-  outputSchemaId: z.enum(AGENT_OUTPUT_SCHEMA_IDS),
+  /**
+   * Which output schema `output` follows; parse it with `AGENT_OUTPUT_SCHEMAS[outputSchemaId].schema`.
+   * Null for roles that are not runnable yet (their tasks are blocked and never produce output).
+   */
+  outputSchemaId: z.enum(AGENT_OUTPUT_SCHEMA_IDS).nullable(),
   /** The validated structured result, present only when the task succeeded. */
   output: z.unknown().nullable(),
   attempts: z.number().int().nonnegative(),

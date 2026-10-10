@@ -299,7 +299,7 @@ model Task {
   delegationKey      String?
   status             TaskStatus         @default(pending)
   blockedReason      TaskBlockedReason?
-  outputSchemaId     String
+  outputSchemaId     String?
   output             Json?
   attempts           Int                @default(0)
   maxAttempts        Int                @default(3)

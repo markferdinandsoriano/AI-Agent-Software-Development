@@ -1,0 +1,544 @@
+import {
+  type AgentRunResult,
+  MAX_MODEL_CALLS,
+  type ModelTransport,
+  runAgentTask,
+  type TaskHandoff,
+  totalTokens,
+} from '@aico/agent-runtime';
+import { Prisma, type PrismaClient } from '@aico/database';
+import { type Logger, newTraceId, runLogger } from '@aico/observability';
+import {
+  AGENT_OUTPUT_SCHEMAS,
+  type AgentOutputSchemaId,
+  type AgentRole,
+  type CeoDelegationOutput,
+  isTerminalTaskStatus,
+  ROLE_OUTPUT_SCHEMA_IDS,
+  taskIdempotencyKey,
+} from '@aico/shared';
+import { backoffMs } from './backoff.ts';
+import { checkPostCall, checkPreCall, runBudgetUsd } from './budget.ts';
+import {
+  type ClaimedJob,
+  claimJobs,
+  expiredLeaseJobIds,
+  finishJob,
+  holdsLease,
+  lockJob,
+  lockProject,
+  renewLease,
+  requeueJob,
+  spentTodayUsd,
+} from './queue.ts';
+import {
+  blockTask,
+  createDelegatedTasks,
+  resolveProject,
+  runtimeEvents,
+  suspendAgent,
+  transitionTask,
+  writeEvents,
+} from './workflow.ts';
+
+export interface OrchestratorOptions {
+  prisma: PrismaClient;
+  transport: ModelTransport;
+  logger: Logger;
+  /** Job queue to poll; children are enqueued on the same queue. */
+  queue: string;
+  /** Identifies the lease holder in the Job row (diagnostics only; the lease token is what counts). */
+  workerId: string;
+  leaseMs?: number;
+  heartbeatMs?: number;
+  /** Deadline for one run (both model calls). Default 300 s (A-6). */
+  runTimeoutMs?: number;
+  /** Transport cap for agents without a daily limit (A-6). */
+  defaultRunBudgetUsd?: string;
+}
+
+export const DEFAULT_LEASE_MS = 120_000;
+export const DEFAULT_HEARTBEAT_MS = 30_000;
+export const DEFAULT_RUN_TIMEOUT_MS = 300_000;
+export const DEFAULT_RUN_BUDGET_USD = '0.50';
+
+const TX_OPTIONS = { timeout: 15_000, maxWait: 10_000 } as const;
+const LEASE_EXPIRED_MESSAGE = 'The worker running this attempt stopped responding (lease expired); the task will be retried.';
+
+/** A run that passed eligibility and budget checks and is ready for the model call. */
+export interface StartedRun {
+  kind: 'started';
+  runId: string;
+  traceId: string;
+  organizationId: string;
+  projectId: string;
+  taskId: string;
+  agentId: string;
+  agentConfigVersionId: string;
+  role: AgentRole;
+  model: string;
+  systemInstructions: string;
+  maxTokensPerRun: number | null;
+  dailyLimitUsd: string | null;
+  budgetUsd: string;
+  handoff: TaskHandoff;
+}
+
+export type StartOutcome = StartedRun | { kind: 'finished' | 'skipped' | 'lost' };
+export type ProcessOutcome = 'succeeded' | 'retry' | 'failed' | 'blocked' | 'budget_exceeded' | 'requeued' | 'late' | 'skipped' | 'lost';
+
+/**
+ * The only writer of task, run and job status (agent execution contract, invariant 1). Each step is one short
+ * transaction; the model call happens between transactions, never inside one.
+ */
+export class Orchestrator {
+  readonly queue: string;
+  private readonly prisma: PrismaClient;
+  private readonly transport: ModelTransport;
+  private readonly logger: Logger;
+  private readonly options: OrchestratorOptions;
+  private readonly leaseMs: number;
+  private readonly heartbeatMs: number;
+  private readonly runTimeoutMs: number;
+  private readonly defaultRunBudgetUsd: string;
+
+  constructor(options: OrchestratorOptions) {
+    this.options = options;
+    this.prisma = options.prisma;
+    this.transport = options.transport;
+    this.logger = options.logger;
+    this.queue = options.queue;
+    this.leaseMs = options.leaseMs ?? DEFAULT_LEASE_MS;
+    this.heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
+    this.runTimeoutMs = options.runTimeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
+    this.defaultRunBudgetUsd = options.defaultRunBudgetUsd ?? DEFAULT_RUN_BUDGET_USD;
+  }
+
+  withWorkerId(workerId: string): Orchestrator {
+    return new Orchestrator({ ...this.options, workerId });
+  }
+
+  claim(limit: number): Promise<ClaimedJob[]> {
+    return claimJobs(this.prisma, { queue: this.queue, workerId: this.options.workerId, limit, leaseMs: this.leaseMs });
+  }
+
+  heartbeat(job: ClaimedJob): Promise<boolean> {
+    return renewLease(this.prisma, job, this.leaseMs);
+  }
+
+  /** Claims and processes due jobs one at a time until none is due (tests and tooling). */
+  async drain(maxJobs = 100): Promise<number> {
+    let processed = 0;
+    while (processed < maxJobs) {
+      await this.reapExpiredLeases();
+      const [job] = await this.claim(1);
+      if (!job) break;
+      await this.process(job);
+      processed++;
+    }
+    return processed;
+  }
+
+  /** Runs one claimed job end to end. `shutdown` aborting stops the model call and puts the task back in line. */
+  async process(job: ClaimedJob, shutdown?: AbortSignal): Promise<ProcessOutcome> {
+    const started = await this.startRun(job);
+    if (started.kind !== 'started') return started.kind === 'finished' ? 'blocked' : started.kind;
+
+    const controller = new AbortController();
+    const onShutdown = () => controller.abort();
+    shutdown?.addEventListener('abort', onShutdown, { once: true });
+    if (shutdown?.aborted) controller.abort();
+    const heartbeat = setInterval(() => {
+      this.heartbeat(job)
+        .then((held) => {
+          if (!held) controller.abort();
+        })
+        .catch(() => controller.abort());
+    }, this.heartbeatMs);
+    let result: AgentRunResult;
+    try {
+      result = await this.execute(started, controller.signal);
+    } finally {
+      clearInterval(heartbeat);
+      shutdown?.removeEventListener('abort', onShutdown);
+    }
+    return this.completeRun(job, started, result);
+  }
+
+  /** The model call(s), outside any transaction. */
+  execute(started: StartedRun, signal: AbortSignal = new AbortController().signal): Promise<AgentRunResult> {
+    return runAgentTask({
+      handoff: started.handoff,
+      role: started.role,
+      systemInstructions: started.systemInstructions,
+      model: started.model,
+      transport: this.transport,
+      maxBudgetUsd: started.budgetUsd,
+      timeoutMs: this.runTimeoutMs,
+      signal,
+    });
+  }
+
+  /** Eligibility and pre-call budget checks, then the run row (running) — or a terminal outcome without a call. */
+  async startRun(job: ClaimedJob): Promise<StartOutcome> {
+    return this.prisma.$transaction(async (tx) => {
+      if (!holdsLease(await lockJob(tx, job.id), job)) return { kind: 'lost' as const };
+      const ref = await tx.task.findFirst({ where: { id: job.taskId, organizationId: job.organizationId }, select: { projectId: true } });
+      if (!ref) {
+        await finishJob(tx, job.id, 'dead', 'Task not found');
+        return { kind: 'skipped' as const };
+      }
+      await lockProject(tx, ref.projectId);
+      const task = await tx.task.findUniqueOrThrow({
+        where: { id: job.taskId },
+        include: { project: true, assignee: { include: { currentConfigVersion: true } } },
+      });
+      if (isTerminalTaskStatus(task.status)) {
+        await finishJob(tx, job.id, 'done');
+        return { kind: 'skipped' as const };
+      }
+      if (task.status !== 'queued') {
+        await finishJob(tx, job.id, 'dead', `Task was ${task.status} when its job ran`);
+        return { kind: 'skipped' as const };
+      }
+
+      const resolve = () => resolveProject(tx, { projectId: task.projectId, queue: this.queue });
+      const agent = task.assignee;
+      const config = agent?.currentConfigVersion ?? null;
+      const schemaId = task.outputSchemaId as AgentOutputSchemaId | null;
+      if (!agent || !config || !schemaId || !(task.assigneeRole in ROLE_OUTPUT_SCHEMA_IDS)) {
+        await blockTask(tx, task.id, 'queued', agent && config ? 'role_not_runnable_until_phase_3' : 'agent_unavailable');
+        await finishJob(tx, job.id, 'done');
+        await resolve();
+        return { kind: 'finished' as const };
+      }
+
+      const traceId = newTraceId();
+      const attempt = task.attempts + 1;
+      const runBase = {
+        organizationId: task.organizationId,
+        projectId: task.projectId,
+        taskId: task.id,
+        agentId: agent.id,
+        agentConfigVersionId: config.id,
+        attempt,
+        idempotencyKey: taskIdempotencyKey(task.id),
+        traceId,
+        model: config.model,
+        transport: this.transport.name,
+      };
+      const now = new Date();
+
+      const usable = agent.enabled && agent.archivedAt === null && agent.suspendedAt === null && agent.organizationId === task.organizationId;
+      if (!usable) {
+        const run = await tx.agentRun.create({
+          data: {
+            ...runBase,
+            status: 'failed',
+            startedAt: now,
+            finishedAt: now,
+            failureCategory: 'policy_violation',
+            failureMessage: 'The assigned agent is archived, disabled or suspended.',
+            retryable: false,
+          },
+        });
+        await writeEvents(tx, { organizationId: task.organizationId, runId: run.id, traceId }, [
+          { type: 'run.finished', payload: { status: 'failed', failureCategory: 'policy_violation', accepted: false } },
+        ]);
+        await blockTask(tx, task.id, 'queued', 'agent_unavailable', { attempts: attempt });
+        await finishJob(tx, job.id, 'done');
+        await resolve();
+        return { kind: 'finished' as const };
+      }
+
+      const spent = await spentTodayUsd(tx, task.organizationId, agent.id);
+      const limit = config.dailyCostLimitUsd;
+      const preBlocked = checkPreCall({ spentTodayUsd: spent, dailyLimitUsd: limit });
+      if (preBlocked) {
+        const run = await tx.agentRun.create({
+          data: {
+            ...runBase,
+            status: 'budget_exceeded',
+            startedAt: now,
+            finishedAt: now,
+            failureMessage: "The agent's daily cost limit was already reached; no model call was made.",
+            retryable: false,
+          },
+        });
+        await writeEvents(tx, { organizationId: task.organizationId, runId: run.id, traceId }, [
+          {
+            type: 'budget.blocked',
+            payload: { phase: 'pre', reason: preBlocked, spentTodayUsd: spent.toFixed(6), dailyLimitUsd: limit?.toFixed(2) ?? null },
+          },
+          { type: 'run.finished', payload: { status: 'budget_exceeded', accepted: false } },
+        ]);
+        await blockTask(tx, task.id, 'queued', 'budget_exceeded', { attempts: attempt });
+        await suspendAgent(tx, { organizationId: task.organizationId, agentId: agent.id, reason: preBlocked, runId: run.id, projectId: task.projectId });
+        await finishJob(tx, job.id, 'done');
+        await resolve();
+        return { kind: 'finished' as const };
+      }
+
+      const run = await tx.agentRun.create({ data: { ...runBase, status: 'running', startedAt: now } });
+      await transitionTask(tx, task.id, 'queued', 'running', { attempts: attempt });
+      const budgetUsd = runBudgetUsd({ spentTodayUsd: spent, dailyLimitUsd: limit, defaultRunBudgetUsd: this.defaultRunBudgetUsd });
+      await writeEvents(tx, { organizationId: task.organizationId, runId: run.id, traceId }, [
+        {
+          type: 'run.started',
+          payload: { attempt, jobAttempt: job.attempts, agentConfigVersionId: config.id, model: config.model, transport: this.transport.name, maxBudgetUsd: budgetUsd },
+        },
+      ]);
+
+      const handoff = await this.buildHandoff(tx, {
+        task,
+        runId: run.id,
+        agentId: agent.id,
+        agentConfigVersionId: config.id,
+        schemaId,
+        maxTokens: config.maxTokensPerRun,
+        budgetUsd,
+      });
+      return {
+        kind: 'started' as const,
+        runId: run.id,
+        traceId,
+        organizationId: task.organizationId,
+        projectId: task.projectId,
+        taskId: task.id,
+        agentId: agent.id,
+        agentConfigVersionId: config.id,
+        role: task.assigneeRole,
+        model: config.model,
+        systemInstructions: config.systemInstructions,
+        maxTokensPerRun: config.maxTokensPerRun,
+        dailyLimitUsd: limit?.toFixed(2) ?? null,
+        budgetUsd,
+        handoff,
+      };
+    }, TX_OPTIONS);
+  }
+
+  private async buildHandoff(
+    tx: Prisma.TransactionClient,
+    input: {
+      task: Prisma.TaskGetPayload<{ include: { project: true } }>;
+      runId: string;
+      agentId: string;
+      agentConfigVersionId: string;
+      schemaId: AgentOutputSchemaId;
+      maxTokens: number | null;
+      budgetUsd: string;
+    },
+  ): Promise<TaskHandoff> {
+    const { task } = input;
+    const parent = task.parentTaskId
+      ? await tx.task.findUnique({ where: { id: task.parentTaskId }, select: { output: true } })
+      : null;
+    const dependencies = await tx.taskDependency.findMany({
+      where: { taskId: task.id },
+      select: { dependsOn: { select: { title: true, assigneeRole: true, status: true, output: true } } },
+    });
+    const ceoSummary = (parent?.output as Partial<CeoDelegationOutput> | null)?.summary;
+    const summary = [`Project "${task.project.name}".`, ceoSummary ? `CEO plan: ${ceoSummary}` : 'You are the first agent on this project.'].join(' ');
+    const requiredInputs: Record<string, unknown> = task.parentTaskId === null ? {} : { projectBrief: task.project.brief };
+    const dependencyOutputs = dependencies
+      .filter((d) => d.dependsOn.status === 'succeeded')
+      .map((d) => ({ title: d.dependsOn.title, role: d.dependsOn.assigneeRole, output: d.dependsOn.output }));
+    if (dependencyOutputs.length > 0) requiredInputs.dependencyOutputs = dependencyOutputs;
+
+    return {
+      handoffId: input.runId,
+      organizationId: task.organizationId,
+      projectId: task.projectId,
+      taskId: task.id,
+      fromAgentId: task.createdByAgentId,
+      toAgentId: input.agentId,
+      agentConfigVersionId: input.agentConfigVersionId,
+      objective: task.objective,
+      context: { summary, artifactRefs: [] },
+      requiredInputs,
+      expectedOutput: { schemaId: input.schemaId, schemaVersion: AGENT_OUTPUT_SCHEMAS[input.schemaId].version },
+      acceptanceCriteria: task.acceptanceCriteria,
+      limits: {
+        maxIterations: MAX_MODEL_CALLS,
+        timeoutSeconds: Math.round(this.runTimeoutMs / 1000),
+        maxTokens: input.maxTokens,
+        maxCostUsd: input.budgetUsd,
+      },
+      idempotencyKey: taskIdempotencyKey(task.id),
+    };
+  }
+
+  /**
+   * Records the run's cost and events, applies the post-call budget check, and accepts, retries or fails the
+   * task. Without the lease, or for a task already terminal, only cost and events are recorded (idempotent).
+   */
+  async completeRun(job: ClaimedJob, started: StartedRun, result: AgentRunResult): Promise<ProcessOutcome> {
+    const log = runLogger(this.logger, { organizationId: started.organizationId, runId: started.runId, traceId: started.traceId });
+    const outcome = await this.prisma.$transaction(async (tx): Promise<ProcessOutcome> => {
+      const locked = await lockJob(tx, job.id);
+      const held = holdsLease(locked, job);
+      await lockProject(tx, started.projectId);
+      const eventCtx = { organizationId: started.organizationId, runId: started.runId, traceId: started.traceId };
+
+      if (result.calls.length > 0) {
+        await tx.costRecord.createMany({
+          data: result.calls.map((call) => ({
+            organizationId: started.organizationId,
+            projectId: started.projectId,
+            taskId: started.taskId,
+            runId: started.runId,
+            agentId: started.agentId,
+            agentConfigVersionId: started.agentConfigVersionId,
+            model: call.model,
+            transport: call.transport,
+            inputTokens: call.usage.inputTokens,
+            outputTokens: call.usage.outputTokens,
+            cacheReadTokens: call.usage.cacheReadTokens,
+            cacheWriteTokens: call.usage.cacheWriteTokens,
+            costUsd: call.costUsd,
+            costSource: call.costSource,
+          })),
+        });
+      }
+      await writeEvents(tx, eventCtx, runtimeEvents(result.events));
+
+      const task = await tx.task.findUniqueOrThrow({ where: { id: started.taskId } });
+      const run = await tx.agentRun.findUniqueOrThrow({ where: { id: started.runId } });
+      const finishRun = (data: Prisma.AgentRunUpdateInput) =>
+        tx.agentRun.update({ where: { id: started.runId }, data: { finishedAt: new Date(), ...data } });
+      const finished = (payload: Record<string, unknown>) => writeEvents(tx, eventCtx, [{ type: 'run.finished', payload }]);
+      const resolve = () => resolveProject(tx, { projectId: started.projectId, queue: this.queue });
+
+      if (!held || isTerminalTaskStatus(task.status) || run.status !== 'running') {
+        if (run.status === 'running') {
+          await finishRun({ status: 'cancelled', failureMessage: 'The worker lost its lease; this result was not used.', retryable: false });
+        }
+        if (held && locked) await finishJob(tx, job.id, 'done');
+        await finished({ status: run.status === 'running' ? 'cancelled' : run.status, outcome: result.status, accepted: false, late: true });
+        return 'late';
+      }
+
+      if (result.status === 'cancelled') {
+        await finishRun({ status: 'cancelled', failureMessage: 'The worker stopped during the run; the task will be retried.', retryable: true });
+        await transitionTask(tx, task.id, 'running', 'queued');
+        await requeueJob(tx, job.id, { delayMs: 0, refundAttempt: true, lastError: 'Worker stopped during the run' });
+        await finished({ status: 'cancelled', accepted: false });
+        return 'requeued';
+      }
+
+      if (result.calls.length > 0) {
+        const runTokens = result.calls.reduce((sum, call) => sum + totalTokens(call.usage), 0);
+        const spent = await spentTodayUsd(tx, started.organizationId, started.agentId);
+        const limit = started.dailyLimitUsd === null ? null : new Prisma.Decimal(started.dailyLimitUsd);
+        const reason = checkPostCall({ runTokens, maxTokensPerRun: started.maxTokensPerRun, spentTodayUsd: spent, dailyLimitUsd: limit });
+        if (reason) {
+          await finishRun({
+            status: 'budget_exceeded',
+            failureMessage:
+              reason === 'max_tokens_per_run'
+                ? `The run used ${runTokens} tokens, over the agent's limit of ${started.maxTokensPerRun}.`
+                : "The run pushed the agent over its daily cost limit.",
+            retryable: false,
+          });
+          await writeEvents(tx, eventCtx, [
+            {
+              type: 'budget.blocked',
+              payload: { phase: 'post', reason, runTokens, maxTokensPerRun: started.maxTokensPerRun, spentTodayUsd: spent.toFixed(6), dailyLimitUsd: started.dailyLimitUsd },
+            },
+          ]);
+          await blockTask(tx, task.id, 'running', 'budget_exceeded');
+          await suspendAgent(tx, { organizationId: started.organizationId, agentId: started.agentId, reason, runId: started.runId, projectId: started.projectId });
+          await finishJob(tx, job.id, 'done');
+          await finished({ status: 'budget_exceeded', outcome: result.status, accepted: false });
+          await resolve();
+          return 'budget_exceeded';
+        }
+      }
+
+      if (result.status === 'succeeded') {
+        await finishRun({ status: 'succeeded' });
+        await transitionTask(tx, task.id, 'running', 'succeeded', { output: result.output as Prisma.InputJsonValue });
+        if (started.role === 'CEO') {
+          await createDelegatedTasks(tx, {
+            organizationId: started.organizationId,
+            projectId: started.projectId,
+            parentTaskId: task.id,
+            ceoAgentId: started.agentId,
+            output: result.output as CeoDelegationOutput,
+          });
+        }
+        await finishJob(tx, job.id, 'done');
+        await finished({ status: 'succeeded', accepted: true });
+        await resolve();
+        return 'succeeded';
+      }
+
+      const failure = result.failure ?? { category: 'model_error' as const, message: 'The run failed.', retryable: true };
+      const retry = failure.retryable && locked !== null && locked.attempts < locked.maxAttempts;
+      await finishRun({
+        status: result.status === 'timed_out' ? 'timed_out' : 'failed',
+        failureCategory: failure.category,
+        failureMessage: failure.message,
+        retryable: failure.retryable,
+      });
+      await finished({ status: result.status, failureCategory: failure.category, accepted: false, retry });
+      if (retry) {
+        await transitionTask(tx, task.id, 'running', 'queued');
+        await requeueJob(tx, job.id, { delayMs: backoffMs(locked.attempts), lastError: failure.message });
+        return 'retry';
+      }
+      await transitionTask(tx, task.id, 'running', 'failed');
+      await finishJob(tx, job.id, 'dead', failure.message);
+      await resolve();
+      return 'failed';
+    }, TX_OPTIONS);
+    log.info({ outcome, status: result.status, calls: result.calls.length, failure: result.failure?.category }, 'Run finished');
+    return outcome;
+  }
+
+  /** Closes runs whose worker lost its lease and puts their jobs back in line (or dead-letters the last attempt). */
+  async reapExpiredLeases(limit = 20): Promise<number> {
+    let reaped = 0;
+    for (const jobId of await expiredLeaseJobIds(this.prisma, this.queue, limit)) {
+      const done = await this.prisma.$transaction(async (tx) => {
+        const locked = await lockJob(tx, jobId);
+        if (!locked || locked.status !== 'leased' || !locked.expired) return false;
+        const job = await tx.job.findUniqueOrThrow({ where: { id: jobId }, select: { payload: true } });
+        const taskId = (job.payload as { taskId?: string }).taskId;
+        const task = taskId ? await tx.task.findUnique({ where: { id: taskId } }) : null;
+        if (!task) {
+          await finishJob(tx, jobId, 'dead', 'Task not found');
+          return true;
+        }
+        await lockProject(tx, task.projectId);
+        const stale = await tx.agentRun.findMany({ where: { taskId: task.id, status: 'running' } });
+        for (const run of stale) {
+          await tx.agentRun.update({
+            where: { id: run.id },
+            data: { status: 'failed', failureCategory: 'timeout', failureMessage: LEASE_EXPIRED_MESSAGE, retryable: true, finishedAt: new Date() },
+          });
+          await writeEvents(tx, { organizationId: run.organizationId, runId: run.id, traceId: run.traceId }, [
+            { type: 'run.finished', payload: { status: 'failed', failureCategory: 'timeout', accepted: false, leaseExpired: true } },
+          ]);
+        }
+        if (isTerminalTaskStatus(task.status)) {
+          await finishJob(tx, jobId, 'done');
+        } else if (locked.attempts >= locked.maxAttempts) {
+          await transitionTask(tx, task.id, task.status, 'failed');
+          await finishJob(tx, jobId, 'dead', 'Lease expired on the last attempt');
+          await resolveProject(tx, { projectId: task.projectId, queue: this.queue });
+        } else {
+          if (task.status === 'running') await transitionTask(tx, task.id, 'running', 'queued');
+          await requeueJob(tx, jobId, { delayMs: backoffMs(locked.attempts), lastError: 'Lease expired' });
+        }
+        return true;
+      }, TX_OPTIONS);
+      if (done) {
+        reaped++;
+        this.logger.warn({ jobId }, 'Reclaimed a job whose lease expired');
+      }
+    }
+    return reaped;
+  }
+}

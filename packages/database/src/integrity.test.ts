@@ -192,6 +192,23 @@ describe('database integrity', () => {
     await expect(prisma.agentRun.create({ data: copy })).rejects.toMatchObject({ code: 'P2002' });
   });
 
+  it('stores client-written timestamps at the correct instant, whatever the server time zone', async () => {
+    await prisma.$executeRawUnsafe("ALTER DATABASE ai_company_test SET timezone TO 'Asia/Manila'").catch(() => undefined);
+    const fresh = createPrismaClient(TEST_DATABASE_URL);
+    try {
+      const { organization } = await createOrgAndUser();
+      const written = new Date();
+      const row = await fresh.auditLog.create({
+        data: { organizationId: organization.id, action: 'tz', targetType: 'organization', createdAt: written },
+      });
+      const [db] = await fresh.$queryRaw<{ drift: number }[]>`
+        SELECT abs(extract(epoch FROM ("createdAt" - now())))::float AS drift FROM "AuditLog" WHERE id = ${row.id}::uuid`;
+      expect(db!.drift).toBeLessThan(60);
+    } finally {
+      await fresh.$disconnect();
+    }
+  });
+
   it('refuses to reset a non-test database', async () => {
     await expect(resetDatabase('postgresql://postgres:postgres@127.0.0.1:54329/ai_company')).rejects.toThrow(
       /Refusing to reset database "ai_company"/,

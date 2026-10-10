@@ -1,0 +1,156 @@
+import { randomUUID } from 'node:crypto';
+import type { AgentRole, Prisma, PrismaClient } from '@aico/database';
+import { ROLE_OUTPUT_SCHEMA_IDS, TASK_MAX_ATTEMPTS, taskIdempotencyKey } from '@aico/shared';
+
+/**
+ * Test-only builders for orchestration scenarios. They write rows the way the API does
+ * (apps/api/src/modules/projects/service.ts) so tests can drive the orchestrator without HTTP.
+ */
+
+export function uniqueQueue(label = 'test'): string {
+  return `${label}-${randomUUID()}`;
+}
+
+export interface AgentSpec {
+  role: AgentRole;
+  name?: string;
+  model?: string;
+  enabled?: boolean;
+  maxTokensPerRun?: number | null;
+  dailyCostLimitUsd?: string | null;
+}
+
+export async function createAgent(
+  prisma: PrismaClient,
+  ctx: { organizationId: string; userId: string; departmentId: string },
+  spec: AgentSpec,
+) {
+  const agent = await prisma.agent.create({
+    data: {
+      organizationId: ctx.organizationId,
+      departmentId: ctx.departmentId,
+      name: spec.name ?? spec.role,
+      role: spec.role,
+      enabled: spec.enabled ?? true,
+    },
+  });
+  const version = await prisma.agentConfigVersion.create({
+    data: {
+      agentId: agent.id,
+      organizationId: ctx.organizationId,
+      version: 1,
+      provider: 'anthropic',
+      model: spec.model ?? 'claude-haiku-5-5',
+      systemInstructions: `You are the ${spec.role}.`,
+      capabilities: [],
+      maxTokensPerRun: spec.maxTokensPerRun ?? null,
+      dailyCostLimitUsd: spec.dailyCostLimitUsd ?? null,
+      createdById: ctx.userId,
+    },
+  });
+  return prisma.agent.update({ where: { id: agent.id }, data: { currentConfigVersionId: version.id } });
+}
+
+export async function createOrganization(prisma: PrismaClient) {
+  const suffix = randomUUID();
+  const organization = await prisma.organization.create({ data: { name: 'Org', slug: `org-${suffix}` } });
+  const user = await prisma.user.create({ data: { email: `owner-${suffix}@example.com`, name: 'Owner', passwordHash: 'x' } });
+  await prisma.membership.create({ data: { organizationId: organization.id, userId: user.id, role: 'OWNER' } });
+  const department = await prisma.department.create({ data: { organizationId: organization.id, name: 'Company' } });
+  return { organizationId: organization.id, userId: user.id, departmentId: department.id };
+}
+
+/** An organization with a CEO and (unless `ba: null`) a Business Analyst. */
+export async function createCompany(
+  prisma: PrismaClient,
+  options: { ceo?: Partial<AgentSpec>; ba?: Partial<AgentSpec> | null } = {},
+) {
+  const ctx = await createOrganization(prisma);
+  const ceo = await createAgent(prisma, ctx, { role: 'CEO', ...options.ceo });
+  const ba = options.ba === null ? null : await createAgent(prisma, ctx, { role: 'BUSINESS_ANALYST', ...options.ba });
+  return { ...ctx, ceo, ba };
+}
+
+/** Same rows as POST /projects: the project, the CEO root task (queued) and its run_task job. */
+export async function createProject(
+  prisma: PrismaClient | Prisma.TransactionClient,
+  input: { organizationId: string; userId: string; ceoId: string; queue: string; name?: string; brief?: string },
+) {
+  const name = input.name ?? 'Todo app';
+  const brief = input.brief ?? 'Build a small todo app.';
+  const project = await prisma.project.create({
+    data: { organizationId: input.organizationId, name, brief, createdById: input.userId },
+  });
+  const task = await prisma.task.create({
+    data: {
+      organizationId: input.organizationId,
+      projectId: project.id,
+      title: name,
+      objective: brief,
+      acceptanceCriteria: [],
+      assigneeRole: 'CEO',
+      assigneeAgentId: input.ceoId,
+      status: 'queued',
+      outputSchemaId: ROLE_OUTPUT_SCHEMA_IDS.CEO,
+      maxAttempts: TASK_MAX_ATTEMPTS,
+    },
+  });
+  const job = await prisma.job.create({
+    data: {
+      organizationId: input.organizationId,
+      queue: input.queue,
+      kind: 'run_task',
+      payload: { taskId: task.id },
+      idempotencyKey: taskIdempotencyKey(task.id),
+      maxAttempts: TASK_MAX_ATTEMPTS,
+    },
+  });
+  return { project, task, job };
+}
+
+/** Records spend for an agent today (a finished run of a throwaway project carries the cost record). */
+export async function seedSpend(
+  prisma: PrismaClient,
+  input: { organizationId: string; userId: string; agentId: string; costUsd: string },
+) {
+  const agent = await prisma.agent.findUniqueOrThrow({ where: { id: input.agentId } });
+  const { project, task } = await createProject(prisma, {
+    organizationId: input.organizationId,
+    userId: input.userId,
+    ceoId: input.agentId,
+    queue: uniqueQueue('spend'),
+  });
+  const run = await prisma.agentRun.create({
+    data: {
+      organizationId: input.organizationId,
+      projectId: project.id,
+      taskId: task.id,
+      agentId: input.agentId,
+      agentConfigVersionId: agent.currentConfigVersionId!,
+      attempt: 1,
+      status: 'succeeded',
+      idempotencyKey: taskIdempotencyKey(task.id),
+      traceId: '0'.repeat(31) + '1',
+      model: 'claude-haiku-5-5',
+      transport: 'fake',
+    },
+  });
+  await prisma.costRecord.create({
+    data: {
+      organizationId: input.organizationId,
+      projectId: project.id,
+      taskId: task.id,
+      runId: run.id,
+      agentId: input.agentId,
+      agentConfigVersionId: agent.currentConfigVersionId!,
+      model: 'claude-haiku-5-5',
+      transport: 'fake',
+      inputTokens: 1,
+      outputTokens: 1,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: input.costUsd,
+      costSource: 'transport_reported',
+    },
+  });
+}
