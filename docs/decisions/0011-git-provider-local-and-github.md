@@ -1,0 +1,18 @@
+# ADR 0011: Git provider interface with local bare repositories and GitHub
+
+- **Status:** Accepted (2026-10-10)
+
+## Context
+Phase 4 delivers agent work as branches and pull requests with checks and protected `main`. Tests and e2e must not depend on a network service, and the owner chose a throwaway GitHub repository for real runs. The installed `gh` login has `repo` scope, but the worker should not depend on a developer's CLI login.
+
+## Decision
+`packages/git-provider` defines `GitProvider` (create repository from template, clone, push branch, open pull request, publish check status, rebase and squash-merge, list branches and pull requests). Two drivers:
+- **`local`** (default): bare repositories under `.data/repos/<projectId>.git`; pull requests and checks are database rows; a pre-receive hook refuses direct pushes to `main`, so only the orchestrator's merge path updates it.
+- **`github`**: a repository per project under `GITHUB_OWNER`, created from the template; branch protection on `main` (pull request required, status check `aico/checks` required); commit statuses published by the orchestrator; merges through the REST API. Authentication is a fine-grained token in `GITHUB_TOKEN`, read by the worker only.
+
+Git operations run as `git` subprocesses with an argument array (no shell) in the worker; the API reads repository state from the database only.
+
+## Consequences
+- Everything runs offline in development and tests with the `local` driver.
+- The GitHub driver is exercised by mocked-request unit tests and one recorded manual run against a throwaway repository; it creates real repositories, so it is opt-in by configuration.
+- A GitHub App (installation tokens, webhooks) can replace the token later behind the same interface.
