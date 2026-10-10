@@ -40,7 +40,12 @@ export function engineeringDirectories(env: Pick<WorkerEnv, 'WORKER_GIT_REPOS_DI
 export function createGitProvider(env: WorkerEnv, dirs: { reposDir: string; templateDir: string }): GitProvider {
   if (env.WORKER_GIT_PROVIDER === 'github') {
     // Env validation guarantees both; the token stays in the provider's private field.
-    return new GitHubGitProvider({ token: env.GITHUB_TOKEN ?? '', owner: env.GITHUB_OWNER ?? '', templateDir: dirs.templateDir });
+    return new GitHubGitProvider({
+      token: env.GITHUB_TOKEN ?? '',
+      owner: env.GITHUB_OWNER ?? '',
+      templateDir: dirs.templateDir,
+      privateRepositories: !env.WORKER_GITHUB_PUBLIC_REPOSITORIES,
+    });
   }
   return new LocalGitProvider({ reposDir: dirs.reposDir, templateDir: dirs.templateDir });
 }

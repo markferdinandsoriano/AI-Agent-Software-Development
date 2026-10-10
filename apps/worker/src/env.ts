@@ -84,6 +84,14 @@ export const workerEnvSchema = z
       .string()
       .regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/, 'A GitHub user or organization name')
       .optional(),
+    /**
+     * github provider: create project repositories public (`true`) instead of private (default `false`). On GitHub
+     * Free, protecting `main` on a private repository is refused, so set it for throwaway sandbox repositories only.
+     */
+    WORKER_GITHUB_PUBLIC_REPOSITORIES: z
+      .enum(['true', 'false'], 'Expected true or false')
+      .default('false')
+      .transform((value) => value === 'true'),
     /** Absolute directory of the local provider's bare repositories; default `<repo>/.data/repos`. */
     WORKER_GIT_REPOS_DIR: absolutePath.optional(),
     /** Absolute directory of run workspaces and their git dirs; default `<repo>/.data/workspaces`. */

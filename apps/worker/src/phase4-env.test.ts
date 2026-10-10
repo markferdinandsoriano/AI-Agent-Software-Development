@@ -62,6 +62,45 @@ describe('Phase 4 worker configuration (AC-16, REQ-13, REQ-17, REQ-23)', () => {
     expect(JSON.stringify(provider)).not.toContain(TOKEN);
   });
 
+  it('WORKER_GITHUB_PUBLIC_REPOSITORIES: false by default, only true or false, and creates public repositories when true (GH-1)', async () => {
+    expect(loadWorkerEnv({ ...base, NODE_ENV: 'test' }).WORKER_GITHUB_PUBLIC_REPOSITORIES).toBe(false);
+    expect(loadWorkerEnv({ ...base, WORKER_GITHUB_PUBLIC_REPOSITORIES: 'true' }).WORKER_GITHUB_PUBLIC_REPOSITORIES).toBe(true);
+    expect(loadWorkerEnv({ ...base, WORKER_GITHUB_PUBLIC_REPOSITORIES: 'false' }).WORKER_GITHUB_PUBLIC_REPOSITORIES).toBe(false);
+    for (const invalid of ['yes', '1', 'TRUE', '']) expect(refusal({ WORKER_GITHUB_PUBLIC_REPOSITORIES: invalid })).toMatch(/WORKER_GITHUB_PUBLIC_REPOSITORIES/);
+
+    // The visibility the provider asks GitHub for when it creates a project's repository.
+    const createdVisibility = async (value: string | undefined): Promise<unknown> => {
+      const bodies: unknown[] = [];
+      vi.stubGlobal('fetch', async (url: string, init: { method: string; body?: string }) => {
+        const json = (status: number, data: unknown) => ({ status, headers: { get: () => null }, json: async () => data });
+        if (init.method === 'POST') {
+          bodies.push(JSON.parse(init.body ?? 'null'));
+          return json(422, {}); // Stop here: only the request matters.
+        }
+        return url.endsWith('/users/aico') ? json(200, { type: 'User' }) : json(404, {});
+      });
+      try {
+        const env = loadWorkerEnv({
+          ...base,
+          NODE_ENV: 'development',
+          WORKER_GIT_PROVIDER: 'github',
+          GITHUB_TOKEN: TOKEN,
+          GITHUB_OWNER: 'aico',
+          ...(value === undefined ? {} : { WORKER_GITHUB_PUBLIC_REPOSITORIES: value }),
+        });
+        const provider = createGitProvider(env, engineeringDirectories(env));
+        await expect(provider.ensureRepository({ projectId: randomUUID(), projectName: 'Briefs' })).rejects.toThrow();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+      expect(bodies).toHaveLength(1);
+      return (bodies[0] as { private?: unknown }).private;
+    };
+    expect(await createdVisibility(undefined)).toBe(true);
+    expect(await createdVisibility('false')).toBe(true);
+    expect(await createdVisibility('true')).toBe(false);
+  });
+
   it('refuses the fake sandbox and the fake transport in production', () => {
     expect(refusal({ NODE_ENV: 'production', WORKER_SANDBOX_DRIVER: 'fake', WORKER_MODEL_TRANSPORT: 'claude-cli' })).toMatch(/WORKER_SANDBOX_DRIVER/);
     expect(refusal({ NODE_ENV: 'production', WORKER_SANDBOX_DRIVER: 'podman', WORKER_MODEL_TRANSPORT: 'fake' })).toMatch(/WORKER_MODEL_TRANSPORT/);
