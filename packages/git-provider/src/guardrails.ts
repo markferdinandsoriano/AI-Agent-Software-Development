@@ -48,6 +48,18 @@ const PROTECTED_BASENAMES = new Set([
   '.aico-template',
 ]);
 const PROTECTED_DIRECTORIES = new Set(['.git', '.github', '.claude']);
+const PROTECTED_BASENAME_PREFIXES = ['.yarnrc', 'pnpm-'];
+
+/**
+ * The protected paths as glob patterns (case-insensitive), derived from the rules `isProtectedPath` applies, for
+ * agent inputs: agents see the same rules the guardrail enforces.
+ */
+export const PROTECTED_PATH_PATTERNS: readonly string[] = [
+  ...[...PROTECTED_DIRECTORIES].map((dir) => `**/${dir}/**`),
+  ...[...PROTECTED_BASENAMES].map((base) => `**/${base}`),
+  ...PROTECTED_BASENAME_PREFIXES.map((prefix) => `**/${prefix}*`),
+  '**/claude*.md',
+];
 
 /**
  * Paths agents may not change in Phase 4 (REQ-19): CI (`.github/**`), git metadata (`.git`, `.gitmodules`,
@@ -63,7 +75,7 @@ export function isProtectedPath(path: string): boolean {
   if (PROTECTED_BASENAMES.has(base)) return true;
   // Agent memory files of any variant (CLAUDE.md, CLAUDE.local.md, claude-notes.md, ...).
   if (base.startsWith('claude') && base.endsWith('.md')) return true;
-  return base.startsWith('.yarnrc') || base.startsWith('pnpm-');
+  return PROTECTED_BASENAME_PREFIXES.some((prefix) => base.startsWith(prefix));
 }
 
 /**

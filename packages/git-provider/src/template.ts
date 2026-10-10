@@ -1,6 +1,7 @@
-import { readdirSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isProtectedPath, PROTECTED_PATH_PATTERNS } from './guardrails.ts';
 
 /** Bump when the template changes; recorded on Repository.templateVersion (REQ-18). */
 export const TEMPLATE_VERSION = 1;
@@ -30,6 +31,62 @@ export function templateFiles(dir = templateDir()): string[] {
   };
   walk('');
   return out.sort();
+}
+
+/**
+ * What every project repository starts with, for agent inputs (the Engineering Lead plans around it, coding agents
+ * work inside it): derived from the template directory and the guardrail rules, never hand-copied.
+ */
+export interface ProjectTemplateSummary {
+  note: string;
+  /** Every file of the template (repository-relative). */
+  files: string[];
+  /** npm workspaces of the root package.json. */
+  workspaces: string[];
+  /** npm scripts per package.json ("." is the root). */
+  scripts: Record<string, Record<string, string>>;
+  /** Dependencies (name@version) per package.json, dev dependencies included. */
+  dependencies: Record<string, string[]>;
+  /** Template files agents may not change. */
+  protectedFiles: string[];
+  /** Every protected path, as case-insensitive glob patterns. */
+  protectedPathPatterns: string[];
+}
+
+const TEMPLATE_NOTE =
+  'The repository is created from this template before any engineering task runs: the files, workspaces, scripts and ' +
+  'dependencies below already exist. Agents cannot change protected paths (dependency manifests, lockfile, CI, agent ' +
+  'configuration) or add dependencies; the checks run npm ci, npm run build and npm test.';
+
+interface PackageJson {
+  workspaces?: string[];
+  scripts?: Record<string, string>;
+  dependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
+}
+
+export function describeTemplate(dir = templateDir()): ProjectTemplateSummary {
+  const files = templateFiles(dir);
+  const scripts: Record<string, Record<string, string>> = {};
+  const dependencies: Record<string, string[]> = {};
+  let workspaces: string[] = [];
+  for (const manifest of files.filter((file) => file === 'package.json' || file.endsWith('/package.json'))) {
+    const pkg = JSON.parse(readFileSync(path.join(dir, manifest), 'utf8')) as PackageJson;
+    const where = path.posix.dirname(manifest);
+    if (where === '.') workspaces = pkg.workspaces ?? [];
+    if (pkg.scripts) scripts[where] = pkg.scripts;
+    const deps = Object.entries({ ...pkg.dependencies, ...pkg.devDependencies }).map(([name, version]) => `${name}@${version}`);
+    if (deps.length > 0) dependencies[where] = deps.sort();
+  }
+  return {
+    note: TEMPLATE_NOTE,
+    files,
+    workspaces,
+    scripts,
+    dependencies,
+    protectedFiles: files.filter(isProtectedPath),
+    protectedPathPatterns: [...PROTECTED_PATH_PATTERNS],
+  };
 }
 
 /**

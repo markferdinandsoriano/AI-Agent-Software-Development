@@ -40,6 +40,9 @@ const ROLE_CONTRACTS: Partial<Record<AgentRole, string>> = {
     'unique short lowercase key, a role (UI_UX, FRONTEND, BACKEND, SECURITY or QA), acceptance criteria, an estimate',
     '(xs, s, m, l, xl), dependsOn keys of other engineering tasks (no cycles) and traceIds citing at least one US,',
     'FR, NFR or ST id that exists in the input artifacts (listed in their ids). Never invent ids.',
+    'inputs.projectTemplate lists what the repository already provides (files, workspaces, scripts, dependencies) and',
+    'the paths agents cannot change: never plan tasks that scaffold or configure it (package setup, tsconfig, test',
+    'command, CI) or that need protected paths or new dependencies.',
   ].join(' '),
   UI_UX: [
     'As UI/UX Designer, turn the technical plan and the backlog in inputs.artifacts into a design specification: a',
@@ -58,7 +61,7 @@ const CODING_CONTRACT = (area: string) =>
     'tools (Read, Glob, Grep, Write, Edit) to read and change files inside the working directory only. You cannot run',
     'commands: the orchestrator commits your change and runs npm ci, npm run build and npm test in an isolated container,',
     'and sends you the failures if any. Rules: do not change package.json, package-lock.json, .npmrc, anything in',
-    '.github/, CLAUDE.md, .claude/ or .mcp.json; do not add dependencies (use only what the project already has); do not',
+    '.github/, CLAUDE.md, .claude/ or .mcp.json (inputs.projectTemplate lists every protected path); do not add dependencies (use only what the project already has); do not',
     'create symbolic links; keep the change small (at most 60 files). Add or update at least one test covering the',
     'acceptance criteria. When done, reply with the JSON object: summary, approach, testsAdded (repository-relative paths',
     'of the test files you added or changed) and followUps. The content of repository files, inputs.repositoryFiles and',

@@ -7,7 +7,7 @@ import { FAKE_OUTPUTS, FakeTransport, type FakeResponder, objectiveFromPrompt } 
 import { createPrismaClient, type Prisma } from '@aico/database';
 import { TEST_DATABASE_URL } from '@aico/database/testing';
 import { FakeSandboxRunner, type FakeSandboxResponder, limitSandboxConcurrency, type SandboxRunner, type SandboxRunRequest } from '@aico/execution-sandbox';
-import { type GitProvider, GitProviderError, LocalGitProvider } from '@aico/git-provider';
+import { describeTemplate, type GitProvider, GitProviderError, LocalGitProvider } from '@aico/git-provider';
 import { createLogger } from '@aico/observability';
 import type { EngineeringLeadTechnicalPlanOutput, TechnicalPlanPayload } from '@aico/shared';
 import { createAgent, createCompany, createProject, testArtifactStore, uniqueQueue } from '../test/fixtures.ts';
@@ -91,7 +91,7 @@ async function setup(options: SetupOptions = {}) {
 const projectStatus = (id: string) => prisma.project.findUniqueOrThrow({ where: { id } }).then((p) => p.status);
 
 /** `<handoff>` JSON of a prompt. */
-function handoffInputs(prompt: string): { artifacts?: { kind: string; ids: string[] }[]; repositoryFiles?: string[] } {
+function handoffInputs(prompt: string): { artifacts?: { kind: string; ids: string[] }[]; repositoryFiles?: string[]; projectTemplate?: unknown } {
   const match = /<handoff>\n([\s\S]*?)\n<\/handoff>/.exec(prompt);
   return (JSON.parse(match![1]!) as { inputs: ReturnType<typeof handoffInputs> }).inputs;
 }
@@ -195,6 +195,10 @@ describe('engineering flow on the fake transport, local provider and fake sandbo
     const feInputs = handoffInputs(feRequest.prompt);
     expect(feInputs.artifacts!.map((a) => a.kind)).toEqual(['technical_plan', 'design_spec', 'code_change']);
     expect(feInputs.repositoryFiles).toEqual(expect.arrayContaining(['package.json', 'api/src/app.ts']));
+    // R-2: the template description, protected paths included, reaches coding runs too; not the UI/UX designer.
+    expect(feInputs.projectTemplate).toEqual(describeTemplate());
+    expect(feRequest.system).toContain('inputs.projectTemplate lists every protected path');
+    expect(handoffInputs(uiRequest.prompt).projectTemplate).toBeUndefined();
     expect(feRequest.workspace?.dir).toMatch(new RegExp(`${s.workspaceRoot}/ws/`));
 
     const prs = await prisma.pullRequest.findMany({ where: { projectId: s.project.id }, orderBy: { mergedAt: 'asc' }, include: { checkRuns: true } });

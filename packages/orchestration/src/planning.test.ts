@@ -6,6 +6,7 @@ import { type ArtifactStore, artifactStorageKey, type FilesystemArtifactStore, M
 import { createPrismaClient } from '@aico/database';
 import { TEST_DATABASE_URL } from '@aico/database/testing';
 import { createLogger } from '@aico/observability';
+import { describeTemplate } from '@aico/git-provider';
 import { MAX_PLANNING_OUTPUT_BYTES } from '@aico/shared';
 import { createCompany, createProject, planningOnly, testArtifactStore, uniqueQueue } from '../test/fixtures.ts';
 import { cancelProject, decideApproval } from './control.ts';
@@ -141,6 +142,18 @@ describe('input artifacts (AC-5, AC-6)', () => {
     const [elRequest] = requestsFor(transport, 'engineering_lead.technical_plan');
     expect(handoffData(elRequest!.prompt).inputs.artifacts!.map((a) => a.artifactId)).toEqual([requirements.id, backlog.id]);
     expect((await taskFor('ENGINEERING_LEAD')).artifactInputIds).toEqual([requirements.id, backlog.id]);
+  });
+
+  it('tells the Engineering Lead what the project template provides and protects, so it plans no scaffolding (R-2)', async () => {
+    const { orch, transport } = await setup();
+    await orch.drain();
+    const [elRequest] = requestsFor(transport, 'engineering_lead.technical_plan');
+    const inputs = handoffData(elRequest!.prompt).inputs as { projectTemplate?: unknown };
+    expect(inputs.projectTemplate).toEqual(describeTemplate());
+    expect(elRequest!.system).toMatch(/inputs\.projectTemplate.*never plan tasks that scaffold/i);
+    // Only the Eng Lead (and coding runs) get it: planning roles upstream do not need it.
+    const pmInputs = handoffData(requestsFor(transport, 'product_manager.backlog')[0]!.prompt).inputs as { projectTemplate?: unknown };
+    expect(pmInputs.projectTemplate).toBeUndefined();
   });
 
   it('truncates a requirements artifact over 48 KB with a marker but keeps every id checkable (AC-6, edge 8)', async () => {

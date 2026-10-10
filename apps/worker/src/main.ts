@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { createPrismaClient } from '@aico/database';
 import { createLogger } from '@aico/observability';
 import { Orchestrator } from '@aico/orchestration';
-import { prepareEngineering, sandboxCapacityWarning, startLeftoverSweep, sweepContainers, sweepWorkspaces } from './engineering.ts';
+import { engineeringDirectories, prepareEngineering, sandboxCapacityWarning, startLeftoverSweep, sweepContainers, sweepWorkspaces } from './engineering.ts';
 import { type WorkerEnv, loadWorkerEnv, workerPoolSize } from './env.ts';
 import { type HealthServer, startHealthServer } from './health.ts';
 import { createWorkerArtifactStore } from './store.ts';
@@ -56,6 +56,8 @@ const orchestrator = new Orchestrator({
   planningRunTimeoutMs: env.WORKER_PLANNING_RUN_TIMEOUT_SECONDS * 1000,
   codingRunTimeoutMs: env.WORKER_CODING_RUN_TIMEOUT_SECONDS * 1000,
   engineering: engineering.options,
+  // The bundle does not carry the template: describe the one in the repository (as the git provider uses).
+  projectTemplateDir: engineeringDirectories(env).templateDir,
   heartbeatMs: env.WORKER_HEARTBEAT_MS,
   defaultRunBudgetUsd: env.WORKER_DEFAULT_RUN_BUDGET_USD,
   defaultDailyLimitUsd: env.WORKER_DEFAULT_DAILY_LIMIT_USD,

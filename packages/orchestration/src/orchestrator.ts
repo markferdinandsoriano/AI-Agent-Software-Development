@@ -11,6 +11,7 @@ import {
   validateAgentOutput,
 } from '@aico/agent-runtime';
 import { type ArtifactStore, ArtifactStoreError, artifactStorageKey, uuidv7 } from '@aico/artifact-store';
+import { describeTemplate, type ProjectTemplateSummary } from '@aico/git-provider';
 import { Prisma, type PrismaClient } from '@aico/database';
 import { type Logger, newTraceId, runLogger } from '@aico/observability';
 import {
@@ -98,6 +99,11 @@ export interface OrchestratorOptions {
   defaultRunBudgetUsd?: string;
   /** Daily limit applied to agents without their own (WORKER_DEFAULT_DAILY_LIMIT_USD); null disables it. */
   defaultDailyLimitUsd?: string | null;
+  /**
+   * The project template directory, described to Engineering Lead and coding runs (`inputs.projectTemplate`). Default:
+   * the template next to @aico/git-provider's sources; a bundled worker passes it explicitly.
+   */
+  projectTemplateDir?: string;
 }
 
 export const DEFAULT_LEASE_MS = 120_000;
@@ -216,6 +222,7 @@ export class Orchestrator {
   readonly engineering: EngineeringPipeline | null;
   private readonly defaultRunBudgetUsd: string;
   private readonly defaultDailyLimitUsd: string | null;
+  private projectTemplateSummary: ProjectTemplateSummary | null | undefined;
 
   constructor(options: OrchestratorOptions) {
     this.options = options;
@@ -232,6 +239,19 @@ export class Orchestrator {
     this.engineering = options.engineering ? new EngineeringPipeline(options.prisma, options.artifactStore, options.logger, options.engineering) : null;
     this.defaultRunBudgetUsd = options.defaultRunBudgetUsd ?? DEFAULT_RUN_BUDGET_USD;
     this.defaultDailyLimitUsd = options.defaultDailyLimitUsd === undefined ? DEFAULT_DAILY_LIMIT_USD : options.defaultDailyLimitUsd;
+  }
+
+  /** The template description (read once); null, with a warning, when the template cannot be read. */
+  private projectTemplate(): ProjectTemplateSummary | null {
+    if (this.projectTemplateSummary === undefined) {
+      try {
+        this.projectTemplateSummary = describeTemplate(this.options.projectTemplateDir);
+      } catch (error) {
+        this.logger.warn({ err: error instanceof Error ? error.message : String(error) }, 'Project template unreadable; runs get no template description');
+        this.projectTemplateSummary = null;
+      }
+    }
+    return this.projectTemplateSummary;
   }
 
   withWorkerId(workerId: string): Orchestrator {
@@ -686,6 +706,12 @@ export class Orchestrator {
       typeof parentSummary === 'string' ? `${parentLabel}: ${parentSummary}` : 'You are the first agent on this project.',
     ].join(' ');
     const requiredInputs: Record<string, unknown> = task.parentTaskId === null ? {} : { projectBrief: task.project.brief };
+    // What the repository already has and which paths agents cannot change: the Eng Lead plans no scaffolding of it,
+    // coding agents work inside it.
+    if (task.assigneeRole === 'ENGINEERING_LEAD' || task.assigneeRole === 'FRONTEND' || task.assigneeRole === 'BACKEND') {
+      const template = this.projectTemplate();
+      if (template) requiredInputs.projectTemplate = template;
+    }
     // REQ-9: refs only here (inside the transaction); content is loaded through the store after commit. A dependency
     // with an artifact is passed only as that artifact, never also as its raw output.
     // Engineering runs (REQ-6, REQ-7) also get the parent's latest technical plan, and UI/UX the project's latest backlog.
