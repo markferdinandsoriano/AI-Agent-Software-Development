@@ -5,7 +5,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { PrismaClient } from '@aico/database';
 import {
+  CLEAN_AUDIT_REPORT,
   DEFAULT_PODMAN_LIMITS,
+  type FakeAuditResponder,
   FakeSandboxRunner,
   limitSandboxConcurrency,
   PodmanSandboxRunner,
@@ -99,7 +101,7 @@ export async function prepareEngineering(env: WorkerEnv): Promise<{ options: Eng
       limits: { ...DEFAULT_PODMAN_LIMITS, maxFileBytes: env.WORKER_SANDBOX_MAX_FILE_BYTES },
     });
   } else {
-    sandbox = new FakeSandboxRunner({ delayMs: env.WORKER_FAKE_SANDBOX_DELAY_MS, nodeEnv: env.NODE_ENV });
+    sandbox = new FakeSandboxRunner({ delayMs: env.WORKER_FAKE_SANDBOX_DELAY_MS, nodeEnv: env.NODE_ENV, audit: fakeAudit(env.WORKER_FAKE_AUDIT) });
   }
   return {
     sandboxImage,
@@ -111,8 +113,28 @@ export async function prepareEngineering(env: WorkerEnv): Promise<{ options: Eng
       workspaceRoot: dirs.workspaceRoot,
       stepTimeoutMs: env.WORKER_SANDBOX_STEP_TIMEOUT_SECONDS * 1000,
       callTimeoutMs: env.WORKER_CODING_CALL_TIMEOUT_SECONDS * 1000,
+      reviewCallTimeoutMs: env.WORKER_REVIEW_CALL_TIMEOUT_SECONDS * 1000,
     },
   };
+}
+
+/** The fake sandbox's scripted audit (WORKER_FAKE_AUDIT, test-only): a clean report, one high advisory, or an error. */
+export function fakeAudit(mode: WorkerEnv['WORKER_FAKE_AUDIT']): FakeAuditResponder {
+  if (mode === 'error') return () => ({ status: 'error' });
+  if (mode === 'clean') return () => ({ status: 'completed', report: CLEAN_AUDIT_REPORT });
+  const report = JSON.stringify({
+    auditReportVersion: 2,
+    vulnerabilities: {
+      'example-package': {
+        name: 'example-package',
+        severity: 'high',
+        via: [{ source: 1000001, name: 'example-package', title: 'Example advisory (fake sandbox)', url: 'https://github.com/advisories/GHSA-fake-0001', severity: 'high', range: '<1.0.1' }],
+        range: '<1.0.1',
+        fixAvailable: false,
+      },
+    },
+  });
+  return () => ({ status: 'completed', report });
 }
 
 async function runningRunIds(prisma: PrismaClient, ids: readonly string[]): Promise<Set<string>> {
@@ -122,12 +144,12 @@ async function runningRunIds(prisma: PrismaClient, ids: readonly string[]): Prom
 }
 
 /**
- * Deletes leftover workspaces and git dirs (`ws/<runId>`, `git/<runId>`) whose run is not running (REQ-14, AC-20):
- * a crash or a hard exit can leave them. Returns the run ids removed.
+ * Deletes leftover workspaces, git dirs and review exports (`ws/<runId>`, `git/<runId>`, `rv/<runId>`, Phase 5 REQ-54)
+ * whose run is not running (REQ-14, AC-20): a crash or a hard exit can leave them. Returns the run ids removed.
  */
 export async function sweepWorkspaces(prisma: PrismaClient, workspaceRoot: string): Promise<string[]> {
   const names = new Set<string>();
-  for (const sub of ['ws', 'git']) {
+  for (const sub of ['ws', 'git', 'rv']) {
     const entries = await readdir(path.join(workspaceRoot, sub)).catch(() => [] as string[]);
     for (const name of entries) if (UUID.test(name)) names.add(name);
   }

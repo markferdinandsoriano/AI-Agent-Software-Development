@@ -39,13 +39,18 @@ describe('Phase 4 worker configuration (AC-16, REQ-13, REQ-17, REQ-23)', () => {
       WORKER_SANDBOX_CONCURRENCY: 2,
       WORKER_SANDBOX_STEP_TIMEOUT_SECONDS: 300,
       WORKER_GIT_PROVIDER: 'local',
-      WORKER_CODING_RUN_TIMEOUT_SECONDS: 3600,
+      WORKER_CODING_RUN_TIMEOUT_SECONDS: 7200,
       WORKER_CODING_CALL_TIMEOUT_SECONDS: 900,
+      WORKER_REVIEW_CALL_TIMEOUT_SECONDS: 600,
       WORKER_SANDBOX_MAX_FILE_BYTES: 512 * 1024 * 1024,
       WORKER_SANDBOX_MAX_WORKSPACE_BYTES: 2 * 1024 * 1024 * 1024,
     });
     expect(loadWorkerEnv({ ...base, NODE_ENV: 'development' }).WORKER_SANDBOX_DRIVER).toBe('podman');
-    expect(refusal({ WORKER_CODING_RUN_TIMEOUT_SECONDS: '3601' })).toMatch(/WORKER_CODING_RUN_TIMEOUT_SECONDS/);
+    // Phase 5 (REQ-52, AC-42): up to 14400 s.
+    expect(loadWorkerEnv({ ...base, WORKER_CODING_RUN_TIMEOUT_SECONDS: '14400' }).WORKER_CODING_RUN_TIMEOUT_SECONDS).toBe(14400);
+    expect(refusal({ WORKER_CODING_RUN_TIMEOUT_SECONDS: '14401' })).toMatch(/WORKER_CODING_RUN_TIMEOUT_SECONDS/);
+    expect(refusal({ WORKER_REVIEW_CALL_TIMEOUT_SECONDS: '29' })).toMatch(/WORKER_REVIEW_CALL_TIMEOUT_SECONDS/);
+    expect(refusal({ WORKER_REVIEW_CALL_TIMEOUT_SECONDS: '3601' })).toMatch(/WORKER_REVIEW_CALL_TIMEOUT_SECONDS/);
     expect(refusal({ WORKER_GIT_REPOS_DIR: 'relative/repos' })).toMatch(/absolute/);
   });
 
@@ -149,11 +154,16 @@ describe('startup sweeps (AC-20)', () => {
       },
     });
     const stale = randomUUID();
-    for (const id of [run.id, stale]) for (const sub of ['ws', 'git']) mkdirSync(path.join(root, sub, id), { recursive: true });
+    for (const id of [run.id, stale]) for (const sub of ['ws', 'git', 'rv']) mkdirSync(path.join(root, sub, id), { recursive: true });
+    // Phase 5 (REQ-54): a review export alone is swept too.
+    const reviewOnly = randomUUID();
+    mkdirSync(path.join(root, 'rv', reviewOnly), { recursive: true });
     mkdirSync(path.join(root, 'ws', 'not-a-run'));
-    expect(await sweepWorkspaces(prisma, root)).toEqual([stale]);
+    expect((await sweepWorkspaces(prisma, root)).sort()).toEqual([stale, reviewOnly].sort());
     expect(existsSync(path.join(root, 'ws', run.id))).toBe(true);
-    expect(existsSync(path.join(root, 'ws', stale)) || existsSync(path.join(root, 'git', stale))).toBe(false);
+    expect(existsSync(path.join(root, 'rv', run.id))).toBe(true);
+    expect(existsSync(path.join(root, 'ws', stale)) || existsSync(path.join(root, 'git', stale)) || existsSync(path.join(root, 'rv', stale))).toBe(false);
+    expect(existsSync(path.join(root, 'rv', reviewOnly))).toBe(false);
     expect(existsSync(path.join(root, 'ws', 'not-a-run'))).toBe(true);
   });
 });
@@ -225,9 +235,27 @@ describe('artifacts:gc and check logs (A-14)', () => {
     await store.put(orphan, Buffer.from('log'));
     const referenced = checkLogStorageKey({ organizationId, projectId, checkRunId: uuidv7() });
     await store.put(referenced, Buffer.from('log'));
-    const isReferencedSpy = { checkRun: { findMany: async () => [{ logKey: referenced }] }, artifact: { findMany: async () => [] } };
+    const isReferencedSpy = {
+      checkRun: { findMany: async () => [{ logKey: referenced }] },
+      artifact: { findMany: async () => [] },
+      pullRequestReview: { findMany: async () => [] },
+      dependencyAudit: { findMany: async () => [] },
+    };
     const result = await runArtifactsGc({ prisma: isReferencedSpy as never, store, apply: true, force: true, now: new Date(Date.now() + 2 * ARTIFACT_GC_GRACE_MS) });
     expect(result.deleted).toEqual([orphan]);
     expect(await store.exists(referenced)).toBe(true);
+  });
+});
+
+describe('Phase 5 test-only knobs (REQ-73)', () => {
+  it('accepts fake scenarios and the fake audit only with the fake drivers, never in production', () => {
+    expect(loadWorkerEnv({ ...base, NODE_ENV: 'test', WORKER_FAKE_SCENARIOS: 'api:security_fixed_round1,web:exhaust', WORKER_FAKE_AUDIT: 'high' })).toMatchObject({
+      WORKER_FAKE_SCENARIOS: 'api:security_fixed_round1,web:exhaust',
+      WORKER_FAKE_AUDIT: 'high',
+    });
+    expect(refusal({ NODE_ENV: 'test', WORKER_FAKE_SCENARIOS: 'api:dance' })).toMatch(/Unknown fake scenario/);
+    expect(refusal({ NODE_ENV: 'development', WORKER_FAKE_SCENARIOS: 'api:exhaust' })).toMatch(/WORKER_FAKE_SCENARIOS/);
+    expect(refusal({ NODE_ENV: 'production', WORKER_MODEL_TRANSPORT: 'fake', WORKER_FAKE_SCENARIOS: 'api:exhaust' })).toMatch(/WORKER_FAKE_SCENARIOS/);
+    expect(refusal({ NODE_ENV: 'development', WORKER_FAKE_AUDIT: 'error' })).toMatch(/WORKER_FAKE_AUDIT/);
   });
 });
