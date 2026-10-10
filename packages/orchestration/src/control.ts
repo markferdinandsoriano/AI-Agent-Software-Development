@@ -19,8 +19,8 @@ import { enqueueTaskJob, resolveProject, settleCancellingProject, transitionTask
  * outside the worker, and they go through the same state machine. This module must not import
  * `@aico/agent-runtime` (no model transport code in the API bundle).
  *
- * Lock order: organization → project → approval → agent (the API's order; the worker takes job → project → agent
- * and never the organization after a project).
+ * Lock order: organization → project → approval → agent (the API's order). The worker takes job → organization
+ * (only with an organization limit) → project → agent, and never the organization after a project.
  */
 
 type Tx = Prisma.TransactionClient;
@@ -54,6 +54,9 @@ export interface ControlResult {
   /** False for an idempotent repeat: nothing was written, and the caller writes no audit row. */
   changed: boolean;
 }
+
+/** A project control's outcome: `from` is the status read under the project lock (for the audit row). */
+export type ProjectControlResult = ControlResult & { from: ProjectStatus; status: ProjectStatus };
 
 const notFound = (resource: string) => new ControlError('NOT_FOUND', `${resource} not found.`, { reason: 'not_found' });
 
@@ -105,16 +108,16 @@ async function assertOrgUnderLimit(tx: Tx, organizationId: string): Promise<void
 export async function pauseProject(
   tx: Tx,
   input: { organizationId: string; projectId: string; userId: string },
-): Promise<ControlResult & { status: ProjectStatus }> {
+): Promise<ProjectControlResult> {
   const project = await lockedProject(tx, input.organizationId, input.projectId);
-  if (project.status === 'paused') return { changed: false, status: 'paused' };
+  if (project.status === 'paused') return { changed: false, from: 'paused', status: 'paused' };
   if (project.status !== 'active') throw invalidTransition(project.status, 'paused');
   await tx.project.update({
     where: { id: input.projectId },
     data: { status: 'paused', pausedAt: new Date(), pausedById: input.userId, pausedReason: 'owner' },
   });
   await setQueuedJobsRunAfter(tx, { organizationId: input.organizationId, projectId: input.projectId, delayMs: PAUSED_JOB_DEFER_MS });
-  return { changed: true, status: 'paused' };
+  return { changed: true, from: 'active', status: 'paused' };
 }
 
 /**
@@ -124,10 +127,10 @@ export async function pauseProject(
 export async function resumeProject(
   tx: Tx,
   input: { organizationId: string; projectId: string },
-): Promise<ControlResult & { status: ProjectStatus }> {
+): Promise<ProjectControlResult> {
   await lockOrganizationRow(tx, input.organizationId);
   const project = await lockedProject(tx, input.organizationId, input.projectId);
-  if (project.status === 'active') return { changed: false, status: 'active' };
+  if (project.status === 'active') return { changed: false, from: 'active', status: 'active' };
   if (project.status !== 'paused') throw invalidTransition(project.status, 'resumed');
   await assertOrgUnderLimit(tx, input.organizationId);
   if ((await openProjectCount(tx, input.organizationId, input.projectId)) >= MAX_ACTIVE_PROJECTS_PER_ORGANIZATION) throw tooManyProjects();
@@ -136,7 +139,7 @@ export async function resumeProject(
     data: { status: 'active', pausedAt: null, pausedById: null, pausedReason: null },
   });
   await setQueuedJobsRunAfter(tx, { organizationId: input.organizationId, projectId: input.projectId, delayMs: 0 });
-  return { changed: true, status: 'active' };
+  return { changed: true, from: 'paused', status: 'active' };
 }
 
 /**
@@ -147,9 +150,9 @@ export async function resumeProject(
 export async function cancelProject(
   tx: Tx,
   input: { organizationId: string; projectId: string; userId: string },
-): Promise<ControlResult & { status: ProjectStatus }> {
+): Promise<ProjectControlResult> {
   const project = await lockedProject(tx, input.organizationId, input.projectId);
-  if (project.status === 'cancelling' || project.status === 'cancelled') return { changed: false, status: project.status };
+  if (project.status === 'cancelling' || project.status === 'cancelled') return { changed: false, from: project.status, status: project.status };
   if (project.status !== 'active' && project.status !== 'paused') throw invalidTransition(project.status, 'cancelled');
   const now = new Date();
   // pending/queued/awaiting_approval → cancelled are all state-machine transitions (state-machine.ts).
@@ -167,7 +170,7 @@ export async function cancelProject(
   });
   await settleCancellingProject(tx, input.projectId);
   const after = await tx.project.findUniqueOrThrow({ where: { id: input.projectId }, select: { status: true } });
-  return { changed: true, status: after.status };
+  return { changed: true, from: project.status, status: after.status };
 }
 
 /**
@@ -201,10 +204,13 @@ export async function retryTask(
   }
   const agent = task.assignee;
   const config = agent?.currentConfigVersion ?? null;
-  if (!agent || !config || !agent.enabled || agent.archivedAt !== null || agent.suspendedAt !== null) {
-    throw new ControlError('AGENT_UNAVAILABLE', 'The assigned agent is archived, disabled or suspended. Enable it first.', {
-      reason: 'agent_unavailable',
-    });
+  const agentState = !agent || agent.archivedAt !== null ? 'archived' : agent.suspendedAt !== null ? 'suspended' : !agent.enabled || !config ? 'disabled' : null;
+  if (agent === null || config === null || agentState !== null) {
+    throw new ControlError(
+      'AGENT_UNAVAILABLE',
+      agentState === 'archived' ? 'This agent is archived. Assign the work to another agent.' : `The assigned agent is ${agentState ?? 'disabled'}. Enable the agent first.`,
+      { reason: 'agent_unavailable', agentState: agentState ?? 'disabled' },
+    );
   }
   const spent = await spentTodayUsd(tx, input.organizationId, agent.id);
   const limit = effectiveDailyLimit(config.dailyCostLimitUsd, input.defaultDailyLimitUsd);
@@ -225,7 +231,13 @@ export async function retryTask(
     // "attempt n of max" stays coherent: this retry grants a fresh set of attempts.
     maxAttempts: task.attempts + TASK_MAX_ATTEMPTS,
   });
-  await enqueueTaskJob(tx, { organizationId: input.organizationId, taskId: task.id, queue: input.queue ?? ORCHESTRATION_QUEUE });
+  // A paused project's work is parked until resume (which makes it due), like any other job of the project (CR-6).
+  await enqueueTaskJob(tx, {
+    organizationId: input.organizationId,
+    taskId: task.id,
+    queue: input.queue ?? ORCHESTRATION_QUEUE,
+    delayMs: project.status === 'paused' ? PAUSED_JOB_DEFER_MS : 0,
+  });
 
   const reopenedTaskIds: string[] = [];
   let frontier = [task.id];

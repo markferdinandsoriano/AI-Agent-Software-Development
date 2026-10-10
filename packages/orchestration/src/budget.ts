@@ -31,14 +31,12 @@ export function effectiveDailyLimit(agentLimitUsd: Decimal | null, defaultDailyL
   return defaultDailyLimitUsd === null ? null : new Prisma.Decimal(defaultDailyLimitUsd);
 }
 
-/** The organization's daily cap is reached (at or over), so no further model call may start (REQ-16). */
+/**
+ * The organization's daily cap is reached (at or over): no further model call may start (REQ-16), and it blocks the
+ * run without suspending the agent (it is not at fault).
+ */
 export function orgLimitReached(orgSpentTodayUsd: Decimal, orgDailyLimitUsd: Decimal | null): boolean {
   return orgDailyLimitUsd !== null && orgSpentTodayUsd.greaterThanOrEqualTo(orgDailyLimitUsd);
-}
-
-/** Before a model call: the organization limit blocks the run without suspending the agent (it is not at fault). */
-export function checkOrgPreCall(input: { orgSpentTodayUsd: Decimal; orgDailyLimitUsd: Decimal | null }): boolean {
-  return orgLimitReached(input.orgSpentTodayUsd, input.orgDailyLimitUsd);
 }
 
 /** Spend against a limit: `near` from BUDGET_NEAR_RATIO (A-19), `over` at or above it, `ok` without a limit. */

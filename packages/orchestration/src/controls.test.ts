@@ -95,6 +95,15 @@ describe('pause and resume', () => {
     expect(await orch.claim(1)).toEqual([]);
   });
 
+  it('reports the status it found under the project lock (CR-7)', async () => {
+    const { project: p, userId, organizationId } = await setup();
+    expect(await tx((db) => pauseProject(db, { organizationId, projectId: p.id, userId }))).toEqual({ changed: true, from: 'active', status: 'paused' });
+    expect(await tx((db) => pauseProject(db, { organizationId, projectId: p.id, userId }))).toEqual({ changed: false, from: 'paused', status: 'paused' });
+    expect(await tx((db) => resumeProject(db, { organizationId, projectId: p.id }))).toEqual({ changed: true, from: 'paused', status: 'active' });
+    await tx((db) => pauseProject(db, { organizationId, projectId: p.id, userId }));
+    expect(await tx((db) => cancelProject(db, { organizationId, projectId: p.id, userId }))).toEqual({ changed: true, from: 'paused', status: 'cancelled' });
+  });
+
   it('is idempotent and refuses invalid transitions', async () => {
     const { project: p, userId, organizationId } = await setup();
     await tx((db) => pauseProject(db, { organizationId, projectId: p.id, userId }));
@@ -356,6 +365,14 @@ describe('plan approval', () => {
     expect(await task(ba.id)).toMatchObject({ status: 'queued', attempts: 0 });
   });
 
+  it('rejects a plan while the project is paused: the plan is cancelled and the project completes', async () => {
+    const { project: p, approval, ba, orch, userId, organizationId } = await planned();
+    await tx((db) => pauseProject(db, { organizationId, projectId: p.id, userId }));
+    await tx((db) => decideApproval(db, { organizationId, approvalId: approval.id, userId, decision: 'reject', reason: 'Not now', queue: orch.queue }));
+    expect(await task(ba.id)).toMatchObject({ status: 'cancelled', blockedReason: 'plan_rejected' });
+    expect(await project(p.id)).toMatchObject({ status: 'completed', pausedAt: null, pausedReason: null });
+  });
+
   it('creates no approval when no delegation is runnable (A-10)', async () => {
     const { project: p, orch } = await setup({ ba: null, org: { requirePlanApproval: true } });
     await orch.drain();
@@ -402,6 +419,19 @@ describe('retry', () => {
     });
   });
 
+  it('parks the job of a task retried in a paused project until resume (CR-6)', async () => {
+    const { project: p, ba, orch, organizationId, userId } = await failedProject();
+    await prisma.project.update({ where: { id: p.id }, data: { status: 'active', completedAt: null } });
+    await tx((db) => pauseProject(db, { organizationId, projectId: p.id, userId }));
+    await tx((db) => retryTask(db, { organizationId, taskId: ba.id, defaultDailyLimitUsd: '5.00', queue: orch.queue }));
+    const parked = await prisma.job.findUniqueOrThrow({ where: { idempotencyKey: `task:${ba.id}` } });
+    expect(parked.runAfter.getTime() - Date.now()).toBeGreaterThan(50 * 60_000);
+    expect(await orch.claim(1)).toEqual([]);
+    await tx((db) => resumeProject(db, { organizationId, projectId: p.id }));
+    const due = await prisma.job.findUniqueOrThrow({ where: { idempotencyKey: `task:${ba.id}` } });
+    expect(due.runAfter.getTime()).toBeLessThanOrEqual(Date.now() + 1000);
+  });
+
   it('reopens transitive dependents blocked on the retried task', async () => {
     const output = {
       summary: 'Chain.',
@@ -445,7 +475,15 @@ describe('retry', () => {
 
     const archived = await failedProject();
     await prisma.agent.update({ where: { id: archived.ba.assigneeAgentId! }, data: { archivedAt: new Date() } });
-    expect(await retry(archived.organizationId, archived.ba.id)).toMatchObject({ code: 'AGENT_UNAVAILABLE', details: { reason: 'agent_unavailable' } });
+    const archivedError = await retry(archived.organizationId, archived.ba.id);
+    expect(archivedError).toMatchObject({ code: 'AGENT_UNAVAILABLE', details: { reason: 'agent_unavailable', agentState: 'archived' } });
+    expect(archivedError.message).toBe('This agent is archived. Assign the work to another agent.');
+
+    const disabled = await failedProject();
+    await prisma.agent.update({ where: { id: disabled.ba.assigneeAgentId! }, data: { enabled: false } });
+    const disabledError = await retry(disabled.organizationId, disabled.ba.id);
+    expect(disabledError).toMatchObject({ details: { agentState: 'disabled' } });
+    expect(disabledError.message).toBe('The assigned agent is disabled. Enable the agent first.');
 
     // The BA spent 0.018 on its two calls; lowering its limit below that leaves it over without a suspension.
     const overAgent = await failedProject();

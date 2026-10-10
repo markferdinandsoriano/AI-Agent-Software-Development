@@ -22,7 +22,7 @@ import {
 } from '@aico/shared';
 import { backoffMs } from './backoff.ts';
 import { type HeartbeatResult, HeartbeatPolicy } from './heartbeat.ts';
-import { checkOrgPreCall, checkPostCall, checkPreCall, effectiveDailyLimit, orgLimitReached, runBudgetUsd } from './budget.ts';
+import { checkPostCall, checkPreCall, effectiveDailyLimit, orgLimitReached, runBudgetUsd } from './budget.ts';
 import {
   type ClaimedJob,
   claimJobs,
@@ -74,8 +74,12 @@ export const DEFAULT_HEARTBEAT_MS = 30_000;
 export const DEFAULT_RUN_TIMEOUT_MS = 300_000;
 /** Re-exported from @aico/shared (A-7: the API reports the same default limit the worker enforces). */
 export { DEFAULT_DAILY_LIMIT_USD, DEFAULT_RUN_BUDGET_USD };
-/** A job claimed for a paused project goes back in line this far ahead, its attempt refunded (REQ-4). */
-export const PAUSED_DEFER_MS = 30_000;
+/**
+ * A job that is claimed although its project is paused (it came due anyway, e.g. enqueued just before the pause
+ * committed) goes back in line this far ahead, its attempt refunded (REQ-4). Contrast PAUSED_JOB_DEFER_MS (1 h):
+ * the park applied to every waiting job of a project when it is paused, undone by resume.
+ */
+export const PAUSED_CLAIM_RETRY_MS = 30_000;
 /** A start that raced an organization limit being set is retried this soon (sec S1). */
 export const LIMIT_RACE_DEFER_MS = 2_000;
 
@@ -261,7 +265,7 @@ export class Orchestrator {
       // Owner controls (REQ-4, REQ-5): a paused project starts nothing (the claim is undone and retried later);
       // a cancelled one cancels the task.
       if (task.project.status === 'paused') {
-        await requeueJob(tx, job.id, { delayMs: PAUSED_DEFER_MS, refundAttempt: true });
+        await requeueJob(tx, job.id, { delayMs: PAUSED_CLAIM_RETRY_MS, refundAttempt: true });
         return { kind: 'deferred' as const };
       }
       if (task.project.status === 'cancelling' || task.project.status === 'cancelled') {
@@ -326,7 +330,7 @@ export class Orchestrator {
       const orgSpent = orgLimit === null ? null : await orgSpentTodayUsd(tx, task.organizationId);
       // Concurrent in-flight runs share what the organization limit leaves instead of each being granted all of it.
       const runningInOrg = orgLimit === null ? 0 : await tx.agentRun.count({ where: { organizationId: task.organizationId, status: 'running' } });
-      if (orgLimit !== null && orgSpent !== null && checkOrgPreCall({ orgSpentTodayUsd: orgSpent, orgDailyLimitUsd: orgLimit })) {
+      if (orgLimit !== null && orgSpent !== null && orgLimitReached(orgSpent, orgLimit)) {
         const run = await tx.agentRun.create({
           data: {
             ...runBase,

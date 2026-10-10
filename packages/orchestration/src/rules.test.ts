@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Prisma } from '@aico/database';
 import { backoffMs } from './backoff.ts';
-import { budgetState, checkOrgPreCall, checkPostCall, checkPreCall, effectiveDailyLimit, orgLimitReached, runBudgetUsd } from './budget.ts';
+import { budgetState, checkPostCall, checkPreCall, effectiveDailyLimit, orgLimitReached, runBudgetUsd } from './budget.ts';
 import { planDelegations } from './delegation.ts';
 import { deriveProjectStatus } from './project-status.ts';
 import { assertTaskTransition, canTransitionTask } from './state-machine.ts';
@@ -51,9 +51,9 @@ describe('budget checks', () => {
   });
 
   it('blocks before the call when the organization spend reached its limit, never without a limit', () => {
-    expect(checkOrgPreCall({ orgSpentTodayUsd: D('10'), orgDailyLimitUsd: D('10.00') })).toBe(true);
-    expect(checkOrgPreCall({ orgSpentTodayUsd: D('9.999999'), orgDailyLimitUsd: D('10.00') })).toBe(false);
-    expect(checkOrgPreCall({ orgSpentTodayUsd: D('1000'), orgDailyLimitUsd: null })).toBe(false);
+    expect(orgLimitReached(D('10'), D('10.00'))).toBe(true);
+    expect(orgLimitReached(D('9.999999'), D('10.00'))).toBe(false);
+    expect(orgLimitReached(D('1000'), null)).toBe(false);
     expect(orgLimitReached(D('10'), D('10'))).toBe(true);
     expect(orgLimitReached(D('9'), null)).toBe(false);
   });
