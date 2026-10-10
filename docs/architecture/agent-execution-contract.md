@@ -1,6 +1,6 @@
 # Agent Execution Contract
 
-**Status:** Accepted, implemented in Phase 2A and extended in Phase 2B (2026-10-10: owner controls, plan approval, organization limit, live events). Types live in `packages/agent-runtime/src/types.ts`; the orchestrator that enforces the invariants is `packages/orchestration/src/orchestrator.ts`. Decisions: ADRs 0005, 0006 and 0007.
+**Status:** Accepted, implemented in Phase 2A and extended in Phase 2B (2026-10-10: owner controls, plan approval, organization limit, live events) and Phase 3 (2026-10-10: planning roles, artifacts in handoffs, cross-reference validation). Types live in `packages/agent-runtime/src/types.ts`; the orchestrator that enforces the invariants is `packages/orchestration/src/orchestrator.ts`. Decisions: ADRs 0005, 0006 and 0007.
 
 Agents never coordinate by free-form chat alone. Every unit of delegated work is a **handoff** with typed inputs and outputs, executed as an **agent run** owned by the orchestrator.
 
@@ -22,7 +22,8 @@ interface TaskHandoff {
     artifactRefs: ArtifactRef[];  // requirements, designs, prior outputs
   };
   requiredInputs: Record<string, unknown>;   // validated against the role's input schema
-  expectedOutput: { schemaId: string; schemaVersion: number }; // 'ceo.delegation' | 'business_analyst.requirements', v1
+  expectedOutput: { schemaId: string; schemaVersion: number }; // 'ceo.delegation' v1 | 'business_analyst.requirements' v2
+                                  // | 'product_manager.backlog' v1 | 'engineering_lead.technical_plan' v1
   acceptanceCriteria: string[];   // checked by verification, not by the producing agent
   limits: { maxIterations: number; timeoutSeconds: number; maxTokens: number | null; maxCostUsd: string };
                                   // maxIterations 2 (one call + one corrective call); maxTokens null = no per-run token limit;
@@ -32,7 +33,7 @@ interface TaskHandoff {
 
 interface ArtifactRef {
   artifactId: string;
-  kind: 'requirements' | 'backlog' | 'design_spec' | 'architecture' | 'code_change' | 'test_report' | 'security_report' | 'release_report';
+  kind: 'requirements' | 'backlog' | 'technical_plan' | 'design_spec' | 'architecture' | 'code_change' | 'test_report' | 'security_report' | 'release_report';
   version: number;
   storageKey: string;             // object storage key; content is not stored in the DB row
   sha256: string;
@@ -46,7 +47,7 @@ interface AgentRunResult {
   producedArtifacts: ArtifactRef[];
   proposedTasks?: ProposedTask[]; // proposals only; the orchestrator decides whether to create them
                                   // (Phase 2A: the CEO's `delegations` output plays this role)
-  failure?: { category: 'model_error' | 'tool_error' | 'validation_error' | 'policy_violation' | 'timeout'; message: string; retryable: boolean };
+  failure?: { category: 'model_error' | 'tool_error' | 'validation_error' | 'policy_violation' | 'timeout' | 'storage_error'; message: string; retryable: boolean };
   usage: UsageRecord[];
 }
 
@@ -123,9 +124,26 @@ Run statuses used in Phase 2A: `running → succeeded | failed | timed_out | bud
 
 **Live events (ADR 0008).** Database triggers notify `aico_events` on every committed change of `Project.status`, `Task.status`, `AgentRun.status`, `Approval.status`, a `CostRecord` insert (`run.cost`) and an agent's enabled/suspended/archived state (`agent.status`); `budget.org_limit` is sent explicitly. Payload: `{ v: 1, organizationId, type, projectId?, taskId?, runId?, approvalId?, agentId?, status?, at }` — ids and statuses only. A rolled-back transaction notifies nothing.
 
+## Phase 3: planning roles and artifacts
+
+**Runnable roles.** CEO, BUSINESS_ANALYST, PRODUCT_MANAGER and ENGINEERING_LEAD. Each delegation to a runnable role gets the oldest eligible agent of that role (enabled, not archived or suspended), else it is blocked `no_eligible_agent` (the project fails). UI_UX, FRONTEND and BACKEND are blocked `role_not_runnable_until_phase_4`; SECURITY and QA `role_not_runnable_until_phase_5` (`_phase_3` remains only on Phase 2 rows). All three count as complete for the project.
+
+**Plan rules (orchestrator, not the CEO schema).** The orchestrator merges precedence edges BA → PM → ENGINEERING_LEAD into the CEO's `dependsOn` (a PM delegation depends on every BA delegation; an Eng Lead one on every BA and PM delegation) and stores the merged edges as `TaskDependency` rows and in the approval payload. A CEO output is invalid (corrective call) when the merged graph is cyclic, a planning role is delegated more than once, or a PM or Eng Lead delegation has no BA delegation. Stored CEO outputs keep parsing: these are acceptance checks, not schema refinements.
+
+**Outputs.** `business_analyst.requirements` v2 adds stable unique ids (`US-n`, `FR-n`, `NFR-n`; v1 stays readable through `parseAgentOutput`); `product_manager.backlog` v1 (epics `EP-n` with stories `ST-n`, MoSCoW priority, estimate, `requirementIds`, release plan); `engineering_lead.technical_plan` v1 (architecture, decisions, non-functional approaches, at most 40 `engineeringTasks` with roles, `traceIds`, estimates and an acyclic `dependsOn`). Size caps: 256 KB for planning outputs, 64 KB for the CEO.
+
+**Artifacts in handoffs.** Inside the start transaction the orchestrator reads only references: the latest artifact version of each succeeded dependency, written to `Task.artifactInputIds` and `handoff.context.artifactRefs` (`{ artifactId, kind, version, storageKey, sha256 }`, never put in the prompt). After the commit the worker loads each object through the store, verifying its sha256, and passes `requiredInputs.artifacts[] = { artifactId, kind, version, title, sha256, ids, truncated, content }`: `ids` is the full stable-id index, `content` the canonical JSON cut at 48 KB per artifact and 128 KB in total (in precedence order) on a UTF-8 boundary with `…[truncated: <shown> of <total> bytes, sha256 <hex>]`. A dependency with an artifact is no longer duplicated in `dependencyOutputs`. Storage keys and organization ids never reach the prompt. A missing, tampered or unreadable input fails the run `storage_error` (not retryable) before any model call.
+
+**Cross-reference validation.** The orchestrator computes the ids a run may cite from the full input artifacts (PM: US, FR, NFR; Eng Lead: US, FR, NFR, ST) and passes them to `runAgentTask` as `acceptanceContext.referenceIds`. `findOutputAcceptanceIssues` (plan rules and references) runs after Zod inside the two-call loop, so an unknown id becomes a corrective-prompt issue like a schema error. Before accepting a "succeeded" result the orchestrator re-runs Zod, the size cap and the acceptance checks; a mismatch is `validation_error`, not retryable.
+
+**Completion and write ordering.** For a valid planning output the worker writes the object first (key `org/<orgId>/project/<projectId>/artifact/<artifactId>.json`, `artifactId` a UUIDv7 made in the app; write-once via temp file, fsync and `link()`), then the completion transaction inserts the append-only `Artifact` row (`version = max + 1` under the project lock), writes `Task.output` (kept for every role), emits the `artifact.created` AgentEvent (`{ artifactId, kind, version, sizeBytes, sha256 }`) and completes the task; the row's insert trigger notifies the `artifact.created` live event (ids only). A run that is not accepted (lost lease, cancelled project, budget) writes no row and leaves an orphan object for `pnpm artifacts:gc`. A failed store write fails the run `storage_error` (retryable) and its paid calls are still recorded.
+
+**Engineering tasks.** An accepted Eng Lead output creates its `engineeringTasks` in the same transaction with one `createMany` (plus one for their dependency edges): children of the Eng Lead task, created by the Eng Lead agent, `delegationKey` = key, `traceIds` and `estimate` copied, blocked with the phase 4/5 reason, no agent, no output schema and no approval.
+
 ## Decisions (formerly open)
 
 - **Durable workflow engine:** a PostgreSQL job table with leases (`FOR UPDATE SKIP LOCKED`), no Temporal and no separate outbox — [ADR 0005](../decisions/0005-postgres-job-table-for-durable-workflows.md).
 - **Agent loop implementation:** a thin in-house runtime over a `ModelTransport` interface; structured output only until tools exist — [ADR 0006](../decisions/0006-in-house-agent-runtime.md).
 - **Model transport:** the local `claude` CLI (`claude-cli`), a deterministic `fake` for tests, `anthropic-api` reserved — [ADR 0007](../decisions/0007-claude-cli-model-transport.md).
 - **Real-time updates:** SSE backed by PostgreSQL `LISTEN/NOTIFY` (Phase 2B) — [ADR 0008](../decisions/0008-sse-over-postgres-listen-notify.md).
+- **Artifact storage:** a content-addressed, write-once store behind an interface, filesystem first (Phase 3) — [ADR 0009](../decisions/0009-artifact-object-store.md).
