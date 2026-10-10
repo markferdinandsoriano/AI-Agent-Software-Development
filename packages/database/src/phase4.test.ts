@@ -6,10 +6,13 @@ import { TEST_DATABASE_URL } from './testing.ts';
 const prisma = createPrismaClient(TEST_DATABASE_URL);
 let listener: NotificationListener;
 const received: Record<string, unknown>[] = [];
+/** The listener must keep its connection: notifications written while it reconnects are lost (FLAKE-1). */
+let disconnects = 0;
 
 beforeAll(async () => {
   listener = createNotificationListener(TEST_DATABASE_URL, { minBackoffMs: 50, maxBackoffMs: 200 });
   listener.on('notification', (payload) => received.push(JSON.parse(payload) as Record<string, unknown>));
+  listener.on('disconnect', () => disconnects++);
   // start() resolves even when the first connect fails (it retries in the background): wait for a confirmed LISTEN
   // before any triggering write, so no notification of this file can be missed.
   const listening = new Promise<void>((resolve, reject) => {
@@ -165,5 +168,6 @@ describe('Phase 4 schema', () => {
     await prisma.pullRequest.update({ where: { id: g.pullRequest.id }, data: { phase: 'waiting_for_merge' } });
     expect(await waitFor(() => (forProject().filter((e) => e.type === 'pull_request.status').length >= 2 ? true : undefined))).toBe(true);
     expect(JSON.stringify(received)).not.toMatch(/Secret (title|body)/);
+    expect(disconnects, 'the listener lost its connection (notifications in between are lost)').toBe(0);
   });
 });

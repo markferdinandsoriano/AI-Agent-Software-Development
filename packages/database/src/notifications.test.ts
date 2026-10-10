@@ -1,25 +1,52 @@
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createNotificationListener, LIVE_EVENTS_CHANNEL, type NotificationListener } from './index.ts';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { createNotificationListener, type NotificationListener } from './index.ts';
 import { createPrismaClient } from './index.ts';
 import { TEST_DATABASE_URL } from './testing.ts';
 
 const prisma = createPrismaClient(TEST_DATABASE_URL);
 let listener: NotificationListener;
 const received: string[] = [];
+/** The shared listener must keep its connection: notifications written while it reconnects are lost. */
+let disconnects = 0;
+
+/** The same URL with a unique `application_name`, so a test can find (and terminate) exactly its own connection. */
+function urlNamed(applicationName: string): string {
+  const url = new URL(TEST_DATABASE_URL);
+  url.searchParams.set('application_name', applicationName);
+  return url.toString();
+}
+
+/** Resolves on the listener's next confirmed LISTEN: start() resolves even when the first connect fails. */
+function nextConnect(target: NotificationListener, timeoutMs = 15_000): Promise<{ reconnect: boolean }> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`LISTEN was not established within ${timeoutMs} ms`)), timeoutMs);
+    target.once('connect', (info) => {
+      clearTimeout(timer);
+      resolve(info);
+    });
+  });
+}
 
 beforeAll(async () => {
   listener = createNotificationListener(TEST_DATABASE_URL, { minBackoffMs: 50, maxBackoffMs: 200 });
   listener.on('notification', (payload) => received.push(payload));
+  listener.on('disconnect', () => disconnects++);
+  // Wait for a confirmed LISTEN before any triggering write, so no notification of this file can be missed.
+  const listening = nextConnect(listener);
   await listener.start();
+  await listening;
+});
+afterEach(() => {
+  expect(disconnects, 'the shared listener lost its connection (notifications in between are lost)').toBe(0);
 });
 afterAll(async () => {
   await listener.close();
   await prisma.$disconnect();
 });
 
-async function waitFor<T>(read: () => T | undefined, timeoutMs = 3_000): Promise<T | undefined> {
+async function waitFor<T>(read: () => T | undefined, timeoutMs = 15_000): Promise<T | undefined> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const value = read();
@@ -157,24 +184,40 @@ describe('createNotificationListener', () => {
   });
 
   it('reconnects after the connection is killed and reports it', async () => {
+    // Its own listener, terminated by its unique application_name: a server-wide kill of every `LISTEN` connection
+    // also cut the listeners of test files running in parallel (and of other suites on the same server), which then
+    // missed the notifications written while they reconnected (FLAKE-1).
+    const applicationName = `aico_listen_test_${randomUUID().replaceAll('-', '')}`;
+    const own = createNotificationListener(urlNamed(applicationName), { minBackoffMs: 50, maxBackoffMs: 200 });
+    const ownReceived: string[] = [];
+    own.on('notification', (payload) => ownReceived.push(payload));
     let reconnects = 0;
-    listener.on('connect', ({ reconnect }) => {
+    own.on('connect', ({ reconnect }) => {
       if (reconnect) reconnects++;
     });
-    const admin = new pg.Client({ connectionString: TEST_DATABASE_URL });
-    await admin.connect();
     try {
-      await admin.query(
-        `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE query ILIKE $1 AND pid <> pg_backend_pid()`,
-        [`LISTEN ${LIVE_EVENTS_CHANNEL}%`],
-      );
+      const listening = nextConnect(own);
+      await own.start();
+      await listening;
+      const admin = new pg.Client({ connectionString: TEST_DATABASE_URL });
+      await admin.connect();
+      try {
+        const killed = await admin.query(
+          'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = $1 AND datname = current_database() AND pid <> pg_backend_pid()',
+          [applicationName],
+        );
+        expect(killed.rowCount).toBe(1);
+      } finally {
+        await admin.end();
+      }
+      expect(await waitFor(() => (reconnects > 0 && own.connected ? true : undefined), 5_000)).toBe(true);
+      const { project } = await createProject();
+      await prisma.project.update({ where: { id: project.id }, data: { status: 'paused' } });
+      const paused = () => ownReceived.map((raw) => JSON.parse(raw) as Record<string, unknown>).find((e) => e.projectId === project.id && e.status === 'paused');
+      expect(await waitFor(paused)).toBeDefined();
     } finally {
-      await admin.end();
+      await own.close();
     }
-    expect(await waitFor(() => (reconnects > 0 && listener.connected ? true : undefined), 5_000)).toBe(true);
-    const { project } = await createProject();
-    await prisma.project.update({ where: { id: project.id }, data: { status: 'paused' } });
-    expect(await waitFor(() => eventsFor(project.id).find((e) => e.status === 'paused'))).toBeDefined();
   });
 
   it('notifies artifact.created with ids only, after commit (Phase 3)', async () => {
