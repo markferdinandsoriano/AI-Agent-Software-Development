@@ -56,6 +56,9 @@ describe('project response schemas', () => {
       cancelledAt: null,
       cancelledBy: null,
       pendingApprovalId: null,
+      pendingApproval: null,
+      repositoryId: null,
+      repository: null,
       tasks: [
         {
           id,
@@ -72,6 +75,9 @@ describe('project response schemas', () => {
           blockedReason: null,
           outputSchemaId: 'ceo.delegation',
           hasOutput: false,
+          latestPullRequest: null,
+          earlierPullRequests: [],
+          approvalKind: null,
           artifacts: [],
           traceIds: [],
           estimate: null,

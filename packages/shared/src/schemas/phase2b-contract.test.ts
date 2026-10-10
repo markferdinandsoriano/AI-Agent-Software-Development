@@ -110,6 +110,8 @@ describe('Task Board and task output', () => {
       createdAt: now,
       updatedAt: now,
       finishedAt: null,
+      latestPullRequest: null,
+      approvalKind: 'project_plan',
     };
     const page = taskListResponseSchema.parse({
       items: [task],
@@ -151,6 +153,9 @@ describe('Agent Activity', () => {
       failureMessage: 'Cancelled by the owner.',
       storageFailure: null,
       costUnknown: true,
+      failureDetail: null,
+      guardrailReasons: [],
+      runTimeoutSeconds: null,
       createdAt: now,
     };
     expect(runListResponseSchema.parse({ items: [run], nextCursor: null }).items[0]?.failureCategory).toBe('cancelled_by_owner');
@@ -271,6 +276,9 @@ describe('live events', () => {
       'agent.status',
       'budget.org_limit',
       'artifact.created',
+      'repository.status',
+      'pull_request.status',
+      'check_run.created',
     ]);
     const event = liveEventSchema.parse({ v: 1, organizationId: id, type: 'task.status', projectId: id, taskId: id, status: 'running', at: now });
     expect(event.type).toBe('task.status');

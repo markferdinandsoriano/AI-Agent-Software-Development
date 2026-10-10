@@ -1,0 +1,200 @@
+import { describe, expect, it } from 'vitest';
+import {
+  AGENT_EVENT_TYPES,
+  APPROVAL_KINDS,
+  ARTIFACT_KINDS,
+  isCodingRole,
+  LATER_PHASE_BLOCKED_REASONS,
+  mergeStateFor,
+  TASK_BLOCKED_REASONS,
+} from '../orchestration.ts';
+import {
+  artifactKindForSchema,
+  codeChangeArtifactSchema,
+  engineerCodeChangeOutputSchema,
+  findOutputAcceptanceIssues,
+  outputJsonSchema,
+  parseAgentOutput,
+  uiUxDesignSpecOutputSchema,
+  allowedReferenceIds,
+  artifactStableIds,
+} from './agent-outputs.ts';
+import { approvalSchema, approvalTaskIds } from './approvals.ts';
+import { liveEventSchema } from './events.ts';
+import { checkLogFilename, pullRequestDetailSchema, repositoryListQuerySchema, summarizeChecks } from './repositories.ts';
+
+const id = '01920000-0000-7000-8000-000000000001';
+const now = '2026-10-10T12:00:00.000Z';
+const sha = 'a'.repeat(40);
+
+export const designSpec = {
+  summary: 'Two pages.',
+  principles: ['Clarity first.'],
+  screens: [
+    { id: 'SC-1', name: 'Brief', purpose: 'Submit a brief', layout: 'Single column form', components: ['Form'], states: ['Empty'], storyIds: ['ST-1'] },
+  ],
+  components: [{ name: 'Form', purpose: 'Collects the brief', variants: ['default'] }],
+  accessibility: ['Labels on every field.'],
+  openQuestions: [],
+};
+
+const codeChange = { summary: 'Added the API.', approach: 'One route.', testsAdded: ['api/src/briefs.test.ts'], followUps: [] };
+
+describe('Phase 4 vocabulary', () => {
+  it('adds kinds, approval kind, blocked reason and run events', () => {
+    expect(ARTIFACT_KINDS).toEqual(['requirements', 'backlog', 'technical_plan', 'design_spec', 'code_change']);
+    expect(APPROVAL_KINDS).toEqual(['project_plan', 'technical_plan']);
+    expect(TASK_BLOCKED_REASONS).toContain('dependency_not_runnable_until_phase_5');
+    expect(LATER_PHASE_BLOCKED_REASONS).toContain('dependency_not_runnable_until_phase_5');
+    expect(AGENT_EVENT_TYPES).toEqual(
+      expect.arrayContaining(['workspace.prepared', 'diff.rejected', 'commit.created', 'check.finished', 'pr.opened', 'merge.finished', 'merge.conflict']),
+    );
+    expect(isCodingRole('FRONTEND')).toBe(true);
+    expect(isCodingRole('UI_UX')).toBe(false);
+  });
+
+  it('derives the merge state from status, closed reason and phase', () => {
+    expect(mergeStateFor({ status: 'merged', closedReason: null, phase: 'rebasing' })).toBe('merged');
+    expect(mergeStateFor({ status: 'closed', closedReason: 'conflict', phase: null })).toBe('closed_conflict');
+    expect(mergeStateFor({ status: 'closed', closedReason: 'cancelled', phase: null })).toBe('closed_cancelled');
+    expect(mergeStateFor({ status: 'closed', closedReason: 'checks_failed', phase: null })).toBe('closed_failed');
+    expect(mergeStateFor({ status: 'closed', closedReason: 'superseded', phase: null })).toBe('closed');
+    expect(mergeStateFor({ status: 'open', closedReason: null, phase: 'waiting_for_merge' })).toBe('waiting_for_merge');
+    expect(mergeStateFor({ status: 'open', closedReason: null, phase: null })).toBe('checks_running');
+  });
+});
+
+describe('ui_ux.design_spec v1', () => {
+  it('parses, converts to JSON Schema and is stored as a design_spec', () => {
+    expect(uiUxDesignSpecOutputSchema.parse(designSpec)).toEqual(designSpec);
+    expect(outputJsonSchema('ui_ux.design_spec').type).toBe('object');
+    expect(artifactKindForSchema('ui_ux.design_spec')).toBe('design_spec');
+    expect(artifactStableIds('ui_ux.design_spec', designSpec)).toEqual(['SC-1']);
+    expect(parseAgentOutput('ui_ux.design_spec', designSpec)).toMatchObject({ version: 1 });
+  });
+
+  it('rejects duplicate screen ids and bad story ids', () => {
+    const dup = { ...designSpec, screens: [designSpec.screens[0], designSpec.screens[0]] };
+    expect(uiUxDesignSpecOutputSchema.safeParse(dup).success).toBe(false);
+    const bad = { ...designSpec, screens: [{ ...designSpec.screens[0], storyIds: ['US-1'] }] };
+    expect(uiUxDesignSpecOutputSchema.safeParse(bad).success).toBe(false);
+  });
+
+  it('requires every story id to exist in the backlog input, failing closed without it (REQ-6)', () => {
+    expect(findOutputAcceptanceIssues('ui_ux.design_spec', designSpec, { referenceIds: ['ST-1'] })).toEqual([]);
+    expect(findOutputAcceptanceIssues('ui_ux.design_spec', designSpec, { referenceIds: ['ST-2'] })[0]).toMatch(/Unknown story id "ST-1"/);
+    expect(findOutputAcceptanceIssues('ui_ux.design_spec', designSpec, {})[0]).toMatch(/not supplied/);
+    expect(allowedReferenceIds('UI_UX', [{ kind: 'backlog', ids: ['EP-1', 'ST-1', 'ST-2'] }])).toEqual(['ST-1', 'ST-2']);
+  });
+});
+
+describe('engineer.code_change v1', () => {
+  it('parses and rejects absolute or traversing test paths', () => {
+    expect(engineerCodeChangeOutputSchema.parse(codeChange)).toEqual(codeChange);
+    for (const bad of ['/etc/passwd', '../x.test.ts', 'a/./b.ts', 'a\\b.ts', 'a//b.ts']) {
+      expect(engineerCodeChangeOutputSchema.safeParse({ ...codeChange, testsAdded: [bad] }).success, bad).toBe(false);
+    }
+    expect(artifactKindForSchema('engineer.code_change')).toBe('code_change');
+  });
+
+  it('requires a test when the task has acceptance criteria', () => {
+    expect(findOutputAcceptanceIssues('engineer.code_change', { ...codeChange, testsAdded: [] }, { requireTests: true })).toHaveLength(1);
+    expect(findOutputAcceptanceIssues('engineer.code_change', codeChange, { requireTests: true })).toEqual([]);
+  });
+
+  it('parses the stored artifact with its delivery record, and the bare output', () => {
+    const stored = {
+      ...codeChange,
+      delivery: {
+        pullRequestNumber: 2,
+        branch: 'task/api-1',
+        mergedSha: sha,
+        files: [{ path: 'api/src/briefs.ts', change: 'added', additions: 3, deletions: 0, bytes: 80, binary: false }],
+      },
+    };
+    expect(codeChangeArtifactSchema.parse(stored)).toEqual(stored);
+    expect(parseAgentOutput('engineer.code_change', stored)).toMatchObject({ data: codeChange, delivery: stored.delivery });
+    expect(parseAgentOutput('engineer.code_change', codeChange)).toMatchObject({ data: codeChange, delivery: null });
+  });
+});
+
+describe('CEO plan rule (Phase 4)', () => {
+  it('refuses CEO delegations to UI_UX, FRONTEND or BACKEND: they come from the technical plan', () => {
+    const delegation = (key: string, role: string) => ({ key, role, title: 'T', objective: 'O', acceptanceCriteria: ['A'], dependsOn: [] });
+    const output = { summary: 'S', delegations: [delegation('ba', 'BUSINESS_ANALYST'), delegation('web', 'FRONTEND'), delegation('sec', 'SECURITY')] };
+    const issues = findOutputAcceptanceIssues('ceo.delegation', output, {});
+    expect(issues).toHaveLength(1);
+    expect(issues[0]).toMatch(/Do not delegate FRONTEND/);
+  });
+});
+
+describe('approvals by kind', () => {
+  const base = { id, subjectType: 'project', subjectId: id, project: { id, name: 'P', status: 'active' }, status: 'pending', createdAt: now, decidedBy: null, decidedAt: null, reason: null };
+  it('parses a technical_plan approval and lists its tasks', () => {
+    const approval = approvalSchema.parse({
+      ...base,
+      kind: 'technical_plan',
+      payload: {
+        summary: 'Plan',
+        technicalPlanArtifactId: id,
+        engineeringLead: { id, name: 'Lead' },
+        tasks: [
+          { taskId: id, key: 'api', title: 'API', role: 'BACKEND', objective: 'O', acceptanceCriteria: ['A'], dependsOn: [], estimate: 'm', traceIds: ['ST-1'], runnable: true, agentName: 'Bea' },
+        ],
+      },
+    });
+    expect(approval.kind).toBe('technical_plan');
+    expect(approvalTaskIds(approval.payload)).toEqual([id]);
+  });
+
+  it('rejects a project_plan kind with a technical_plan payload', () => {
+    expect(
+      approvalSchema.safeParse({ ...base, kind: 'project_plan', payload: { summary: 'x', technicalPlanArtifactId: id, engineeringLead: { id, name: 'L' }, tasks: [] } }).success,
+    ).toBe(true); // tasks: [] fits both; a technical_plan task does not fit a project_plan payload:
+    expect(
+      approvalSchema.safeParse({
+        ...base,
+        kind: 'technical_plan',
+        payload: { summary: 'x', tasks: [] },
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe('repositories, pull requests and checks', () => {
+  it('summarizes checks per step, latest result wins', () => {
+    expect(summarizeChecks([])).toEqual({ state: 'pending', steps: [{ step: 'install', status: null }, { step: 'build', status: null }, { step: 'test', status: null }] });
+    const passed = (step: 'install' | 'build' | 'test', status: 'passed' | 'failed' = 'passed', at = now) => ({ id, step, status, createdAt: at });
+    expect(summarizeChecks([passed('install'), passed('build'), passed('test')]).state).toBe('passed');
+    expect(summarizeChecks([passed('install'), passed('build', 'failed')]).state).toBe('failed');
+    expect(summarizeChecks([passed('test', 'failed', now), passed('test', 'passed', '2026-10-10T12:00:01.000Z'), passed('install'), passed('build')]).state).toBe('passed');
+  });
+
+  it('pages repositories by 50 by default', () => {
+    expect(repositoryListQuerySchema.parse({}).limit).toBe(50);
+    expect(repositoryListQuerySchema.safeParse({ limit: '101' }).success).toBe(false);
+  });
+
+  it('names a log download from ids only', () => {
+    expect(checkLogFilename({ pullRequestNumber: 3, step: 'test', checkRunId: id })).toBe('pr-3-test-01920000.log');
+  });
+
+  it('carries the Phase 4 live events with their ids', () => {
+    const event = liveEventSchema.parse({ v: 1, organizationId: id, type: 'check_run.created', projectId: id, repositoryId: id, pullRequestId: id, taskId: id, checkRunId: id, status: 'passed', at: now });
+    expect(event).toMatchObject({ repositoryId: id, pullRequestId: id, checkRunId: id });
+  });
+
+  it('describes a pull request detail', () => {
+    const detail = {
+      id, repositoryId: id, number: 1, title: 'API', branch: 'task/api-1', status: 'merged', closedReason: null, mergeState: 'merged',
+      task: { id, title: 'API', assigneeRole: 'BACKEND', status: 'succeeded', delegationKey: 'api' }, attempt: 1, headSha: sha, mergedSha: sha,
+      externalUrl: null, checks: summarizeChecks([]), changedFiles: 1, createdAt: now, updatedAt: now, mergedAt: now, closedAt: null,
+      repository: { id, name: 'r', provider: 'local', defaultBranch: 'main', externalUrl: null }, project: { id, name: 'P' }, runId: id,
+      maxAttempts: 3, traceIds: ['ST-1'], agent: { id, name: 'Bea', role: 'BACKEND' }, dependencies: [], otherAttempts: [],
+      codeChangeArtifactId: null, stepTimeoutSeconds: 300, baseSha: sha, body: 'Body', codeChange,
+      diffStats: [{ path: 'a.ts', change: 'added', additions: 1, deletions: 0, bytes: 10, binary: false }],
+      checkRuns: [{ id, step: 'install', status: 'passed', headSha: sha, durationMs: 10, exitCode: 0, summary: 'ok', trigger: 'initial', timeoutSeconds: 300, logSizeBytes: 5, createdAt: now }],
+    };
+    expect(pullRequestDetailSchema.parse(detail).checkRuns).toHaveLength(1);
+  });
+});

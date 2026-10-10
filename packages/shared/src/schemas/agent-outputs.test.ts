@@ -113,8 +113,10 @@ describe('output JSON schemas', () => {
     expect(Object.keys(AGENT_OUTPUT_SCHEMAS).sort()).toEqual([
       'business_analyst.requirements',
       'ceo.delegation',
+      'engineer.code_change',
       'engineering_lead.technical_plan',
       'product_manager.backlog',
+      'ui_ux.design_spec',
     ]);
     expect(AGENT_OUTPUT_SCHEMAS['ceo.delegation'].version).toBe(1);
   });

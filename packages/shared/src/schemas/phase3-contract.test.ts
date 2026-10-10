@@ -50,7 +50,8 @@ describe('Phase 3 contract', () => {
   it('parses the artifact list query (latest per task by default)', () => {
     expect(artifactListQuerySchema.parse({})).toMatchObject({ allVersions: false, limit: 25 });
     expect(artifactListQuerySchema.parse({ allVersions: 'true', kind: 'backlog', projectId: id })).toMatchObject({ allVersions: true, kind: 'backlog' });
-    expect(artifactListQuerySchema.safeParse({ kind: 'design_spec' }).success).toBe(false);
+    expect(artifactListQuerySchema.safeParse({ kind: 'design_spec' }).success).toBe(true);
+    expect(artifactListQuerySchema.safeParse({ kind: 'architecture' }).success).toBe(false);
     expect(artifactListQuerySchema.safeParse({ allVersions: 'yes' }).success).toBe(false);
   });
 
@@ -61,6 +62,7 @@ describe('Phase 3 contract', () => {
       content: { summary: 'x' },
       versions: [{ id, version: 1, createdAt: now }],
       inputArtifacts: [],
+      pullRequest: null,
     });
     expect(detail.versions).toHaveLength(1);
   });

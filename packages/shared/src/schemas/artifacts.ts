@@ -52,6 +52,8 @@ export const artifactDetailSchema = artifactSummarySchema.extend({
   versions: z.array(z.object({ id: z.uuid(), version: z.number().int().positive(), createdAt: isoDateTimeSchema })),
   /** The upstream artifacts the producing task was given (its latest attempt). */
   inputArtifacts: z.array(artifactRefSchema),
+  /** `code_change` artifacts (Phase 4): the merged pull request and its repository. Null for other kinds. */
+  pullRequest: z.object({ id: z.uuid(), number: z.number().int().positive(), repositoryId: z.uuid(), repositoryName: z.string() }).nullable(),
 });
 export type ArtifactDetail = z.infer<typeof artifactDetailSchema>;
 
