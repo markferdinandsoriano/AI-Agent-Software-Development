@@ -10,6 +10,7 @@ import {
   decideApproval,
   pauseProject,
   resumeProject,
+  resolveDefect,
   retryTask,
 } from './control.ts';
 import { Orchestrator } from './orchestrator.ts';
@@ -337,7 +338,6 @@ describe('plan approval', () => {
       ['ENGINEERING_LEAD', 'awaiting_approval', null],
       ['PRODUCT_MANAGER', 'awaiting_approval', null],
       ['BUSINESS_ANALYST', 'awaiting_approval', null],
-      ['SECURITY', 'blocked', 'role_not_runnable_until_phase_5'],
     ]);
     expect(approval).toMatchObject({ kind: 'project_plan', subjectType: 'project', status: 'pending', organizationId: p.organizationId });
     expect(approval.payload).toMatchObject({
@@ -346,7 +346,6 @@ describe('plan approval', () => {
         { key: 'technical-plan', role: 'ENGINEERING_LEAD', runnable: true, dependsOn: ['requirements', 'backlog'] },
         { key: 'backlog', role: 'PRODUCT_MANAGER', runnable: true, dependsOn: ['requirements'] },
         { taskId: ba.id, key: 'requirements', role: 'BUSINESS_ANALYST', runnable: true, dependsOn: [] },
-        { key: 'security-audit', role: 'SECURITY', runnable: false, dependsOn: ['technical-plan'] },
       ],
     });
     expect(await prisma.job.count({ where: { queue: orch.queue } })).toBe(1);
@@ -745,5 +744,78 @@ describe('createDelegatedTasks', () => {
     expect(calls).toEqual(['task.createManyAndReturn', 'taskDependency.createMany']);
     expect(await prisma.task.count({ where: { parentTaskId: t.id } })).toBe(10);
     expect(await prisma.taskDependency.count({ where: { task: { parentTaskId: t.id } } })).toBe(9);
+  });
+});
+
+describe('Phase 5 retry extension (REQ-17, AC-13)', () => {
+  /** A finished Phase 4 project: an Eng Lead task with a QA child blocked for Phase 5 and a FE child waiting on it. */
+  async function phase4Project() {
+    const ctx = await setup();
+    await ctx.orch.drain();
+    const el = await prisma.task.findFirstOrThrow({ where: { projectId: ctx.project.id, assigneeRole: 'ENGINEERING_LEAD' } });
+    const ceoTask = await prisma.task.findFirstOrThrow({ where: { projectId: ctx.project.id, assigneeRole: 'CEO' } });
+    const base = { organizationId: ctx.organizationId, projectId: ctx.project.id, objective: 'o', acceptanceCriteria: ['c'], finishedAt: new Date() };
+    const qaTask = await prisma.task.create({
+      data: { ...base, parentTaskId: el.id, title: 'QA', assigneeRole: 'QA', delegationKey: 'qa', status: 'blocked', blockedReason: 'role_not_runnable_until_phase_5' },
+    });
+    const fe = await createAgent(prisma, { organizationId: ctx.organizationId, userId: ctx.userId, departmentId: ctx.departmentId }, { role: 'FRONTEND' });
+    const feTask = await prisma.task.create({
+      data: { ...base, parentTaskId: el.id, title: 'Web', assigneeRole: 'FRONTEND', assigneeAgentId: fe.id, outputSchemaId: 'engineer.code_change', delegationKey: 'web', status: 'blocked', blockedReason: 'dependency_not_runnable_until_phase_5' },
+    });
+    await prisma.taskDependency.create({ data: { organizationId: ctx.organizationId, taskId: feTask.id, dependsOnTaskId: qaTask.id } });
+    const ceoSecurity = await prisma.task.create({
+      data: { ...base, parentTaskId: ceoTask.id, title: 'Audit', assigneeRole: 'SECURITY', delegationKey: 'security-audit', status: 'blocked', blockedReason: 'role_not_runnable_until_phase_5' },
+    });
+    await prisma.project.update({ where: { id: ctx.project.id }, data: { status: 'completed', completedAt: new Date() } });
+    return { ...ctx, qaTask, feTask, ceoSecurity };
+  }
+  const retry = (ctx: { organizationId: string; orch: Orchestrator }, taskId: string) =>
+    tx((db) => retryTask(db, { organizationId: ctx.organizationId, taskId, defaultDailyLimitUsd: '5.00', queue: ctx.orch.queue }));
+
+  it('assigns the role’s agent and schema, queues the task, reopens its dependent and the project', async () => {
+    const ctx = await phase4Project();
+    // The dependent first: its dependency has not succeeded.
+    const early = await controlError(retry(ctx, ctx.feTask.id));
+    expect(early).toMatchObject({ code: 'TASK_NOT_RETRYABLE', details: { reason: 'dependencies_not_done' } });
+    // Without a QA agent: 409 AGENT_UNAVAILABLE unassigned.
+    expect(await controlError(retry(ctx, ctx.qaTask.id))).toMatchObject({ code: 'AGENT_UNAVAILABLE', details: { agentState: 'unassigned' } });
+    const qa = await createAgent(prisma, { organizationId: ctx.organizationId, userId: ctx.userId, departmentId: ctx.departmentId }, { role: 'QA' });
+    const result = await retry(ctx, ctx.qaTask.id);
+    expect(result).toMatchObject({ changed: true, projectReopened: true, reopenedTaskIds: [ctx.feTask.id] });
+    expect(await task(ctx.qaTask.id)).toMatchObject({ status: 'queued', assigneeAgentId: qa.id, outputSchemaId: 'engineer.code_change', blockedReason: null });
+    expect(await task(ctx.feTask.id)).toMatchObject({ status: 'pending', blockedReason: null });
+    expect((await project(ctx.project.id)).status).toBe('active');
+  });
+
+  it('refuses a CEO-delegated SECURITY row (not_engineering_task)', async () => {
+    const ctx = await phase4Project();
+    await createAgent(prisma, { organizationId: ctx.organizationId, userId: ctx.userId, departmentId: ctx.departmentId }, { role: 'SECURITY' });
+    expect(await controlError(retry(ctx, ctx.ceoSecurity.id))).toMatchObject({ code: 'TASK_NOT_RETRYABLE', details: { reason: 'not_engineering_task' } });
+  });
+});
+
+describe('defect resolution (REQ-59)', () => {
+  it('resolves a non-blocking defect once, refuses another status and blocking defects', async () => {
+    const ctx = await setup();
+    await ctx.orch.drain();
+    const run = await prisma.agentRun.findFirstOrThrow({ where: { projectId: ctx.project.id } });
+    const repo = await prisma.repository.create({ data: { organizationId: ctx.organizationId, projectId: ctx.project.id, provider: 'local', name: ctx.project.id, templateVersion: 2 } });
+    const defect = (blocking: boolean) =>
+      prisma.defect.create({
+        data: {
+          organizationId: ctx.organizationId, projectId: ctx.project.id, repositoryId: repo.id, taskId: run.taskId, runId: run.id, source: 'secrets', severity: blocking ? 'high' : 'low',
+          category: 'secrets', title: 't', description: 'd', recommendation: 'r', fingerprint: (blocking ? 'b' : 'a').repeat(64), blocking, remediable: false,
+        },
+      });
+    const low = await defect(false);
+    const high = await defect(true);
+    const input = { organizationId: ctx.organizationId, userId: ctx.userId, reason: 'Known test fixture' };
+    expect(await tx((db) => resolveDefect(db, { ...input, defectId: low.id, status: 'accepted' }))).toMatchObject({ changed: true, severity: 'low', source: 'secrets' });
+    expect(await prisma.defect.findUniqueOrThrow({ where: { id: low.id } })).toMatchObject({ status: 'accepted', resolvedById: ctx.userId, resolutionReason: 'Known test fixture' });
+    expect(await tx((db) => resolveDefect(db, { ...input, defectId: low.id, status: 'accepted' }))).toMatchObject({ changed: false });
+    expect(await controlError(tx((db) => resolveDefect(db, { ...input, defectId: low.id, status: 'wont_fix' })))).toMatchObject({ code: 'CONFLICT', details: { reason: 'defect_already_resolved' } });
+    expect(await controlError(tx((db) => resolveDefect(db, { ...input, defectId: high.id, status: 'accepted' })))).toMatchObject({ code: 'DEFECT_DECIDED_BY_APPROVAL' });
+    const other = await createCompany(prisma);
+    expect(await controlError(tx((db) => resolveDefect(db, { ...input, organizationId: other.organizationId, defectId: low.id, status: 'accepted' })))).toMatchObject({ code: 'NOT_FOUND' });
   });
 });

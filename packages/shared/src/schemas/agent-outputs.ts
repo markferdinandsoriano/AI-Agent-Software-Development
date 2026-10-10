@@ -7,7 +7,6 @@ import {
   QUALITY_GATES,
   ROLE_ARTIFACT_KINDS,
   SEVERITIES,
-  TEST_PLAN_TASK_KEY,
 } from '../orchestration.ts';
 import { hasNoNullCharacters, NULL_CHARACTER_MESSAGE } from './common.ts';
 import { diffStatsSchema } from './diff-stats.ts';
@@ -865,7 +864,8 @@ export function findOutputAcceptanceIssues(schemaId: AgentOutputSchemaId, output
     case 'qa.test_plan': {
       if (!context.referenceIds || !context.taskKeys) return [MISSING_REFERENCE_CONTEXT];
       const allowed = new Set(context.referenceIds);
-      const keys = new Set(context.taskKeys.filter((key) => key !== TEST_PLAN_TASK_KEY));
+      // The input technical plan is the Eng Lead's: it never holds the orchestrator's own test plan task.
+      const keys = new Set(context.taskKeys);
       const issues: string[] = [];
       (output as QaTestPlanOutput).testCases.forEach((testCase, i) => {
         for (const id of testCase.traceIds) {

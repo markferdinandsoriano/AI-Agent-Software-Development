@@ -340,7 +340,7 @@ export function fakeTaskKey(objective: string): string | null {
 
 /** A GitHub-token-shaped test value, assembled at runtime (the secret scanner must find it; it is no real token). */
 export function fakeLeakedToken(): string {
-  return ['gh', 'p_', 'Zq7Rk2Wm9Tn4Xv8Bd3Hj6Lp1Fs5Gc0Ya2Ue'].join('');
+  return ['gh', 'p_', 'Zq7Rk2Wm9Tn4Xv8Bd3Hj6Lp1Fs5Gc0Ya2UeT'].join('');
 }
 
 interface ReviewInputs {

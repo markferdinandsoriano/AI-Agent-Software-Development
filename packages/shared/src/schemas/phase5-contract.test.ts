@@ -282,7 +282,7 @@ describe('qa.test_plan v1 (REQ-11, AC-8)', () => {
     expect(findOutputAcceptanceIssues('qa.test_plan', testPlan, { referenceIds: ['FR-1'], taskKeys: ['api'] })).toEqual([]);
     expect(findOutputAcceptanceIssues('qa.test_plan', testPlan, { referenceIds: ['FR-2'], taskKeys: ['api'] })[0]).toMatch(/Unknown trace id "FR-1"/);
     expect(findOutputAcceptanceIssues('qa.test_plan', testPlan, { referenceIds: ['FR-1'], taskKeys: ['web'] })[0]).toMatch(/Unknown task key "api"/);
-    expect(findOutputAcceptanceIssues('qa.test_plan', { ...testPlan, testCases: [{ ...testPlan.testCases[0]!, taskKeys: ['qa-test-plan'] }] }, { referenceIds: ['FR-1'], taskKeys: ['qa-test-plan'] })).toHaveLength(1);
+    expect(findOutputAcceptanceIssues('qa.test_plan', { ...testPlan, testCases: [{ ...testPlan.testCases[0]!, taskKeys: ['qa-test-plan-2'] }] }, { referenceIds: ['FR-1'], taskKeys: ['api'] })).toHaveLength(1);
     expect(findOutputAcceptanceIssues('qa.test_plan', testPlan, { referenceIds: ['FR-1'] })).toHaveLength(1);
   });
 });

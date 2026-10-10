@@ -26,8 +26,17 @@ import {
   blockedReasonForRole,
   type CeoDelegationOutput,
   codeChangeArtifactSchema,
+  type CodingRole,
+  DEFAULT_QUALITY_POLICY,
   isCodingRole,
   type EngineeringLeadTechnicalPlanOutput,
+  type QaTestPlanOutput,
+  qaTestPlanOutputSchema,
+  type QualityGatePayload,
+  type QualityPolicy,
+  qualityPolicySchema,
+  type ReviewKind,
+  type TestCase,
   type OutputAcceptanceContext,
   AUDIT_ACTIONS,
   DEFAULT_DAILY_LIMIT_USD,
@@ -38,6 +47,7 @@ import {
 } from '@aico/shared';
 import { backoffMs } from './backoff.ts';
 import { type CodingOutcome, type EngineeringOptions, EngineeringPipeline } from './engineering.ts';
+import { testCasesFor } from './quality/evidence.ts';
 import { type HeartbeatResult, HeartbeatPolicy } from './heartbeat.ts';
 import { checkPostCall, checkPreCall, effectiveDailyLimit, orgLimitReached, runBudgetUsd } from './budget.ts';
 import {
@@ -88,7 +98,7 @@ export interface OrchestratorOptions {
    * call took 194 s on haiku.
    */
   planningRunTimeoutMs?: number;
-  /** Whole-run deadline of a FRONTEND or BACKEND coding run (default 3600 s), including checks and merge. */
+  /** Whole-run deadline of a coding run (default 7200 s, Phase 5), including checks, reviews, remediation and merge. */
   codingRunTimeoutMs?: number;
   /**
    * Git provider, sandbox and workspaces for coding runs (Phase 4). Without it, a FRONTEND or BACKEND run fails at once
@@ -110,7 +120,7 @@ export const DEFAULT_LEASE_MS = 120_000;
 export const DEFAULT_HEARTBEAT_MS = 30_000;
 export const DEFAULT_RUN_TIMEOUT_MS = 300_000;
 export const DEFAULT_PLANNING_RUN_TIMEOUT_MS = 900_000;
-export const DEFAULT_CODING_RUN_TIMEOUT_MS = 3_600_000;
+export const DEFAULT_CODING_RUN_TIMEOUT_MS = 7_200_000;
 /** Re-exported from @aico/shared (A-7: the API reports the same default limit the worker enforces). */
 export { DEFAULT_DAILY_LIMIT_USD, DEFAULT_RUN_BUDGET_USD };
 /**
@@ -169,6 +179,16 @@ export interface StartedRun {
   handoff: TaskHandoff;
   /** Latest artifact of each succeeded dependency, in planning precedence order (REQ-9). */
   inputArtifacts: InputArtifactRef[];
+  /** Phase 5 coding runs: the quality policy snapshot (REQ-9). */
+  policy: QualityPolicy;
+  /** Phase 5 coding runs: the reviewers chosen at preflight (REQ-32). */
+  reviewers: Partial<Record<ReviewKind, { agentId: string }>>;
+  /** Phase 5: the run resumes an accepted quality gate (REQ-48): no model call. */
+  resume: { pullRequestId: string } | null;
+  /** Phase 5 coding runs: the test plan artifact of the task's `qa-test-plan` dependency (REQ-12), loaded after commit. */
+  testPlan: InputArtifactRef | null;
+  /** The task's delegation key (test cases are filtered by it). */
+  taskKey: string | null;
 }
 
 /** What `execute` hands to `completeRun` (CR-1): the runtime result plus what completion must re-check against. */
@@ -184,13 +204,18 @@ export interface ExecutedRun {
    * budget_exceeded (max_tokens_per_run) with no model call, and the agent is suspended like after an over-limit call.
    */
   preflightBudget: { estimatedTokens: number } | null;
-  /** Coding runs: the pull request, the merge and the failure detail (Phase 4). */
+  /** Coding runs: the pull request, the merge and the failure detail (Phase 4); Phase 5 decision, block, no change. */
   engineering?: CodingOutcome;
 }
+
+const TEST_PLAN_SCHEMA = 'qa.test_plan';
+const CODING_SCHEMA = 'engineer.code_change';
 
 export type StartOutcome = StartedRun | { kind: 'finished' | 'skipped' | 'lost' | 'deferred' | 'cancelled' };
 export type ProcessOutcome =
   | 'succeeded'
+  /** Phase 5: the coding run ended waiting for an owner decision on its quality gate. */
+  | 'needs_input'
   | 'retry'
   | 'failed'
   | 'blocked'
@@ -236,9 +261,15 @@ export class Orchestrator {
     this.runTimeoutMs = options.runTimeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
     this.planningRunTimeoutMs = options.planningRunTimeoutMs ?? DEFAULT_PLANNING_RUN_TIMEOUT_MS;
     this.codingRunTimeoutMs = options.codingRunTimeoutMs ?? DEFAULT_CODING_RUN_TIMEOUT_MS;
-    this.engineering = options.engineering ? new EngineeringPipeline(options.prisma, options.artifactStore, options.logger, options.engineering) : null;
     this.defaultRunBudgetUsd = options.defaultRunBudgetUsd ?? DEFAULT_RUN_BUDGET_USD;
     this.defaultDailyLimitUsd = options.defaultDailyLimitUsd === undefined ? DEFAULT_DAILY_LIMIT_USD : options.defaultDailyLimitUsd;
+    this.engineering = options.engineering
+      ? new EngineeringPipeline(options.prisma, options.artifactStore, options.logger, options.engineering, {
+          defaultRunBudgetUsd: this.defaultRunBudgetUsd,
+          defaultDailyLimitUsd: this.defaultDailyLimitUsd,
+          enforceOrganizationLimit: (organizationId, calls) => this.enforceOrganizationLimit(organizationId, { calls: [...calls] }),
+        })
+      : null;
   }
 
   /** The template description (read once); null, with a warning, when the template cannot be read. */
@@ -313,15 +344,19 @@ export class Orchestrator {
       clearInterval(heartbeat);
       shutdown?.removeEventListener('abort', onShutdown);
     }
-    return this.completeRun(job, started, executed);
+    const outcome = await this.completeRun(job, started, executed);
+    // REQ-46: after the decision commits, `aico/checks` says the pull request waits for the owner.
+    if (outcome === 'needs_input' && executed.engineering?.decision) await this.engineering?.publishDecision(executed.engineering.decision);
+    return outcome;
   }
 
   /**
-   * The run deadline for a role: PM, Eng Lead and UI/UX runs get the longer planning deadline; FRONTEND and BACKEND the
-   * coding deadline (their model calls, checks and merge, REQ-23).
+   * The run deadline (A-2: by output schema): a coding output gets the coding deadline (model calls, checks, reviews,
+   * remediation and merge); PM, Eng Lead, UI/UX and the QA test plan the longer planning deadline; others the default.
    */
-  runTimeoutMsFor(role: AgentRole): number {
-    if (isCodingRole(role)) return this.codingRunTimeoutMs;
+  runTimeoutMsFor(role: AgentRole, schemaId?: AgentOutputSchemaId | null): number {
+    if (schemaId === CODING_SCHEMA || (schemaId === undefined && isCodingRole(role))) return this.codingRunTimeoutMs;
+    if (schemaId === TEST_PLAN_SCHEMA) return this.planningRunTimeoutMs;
     return role === 'PRODUCT_MANAGER' || role === 'ENGINEERING_LEAD' || role === 'UI_UX' ? this.planningRunTimeoutMs : this.runTimeoutMs;
   }
 
@@ -333,8 +368,9 @@ export class Orchestrator {
   async execute(started: StartedRun, signal: AbortSignal = new AbortController().signal): Promise<ExecutedRun> {
     const loaded = await this.loadInputs(started);
     if (!loaded.ok) return { result: loaded.result, acceptanceContext: {}, preflightBudget: null };
-    const { acceptanceContext } = loaded;
-    if (started.maxTokensPerRun !== null) {
+    const acceptanceContext: OutputAcceptanceContext = { ...loaded.acceptanceContext, role: started.role };
+    const schemaId = started.handoff.expectedOutput.schemaId;
+    if (started.maxTokensPerRun !== null && !started.resume) {
       const estimatedTokens = estimatePromptTokens({ role: started.role, systemInstructions: started.systemInstructions, handoff: loaded.handoff });
       if (estimatedTokens > started.maxTokensPerRun) {
         return {
@@ -350,7 +386,7 @@ export class Orchestrator {
         };
       }
     }
-    if (isCodingRole(started.role)) {
+    if (schemaId === CODING_SCHEMA && isCodingRole(started.role)) {
       if (!this.engineering) {
         return {
           result: {
@@ -372,13 +408,21 @@ export class Orchestrator {
           projectId: started.projectId,
           taskId: started.taskId,
           attempt: started.attempt,
-          role: started.role,
+          role: started.role as CodingRole,
           model: started.model,
           systemInstructions: started.systemInstructions,
           budgetUsd: started.budgetUsd,
           handoff: loaded.handoff,
           acceptanceContext,
-          timeoutMs: this.runTimeoutMsFor(started.role),
+          timeoutMs: this.runTimeoutMsFor(started.role, schemaId),
+          agentId: started.agentId,
+          agentConfigVersionId: started.agentConfigVersionId,
+          dailyLimitUsd: started.dailyLimitUsd,
+          policy: started.policy,
+          reviewers: started.reviewers,
+          resume: started.resume,
+          testCases: loaded.testCases,
+          testCasesTruncated: loaded.testCasesTruncated,
         },
         this.transport,
         signal,
@@ -387,13 +431,13 @@ export class Orchestrator {
     }
     const result = await runAgentTask({
       handoff: loaded.handoff,
-      acceptanceContext: loaded.acceptanceContext,
+      acceptanceContext,
       role: started.role,
       systemInstructions: started.systemInstructions,
       model: started.model,
       transport: this.transport,
       maxBudgetUsd: started.budgetUsd,
-      timeoutMs: this.runTimeoutMsFor(started.role),
+      timeoutMs: this.runTimeoutMsFor(started.role, schemaId),
       signal,
     });
     return { result, acceptanceContext, preflightBudget: null };
@@ -401,54 +445,83 @@ export class Orchestrator {
 
   private async loadInputs(
     started: StartedRun,
-  ): Promise<{ ok: true; handoff: TaskHandoff; acceptanceContext: OutputAcceptanceContext } | { ok: false; result: AgentRunResult }> {
-    const citesInputs = started.role === 'PRODUCT_MANAGER' || started.role === 'ENGINEERING_LEAD' || started.role === 'UI_UX';
+  ): Promise<
+    | { ok: true; handoff: TaskHandoff; acceptanceContext: OutputAcceptanceContext; testCases: TestCase[]; testCasesTruncated: boolean }
+    | { ok: false; result: AgentRunResult }
+  > {
+    const schemaId = started.handoff.expectedOutput.schemaId;
+    const testPlan = schemaId === TEST_PLAN_SCHEMA;
+    const citesInputs = started.role === 'PRODUCT_MANAGER' || started.role === 'ENGINEERING_LEAD' || started.role === 'UI_UX' || testPlan;
     // Coding runs get no context here: their tests rule (with acceptance criteria, name a test unless the change is
     // documentation only) needs the real diff, so the engineering pipeline applies it after collecting the change (R-3).
+    const storageFailure = (ref: { artifactId: string }, error: unknown) => {
+      const code = error instanceof ArtifactStoreError ? error.code : 'parse';
+      runLogger(this.logger, { organizationId: started.organizationId, runId: started.runId, traceId: started.traceId }).error(
+        { artifactId: ref.artifactId, taskId: started.taskId, code },
+        'Input artifact unavailable; the run fails without a model call',
+      );
+      return {
+        ok: false as const,
+        result: {
+          status: 'failed' as const,
+          failure: { category: 'storage_error' as const, message: 'An input document is missing or failed its integrity check; no model call was made.', retryable: false },
+          calls: [],
+          events: [],
+          costUnknown: false,
+        },
+      };
+    };
+    // REQ-12: a coding run gets only the test cases of its task key (never the whole plan, S-6).
+    let testCases: TestCase[] = [];
+    let testCasesTruncated = false;
+    let handoff = started.handoff;
+    if (started.testPlan) {
+      try {
+        const bytes = await this.artifactStore.get(started.testPlan.storageKey, started.testPlan.sha256, { expectedSize: started.testPlan.sizeBytes });
+        const plan = qaTestPlanOutputSchema.parse(JSON.parse(bytes.toString('utf8'))) as QaTestPlanOutput;
+        ({ testCases, truncated: testCasesTruncated } = testCasesFor(plan.testCases, started.taskKey));
+        handoff = { ...handoff, requiredInputs: { ...handoff.requiredInputs, testCases, testCasesTruncated } };
+      } catch (error) {
+        return storageFailure(started.testPlan, error);
+      }
+    }
     if (started.inputArtifacts.length === 0) {
-      return { ok: true, handoff: started.handoff, acceptanceContext: citesInputs ? { referenceIds: [] } : {} };
+      return { ok: true, handoff, acceptanceContext: citesInputs ? { referenceIds: [], ...(testPlan ? { taskKeys: [] } : {}) } : {}, testCases, testCasesTruncated };
     }
     const loaded: ArtifactSource[] = [];
+    const parsedContent = new Map<string, unknown>();
     for (const ref of started.inputArtifacts) {
       try {
         const bytes = await this.artifactStore.get(ref.storageKey, ref.sha256, { expectedSize: ref.sizeBytes });
         const text = bytes.toString('utf8');
+        const content: unknown = JSON.parse(text);
+        parsedContent.set(ref.artifactId, content);
         loaded.push({
           artifactId: ref.artifactId,
           kind: ref.kind,
           version: ref.version,
           title: ref.title,
           sha256: ref.sha256,
-          ids: artifactStableIds(ref.schemaId, JSON.parse(text)),
+          ids: artifactStableIds(ref.schemaId, content),
           text,
         });
       } catch (error) {
-        const code = error instanceof ArtifactStoreError ? error.code : 'parse';
-        runLogger(this.logger, { organizationId: started.organizationId, runId: started.runId, traceId: started.traceId }).error(
-          { artifactId: ref.artifactId, taskId: started.taskId, code },
-          'Input artifact unavailable; the run fails without a model call',
-        );
-        return {
-          ok: false,
-          result: {
-            status: 'failed',
-            failure: {
-              category: 'storage_error',
-              message: 'An input document is missing or failed its integrity check; no model call was made.',
-              retryable: false,
-            },
-            calls: [],
-            events: [],
-            costUnknown: false,
-          },
-        };
+        return storageFailure(ref, error);
       }
     }
     const artifacts = buildArtifactInputs(loaded);
+    // The test plan cites requirement and story ids, and the keys of the input technical plan's tasks (REQ-11).
+    const taskKeys = testPlan
+      ? started.inputArtifacts
+          .filter((ref) => ref.kind === 'technical_plan')
+          .flatMap((ref) => ((parsedContent.get(ref.artifactId) as EngineeringLeadTechnicalPlanOutput | undefined)?.engineeringTasks ?? []).map((t) => t.key))
+      : undefined;
     return {
       ok: true,
-      handoff: { ...started.handoff, requiredInputs: { ...started.handoff.requiredInputs, artifacts } },
-      acceptanceContext: citesInputs ? { referenceIds: allowedReferenceIds(started.role, loaded) } : {},
+      handoff: { ...handoff, requiredInputs: { ...handoff.requiredInputs, artifacts } },
+      acceptanceContext: citesInputs ? { referenceIds: allowedReferenceIds(started.role, loaded), ...(taskKeys ? { taskKeys } : {}) } : {},
+      testCases,
+      testCasesTruncated,
     };
   }
 
@@ -554,11 +627,12 @@ export class Orchestrator {
       }
 
       // Organization daily limit (REQ-16): checked first; the agent is not at fault, so it is not suspended.
-      const organization = await tx.organization.findUniqueOrThrow({ where: { id: task.organizationId }, select: { dailyCostLimitUsd: true } });
+      const organization = await tx.organization.findUniqueOrThrow({ where: { id: task.organizationId }, select: { dailyCostLimitUsd: true, qualityPolicy: true } });
       const orgLimit = organization.dailyCostLimitUsd;
       const orgSpent = orgLimit === null ? null : await orgSpentTodayUsd(tx, task.organizationId);
       // Concurrent in-flight runs share what the organization limit leaves instead of each being granted all of it.
-      const runningInOrg = orgLimit === null ? 0 : await tx.agentRun.count({ where: { organizationId: task.organizationId, status: 'running' } });
+      // Top-level runs only (A-27): nested review runs recompute their own caps.
+      const runningInOrg = orgLimit === null ? 0 : await tx.agentRun.count({ where: { organizationId: task.organizationId, status: 'running', parentRunId: null } });
       if (orgLimit !== null && orgSpent !== null && orgLimitReached(orgSpent, orgLimit)) {
         const run = await tx.agentRun.create({
           data: {
@@ -612,8 +686,46 @@ export class Orchestrator {
         return { kind: 'finished' as const };
       }
 
+      // ---- Phase 5 coding runs: the policy snapshot, a resumable quality gate, and the reviewer preflight. ----
+      const coding = schemaId === CODING_SCHEMA && isCodingRole(task.assigneeRole);
+      let policy: QualityPolicy = qualityPolicySchema.safeParse(organization.qualityPolicy).data ?? DEFAULT_QUALITY_POLICY;
+      let resume: StartedRun['resume'] = null;
+      let reviewers: StartedRun['reviewers'] = {};
+      if (coding) {
+        const resumable = await this.resumableQualityGate(tx, task.id);
+        if (resumable) {
+          // REQ-48, A-9: no reviewer preflight; the pull request's own snapshot governs its merge.
+          resume = { pullRequestId: resumable.pullRequestId };
+          policy = resumable.policy ?? policy;
+        } else {
+          const picked = await this.pickReviewers(tx, { organizationId: task.organizationId, assigneeAgentId: agent.id, policy });
+          if (picked === null) {
+            const run = await tx.agentRun.create({
+              data: {
+                ...runBase,
+                status: 'failed',
+                startedAt: now,
+                finishedAt: now,
+                failureCategory: 'policy_violation',
+                failureDetail: 'review_unavailable',
+                failureMessage: 'A required reviewer (an enabled SECURITY or QA agent under its daily limit) is not available; no model call was made.',
+                retryable: false,
+              },
+            });
+            await writeEvents(tx, { organizationId: task.organizationId, runId: run.id, traceId }, [
+              { type: 'run.finished', payload: { status: 'failed', failureCategory: 'policy_violation', accepted: false } },
+            ]);
+            await blockTask(tx, task.id, 'queued', 'agent_unavailable', { attempts: attempt });
+            await finishJob(tx, job.id, 'done');
+            await resolve();
+            return { kind: 'finished' as const };
+          }
+          reviewers = picked;
+        }
+      }
+
       const run = await tx.agentRun.create({
-        data: { ...runBase, status: 'running', startedAt: now, runTimeoutSeconds: Math.round(this.runTimeoutMsFor(task.assigneeRole) / 1000) },
+        data: { ...runBase, status: 'running', startedAt: now, runTimeoutSeconds: Math.round(this.runTimeoutMsFor(task.assigneeRole, schemaId) / 1000) },
       });
       await transitionTask(tx, task.id, 'queued', 'running', { attempts: attempt });
       const budgetUsd = runBudgetUsd({
@@ -633,7 +745,7 @@ export class Orchestrator {
         },
       ]);
 
-      const { handoff, inputArtifacts } = await this.buildHandoff(tx, {
+      const { handoff, inputArtifacts, testPlan } = await this.buildHandoff(tx, {
         task,
         runId: run.id,
         agentId: agent.id,
@@ -660,8 +772,67 @@ export class Orchestrator {
         budgetUsd,
         handoff,
         inputArtifacts,
+        policy,
+        reviewers,
+        resume,
+        testPlan,
+        taskKey: task.delegationKey,
       };
     }, TX_OPTIONS);
+  }
+
+  /**
+   * REQ-48: the task has an open pull request waiting for a decision and an approved `quality_gate` approval naming
+   * that pull request's reviewed head.
+   */
+  private async resumableQualityGate(tx: Prisma.TransactionClient, taskId: string): Promise<{ pullRequestId: string; policy: QualityPolicy | null } | null> {
+    const pr = await tx.pullRequest.findFirst({
+      where: { taskId, status: 'open', phase: 'awaiting_decision' },
+      orderBy: { id: 'desc' },
+      select: { id: true, headSha: true, reviewedHeadSha: true, gatePolicy: true },
+    });
+    if (!pr) return null;
+    const approval = await tx.approval.findFirst({
+      where: { kind: 'quality_gate', subjectType: 'task', subjectId: taskId, status: 'approved' },
+      orderBy: { id: 'desc' },
+      select: { payload: true },
+    });
+    const named = (approval?.payload as Partial<QualityGatePayload> | undefined)?.pullRequest;
+    if (!named || named.id !== pr.id || named.headSha !== (pr.reviewedHeadSha ?? pr.headSha)) return null;
+    const policy = qualityPolicySchema.safeParse(pr.gatePolicy);
+    return { pullRequestId: pr.id, policy: policy.success ? policy.data : null };
+  }
+
+  /**
+   * The reviewer preflight (REQ-32): for each review the policy enables, the oldest usable SECURITY or QA agent of the
+   * organization (enabled, not archived or suspended, configured, under its daily limit), preferring one that is not the
+   * task's assignee (spec A-4). Null when a required reviewer is missing.
+   */
+  private async pickReviewers(
+    tx: Prisma.TransactionClient,
+    input: { organizationId: string; assigneeAgentId: string; policy: QualityPolicy },
+  ): Promise<StartedRun['reviewers'] | null> {
+    const picked: StartedRun['reviewers'] = {};
+    const wanted: { kind: ReviewKind; role: 'SECURITY' | 'QA' }[] = [];
+    if (input.policy.securityReview) wanted.push({ kind: 'security', role: 'SECURITY' });
+    if (input.policy.qaReview) wanted.push({ kind: 'qa', role: 'QA' });
+    for (const { kind, role } of wanted) {
+      const candidates = await tx.agent.findMany({
+        where: { organizationId: input.organizationId, role, enabled: true, archivedAt: null, suspendedAt: null, currentConfigVersionId: { not: null } },
+        orderBy: { id: 'asc' },
+        select: { id: true, currentConfigVersion: { select: { dailyCostLimitUsd: true } } },
+      });
+      const usable: string[] = [];
+      for (const candidate of candidates) {
+        const limit = effectiveDailyLimit(candidate.currentConfigVersion?.dailyCostLimitUsd ?? null, this.defaultDailyLimitUsd);
+        const spent = await spentTodayUsd(tx, input.organizationId, candidate.id);
+        if (!checkPreCall({ spentTodayUsd: spent, dailyLimitUsd: limit })) usable.push(candidate.id);
+      }
+      const choice = usable.find((id) => id !== input.assigneeAgentId) ?? usable[0];
+      if (!choice) return null;
+      picked[kind] = { agentId: choice };
+    }
+    return picked;
   }
 
   private async buildHandoff(
@@ -675,7 +846,7 @@ export class Orchestrator {
       maxTokens: number | null;
       budgetUsd: string;
     },
-  ): Promise<{ handoff: TaskHandoff; inputArtifacts: InputArtifactRef[] }> {
+  ): Promise<{ handoff: TaskHandoff; inputArtifacts: InputArtifactRef[]; testPlan: InputArtifactRef | null }> {
     const { task } = input;
     const parent = task.parentTaskId
       ? await tx.task.findUnique({ where: { id: task.parentTaskId }, select: { output: true, assigneeRole: true } })
@@ -708,7 +879,7 @@ export class Orchestrator {
     const requiredInputs: Record<string, unknown> = task.parentTaskId === null ? {} : { projectBrief: task.project.brief };
     // What the repository already has and which paths agents cannot change: the Eng Lead plans no scaffolding of it,
     // coding agents work inside it.
-    if (task.assigneeRole === 'ENGINEERING_LEAD' || task.assigneeRole === 'FRONTEND' || task.assigneeRole === 'BACKEND') {
+    if (task.assigneeRole === 'ENGINEERING_LEAD' || (input.schemaId === CODING_SCHEMA && isCodingRole(task.assigneeRole))) {
       const template = this.projectTemplate();
       if (template) requiredInputs.projectTemplate = template;
     }
@@ -729,19 +900,31 @@ export class Orchestrator {
       });
       if (backlog) extra.push(backlog);
     }
+    // The QA test plan (REQ-11): the project's latest requirements and backlog, plus the parent's technical plan.
+    if (input.schemaId === TEST_PLAN_SCHEMA) {
+      for (const kind of ['requirements', 'backlog'] as const) {
+        const latest = await tx.artifact.findFirst({ where: { projectId: task.projectId, organizationId: task.organizationId, kind }, orderBy: { id: 'desc' }, select: artifactSelect });
+        if (latest) extra.push(latest);
+      }
+    }
+    const toRef = (a: { id: string; kind: ArtifactKind; version: number; title: string; schemaId: string; storageKey: string; sha256: string; sizeBytes: number }): InputArtifactRef => ({
+      artifactId: a.id,
+      kind: a.kind,
+      version: a.version,
+      title: a.title,
+      schemaId: a.schemaId as AgentOutputSchemaId,
+      storageKey: a.storageKey,
+      sha256: a.sha256,
+      sizeBytes: a.sizeBytes,
+    });
+    // REQ-12, S-6: a coding run's test plan dependency is never passed whole; its cases are filtered by task key later.
+    const dependencyArtifacts = dependencies.flatMap((d) => d.dependsOn.artifacts);
+    const planArtifact = input.schemaId === CODING_SCHEMA ? dependencyArtifacts.find((a) => a.kind === 'test_plan') : undefined;
+    const testPlan = planArtifact ? toRef(planArtifact) : null;
     const seen = new Set<string>();
-    const inputArtifacts: InputArtifactRef[] = [...dependencies.flatMap((d) => d.dependsOn.artifacts), ...extra]
+    const inputArtifacts: InputArtifactRef[] = [...dependencyArtifacts.filter((a) => a.kind !== 'test_plan' || input.schemaId !== CODING_SCHEMA), ...extra]
       .filter((a) => !seen.has(a.id) && seen.add(a.id))
-      .map((a) => ({
-        artifactId: a.id,
-        kind: a.kind,
-        version: a.version,
-        title: a.title,
-        schemaId: a.schemaId as AgentOutputSchemaId,
-        storageKey: a.storageKey,
-        sha256: a.sha256,
-        sizeBytes: a.sizeBytes,
-      }))
+      .map(toRef)
       .sort((a, b) => ARTIFACT_KINDS.indexOf(a.kind) - ARTIFACT_KINDS.indexOf(b.kind) || a.artifactId.localeCompare(b.artifactId));
     const withoutArtifact = dependencies.filter((d) => d.dependsOn.artifacts.length === 0).map((d) => d.dependsOn.id);
     if (withoutArtifact.length > 0) {
@@ -770,13 +953,13 @@ export class Orchestrator {
       acceptanceCriteria: task.acceptanceCriteria,
       limits: {
         maxIterations: MAX_MODEL_CALLS,
-        timeoutSeconds: Math.round(this.runTimeoutMsFor(task.assigneeRole) / 1000),
+        timeoutSeconds: Math.round(this.runTimeoutMsFor(task.assigneeRole, input.schemaId) / 1000),
         maxTokens: input.maxTokens,
         maxCostUsd: input.budgetUsd,
       },
       idempotencyKey: taskIdempotencyKey(task.id),
     };
-    return { handoff, inputArtifacts };
+    return { handoff, inputArtifacts, testPlan };
   }
 
   /**
@@ -805,6 +988,8 @@ export class Orchestrator {
     engineering?: CodingOutcome,
   ): Promise<{ result: AgentRunResult; stored: StoredArtifact | null }> {
     if (result.status !== 'succeeded') return { result, stored: null };
+    // A quality-gate decision stores nothing yet: the code change is stored when the resume run merges it.
+    if (engineering?.decision) return { result, stored: null };
     const schemaId = started.handoff.expectedOutput.schemaId;
     const log = runLogger(this.logger, { organizationId: started.organizationId, runId: started.runId, traceId: started.traceId });
     const check = validateAgentOutput(schemaId, result.output, acceptanceContext);
@@ -831,12 +1016,18 @@ export class Orchestrator {
     let content: unknown = check.value;
     if (kind === 'code_change') {
       const merged = engineering?.merged;
-      const parsed = merged
-        ? codeChangeArtifactSchema.safeParse({
-            ...(check.value as object),
-            delivery: { pullRequestNumber: merged.number, branch: merged.branch, mergedSha: merged.sha, files: merged.diffStats },
-          })
-        : null;
+      const noChange = engineering?.noChange;
+      // ADR 0014: a no-change result is stored with `delivery: null` and its rationale; a merge with its delivery record
+      // and, from Phase 5, its quality record (REQ-50).
+      const parsed = noChange
+        ? codeChangeArtifactSchema.safeParse({ ...(check.value as object), delivery: null, noChange: { rationale: noChange.rationale } })
+        : merged
+          ? codeChangeArtifactSchema.safeParse({
+              ...(check.value as object),
+              delivery: { pullRequestNumber: merged.number, branch: merged.branch, mergedSha: merged.sha, files: merged.diffStats },
+              ...(engineering?.quality ? { quality: engineering.quality } : {}),
+            })
+          : null;
       if (!parsed?.success) {
         log.error({ taskId: started.taskId }, 'A coding run succeeded without a recorded merge');
         return {
@@ -957,7 +1148,12 @@ export class Orchestrator {
       // A coding run whose pull request was merged is accepted even for a cancelling project: the merge is the truth
       // and is never undone (REQ-24); the project still becomes cancelled once nothing runs.
       const mergedTruth = result.status === 'succeeded' && engineering?.merged != null;
+      const decision = result.status === 'succeeded' ? (engineering?.decision ?? null) : null;
       if ((project.status === 'cancelling' || project.status === 'cancelled') && !mergedTruth) {
+        if (decision) {
+          // The pull request kept open for a decision closes with the cancel (its defects become obsolete by trigger).
+          await tx.pullRequest.updateMany({ where: { id: decision.pullRequestId, status: 'open' }, data: { status: 'closed', closedReason: 'cancelled', closedAt: new Date(), phase: null } });
+        }
         await finishRun({
           status: 'cancelled',
           failureCategory: 'cancelled_by_owner',
@@ -972,7 +1168,41 @@ export class Orchestrator {
         return 'cancelled';
       }
 
-      if (budgetReason) {
+      // REQ-46: the decision is written in this one transaction with the run's end: the pull request waits, the run is
+      // needs_input, the task awaits approval behind one pending quality_gate approval, the job is done. The post-call
+      // budget check still applies to the coding agent (suspension), but the decision stands (the owner decides).
+      if (decision) {
+        await suspendForBudget();
+        await tx.pullRequest.updateMany({ where: { id: decision.pullRequestId, status: 'open' }, data: { phase: 'awaiting_decision' } });
+        await finishRun({ status: 'needs_input', failureDetail: null, guardrailReasons: [], failedStep: null });
+        await transitionTask(tx, task.id, 'running', 'awaiting_approval');
+        const approval = await tx.approval.create({
+          data: {
+            organizationId: started.organizationId,
+            kind: 'quality_gate',
+            subjectType: 'task',
+            subjectId: task.id,
+            projectId: started.projectId,
+            payload: decision.payload as unknown as Prisma.InputJsonObject,
+          },
+          select: { id: true },
+        });
+        await finishJob(tx, job.id, 'done');
+        await writeEvents(tx, eventCtx, [
+          {
+            type: 'gate.decided',
+            payload: { approvalId: approval.id, pullRequestId: decision.pullRequestId, stoppedBecause: decision.payload.stoppedBecause, round: decision.payload.rounds, defectCount: decision.payload.blockingDefectCount },
+          },
+        ]);
+        await finished({ status: 'needs_input', accepted: false });
+        await resolve();
+        return 'needs_input';
+      }
+
+      // REQ-56 (A-34): a merged coding run is recorded as succeeded even when its post-call check fails; the agent is still
+      // suspended with the budget.blocked event.
+      if (budgetReason && mergedTruth) await suspendForBudget();
+      if (budgetReason && !mergedTruth) {
         await finishRun({
           status: 'budget_exceeded',
           failureMessage: preflightBudget
@@ -988,6 +1218,17 @@ export class Orchestrator {
         await finished({ status: 'budget_exceeded', outcome: result.status, accepted: false });
         await resolve();
         return 'budget_exceeded';
+      }
+
+      // Phase 5 (REQ-32, REQ-41): a reviewer or the organization could not pay: the task is blocked, not retried.
+      if (result.status !== 'succeeded' && result.status !== 'cancelled' && engineering?.block) {
+        const failure = result.failure ?? { category: 'tool_error' as const, message: 'A required reviewer was unavailable.', retryable: false };
+        await finishRun({ status: 'failed', failureCategory: failure.category, failureMessage: failure.message, retryable: false, failureDetail: 'review_unavailable' });
+        await blockTask(tx, task.id, 'running', engineering.block);
+        await finishJob(tx, job.id, 'done');
+        await finished({ status: 'failed', failureCategory: failure.category, accepted: false, retry: false });
+        await resolve();
+        return 'blocked';
       }
 
       if (result.status === 'cancelled') {

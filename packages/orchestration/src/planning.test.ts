@@ -46,7 +46,7 @@ function handoffData(prompt: string): { inputs: { artifacts?: { artifactId: stri
 }
 
 describe('planning chain artifacts (AC-8, AC-11)', () => {
-  it('stores one verified artifact per planning task and creates the engineering tasks (Phase 4: no engineers, no_eligible_agent)', async () => {
+  it('stores one verified artifact per planning task and creates the engineering tasks (no engineers: no_eligible_agent; Phase 5 adds qa-test-plan)', async () => {
     const { orch, project, store, taskFor, el, objectCount } = await setup({ fullPlan: true });
     await orch.drain();
     // Without UI/UX, frontend and backend agents those tasks are blocked no_eligible_agent, which fails the project.
@@ -72,28 +72,31 @@ describe('planning chain artifacts (AC-8, AC-11)', () => {
     }
 
     const elTask = await taskFor('ENGINEERING_LEAD');
-    const engineering = await prisma.task.findMany({ where: { parentTaskId: elTask.id }, orderBy: { id: 'asc' }, include: { dependencies: { include: { dependsOn: true } } } });
+    const all = await prisma.task.findMany({ where: { parentTaskId: elTask.id }, orderBy: { id: 'asc' }, include: { dependencies: { include: { dependsOn: true } } } });
     const plan = FAKE_OUTPUTS['engineering_lead.technical_plan'];
-    expect(engineering.map((t) => [t.delegationKey, t.assigneeRole, t.status, t.blockedReason])).toEqual([
+    expect(all.map((t) => [t.delegationKey, t.assigneeRole, t.status, t.blockedReason])).toEqual([
+      ['qa-test-plan', 'QA', 'blocked', 'no_eligible_agent'],
       ['design-ui', 'UI_UX', 'blocked', 'no_eligible_agent'],
       ['api', 'BACKEND', 'blocked', 'no_eligible_agent'],
       ['web', 'FRONTEND', 'blocked', 'no_eligible_agent'],
-      ['security-review', 'SECURITY', 'blocked', 'role_not_runnable_until_phase_5'],
-      ['qa', 'QA', 'blocked', 'role_not_runnable_until_phase_5'],
+      ['security-review', 'SECURITY', 'blocked', 'no_eligible_agent'],
+      ['qa', 'QA', 'blocked', 'no_eligible_agent'],
     ]);
+    const engineering = all.slice(1);
     for (const [i, task] of engineering.entries()) {
       const source = plan.engineeringTasks[i]!;
       expect(task).toMatchObject({
         createdByAgentId: el!.id,
         assigneeAgentId: null,
-        outputSchemaId: { UI_UX: 'ui_ux.design_spec', BACKEND: 'engineer.code_change', FRONTEND: 'engineer.code_change' }[source.role as string] ?? null,
+        outputSchemaId: source.role === 'UI_UX' ? 'ui_ux.design_spec' : 'engineer.code_change',
         traceIds: source.traceIds,
         estimate: source.estimate,
         objective: source.objective,
         acceptanceCriteria: source.acceptanceCriteria,
         finishedAt: expect.any(Date),
       });
-      expect(task.dependencies.map((d) => d.dependsOn.delegationKey).sort()).toEqual([...source.dependsOn].sort());
+      // Phase 5: every coding task also depends on the test plan (REQ-10).
+      expect(task.dependencies.map((d) => d.dependsOn.delegationKey).sort()).toEqual([...source.dependsOn, ...(source.role === 'UI_UX' ? [] : ['qa-test-plan'])].sort());
     }
     expect(await prisma.approval.count({ where: { subjectId: project.id } })).toBe(0);
   });

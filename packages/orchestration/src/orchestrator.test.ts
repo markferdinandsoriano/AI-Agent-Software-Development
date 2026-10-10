@@ -78,7 +78,6 @@ describe('project kickoff workflow', () => {
       ['ENGINEERING_LEAD', 'succeeded', null],
       ['PRODUCT_MANAGER', 'succeeded', null],
       ['BUSINESS_ANALYST', 'succeeded', null],
-      ['SECURITY', 'blocked', 'role_not_runnable_until_phase_5'],
     ]);
     const [elTask, pmTask, baTask] = delegated;
     expect(baTask).toMatchObject({ parentTaskId: task.id, delegationKey: 'requirements' });
