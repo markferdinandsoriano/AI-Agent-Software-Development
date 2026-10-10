@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
@@ -26,6 +26,7 @@ import {
   GitProviderError,
   GitWorkspace,
   type GuardrailReason,
+  pathScanLines,
   removeWorkspace,
   renderPullRequestBody,
   scanSecrets,
@@ -87,6 +88,11 @@ export interface EngineeringOptions {
   callTimeoutMs?: number;
   /** Cap of one review call (WORKER_REVIEW_CALL_TIMEOUT_SECONDS, default 600 s), within the run deadline. */
   reviewCallTimeoutMs?: number;
+  /**
+   * P-1: a review or remediation round starts only with 2 × reviewCallTimeoutMs + this left before the run deadline;
+   * otherwise the run stops for the owner (`time_exhausted`). Default 300 s (tests set it shorter).
+   */
+  decisionReserveMs?: number;
   /** Merge lease length (renewed while held; expiry recovers a crashed holder, A-10). Default 120 s. */
   mergeLeaseMs?: number;
   /** How often a waiting run retries the lease. Default 1 s. */
@@ -167,11 +173,18 @@ export interface CodingRunInput {
 const DEFAULT_STEP_TIMEOUT_MS = 300_000;
 const DEFAULT_CALL_TIMEOUT_MS = 900_000;
 const DEFAULT_REVIEW_CALL_TIMEOUT_MS = 600_000;
+/**
+ * P-1: the time kept back before a review or remediation round, besides twice the review call timeout: the
+ * remediation's checks, the merge (lease wait, rebase, rerun checks) and the decision's writes. 300 s by default.
+ */
+const DEFAULT_DECISION_RESERVE_MS = 300_000;
 const DEFAULT_MERGE_LEASE_MS = 120_000;
 const LOG_TAIL_BYTES = 8 * 1024;
 const AUDIT_CACHE_HOURS = 24;
 const AUDIT_STALE_DAYS = 7;
 const AUDIT_LOG_MAX_BYTES = 256 * 1024;
+/** The audit container's own cap (P-5): a manifest-only `npm audit` needs seconds; a hung registry must not take 5 min. */
+export const AUDIT_TIMEOUT_MAX_MS = 60_000;
 const TX_OPTIONS = { timeout: 15_000, maxWait: 10_000 } as const;
 
 class Fatal extends Error {
@@ -212,6 +225,34 @@ interface CheckResults {
 }
 
 /**
+ * The test results file only when it really is `<workspace>/.aico/test-results.json` (S5-8): `.aico` must be a real
+ * directory (lstat, not a symlink a container planted), and the file's real path must stay inside it. Null otherwise.
+ */
+export async function containedResultsFile(workspaceDir: string, resultsFile: string): Promise<string | null> {
+  const dir = path.join(workspaceDir, '.aico');
+  const stat = await lstat(dir).catch(() => null);
+  if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) return null;
+  const [realDir, realFile] = await Promise.all([realpath(dir).catch(() => null), realpath(resultsFile).catch(() => null)]);
+  if (!realDir || !realFile) return null;
+  const relative = path.relative(realDir, realFile);
+  return relative && !relative.startsWith('..') && !path.isAbsolute(relative) ? realFile : null;
+}
+
+/** Removes stale results before the test step (S5-8): a `.aico` symlink is removed itself, never followed. */
+async function removeResults(workspaceDir: string): Promise<void> {
+  const dir = path.join(workspaceDir, '.aico');
+  const stat = await lstat(dir).catch(() => null);
+  if (!stat) return;
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    await rm(dir, { force: true });
+    return;
+  }
+  const file = path.join(dir, 'test-results.json');
+  const fileStat = await lstat(file).catch(() => null);
+  if (fileStat) await rm(file, { force: true, recursive: fileStat.isDirectory() });
+}
+
+/**
  * Runs one coding task (FRONTEND, BACKEND, SECURITY, QA; spec "Quality-gated engineering run"): repository, workspace,
  * agent with file tools, diff guardrails and the secret scan before any commit, commit, push, pull request, the
  * mechanical gates (install, build, lint, test, audit, secrets), the security and QA reviews as nested runs, bounded
@@ -223,6 +264,7 @@ export class EngineeringPipeline {
   private readonly stepTimeoutMs: number;
   private readonly callTimeoutMs: number;
   private readonly reviewCallTimeoutMs: number;
+  private readonly decisionReserveMs: number;
   private readonly mergeLeaseMs: number;
   private readonly mergePollMs: number;
   private readonly reviews: ReviewRunner;
@@ -237,6 +279,7 @@ export class EngineeringPipeline {
     this.stepTimeoutMs = options.stepTimeoutMs ?? DEFAULT_STEP_TIMEOUT_MS;
     this.callTimeoutMs = options.callTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS;
     this.reviewCallTimeoutMs = options.reviewCallTimeoutMs ?? DEFAULT_REVIEW_CALL_TIMEOUT_MS;
+    this.decisionReserveMs = options.decisionReserveMs ?? DEFAULT_DECISION_RESERVE_MS;
     this.mergeLeaseMs = options.mergeLeaseMs ?? DEFAULT_MERGE_LEASE_MS;
     this.mergePollMs = options.mergePollMs ?? 1_000;
     this.reviews = new ReviewRunner({
@@ -447,11 +490,14 @@ export class EngineeringPipeline {
             ...(codeChange.noChangeRationale !== undefined ? [{ field: 'noChangeRationale', text: codeChange.noChangeRationale }] : []),
             ...('addressed' in raw ? raw.addressed.map((a, i) => ({ field: `addressed.${i}.note`, text: a.note })) : []),
           ];
-          const findings = scanSecrets([...lines, ...agentTextLines(texts)]);
+          // Added lines, the changed paths themselves (S5-2) and the agent's text; fingerprints keyed by the repository (S5-6).
+          const paths = wantsNoChange ? [] : pathScanLines(changes.filter((c) => c.change !== 'deleted' && c.path !== null).map((c) => c.path as string));
+          const findings = scanSecrets([...lines, ...paths, ...agentTextLines(texts)], { salt: repository.secretSalt });
           const blocking = findings.filter((f) => severityAtLeast(f.severity, input.policy.blockSeverity));
           ctx.emit('secrets.scanned', { hits: findings.length, blockingHits: blocking.length, second: ctx.callIndex > 0 });
           if (blocking.length > 0) {
-            outcome.guardrailReasons = blocking.slice(0, 50).map((f) => ({ code: 'secret_detected' as const, path: f.path, line: f.line, ruleId: f.ruleId }));
+            // A path finding (line 0) carries the masked path and no line.
+            outcome.guardrailReasons = blocking.slice(0, 50).map((f) => ({ code: 'secret_detected' as const, path: f.path, ...(f.line > 0 ? { line: f.line } : {}), ruleId: f.ruleId }));
             outcome.failureDetail = 'guardrail_rejected';
             outcome.failedStep = null;
             ctx.emit('diff.rejected', { reasons: outcome.guardrailReasons, second: ctx.callIndex > 0, fileCount: changes.length });
@@ -589,6 +635,12 @@ export class EngineeringPipeline {
 
       // ---- Reviews, defects and bounded remediation (REQ-32–46). ----
       for (let round = 0; ; round++) {
+        if (this.reviewsNeeded(input, state.diffStats) && !this.timeForRound(deadline)) {
+          // P-1: too little time for a review round: the owner decides now instead of the run timing out mid-review.
+          const blocking = await this.blockingDefects(prId, state.auditBlockingIds);
+          outcome.decision = await this.decision(input, { pullRequestId: prId, stoppedBecause: 'time_exhausted', task, blocking });
+          return finish({ ...result, output: state.codeChange });
+        }
         const reviewed = await this.reviewRound(input, ws, transport, {
           round,
           pullRequestId: prId,
@@ -614,6 +666,8 @@ export class EngineeringPipeline {
         let stopped: QualityGateStopReason | null = null;
         if (remediable.length === 0) stopped = 'not_remediable';
         else if (pr.remediationRounds >= input.policy.maxRemediationRounds) stopped = 'rounds_exhausted';
+        // P-1: a remediation round is followed by a review round; without time for it, stop for the owner now.
+        else if (!this.timeForRound(deadline)) stopped = 'time_exhausted';
         else stopped = await this.remediationBudgetBlock(input, pendingCost());
         if (stopped) {
           outcome.decision = await this.decision(input, { pullRequestId: prId, stoppedBecause: stopped, task, blocking });
@@ -813,10 +867,14 @@ export class EngineeringPipeline {
       const gate = await this.gateFor(ctx.pullRequestId);
       const gates = gate.gates.filter((g) => g.gate !== 'security_review' && g.gate !== 'qa_review').map((g) => ({ gate: g.gate, status: g.status }));
       const role = input.role;
+      // P-2: when one review cannot give a usable result (unavailable, invalid, failed), its sibling is stopped: the
+      // run fails or blocks either way, so the second review's model time is not spent.
+      const siblings = new AbortController();
+      const reviewSignal = AbortSignal.any([ctx.signal, siblings.signal]);
       const outcomes: ReviewOutcome[] = await Promise.all(
-        kinds.map((kind) => {
+        kinds.map(async (kind) => {
           ctx.emit('review.started', { purpose: kind === 'security' ? 'security_review' : 'qa_review', round: ctx.round });
-          return this.reviews.run(
+          const outcome = await this.reviews.run(
             kind,
             input.reviewers[kind] as ReviewerPick,
             {
@@ -845,14 +903,24 @@ export class EngineeringPipeline {
               trackedFiles,
               pendingCostUsd: ctx.pendingCost,
               deadline: ctx.deadline,
-              signal: ctx.signal,
+              signal: reviewSignal,
               ownerCancelled: ctx.ownerCancelled,
+              siblingStopped: () => siblings.signal.aborted && !ctx.signal.aborted,
             },
             transport,
           );
+          if (outcome.kind === 'unavailable' || outcome.kind === 'invalid' || outcome.kind === 'failed' || outcome.kind === 'too_large') siblings.abort('sibling_review_failed');
+          return outcome;
         }),
       );
-      if (outcomes.some((o) => o.kind === 'cancelled') || ctx.signal.aborted) throw cancelled();
+      if (ctx.signal.aborted) throw cancelled();
+      const tooLarge = outcomes.find((o) => o.kind === 'too_large');
+      if (tooLarge) {
+        throw new Fatal(
+          { category: 'validation_error', message: "The change is too large for the reviewer's token limit, even with only the changed-file list.", retryable: false },
+          'review_unavailable',
+        );
+      }
       const blocked = outcomes.find((o): o is Extract<ReviewOutcome, { kind: 'unavailable' }> => o.kind === 'unavailable');
       if (blocked) {
         throw new Fatal(
@@ -869,10 +937,26 @@ export class EngineeringPipeline {
       if (outcomes.some((o) => o.kind === 'failed')) {
         throw new Fatal({ category: 'tool_error', message: 'A review call failed; the task will be retried.', retryable: true }, 'review_unavailable');
       }
+      if (outcomes.some((o) => o.kind === 'cancelled')) throw cancelled();
       return true;
     } finally {
       await rm(reviewDir, { recursive: true, force: true }).catch(() => undefined);
     }
+  }
+
+  /** Whether a review round would call reviewers (some kind on by policy, and not a documentation-only change). */
+  private reviewsNeeded(input: CodingRunInput, diffStats: readonly DiffStat[]): boolean {
+    const anyKind = input.policy.securityReview || input.policy.qaReview;
+    const docsOnly = diffStats.length > 0 && diffStats.every((d) => isDocumentationPath(d.path));
+    return anyKind && !docsOnly;
+  }
+
+  /**
+   * P-1: a review or remediation round starts only with at least twice the review call timeout (the parallel reviews
+   * with their corrective calls) plus the decision reserve left before the run's deadline.
+   */
+  private timeForRound(deadline: number): boolean {
+    return deadline - Date.now() >= 2 * this.reviewCallTimeoutMs + this.decisionReserveMs;
   }
 
   /** Open blocking defects of the pull request (not audit), plus the audit defects that block it in this run. */
@@ -1119,10 +1203,10 @@ export class EngineeringPipeline {
         severity: f.severity,
         category: 'secrets',
         title: `Possible secret (${f.ruleId}) in ${f.path.slice(0, 150)}`.slice(0, 200),
-        description: `The secret scanner matched rule ${f.ruleId} at ${f.path}:${f.line}. The value is never stored.`.slice(0, 2000),
+        description: `The secret scanner matched rule ${f.ruleId} ${f.line === 0 ? `in the file name ${f.path} (masked)` : `at ${f.path}:${f.line}`}. The value is never stored.`.slice(0, 2000),
         recommendation: 'Move the value to configuration read at runtime, or confirm it is not a secret.',
         path: f.path.startsWith('agent:') ? null : f.path,
-        line: f.path.startsWith('agent:') ? null : f.line,
+        line: f.path.startsWith('agent:') || f.line < 1 ? null : f.line,
         fingerprint,
         blocking: false,
         remediable: false,
@@ -1136,8 +1220,9 @@ export class EngineeringPipeline {
   /**
    * The dependency audit (REQ-26, REQ-27): `lockfileSha256` from git; a result under 24 h old is reused; otherwise the
    * manifest-only container runs; a failed run falls back to a result up to 7 days old (stale), else `error` (fail
-   * closed). Advisories at or above the policy's severity become repository-scoped defects; an accepted, won't-fix or
-   * fixed one does not block; one missing from this audit becomes fixed.
+   * closed). Advisories at or above the policy's severity become repository-scoped defects; an accepted or won't-fix one
+   * does not block; a fixed or obsolete one that is reported again becomes a new open defect (S5-3); an open one missing
+   * from this audit becomes fixed. The container gets min(step timeout, 60 s) (P-5).
    */
   private async runAudit(
     input: CodingRunInput,
@@ -1189,7 +1274,7 @@ export class EngineeringPipeline {
         }
         const remaining = ctx.deadline - Date.now();
         if (remaining <= 0) throw new Fatal({ category: 'timeout', message: 'The coding run timed out.', retryable: true }, null, 'timed_out');
-        const timeoutMs = Math.min(this.stepTimeoutMs, remaining);
+        const timeoutMs = Math.min(this.stepTimeoutMs, AUDIT_TIMEOUT_MAX_MS, remaining);
         containerSeconds = Math.max(1, Math.round(timeoutMs / 1000));
         const run = await this.options.sandbox.audit({ manifestDir: scratch, runId: input.runId, signal: ctx.signal, timeoutMs }).catch(() => null);
         if (run?.aborted || ctx.signal.aborted) throw cancelled();
@@ -1243,9 +1328,14 @@ export class EngineeringPipeline {
       const fingerprints = advisories.map((a) => auditFingerprint({ advisoryId: a.id, packageName: a.package }));
       for (const advisory of blockingAdvisories) {
         const fingerprint = auditFingerprint({ advisoryId: advisory.id, packageName: advisory.package });
-        const existing = await tx.defect.findFirst({ where: { repositoryId: ctx.repositoryId, source: 'audit', fingerprint }, select: { id: true, status: true } });
-        if (existing) {
-          if (existing.status === 'open') ids.push(existing.id);
+        // S5-3: only an accepted or won't-fix decision suppresses an advisory; one whose defect was fixed or made obsolete
+        // and that is reported again blocks again, as a new open defect (the unique index allows only one live row).
+        const live = await tx.defect.findFirst({
+          where: { repositoryId: ctx.repositoryId, source: 'audit', fingerprint, status: { in: ['open', 'accepted', 'wont_fix'] } },
+          select: { id: true, status: true },
+        });
+        if (live) {
+          if (live.status === 'open') ids.push(live.id);
           continue;
         }
         const created = await tx.defect.create({
@@ -1636,8 +1726,8 @@ export class EngineeringPipeline {
         if (remaining <= 0) throw new Fatal({ category: 'timeout', message: 'The coding run timed out.', retryable: true }, null, 'timed_out');
         const timeoutMs = Math.min(this.stepTimeoutMs, remaining);
         const resultsFile = path.join(ws.dir, '.aico', 'test-results.json');
-        // A-29: the results the QA review reads are the orchestrator's, never left over.
-        if (step === 'test') await rm(resultsFile, { force: true, recursive: true });
+        // A-29: the results the QA review reads are the orchestrator's, never left over. S5-8: never through a link.
+        if (step === 'test') await removeResults(ws.dir);
         const outcome = await this.options.sandbox
           .run({ step, workspaceDir: ws.dir, runId: input.runId, signal: run.signal, timeoutMs, priority: run.priority ?? 'normal' })
           .catch(() => null);
@@ -1662,8 +1752,9 @@ export class EngineeringPipeline {
         );
         results.push({ step, status: outcome.status, durationMs: outcome.durationMs });
         if (step === 'test') {
-          const stat = await lstat(resultsFile).catch(() => null);
-          const bytes = stat?.isFile() && stat.size <= TEST_RESULTS_MAX_BYTES ? await readFile(resultsFile).catch(() => null) : null;
+          const contained = await containedResultsFile(ws.dir, resultsFile);
+          const stat = contained ? await lstat(contained).catch(() => null) : null;
+          const bytes = contained && stat?.isFile() && stat.size <= TEST_RESULTS_MAX_BYTES ? await readFile(contained).catch(() => null) : null;
           testEvidence = parseTestResults(bytes);
           testLogTail = testEvidence ? null : logTail(outcome.log, LOG_TAIL_FOR_QA_BYTES);
         }

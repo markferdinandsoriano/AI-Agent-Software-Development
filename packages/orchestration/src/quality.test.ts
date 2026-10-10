@@ -1,17 +1,20 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { FAKE_OUTPUTS, type FakeReply, type FakeResponder, type FakeScenario, FakeTransport, fakeLeakedToken, type GenerateRequest, type ModelTransport } from '@aico/agent-runtime';
+import { FAKE_OUTPUTS, type FakeReply, type FakeResponder, type FakeScenario, FakeTransport, fakeLeakedToken, fakeSecurityReview, fakeTestPlan, type GenerateRequest, type ModelTransport } from '@aico/agent-runtime';
 import { createPrismaClient, type Prisma } from '@aico/database';
 import { TEST_DATABASE_URL } from '@aico/database/testing';
 import { type FakeAuditResponder, FakeSandboxRunner, type FakeSandboxResponder, type SandboxRunRequest } from '@aico/execution-sandbox';
-import { type GitProvider, GitWorkspace, LocalGitProvider, squashMessage } from '@aico/git-provider';
+import { type GitProvider, GitWorkspace, LocalGitProvider, scanSecrets, squashMessage } from '@aico/git-provider';
 import { createLogger } from '@aico/observability';
 import { DEFAULT_QUALITY_POLICY, type EngineeringLeadTechnicalPlanOutput, type QualityGatePayload, type QualityPolicy } from '@aico/shared';
 import { createAgent, createCompany, createProject, testArtifactStore, uniqueQueue } from '../test/fixtures.ts';
 import { cancelProject, decideApproval } from './control.ts';
+import { containedResultsFile } from './engineering.ts';
+import { secretFingerprint } from './quality/defects.ts';
 import { Orchestrator } from './orchestrator.ts';
 
 /**
@@ -48,6 +51,11 @@ interface SetupOptions {
   heartbeatMs?: number;
   gitProvider?: (local: LocalGitProvider) => GitProvider;
   sandboxGate?: (request: SandboxRunRequest, index: number) => Promise<unknown> | undefined;
+  securityMaxTokens?: number | null;
+  stepTimeoutMs?: number;
+  reviewCallTimeoutMs?: number;
+  decisionReserveMs?: number;
+  codingRunTimeoutMs?: number;
 }
 
 async function setup(options: SetupOptions = {}) {
@@ -72,13 +80,15 @@ async function setup(options: SetupOptions = {}) {
     queue: uniqueQueue('quality'),
     workerId: 'w1',
     heartbeatMs: options.heartbeatMs ?? 30_000,
+    ...(options.codingRunTimeoutMs ? { codingRunTimeoutMs: options.codingRunTimeoutMs } : {}),
     engineering: {
       gitProvider: options.gitProvider ? options.gitProvider(local) : local,
       sandbox,
       workspaceRoot,
-      stepTimeoutMs: 60_000,
+      stepTimeoutMs: options.stepTimeoutMs ?? 60_000,
       mergePollMs: 20,
-      reviewCallTimeoutMs: 30_000,
+      reviewCallTimeoutMs: options.reviewCallTimeoutMs ?? 30_000,
+      ...(options.decisionReserveMs !== undefined ? { decisionReserveMs: options.decisionReserveMs } : {}),
     },
   });
   const company = await createCompany(prisma, { org: { dailyCostLimitUsd: options.orgLimitUsd ?? null } });
@@ -87,7 +97,8 @@ async function setup(options: SetupOptions = {}) {
   const be = await createAgent(prisma, ctx, { role: 'BACKEND', name: 'Bea', dailyCostLimitUsd: options.backendLimitUsd ?? null });
   const fe = await createAgent(prisma, ctx, { role: 'FRONTEND', name: 'Fred' });
   const ui = await createAgent(prisma, ctx, { role: 'UI_UX', name: 'Uma' });
-  const sec = options.security === false ? null : await createAgent(prisma, ctx, { role: 'SECURITY', name: 'Sam', dailyCostLimitUsd: options.securityLimitUsd ?? null });
+  const sec =
+    options.security === false ? null : await createAgent(prisma, ctx, { role: 'SECURITY', name: 'Sam', dailyCostLimitUsd: options.securityLimitUsd ?? null, maxTokensPerRun: options.securityMaxTokens ?? null });
   const qa = options.qa === false ? null : await createAgent(prisma, ctx, { role: 'QA', name: 'Quinn' });
   const { project } = await createProject(prisma, { organizationId: company.organizationId, userId: company.userId, ceoId: company.ceo.id, queue: orch.queue });
   const byKey = (key: string) => prisma.task.findFirstOrThrow({ where: { projectId: project.id, delegationKey: key } });
@@ -857,5 +868,334 @@ describe('sibling merge after the reviews (AC-39)', () => {
     expect(rebased.headSha).not.toBe(rebased.reviewedHeadSha);
     expect(rebased.checkRuns.filter((c) => c.step === 'audit' || c.step === 'secrets')).toHaveLength(2);
     expect(prs.every((p) => p.status === 'merged')).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Phase 5 review fixes (security S5-*, performance P-*).
+
+const sleepFor = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener('abort', () => {
+      clearTimeout(timer);
+      resolve();
+    }, { once: true });
+  });
+
+/** Every 8-character piece of the leaked token is absent from `text`. */
+function expectNoToken(text: string) {
+  const token = fakeLeakedToken();
+  for (let i = 0; i + 8 <= token.length; i++) expect(text).not.toContain(token.slice(i, i + 8));
+}
+
+async function everythingOf(s: Setup, taskId: string) {
+  const runs = await prisma.agentRun.findMany({ where: { taskId } });
+  const reviews = await prisma.pullRequestReview.findMany({ where: { pullRequest: { taskId } } });
+  const docs = await Promise.all(reviews.filter((r) => r.documentKey).map((r) => s.store.get(r.documentKey!, r.documentSha256!)));
+  return JSON.stringify([
+    runs,
+    await prisma.agentEvent.findMany({ where: { runId: { in: runs.map((r) => r.id) } } }),
+    reviews,
+    await prisma.defect.findMany({ where: { taskId } }),
+    docs.map((d) => d.toString()),
+  ]);
+}
+
+describe('reviewer and test-plan text never stores a secret value (S5-4)', () => {
+  const leakyReview = (prompt: string) => {
+    const clean = fakeSecurityReview(prompt, null);
+    return { ...clean, summary: `The config hard-codes ${fakeLeakedToken()}.` };
+  };
+
+  it('a review that reproduces a secret gets the corrective call (location only) and the clean output is stored', async () => {
+    const s = await setup({ respond: (r) => (r.outputSchemaId === 'security.review' && !r.prompt.includes('<validation_errors>') ? { kind: 'output', output: leakyReview(r.prompt) } : { kind: 'fixture' }) });
+    await s.orch.drain();
+    const api = await s.byKey('api');
+    expect(api.status).toBe('succeeded');
+    const prompts = reviewPrompts(s, 'security.review');
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]!.prompt).toContain('summary (line 1 of that text) reproduces a secret value (rule github_token)');
+    expectNoToken(prompts[1]!.prompt.split('<validation_errors>')[1]!);
+    expectNoToken(await everythingOf(s, api.id));
+  });
+
+  it('a secret still there after the corrective call is masked before the review, its document, defects and events are stored', async () => {
+    const s = await setup({
+      respond: (r) => {
+        if (r.outputSchemaId !== 'security.review') return { kind: 'fixture' };
+        const output = leakyReview(r.prompt);
+        // A low (non-blocking) finding that quotes the value too.
+        const finding = { id: 'SF-1', severity: 'low' as const, category: 'secrets' as const, path: 'package.json', title: 'Hard-coded token', description: `token = "${fakeLeakedToken()}"`, recommendation: 'Read it from the environment.' };
+        return { kind: 'output', output: { ...output, findings: [finding] } };
+      },
+    });
+    await s.orch.drain();
+    const api = await s.byKey('api');
+    expect(reviewPrompts(s, 'security.review')).toHaveLength(2);
+    const review = (await pullRequestOf(s, api.id)).reviews.find((r) => r.kind === 'security')!;
+    expect(review.summary).toContain('[redacted]');
+    const defect = await prisma.defect.findFirstOrThrow({ where: { taskId: api.id, source: 'security_review' } });
+    expect(defect.description).toContain('[redacted]');
+    expectNoToken(await everythingOf(s, api.id));
+  });
+
+  it('a QA test plan that reproduces a secret gets the corrective call; a persisting one is masked in the artifact', async () => {
+    const leakyPlan = (prompt: string) => ({ ...fakeTestPlan(prompt), summary: `Use the key ${fakeLeakedToken()} in staging.` });
+    const corrected = await setup({ respond: (r) => (r.outputSchemaId === 'qa.test_plan' && !r.prompt.includes('<validation_errors>') ? { kind: 'output', output: leakyPlan(r.prompt) } : { kind: 'fixture' }) });
+    await corrected.runPlanning();
+    const plans = corrected.fake.requests.filter((r) => r.outputSchemaId === 'qa.test_plan');
+    expect(plans).toHaveLength(2);
+    expect(plans[1]!.prompt).toContain('summary (line 1 of that text) reproduces a secret value');
+    const stuck = await setup({ respond: (r) => (r.outputSchemaId === 'qa.test_plan' ? { kind: 'output', output: leakyPlan(r.prompt) } : { kind: 'fixture' }) });
+    await stuck.runPlanning();
+    const planTask = await stuck.byKey('qa-test-plan');
+    expect(planTask.status).toBe('succeeded');
+    const artifact = await prisma.artifact.findFirstOrThrow({ where: { taskId: planTask.id } });
+    const content = (await stuck.store.get(artifact.storageKey, artifact.sha256)).toString();
+    expect(content).toContain('[redacted]');
+    expectNoToken(content);
+    const run = await prisma.agentRun.findFirstOrThrow({ where: { taskId: planTask.id } });
+    expectNoToken(JSON.stringify(await prisma.agentEvent.findMany({ where: { runId: run.id } })));
+  });
+});
+
+describe('the dependency audit after a fix (S5-3) and its timeout (P-5)', () => {
+  const highReport = JSON.stringify({
+    auditReportVersion: 2,
+    vulnerabilities: {
+      fastify: { name: 'fastify', severity: 'high', via: [{ source: 1101, name: 'fastify', title: 'Header injection', url: 'https://github.com/advisories/GHSA-x', severity: 'high', range: '<5.13.0' }], range: '<5.13.0', fixAvailable: true },
+    },
+  });
+
+  it('an advisory whose defect was fixed blocks again when it reappears, as a new open defect', async () => {
+    const plan: EngineeringLeadTechnicalPlanOutput = { ...base, engineeringTasks: [{ ...base.engineeringTasks[1]!, dependsOn: [] }, { ...base.engineeringTasks[1]!, key: 'later', objective: 'later', dependsOn: ['api'] }] };
+    const s = await setup({ plan, audit: () => ({ status: 'completed', report: highReport }), quality: { securityReview: false, qaReview: false } });
+    await s.orch.drain();
+    const api = await s.byKey('api');
+    expect(api.status).toBe('awaiting_approval');
+    const first = await prisma.defect.findFirstOrThrow({ where: { taskId: api.id, source: 'audit' } });
+    // As an audit that no longer reported it would: the defect is fixed (then the gate is accepted and api merges).
+    await prisma.defect.update({ where: { id: first.id }, data: { status: 'fixed', resolvedAt: new Date() } });
+    const approval = await prisma.approval.findFirstOrThrow({ where: { subjectId: api.id } });
+    await tx((db) => decideApproval(db, { organizationId: s.organizationId, approvalId: approval.id, userId: s.userId, decision: 'approve', reason: 'Fixed upstream', queue: s.orch.queue }));
+    await s.orch.drain();
+    expect((await s.byKey('api')).status).toBe('succeeded');
+    // The next pull request's audit reports the advisory again: it blocks.
+    const later = await s.byKey('later');
+    expect(later.status).toBe('awaiting_approval');
+    const audits = await prisma.defect.findMany({ where: { repositoryId: first.repositoryId, source: 'audit' }, orderBy: { id: 'asc' } });
+    expect(audits.map((d) => [d.status, d.fingerprint === first.fingerprint])).toEqual([
+      ['fixed', true],
+      ['open', true],
+    ]);
+    expect((await pullRequestOf(s, later.id)).checkRuns.find((c) => c.step === 'audit')).toMatchObject({ status: 'failed' });
+    const payload = (await prisma.approval.findFirstOrThrow({ where: { subjectId: later.id } })).payload as unknown as QualityGatePayload;
+    expect(payload).toMatchObject({ stoppedBecause: 'not_remediable', blockingDefects: [expect.objectContaining({ defectId: audits[1]!.id })] });
+  });
+
+  it('gives the audit container at most 60 s even with a longer step timeout', async () => {
+    const s = await setup({ stepTimeoutMs: 300_000, quality: { securityReview: false, qaReview: false } });
+    await s.orch.drain();
+    expect((await s.byKey('api')).status).toBe('succeeded');
+    expect(s.sandbox.audits.map((a) => a.timeoutMs)).toEqual([60_000]);
+    const audit = (await pullRequestOf(s, (await s.byKey('api')).id)).checkRuns.find((c) => c.step === 'audit')!;
+    expect(audit).toMatchObject({ timeoutSeconds: 60, stepLimitSeconds: 300 });
+  });
+});
+
+describe('the test results file is never read through a link (S5-8)', () => {
+  const evidence = JSON.stringify({ numTotalTests: 1, numPassedTests: 1, numFailedTests: 0, success: true, testResults: [{ name: 'forged', status: 'passed', assertionResults: [{ title: 'forged', status: 'passed' }] }] });
+
+  it('a .aico symlink planted during the test step is refused: the QA review gets the log tail, the target is untouched', async () => {
+    const outside = mkdtempSync(path.join(scratch, 'outside-'));
+    writeFileSync(path.join(outside, 'test-results.json'), evidence);
+    const s = await setup({
+      sandbox: (request: SandboxRunRequest) => {
+        if (request.step === 'test') symlinkSync(outside, path.join(request.workspaceDir, '.aico'));
+        return { status: 'passed' };
+      },
+    });
+    await s.orch.drain();
+    expect((await s.byKey('api')).status).toBe('succeeded');
+    const qaInputs = handoffInputs(reviewPrompts(s, 'qa.review')[0]!.prompt);
+    expect(qaInputs.testResults).toBeUndefined();
+    expect(qaInputs.testLogTail).toBeDefined();
+    expect(readFileSync(path.join(outside, 'test-results.json'), 'utf8')).toBe(evidence);
+  });
+
+  it('containedResultsFile accepts only a real .aico directory and a file inside it', async () => {
+    const ws = mkdtempSync(path.join(scratch, 'ws-'));
+    const file = path.join(ws, '.aico', 'test-results.json');
+    expect(await containedResultsFile(ws, file)).toBeNull();
+    mkdirSync(path.join(ws, '.aico'));
+    writeFileSync(file, evidence);
+    expect(await containedResultsFile(ws, file)).toBe(file);
+    rmSync(file);
+    const outside = mkdtempSync(path.join(scratch, 'out-'));
+    writeFileSync(path.join(outside, 'x.json'), evidence);
+    symlinkSync(path.join(outside, 'x.json'), file);
+    expect(await containedResultsFile(ws, file)).toBeNull();
+    rmSync(path.join(ws, '.aico'), { recursive: true });
+    symlinkSync(outside, path.join(ws, '.aico'));
+    writeFileSync(path.join(outside, 'test-results.json'), evidence);
+    expect(await containedResultsFile(ws, file)).toBeNull();
+  });
+});
+
+describe('review rounds and the run deadline (P-1, P-2, P-3)', () => {
+  it('stops for the owner (time_exhausted) instead of starting a round it cannot finish: awaiting_decision, not timed_out', async () => {
+    // Round 0 starts with ≥ 2 × 4 s + 1.5 s left; the slow review (3 s) leaves less, so no remediation round starts.
+    const slowFirstReview = (fake: FakeTransport): ModelTransport => ({
+      name: 'fake',
+      generate: async (request: GenerateRequest) => {
+        if (request.outputSchemaId === 'security.review') await sleepFor(3_000, request.signal);
+        return fake.generate(request);
+      },
+    });
+    const s = await setup({ scenarios: { api: 'security_fixed_round1' }, transport: slowFirstReview, codingRunTimeoutMs: 12_000, reviewCallTimeoutMs: 4_000, decisionReserveMs: 1_500 });
+    await s.orch.drain();
+    const api = await s.byKey('api');
+    expect(api.status).toBe('awaiting_approval');
+    const run = await prisma.agentRun.findFirstOrThrow({ where: { taskId: api.id, parentRunId: null } });
+    expect(run.status).toBe('needs_input');
+    expect(run.status).not.toBe('timed_out');
+    const payload = (await prisma.approval.findFirstOrThrow({ where: { subjectId: api.id } })).payload as unknown as QualityGatePayload;
+    expect(payload).toMatchObject({ stoppedBecause: 'time_exhausted', rounds: 0, blockingDefectCount: 1 });
+    expect(s.fake.requests.filter((r) => r.outputSchemaId === 'engineer.remediation')).toHaveLength(0);
+    expect((await pullRequestOf(s, api.id))).toMatchObject({ status: 'open', phase: 'awaiting_decision' });
+  });
+
+  it('stops the sibling review when one review fails: the slow QA review is cancelled, the run ends at once', async () => {
+    const slowQa = (fake: FakeTransport): ModelTransport => ({
+      name: 'fake',
+      generate: async (request: GenerateRequest) => {
+        if (request.outputSchemaId === 'qa.review') await sleepFor(25_000, request.signal);
+        return fake.generate(request);
+      },
+    });
+    const s = await setup({ scenarios: { api: 'invalid_review' }, transport: slowQa });
+    await s.runPlanning();
+    const [job] = await s.orch.claim(1);
+    const started = Date.now();
+    await s.orch.process(job!);
+    expect(Date.now() - started).toBeLessThan(15_000);
+    const api = await s.byKey('api');
+    const runs = await prisma.agentRun.findMany({ where: { taskId: api.id } });
+    expect(runs.find((r) => r.parentRunId === null)).toMatchObject({ failureDetail: 'review_invalid', retryable: false });
+    expect(runs.find((r) => r.purpose === 'qa_review')).toMatchObject({ status: 'cancelled', failureMessage: 'Stopped because the other review of this round failed.', failureCategory: null });
+  });
+
+  it('a pull request too large for the reviewer is reviewed with a smaller diff, the reviewer never suspended', async () => {
+    const big = Array.from({ length: 3000 }, (_, i) => `// line ${i} ${'x'.repeat(30)}`).join('\n');
+    const s = await setup({
+      securityMaxTokens: 30_000,
+      respond: (r) => {
+        if (r.outputSchemaId !== 'engineer.code_change') return { kind: 'fixture' };
+        return { kind: 'files', files: { 'api/src/big.ts': `${big}\nexport const big = 1;\n`, 'api/src/big.test.ts': "import { it } from 'vitest';\nit('ok', () => {});\n" }, output: { summary: 's', approach: 'a', testsAdded: ['api/src/big.test.ts'], followUps: [] } };
+      },
+    });
+    await s.orch.drain();
+    const api = await s.byKey('api');
+    expect(api.status).toBe('succeeded');
+    const security = reviewPrompts(s, 'security.review')[0]!;
+    const qa = reviewPrompts(s, 'qa.review')[0]!;
+    const secInputs = handoffInputs(security.prompt);
+    expect(secInputs.diffTruncated).toBe(true);
+    expect((secInputs.diff as string).length).toBeLessThan((handoffInputs(qa.prompt).diff as string).length);
+    expect((secInputs.changedFiles as { path: string }[]).map((f) => f.path)).toEqual(expect.arrayContaining(['api/src/big.ts']));
+    expect(await prisma.agent.findUniqueOrThrow({ where: { id: s.sec!.id } })).toMatchObject({ enabled: true, suspendedAt: null });
+  });
+
+  it('a pull request too large even without a diff fails the run (not retried) without suspending the reviewer', async () => {
+    const s = await setup({ securityMaxTokens: 200 });
+    await s.orch.drain();
+    const api = await s.byKey('api');
+    expect(api.status).toBe('failed');
+    const runs = await prisma.agentRun.findMany({ where: { taskId: api.id } });
+    expect(runs.find((r) => r.parentRunId === null)).toMatchObject({ failureDetail: 'review_unavailable', retryable: false, failureCategory: 'validation_error' });
+    expect(runs.find((r) => r.purpose === 'security_review')).toMatchObject({ status: 'failed', retryable: false });
+    expect(runs.find((r) => r.purpose === 'security_review')!.failureMessage).toMatch(/too large to review/);
+    expect(reviewPrompts(s, 'security.review')).toHaveLength(0);
+    expect(await prisma.agent.findUniqueOrThrow({ where: { id: s.sec!.id } })).toMatchObject({ enabled: true, suspendedAt: null });
+  });
+});
+
+describe('secrets in changed paths and per-repository fingerprints (S5-2, S5-6)', () => {
+  it('rejects a change whose file name carries a token: masked path, no line, nothing pushed', async () => {
+    const leak = (): FakeReply => ({
+      kind: 'files',
+      files: { [`api/src/${fakeLeakedToken()}.ts`]: 'export const k = 1;\n', 'api/src/k.test.ts': "import { it } from 'vitest';\nit('ok', () => {});\n" },
+      output: { summary: 's', approach: 'a', testsAdded: ['api/src/k.test.ts'], followUps: [] },
+    });
+    const s = await setup({ respond: (r) => (r.outputSchemaId === 'engineer.code_change' ? leak() : { kind: 'fixture' }), quality: { securityReview: false, qaReview: false } });
+    await s.orch.drain();
+    const api = await s.byKey('api');
+    expect(api.status).toBe('failed');
+    const run = await prisma.agentRun.findFirstOrThrow({ where: { taskId: api.id } });
+    expect(run).toMatchObject({ failureDetail: 'guardrail_rejected' });
+    expect(run.guardrailReasons).toEqual([{ code: 'secret_detected', path: expect.stringMatching(/^api\/src\/\[redacted\]\**\.ts$/), ruleId: 'github_token' }]);
+    expectNoToken(JSON.stringify(run));
+    expect(s.branches()).toEqual(['refs/heads/main']);
+  });
+
+  it('keys the secret defect fingerprint with the repository salt', async () => {
+    const line = "const password = 'Zq7Rk2Wm9Tn4Xv8B';";
+    const files = { 'api/src/a.ts': 'export const a = 1;\n', 'api/src/a.test.ts': `${line}\nimport { it } from 'vitest';\nit('ok', () => {});\n` };
+    const s = await setup({
+      respond: (r) => (r.outputSchemaId === 'engineer.code_change' ? { kind: 'files', files, output: { summary: 's', approach: 'a', testsAdded: ['api/src/a.test.ts'], followUps: [] } } : { kind: 'fixture' }),
+      quality: { securityReview: false, qaReview: false },
+    });
+    await s.orch.drain();
+    const defect = await prisma.defect.findFirstOrThrow({ where: { taskId: (await s.byKey('api')).id, source: 'secrets' } });
+    const { secretSalt } = await prisma.repository.findUniqueOrThrow({ where: { projectId: s.project.id } });
+    const keyed = scanSecrets([{ path: 'api/src/a.test.ts', line: 1, text: line }], { salt: secretSalt })[0]!;
+    expect(defect.fingerprint).toBe(secretFingerprint({ ruleId: 'credential_assignment', path: 'api/src/a.test.ts', fingerprint12: keyed.fingerprint12 }));
+    const unkeyed = createHash('sha256').update('Zq7Rk2Wm9Tn4Xv8B').digest('hex').slice(0, 12);
+    expect(defect.fingerprint).not.toBe(secretFingerprint({ ruleId: 'credential_assignment', path: 'api/src/a.test.ts', fingerprint12: unkeyed }));
+  });
+});
+
+describe('quality-gate decision locks (P-8)', () => {
+  it('locks only the listed defects and this pull request’s: an unrelated open defect of the project, held by another transaction, does not block the decision', async () => {
+    const s = await setup({ scenarios: { api: 'exhaust' }, quality: { maxRemediationRounds: 0, qaReview: false } });
+    await s.orch.drain();
+    const api = await s.byKey('api');
+    expect(api.status).toBe('awaiting_approval');
+    const pr = await pullRequestOf(s, api.id);
+    const listed = await prisma.defect.findFirstOrThrow({ where: { pullRequestId: pr.id, blocking: true } });
+    // An open defect of the same project that the decision does not write (no pull request).
+    const unrelated = await prisma.defect.create({
+      data: {
+        organizationId: s.organizationId, projectId: s.project.id, repositoryId: pr.repositoryId, taskId: api.id, pullRequestId: null, runId: listed.runId,
+        source: 'qa_review', severity: 'low', category: 'other', title: 'Unrelated', description: 'd', recommendation: 'r', fingerprint: 'e'.repeat(64), blocking: false, remediable: true,
+      },
+    });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let locked!: () => void;
+    const isLocked = new Promise<void>((resolve) => {
+      locked = resolve;
+    });
+    const holder = prisma.$transaction(
+      async (db) => {
+        await db.$queryRaw`SELECT id FROM "Defect" WHERE id = ${unrelated.id}::uuid FOR UPDATE`;
+        locked();
+        await held;
+      },
+      { timeout: 20_000 },
+    );
+    await isLocked;
+    const approval = await prisma.approval.findFirstOrThrow({ where: { subjectId: api.id } });
+    const decided = tx((db) => decideApproval(db, { organizationId: s.organizationId, approvalId: approval.id, userId: s.userId, decision: 'approve', reason: 'Accepted', queue: s.orch.queue }));
+    const outcome = await Promise.race([decided.then(() => 'decided'), sleepFor(5_000).then(() => 'blocked')]);
+    release();
+    await holder;
+    await decided;
+    expect(outcome).toBe('decided');
+    expect((await prisma.defect.findUniqueOrThrow({ where: { id: listed.id } })).status).toBe('accepted');
+    expect((await prisma.defect.findUniqueOrThrow({ where: { id: unrelated.id } })).status).toBe('open');
   });
 });

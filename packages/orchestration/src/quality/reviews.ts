@@ -10,6 +10,7 @@ import {
 } from '@aico/agent-runtime';
 import { type ArtifactStore, reviewStorageKey, uuidv7 } from '@aico/artifact-store';
 import { Prisma, type PrismaClient } from '@aico/database';
+import { agentValueLines, redactSecretsDeep, scanSecrets } from '@aico/git-provider';
 import { type Logger, runLogger } from '@aico/observability';
 import {
   AGENT_OUTPUT_SCHEMAS,
@@ -30,7 +31,7 @@ import { checkPostCall, checkPreCall, effectiveDailyLimit, orgLimitReached, runB
 import { lockAgentRow, lockOrganizationRow, lockProject, orgSpentTodayUsd, spentTodayUsd } from '../queue.ts';
 import { runtimeEvents, suspendAgent, writeEvents } from '../workflow.ts';
 import { isBlocking, isRemediable, type RecordedFinding, reviewFindings, reviewFingerprint, severityCounts } from './defects.ts';
-import type { TestEvidence } from './evidence.ts';
+import { capText, type TestEvidence } from './evidence.ts';
 
 /**
  * Security and QA reviews as nested agent runs (Phase 5, ADR 0013). Each review is its own AgentRun of the reviewer
@@ -78,6 +79,8 @@ export interface ReviewContext {
   signal: AbortSignal;
   /** True when the abort is the owner's cancel (not a shutdown). */
   ownerCancelled: () => boolean;
+  /** True when the abort stopped this review because its sibling review failed (P-2). */
+  siblingStopped?: () => boolean;
 }
 
 export type ReviewOutcome =
@@ -87,6 +90,11 @@ export type ReviewOutcome =
   | { kind: 'unavailable'; block: 'agent_unavailable' | 'org_budget_exceeded' }
   /** A model, transport or timeout failure of the review call: the coding run fails retryable. */
   | { kind: 'failed' }
+  /**
+   * P-3: the review prompt exceeds 80% of the reviewer's per-run token limit even with only the changed-file list and
+   * no diff. The pull request is at fault, not the reviewer: no model call, no suspension; the coding run fails.
+   */
+  | { kind: 'too_large' }
   | { kind: 'cancelled' };
 
 export interface ReviewRunnerOptions {
@@ -101,6 +109,8 @@ export interface ReviewRunnerOptions {
 }
 
 const PURPOSE: Record<ReviewKind, 'security_review' | 'qa_review'> = { security: 'security_review', qa: 'qa_review' };
+/** P-3: the share of the reviewer's maxTokensPerRun the prompt may take (the rest is the output and the file reads). */
+export const REVIEW_PROMPT_TOKEN_SHARE = 0.8;
 const SCHEMA: Record<ReviewKind, 'security.review' | 'qa.review'> = { security: 'security.review', qa: 'qa.review' };
 const SOURCE: Record<ReviewKind, 'security_review' | 'qa_review'> = PURPOSE;
 
@@ -124,16 +134,24 @@ export class ReviewRunner {
     if ('unavailable' in start) return { kind: 'unavailable', block: start.unavailable };
     const started = start.started;
     const openDefects = await this.openDefects(kind, ctx);
-    const handoff = this.handoff(kind, started, ctx, openDefects);
+    let handoff = this.handoff(kind, started, ctx, openDefects);
     if (started.maxTokensPerRun !== null) {
-      const estimatedTokens = estimatePromptTokens({ role: started.role, systemInstructions: started.systemInstructions, handoff });
-      if (estimatedTokens > started.maxTokensPerRun) {
-        // A-35: the existing preflight rule (no model call, budget_exceeded, the reviewer suspended).
-        await this.finishWithoutCall(kind, started, ctx, { estimatedTokens });
-        return { kind: 'unavailable', block: 'agent_unavailable' };
+      const budget = Math.floor(started.maxTokensPerRun * REVIEW_PROMPT_TOKEN_SHARE);
+      const estimate = (h: TaskHandoff) => estimatePromptTokens({ role: started.role, systemInstructions: started.systemInstructions, handoff: h });
+      const estimatedTokens = estimate(handoff);
+      if (estimatedTokens > budget) {
+        // P-3: the pull request is too large for the reviewer, not the reviewer over budget: no suspension. The changed
+        // file list stays and the diff shrinks to what fits (the reviewer reads the files in its export).
+        const fitted = this.fitDiff(handoff, ctx.diff, budget, estimate);
+        if (!fitted) {
+          await this.finishTooLarge(kind, started, ctx, { estimatedTokens: estimate(this.withDiff(handoff, '', true)), budget });
+          return { kind: 'too_large' };
+        }
+        handoff = fitted;
       }
     }
     const remaining = ctx.deadline - Date.now();
+    const schemaId = SCHEMA[kind];
     const result = await runAgentTask({
       handoff,
       role: started.role,
@@ -153,6 +171,19 @@ export class ReviewRunner {
         },
       },
       workspace: { dir: ctx.exportDir, mode: 'read' },
+      // S5-4: a review that reproduces a secret value gets the corrective call; after it, the value is masked (complete).
+      postValidate: async (output, pv) => {
+        const hits = scanSecrets(agentValueLines(output));
+        if (hits.length === 0 || pv.lastCall) return { ok: true };
+        pv.emit('output.rejected', { callIndex: pv.callIndex, schemaId, issues: hits.map((h) => `secrets: ${h.path}`) });
+        return {
+          ok: false,
+          issues: hits
+            .slice(0, 20)
+            .map((h) => `secrets: ${h.path.replace(/^agent:/, '')} (line ${h.line} of that text) reproduces a secret value (rule ${h.ruleId}). Cite the file path and line instead; never repeat the value.`),
+          failure: { category: 'validation_error', message: 'The review text reproduced a secret value.', retryable: false },
+        };
+      },
     });
     try {
       return await this.complete(kind, started, ctx, result, openDefects);
@@ -299,23 +330,52 @@ export class ReviewRunner {
     };
   }
 
-  private async finishWithoutCall(kind: ReviewKind, started: StartedReview, ctx: ReviewContext, preflight: { estimatedTokens: number }): Promise<void> {
+  /** The handoff with another diff (and its truncation flag). */
+  private withDiff(handoff: TaskHandoff, diff: string, truncated: boolean): TaskHandoff {
+    return { ...handoff, requiredInputs: { ...handoff.requiredInputs, diff, diffTruncated: truncated } };
+  }
+
+  /**
+   * P-3: the largest prefix of the diff (by bytes, at a character boundary) whose prompt fits `budget` tokens; null when even no
+   * diff does not fit. Binary search over the byte length: about 17 estimates for the 128 KB review diff.
+   */
+  private fitDiff(handoff: TaskHandoff, diff: string, budget: number, estimate: (h: TaskHandoff) => number): TaskHandoff | null {
+    const empty = this.withDiff(handoff, '', true);
+    if (estimate(empty) > budget) return null;
+    let low = 0;
+    let high = Buffer.byteLength(diff, 'utf8');
+    let best = empty;
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2);
+      const capped = capText(diff, mid);
+      const candidate = this.withDiff(handoff, capped.text, true);
+      if (estimate(candidate) <= budget) {
+        best = candidate;
+        low = mid;
+      } else {
+        high = mid - 1;
+      }
+    }
+    return best;
+  }
+
+  /** P-3: the review is not run because the pull request is too large for the reviewer; the reviewer is not suspended. */
+  private async finishTooLarge(kind: ReviewKind, started: StartedReview, ctx: ReviewContext, preflight: { estimatedTokens: number; budget: number }): Promise<void> {
     await this.options.prisma.$transaction(async (tx) => {
       await lockProject(tx, ctx.projectId);
       await tx.agentRun.update({
         where: { id: started.runId },
         data: {
-          status: 'budget_exceeded',
+          status: 'failed',
           finishedAt: new Date(),
-          failureMessage: `The review prompt is about ${preflight.estimatedTokens} tokens, over the reviewer's limit of ${started.maxTokensPerRun} per run; no model call was made.`,
+          failureCategory: 'validation_error',
+          failureMessage: `The review prompt is about ${preflight.estimatedTokens} tokens even with only the changed-file list, over ${preflight.budget} (80% of the reviewer's limit of ${started.maxTokensPerRun} per run); no model call was made. The pull request is too large to review.`,
           retryable: false,
         },
       });
       await writeEvents(tx, { organizationId: ctx.organizationId, runId: started.runId, traceId: ctx.traceId }, [
-        { type: 'budget.blocked', payload: { phase: 'pre', scope: 'agent', reason: 'max_tokens_per_run', estimatedTokens: preflight.estimatedTokens, maxTokensPerRun: started.maxTokensPerRun } },
-        { type: 'run.finished', payload: { status: 'budget_exceeded', accepted: false, purpose: PURPOSE[kind], round: ctx.round } },
+        { type: 'run.finished', payload: { status: 'failed', accepted: false, purpose: PURPOSE[kind], round: ctx.round, reason: 'prompt_too_large', estimatedTokens: preflight.estimatedTokens, maxTokensPerRun: started.maxTokensPerRun } },
       ]);
-      await suspendAgent(tx, { organizationId: ctx.organizationId, agentId: started.agentId, reason: 'max_tokens_per_run', runId: started.runId, projectId: ctx.projectId });
     }, TX_OPTIONS);
   }
 
@@ -343,8 +403,13 @@ export class ReviewRunner {
       verdict: ReviewVerdict;
       document: { key: string; sha256: string; size: number };
     } | null = null;
+    // S5-4: a secret value still in the corrected output (or in the runtime events' output previews) is masked before
+    // anything is stored: the review document, the review row's summary, the defects and the events.
+    const redactedOutput = result.status === 'succeeded' ? redactSecretsDeep(result.output) : null;
+    const redactedEvents = redactSecretsDeep(result.events);
+    if ((redactedOutput?.count ?? 0) + redactedEvents.count > 0) log.warn({ reviewId, redacted: (redactedOutput?.count ?? 0) + redactedEvents.count }, 'Secret values were masked in a review');
     if (result.status === 'succeeded') {
-      const output = result.output as SecurityReviewOutput | QaReviewOutput;
+      const output = redactedOutput?.value as SecurityReviewOutput | QaReviewOutput;
       const byFingerprint = new Map(openDefects.map((d) => [d.fingerprint, d.id]));
       const findings = reviewFindings(kind, output, ctx.task.acceptanceCriteria).map((finding) => {
         const fingerprint = reviewFingerprint({ source, category: finding.category, path: finding.path, cwe: finding.cwe, title: finding.title });
@@ -393,7 +458,7 @@ export class ReviewRunner {
           })),
         });
       }
-      await writeEvents(tx, eventCtx, runtimeEvents(result.events));
+      await writeEvents(tx, eventCtx, runtimeEvents(redactedEvents.value));
       const finish = async (data: Prisma.AgentRunUpdateInput, payload: Record<string, unknown>) => {
         await tx.agentRun.update({ where: { id: started.runId }, data: { finishedAt: new Date(), costUnknown: result.costUnknown, ...data } });
         await writeEvents(tx, eventCtx, [{ type: 'run.finished', payload: { purpose: PURPOSE[kind], round: ctx.round, ...payload } }]);
@@ -418,9 +483,11 @@ export class ReviewRunner {
       }
       if (result.status === 'cancelled') {
         const owner = ctx.ownerCancelled();
+        const sibling = !owner && (ctx.siblingStopped?.() ?? false);
+        const message = owner ? 'The project was cancelled during the review.' : sibling ? 'Stopped because the other review of this round failed.' : 'The worker stopped during the review.';
         await finish(
-          { status: 'cancelled', failureCategory: owner ? 'cancelled_by_owner' : null, failureMessage: owner ? 'The project was cancelled during the review.' : 'The worker stopped during the review.', retryable: !owner },
-          { status: 'cancelled', accepted: false, cancelledByOwner: owner },
+          { status: 'cancelled', failureCategory: owner ? 'cancelled_by_owner' : null, failureMessage: message, retryable: !owner },
+          { status: 'cancelled', accepted: false, cancelledByOwner: owner, ...(sibling ? { siblingFailed: true } : {}) },
         );
         return { kind: 'cancelled' };
       }

@@ -401,7 +401,18 @@ async function decideQualityGate(
   if (input.decision === 'approve') {
     // The listed defects (audit ones of earlier pull requests included) and every open blocking one of this pull request.
     const listed = (payload?.blockingDefects ?? []).flatMap((d) => (typeof d.defectId === 'string' ? [d.defectId] : []));
-    await tx.$queryRaw`SELECT id FROM "Defect" WHERE "projectId" = ${input.projectId}::uuid AND status = 'open' ORDER BY id FOR NO KEY UPDATE`;
+    // P-8: lock only what this decision writes (the listed defects and this pull request's open ones), in id order.
+    // Every other defect status writer holds the project lock (reviews, the audit, resolveDefect) except the close
+    // trigger (closeIfOpen runs without it), which locks the pull request row first and then its open non-audit
+    // defects in no set order. Taking the pull request row first here as well orders this decision after (or before)
+    // any close of the same pull request, so the two never deadlock on its defects; the listed audit defects of other
+    // pull requests are never touched by that trigger.
+    await tx.$queryRaw`SELECT id FROM "PullRequest" WHERE id = ${pullRequestId}::uuid FOR NO KEY UPDATE`;
+    await tx.$queryRaw`
+      SELECT id FROM "Defect"
+      WHERE "organizationId" = ${input.organizationId}::uuid AND status = 'open'
+        AND (id = ANY(${listed}::uuid[]) OR "pullRequestId" = ${pullRequestId}::uuid)
+      ORDER BY id FOR NO KEY UPDATE`;
     await tx.defect.updateMany({
       where: {
         organizationId: input.organizationId,

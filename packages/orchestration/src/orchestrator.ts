@@ -5,13 +5,15 @@ import {
   estimatePromptTokens,
   MAX_MODEL_CALLS,
   type ModelTransport,
+  type PostValidateContext,
+  type PostValidateResult,
   runAgentTask,
   type TaskHandoff,
   totalTokens,
   validateAgentOutput,
 } from '@aico/agent-runtime';
 import { type ArtifactStore, ArtifactStoreError, artifactStorageKey, uuidv7 } from '@aico/artifact-store';
-import { describeTemplate, type ProjectTemplateSummary } from '@aico/git-provider';
+import { agentValueLines, describeTemplate, type ProjectTemplateSummary, redactSecretsDeep, scanSecrets } from '@aico/git-provider';
 import { Prisma, type PrismaClient } from '@aico/database';
 import { type Logger, newTraceId, runLogger } from '@aico/observability';
 import {
@@ -209,6 +211,20 @@ export interface ExecutedRun {
 }
 
 const TEST_PLAN_SCHEMA = 'qa.test_plan';
+
+/** S5-4: a test plan that reproduces a secret value is a corrective-call issue (location and rule only, never the value). */
+async function testPlanSecretCheck(output: unknown, ctx: PostValidateContext): Promise<PostValidateResult> {
+  const hits = scanSecrets(agentValueLines(output));
+  if (hits.length === 0 || ctx.lastCall) return { ok: true };
+  ctx.emit('output.rejected', { callIndex: ctx.callIndex, schemaId: TEST_PLAN_SCHEMA, issues: hits.map((h) => `secrets: ${h.path}`) });
+  return {
+    ok: false,
+    issues: hits
+      .slice(0, 20)
+      .map((h) => `secrets: ${h.path.replace(/^agent:/, '')} (line ${h.line} of that text) reproduces a secret value (rule ${h.ruleId}). Describe it by name or location; never repeat the value.`),
+    failure: { category: 'validation_error', message: 'The test plan reproduced a secret value.', retryable: false },
+  };
+}
 const CODING_SCHEMA = 'engineer.code_change';
 
 export type StartOutcome = StartedRun | { kind: 'finished' | 'skipped' | 'lost' | 'deferred' | 'cancelled' };
@@ -429,6 +445,7 @@ export class Orchestrator {
       );
       return { result, acceptanceContext, preflightBudget: null, engineering: outcome };
     }
+    const testPlan = schemaId === TEST_PLAN_SCHEMA;
     const result = await runAgentTask({
       handoff: loaded.handoff,
       acceptanceContext,
@@ -439,8 +456,14 @@ export class Orchestrator {
       maxBudgetUsd: started.budgetUsd,
       timeoutMs: this.runTimeoutMsFor(started.role, schemaId),
       signal,
+      // S5-4: the QA test plan is given to coding runs and reviewers: a secret value in it gets the corrective call.
+      ...(testPlan ? { postValidate: testPlanSecretCheck } : {}),
     });
-    return { result, acceptanceContext, preflightBudget: null };
+    if (!testPlan) return { result, acceptanceContext, preflightBudget: null };
+    // After the corrective call, a value still there is masked before the artifact and the events are stored.
+    const output = result.output === undefined ? null : redactSecretsDeep(result.output);
+    const events = redactSecretsDeep(result.events);
+    return { result: { ...result, ...(output ? { output: output.value } : {}), events: events.value }, acceptanceContext, preflightBudget: null };
   }
 
   private async loadInputs(
