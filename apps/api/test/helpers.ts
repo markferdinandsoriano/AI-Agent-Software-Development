@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { FilesystemArtifactStore } from '@aico/artifact-store';
+import { FilesystemArtifactStore, readOnlyArtifactStore } from '@aico/artifact-store';
 import type { Writable } from 'node:stream';
 import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 import { createPrismaClient, type PrismaClient } from '@aico/database';
@@ -53,7 +53,8 @@ export async function createTestApp(
     {
       prisma,
       env: testEnv(overrides),
-      artifactStore: testArtifactStore,
+      // As in server.ts: the app only ever gets the reader.
+      artifactStore: readOnlyArtifactStore(testArtifactStore),
       ...(options.events ? { events: options.events(prisma) } : {}),
     },
     { logStream: options.logStream },

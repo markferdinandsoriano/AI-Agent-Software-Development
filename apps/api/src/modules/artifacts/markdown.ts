@@ -18,6 +18,8 @@ const ZERO_WIDTH_SPACE = '\u200B';
 
 /**
  * Escapes text for any inline position (paragraph, list item, heading, table cell):
+ * - Unicode format characters (\p{Cf}: bidi overrides and isolates, zero-width characters) are removed, so text cannot
+ *   visually reorder or hide content (S7);
  * - whitespace (including newlines) collapses to single spaces and the ends are trimmed, so text cannot start a new
  *   block, a heading, a quote, a list item or an indented code block, or split a table row;
  * - `&`, `<` and `>` become entities (no HTML, no `<autolink>`, no entity tricks);
@@ -26,7 +28,7 @@ const ZERO_WIDTH_SPACE = '\u200B';
  * - bare autolinks (`scheme://`, `www.`, `user@host`) are broken with a zero-width space.
  */
 export function escapeMarkdownText(value: string): string {
-  let text = value.replace(/[\p{Cc}\s]+/gu, ' ').trim();
+  let text = value.replace(/\p{Cf}/gu, '').replace(/[\p{Cc}\s]+/gu, ' ').trim();
   text = text
     .replace(/([a-z][a-z0-9+.-]*):\/\//gi, `$1:${ZERO_WIDTH_SPACE}//`)
     .replace(/\bwww\./gi, `www${ZERO_WIDTH_SPACE}.`)

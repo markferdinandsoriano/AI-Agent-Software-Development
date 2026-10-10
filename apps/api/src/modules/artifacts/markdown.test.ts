@@ -38,6 +38,14 @@ describe('escapeMarkdownText (REQ-23)', () => {
     expect(escapeMarkdownText('back\\slash')).toBe('back\\\\slash');
     expect(escapeMarkdownText('&amp;')).toBe('&amp;amp;');
   });
+
+  it('strips Unicode format characters such as bidi overrides (S7)', () => {
+    const out = escapeMarkdownText('safe\u202Etxt.exe\u2066x\u2069\u200Bz\uFEFF');
+    expect(out).toBe('safetxt.exexz');
+    expect(out).not.toMatch(/\p{Cf}/u);
+    // The defanging space added afterwards is the only format character that can appear.
+    expect(escapeMarkdownText('https://x\u202E')).toBe('https:\u200B//x');
+  });
 });
 
 describe('renderArtifactMarkdown', () => {

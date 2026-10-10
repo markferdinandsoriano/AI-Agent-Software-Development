@@ -82,7 +82,7 @@ async function loadVerified(
   const row = await prisma.artifact.findFirst({ where: { id, organizationId: ctx.organizationId }, include: summaryInclude });
   if (!row) throw notFound('Artifact');
   try {
-    const bytes = await store.get(row.storageKey, row.sha256);
+    const bytes = await store.get(row.storageKey, row.sha256, { expectedSize: row.sizeBytes });
     return { row, content: JSON.parse(bytes.toString('utf8')) as unknown };
   } catch (error) {
     // Operator log: ids and the failure kind only (no paths, no content).
