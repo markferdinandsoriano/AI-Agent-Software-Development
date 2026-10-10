@@ -1,0 +1,116 @@
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { listManagedContainers, PodmanSandboxRunner, preparePodman, sweepManagedContainers } from '../src/podman.ts';
+
+/**
+ * The real podman driver (AC-9, AC-20) against a tiny fixture repository with no dependencies, so `npm ci` needs no
+ * registry. Skipped, with a message, where podman is not installed (CI may not have it).
+ */
+const IMAGE = process.env.WORKER_SANDBOX_IMAGE ?? 'docker.io/library/node:24-alpine';
+const podmanAvailable = (() => {
+  try {
+    execFileSync('podman', ['--version'], { stdio: 'pipe' });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+if (!podmanAvailable) console.warn('[execution-sandbox] podman not found: skipping the podman integration tests (AC-9, AC-20).');
+
+const scratch = mkdtempSync(path.join(tmpdir(), 'aico-sandbox-it-'));
+afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+
+function fixture(scripts: Record<string, string>, files: Record<string, string> = {}): string {
+  const dir = path.join(scratch, randomUUID());
+  mkdirSync(dir);
+  const pkg = { name: 'fixture', version: '1.0.0', private: true, scripts };
+  writeFileSync(path.join(dir, 'package.json'), JSON.stringify(pkg));
+  writeFileSync(
+    path.join(dir, 'package-lock.json'),
+    JSON.stringify({ name: 'fixture', version: '1.0.0', lockfileVersion: 3, requires: true, packages: { '': { name: 'fixture', version: '1.0.0' } } }),
+  );
+  for (const [name, content] of Object.entries(files)) writeFileSync(path.join(dir, name), content);
+  return dir;
+}
+
+describe.skipIf(!podmanAvailable)('podman sandbox (integration)', () => {
+  let runner: PodmanSandboxRunner;
+  beforeAll(async () => {
+    const prepared = await preparePodman({ image: IMAGE });
+    expect(prepared.image).toMatch(/@sha256:[0-9a-f]{64}$/);
+    runner = new PodmanSandboxRunner({ image: prepared.image });
+  });
+  const run = (step: 'install' | 'build' | 'test', workspaceDir: string, timeoutMs = 60_000, signal = new AbortController().signal) =>
+    runner.run({ step, workspaceDir, runId: randomUUID(), signal, timeoutMs });
+
+  it('installs from the lockfile, builds and tests; container-written files stay host-owned and deletable', async () => {
+    const dir = fixture(
+      { build: 'node build.js', test: 'node test.js' },
+      {
+        'build.js': "require('fs').mkdirSync('dist',{recursive:true});require('fs').writeFileSync('dist/out.txt','built');console.log('uid', process.getuid())",
+        'test.js': "console.log('tests ok')",
+      },
+    );
+    expect((await run('install', dir)).status).toBe('passed');
+    const build = await run('build', dir);
+    expect(build).toMatchObject({ status: 'passed', exitCode: 0 });
+    expect(build.log.toString()).toContain('uid 1000');
+    expect(statSync(path.join(dir, 'dist', 'out.txt')).uid).toBe(process.getuid?.());
+    expect((await run('test', dir)).log.toString()).toContain('tests ok');
+    rmSync(dir, { recursive: true });
+  });
+
+  it('reports a failing test with its exit code', async () => {
+    const dir = fixture({ test: 'node -e "process.exit(3)"' });
+    expect(await run('test', dir)).toMatchObject({ status: 'failed', exitCode: 3 });
+  });
+
+  it('has no network in build and test', async () => {
+    const dir = fixture({ build: 'node net.js' }, {
+      'net.js': "fetch('https://registry.npmjs.org/').then(()=>{console.log('ONLINE');process.exit(0)},(e)=>{console.log('OFFLINE',e.cause?.code??e.message);process.exit(7)})",
+    });
+    const result = await run('build', dir);
+    expect(result.log.toString()).toContain('OFFLINE');
+    expect(result).toMatchObject({ status: 'failed', exitCode: 7 });
+  });
+
+  it('cannot write outside the workspace and /tmp (read-only root)', async () => {
+    const dir = fixture({ test: "node -e \"require('fs').writeFileSync('/etc/x','y')\"" });
+    const result = await run('test', dir);
+    expect(result.status).toBe('failed');
+    expect(result.log.toString()).toMatch(/EROFS|read-only|EACCES/);
+  });
+
+  it('kills a step that runs too long and leaves no container', async () => {
+    const dir = fixture({ test: 'node -e "setTimeout(()=>{},120000)"' });
+    const result = await run('test', dir, 3_000);
+    expect(result.status).toBe('timed_out');
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    expect((await listManagedContainers()).filter((c) => c.name.includes('-test-'))).toEqual([]);
+  });
+
+  it('kills the container when the run is aborted', async () => {
+    const dir = fixture({ test: 'node -e "setTimeout(()=>{},120000)"' });
+    const controller = new AbortController();
+    const pending = run('test', dir, 60_000, controller.signal);
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+    controller.abort();
+    expect(await pending).toMatchObject({ status: 'error', aborted: true });
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    expect(await listManagedContainers()).toEqual([]);
+  });
+
+  it('sweeps leftover managed containers whose run is not running (AC-20)', async () => {
+    const stale = randomUUID();
+    execFileSync('podman', ['run', '-d', '--name', `aico-${stale}-test-stale`, '--label', 'aico.managed=1', '--label', `aico.run=${stale}`, IMAGE, 'sleep', '300'], {
+      stdio: 'pipe',
+    });
+    const removed = await sweepManagedContainers({ isRunning: async () => new Set() });
+    expect(removed).toContain(`aico-${stale}-test-stale`);
+    expect(await listManagedContainers()).toEqual([]);
+  });
+});

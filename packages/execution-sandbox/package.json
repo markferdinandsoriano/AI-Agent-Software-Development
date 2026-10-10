@@ -1,0 +1,16 @@
+{
+  "name": "@aico/execution-sandbox",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "eslint .",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@aico/config": "workspace:*",
+    "@types/node": "24.19.1",
+    "vitest": "5.0.3"
+  }
+}
