@@ -1,0 +1,52 @@
+import { z } from 'zod';
+import { isoDateTimeSchema } from './common.ts';
+
+/**
+ * Live updates (ADR 0008): GET /api/v1/events/stream is a text/event-stream. Each frame is
+ * `id: <n>`, `event: <type>`, `data: <LiveEvent JSON>`. Payloads hold ids and statuses only: pages refetch what
+ * they show. There is no replay; on (re)connect and on `resync`, refetch everything shown.
+ */
+export const LIVE_EVENT_TYPES = [
+  'project.status',
+  'task.status',
+  'run.status',
+  'run.cost',
+  'approval.status',
+  'agent.status',
+  'budget.org_limit',
+] as const;
+export type LiveEventType = (typeof LIVE_EVENT_TYPES)[number];
+
+/** Control frames: `resync` (notifications may have been missed: refetch) and `close` (the stream ends; reconnect). */
+export const STREAM_CONTROL_EVENTS = ['resync', 'close'] as const;
+export type StreamControlEvent = (typeof STREAM_CONTROL_EVENTS)[number];
+
+export const STREAM_CLOSE_REASONS = ['session_ended', 'membership_removed', 'organization_switched', 'server_shutdown'] as const;
+export type StreamCloseReason = (typeof STREAM_CLOSE_REASONS)[number];
+
+/** Stream limits (429 RATE_LIMITED beyond them) and timings. */
+export const LIVE_STREAM_LIMITS = {
+  perSession: 10,
+  perProcess: 200,
+  heartbeatMs: 15_000,
+  revalidateMs: 60_000,
+  retryMs: 3_000,
+} as const;
+
+export const liveEventSchema = z.object({
+  v: z.literal(1),
+  organizationId: z.uuid(),
+  type: z.enum(LIVE_EVENT_TYPES),
+  projectId: z.uuid().optional(),
+  taskId: z.uuid().optional(),
+  runId: z.uuid().optional(),
+  approvalId: z.uuid().optional(),
+  agentId: z.uuid().optional(),
+  /** The new status (project, task, run, approval) or agent state (enabled, disabled, suspended, archived). */
+  status: z.string().optional(),
+  at: isoDateTimeSchema,
+});
+export type LiveEvent = z.infer<typeof liveEventSchema>;
+
+export const streamCloseEventSchema = z.object({ reason: z.enum(STREAM_CLOSE_REASONS) });
+export type StreamCloseEvent = z.infer<typeof streamCloseEventSchema>;

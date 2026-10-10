@@ -1,0 +1,52 @@
+import { z } from 'zod';
+import { AGENT_ROLES } from '../agents.ts';
+import { TASK_BLOCKED_REASONS, TASK_STATUSES } from '../orchestration.ts';
+import { isoDateTimeSchema, paginationQuerySchema, repeatableQueryParam } from './common.ts';
+import { projectAgentRefSchema } from './projects.ts';
+
+/** GET /tasks (Task Board). Cross-organization filter ids yield an empty page, never an error. */
+export const taskListQuerySchema = paginationQuerySchema.extend({
+  projectId: z.uuid().optional(),
+  assigneeAgentId: z.uuid().optional(),
+  /** Repeatable: `?status=failed&status=cancelled`. */
+  status: repeatableQueryParam(z.enum(TASK_STATUSES)).optional(),
+});
+export type TaskListQuery = z.infer<typeof taskListQuerySchema>;
+
+/** A task card: no objective and never the output. */
+export const boardTaskSchema = z.object({
+  id: z.uuid(),
+  projectId: z.uuid(),
+  projectName: z.string(),
+  parentTaskId: z.uuid().nullable(),
+  title: z.string(),
+  assigneeRole: z.enum(AGENT_ROLES),
+  assignee: projectAgentRefSchema.nullable(),
+  status: z.enum(TASK_STATUSES),
+  blockedReason: z.enum(TASK_BLOCKED_REASONS).nullable(),
+  attempts: z.number().int().nonnegative(),
+  maxAttempts: z.number().int().positive(),
+  createdAt: isoDateTimeSchema,
+  updatedAt: isoDateTimeSchema,
+  finishedAt: isoDateTimeSchema.nullable(),
+});
+export type BoardTask = z.infer<typeof boardTaskSchema>;
+
+export const taskStatusCountsSchema = z.object(
+  Object.fromEntries(TASK_STATUSES.map((status) => [status, z.number().int().nonnegative()])) as Record<
+    (typeof TASK_STATUSES)[number],
+    z.ZodNumber
+  >,
+);
+export type TaskStatusCounts = z.infer<typeof taskStatusCountsSchema>;
+
+/** Newest first. `counts` covers every status for the same project/agent filters (ignoring `status` and the cursor). */
+export const taskListResponseSchema = z.object({
+  items: z.array(boardTaskSchema),
+  nextCursor: z.uuid().nullable(),
+  counts: taskStatusCountsSchema,
+});
+export type TaskListResponse = z.infer<typeof taskListResponseSchema>;
+
+/** POST /tasks/:id/retry responds with the task as it is now (queued, or unchanged on an idempotent repeat). */
+export const retryTaskResponseSchema = boardTaskSchema;

@@ -15,6 +15,13 @@ export const ERROR_CODES = [
   'BAD_REQUEST',
   'NO_CEO_AGENT',
   'TOO_MANY_ACTIVE_PROJECTS',
+  'TASK_NOT_RETRYABLE',
+  'AGENT_UNAVAILABLE',
+  'AGENT_BUDGET_EXCEEDED',
+  'ORG_BUDGET_EXCEEDED',
+  'PROJECT_CANCELLED',
+  'APPROVAL_ALREADY_DECIDED',
+  'SERVICE_UNAVAILABLE',
   'INTERNAL',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
@@ -62,6 +69,13 @@ export const paginationQuerySchema = z.object({
     .default(25),
 });
 export type PaginationQuery = z.infer<typeof paginationQuerySchema>;
+
+/**
+ * A repeatable query parameter (`?status=a&status=b`): accepts one value or many and always yields an array.
+ */
+export function repeatableQueryParam<T extends z.ZodType>(item: T) {
+  return z.union([item, z.array(item).max(20)]).transform((value) => (Array.isArray(value) ? value : [value]) as z.output<T>[]);
+}
 
 export function paginatedSchema<T extends z.ZodType>(item: T) {
   return z.object({ items: z.array(item), nextCursor: z.uuid().nullable() });
