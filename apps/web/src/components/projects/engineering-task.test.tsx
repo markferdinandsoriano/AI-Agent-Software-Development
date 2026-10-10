@@ -30,6 +30,24 @@ describe('Engineering tasks on the project page (Phase 4 ux §7.2)', () => {
     expect(web).toHaveTextContent('Merge: Checks running');
   });
 
+  it('shows “Not run” for checks a cancelled task’s closed pull request never finished', () => {
+    const base = engineeringProject();
+    const tasks = base.tasks.map((t) =>
+      t.title === 'Build the web pages' && t.latestPullRequest
+        ? {
+            ...t,
+            status: 'cancelled' as const,
+            latestPullRequest: { ...t.latestPullRequest, status: 'closed' as const, closedReason: 'cancelled' as const, mergeState: 'closed_cancelled' as const, checkSummary: { ...t.latestPullRequest.checkSummary, state: 'not_run' as const } },
+          }
+        : t,
+    );
+    render(<TaskTree project={{ ...base, tasks }} manage />);
+    const web = within(screen.getByRole('list', { name: 'Engineering tasks from Eli Lead' })).getByRole('article', { name: 'Build the web pages' });
+    expect(web).toHaveTextContent('Not run Checks did not finish before this pull request was closed.');
+    expect(web).not.toHaveTextContent('Checks incomplete');
+    expect(web).toHaveTextContent('Merge: Closed: project cancelled');
+  });
+
   it('shows a merged task with its earlier attempt, code change, run history and the conflict explained', () => {
     const detail = engineeringProject();
     render(<TaskTree project={detail} manage />);

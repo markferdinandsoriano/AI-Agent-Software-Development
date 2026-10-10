@@ -55,6 +55,20 @@ describe('PullRequestTable and BranchList (ux §4.2–4.3)', () => {
     expect(rows[2]).toHaveTextContent('Merged · Merged');
   });
 
+  it('shows “Not run” with its reason for checks a closed pull request never finished, even while the task runs again', () => {
+    const closed = pullRequestSummary({
+      status: 'closed',
+      closedReason: 'cancelled',
+      mergeState: 'closed_cancelled',
+      checks: { state: 'not_run', steps: [{ step: 'install', status: 'passed' }, { step: 'build', status: null }, { step: 'test', status: null }] },
+      closedAt: '2026-10-10T10:00:00.000Z',
+    });
+    render(<PullRequestTable items={[closed]} />);
+    const row = within(screen.getByRole('region', { name: 'Pull requests' })).getAllByRole('row')[1]!;
+    expect(row).toHaveTextContent('Not run Checks did not finish before this pull request was closed.');
+    expect(row).not.toHaveTextContent('Checks running');
+  });
+
   it('lists main first, then one branch per pull request with its link and status word', () => {
     const id = uuid();
     render(<BranchList defaultBranch="main" branches={[{ name: 'task/api-1', pullRequestId: id, pullRequestNumber: 2, status: 'merged', headSha: sha('a') }]} partial />);

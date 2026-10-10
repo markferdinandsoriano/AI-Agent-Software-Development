@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { GUARDRAIL_LIMITS, RUN_FAILURE_DETAILS } from '@aico/shared';
 import {
   failureExplanation,
   formatDuration,
@@ -176,6 +177,26 @@ describe('failureExplanation: engineering runs (Phase 4 ux §9)', () => {
     expect(failureExplanation(run('branch_protection_unavailable'))).toContain('GitHub wouldn’t apply branch protection');
     expect(failureExplanation(run('sandbox_unavailable'), { ...queued, latest: false })).toBe(
       'Why it failed: The isolated container for checks couldn’t start on the worker. Nothing was merged.',
+    );
+  });
+  it('explains a provider mismatch without a retry tail, because retrying fails the same way (CR-3)', () => {
+    const text =
+      'Why it failed: This project’s repository was created with a different Git provider than the worker now uses. Switch the worker back to that provider, or ask an admin to move the repository.';
+    expect(failureExplanation(run('provider_mismatch'), queued)).toBe(text);
+    expect(failureExplanation(run('provider_mismatch'), failed)).toBe(text);
+  });
+  it('has its own text for every failure detail in the contract', () => {
+    const fallback = failureExplanation(run(null));
+    for (const detail of RUN_FAILURE_DETAILS) {
+      const text = failureExplanation(run(detail, { failureCategory: 'validation_error' }));
+      expect(text, detail).not.toBe(fallback);
+      expect(text, detail).not.toBe(failureExplanation(run(null, { failureCategory: 'validation_error' })));
+    }
+  });
+  it('words the guardrail limits from the shared contract', () => {
+    const reasons = [{ code: 'file_too_large', path: 'big.bin' }, { code: 'too_many_files' }, { code: 'diff_too_large' }];
+    expect(failureExplanation(run('guardrail_rejected', { failureCategory: 'validation_error', guardrailReasons: reasons }))).toContain(
+      `a file is over 1 MB (big.bin); it changed more than ${GUARDRAIL_LIMITS.maxFiles} files; it changed more than 400 KB in total.`,
     );
   });
   it('falls back to the category text for engineering runs without a detail', () => {

@@ -6,7 +6,8 @@ import { LabelledList, type RefContext, RefList } from '@/components/artifacts/r
 import { artifactRefLabel, estimateLabel } from '@/lib/artifacts/format';
 import { formatUsd, sumUsd, taskAnchorId } from '@/lib/projects/format';
 import { retryView } from '@/lib/projects/retry';
-import { checkSummaryText, mergeShort, pullRequestStatusWord } from '@/lib/repositories/format';
+import { mergeShort, pullRequestStatusWord } from '@/lib/repositories/format';
+import { CheckSummaryText } from '@/components/repositories/parts';
 import { BlockedNote, phase5DependencyContent } from './blocked-note';
 import { RetryTask } from './retry-task';
 import { RunHistory } from './run-history';
@@ -130,7 +131,7 @@ function CodeLine({ task }: { task: ProjectTask }) {
         Pull request #{pr.number}
       </Link>
       <span aria-hidden="true">·</span>
-      <span>{checkSummaryText(pr.checkSummary, task.status === 'running')}</span>
+      <CheckSummaryText summary={pr.checkSummary} running={task.status === 'running'} />
       <span aria-hidden="true">·</span>
       <span>
         <span className="text-muted-foreground">Merge:</span> {mergeShort(pr.mergeState)}

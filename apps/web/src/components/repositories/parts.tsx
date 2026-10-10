@@ -1,7 +1,8 @@
 import { ExternalLink } from 'lucide-react';
 import type { ReactNode } from 'react';
+import type { CheckSummary } from '@aico/shared';
 import { Badge, Button } from '@aico/ui';
-import { checkStatusBadge, providerBadge, pullRequestStatusBadge, repositoryStatusBadge, shortSha } from '@/lib/repositories/format';
+import { checkStatusBadge, checkSummaryDescription, checkSummaryText, providerBadge, pullRequestStatusBadge, repositoryStatusBadge, shortSha } from '@/lib/repositories/format';
 
 /** Branch names, paths and SHAs: monospace, wrapping anywhere so they never widen the page (Phase 4 ux §0.1). */
 export const MONO = 'font-mono text-xs [overflow-wrap:anywhere]';
@@ -31,6 +32,25 @@ export const CheckStatusBadge = ({ status }: { status: string }) => {
   const badge = checkStatusBadge(status);
   return <Badge variant={badge.variant}>{badge.label}</Badge>;
 };
+
+/**
+ * The check summary phrase (§1.5) as plain text, never tinted. `not_run` adds its reason as a muted line below, so a
+ * closed pull request's unfinished checks read as neutral, not as a failure.
+ */
+export function CheckSummaryText({ summary, running }: { summary: CheckSummary; running: boolean }) {
+  const description = checkSummaryDescription(summary);
+  return (
+    <span>
+      {checkSummaryText(summary, running)}
+      {description ? (
+        <>
+          {' '}
+          <span className="block text-xs text-muted-foreground">{description}</span>
+        </>
+      ) : null}
+    </span>
+  );
+}
 
 /**
  * A commit: the first 7 characters in monospace, the full SHA in `title`. `full` adds it as sr-only text where a reader

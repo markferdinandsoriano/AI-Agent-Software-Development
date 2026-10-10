@@ -1,13 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import type { CheckRun, CheckSummary } from '@aico/shared';
+import { GUARDRAIL_LIMITS, type CheckRun, type CheckSummary } from '@aico/shared';
 import {
   checkExplanation,
   checkGroupQualifier,
   checkStatusBadge,
+  checkSummaryDescription,
   checkSummaryText,
   diffIntro,
   formatBytes,
   formatLimit,
+  formatSizeLimit,
   formatStepDuration,
   groupChecksByHead,
   mergePath,
@@ -35,6 +37,7 @@ const check = (overrides: Partial<CheckRun> = {}): CheckRun => ({
   summary: 'npm ci passed.',
   trigger: 'initial',
   timeoutSeconds: 300,
+  stepLimitSeconds: 300,
   logSizeBytes: 2048,
   logTruncated: false,
   createdAt: `2026-10-10T09:00:${String(n).padStart(2, '0')}.000Z`,
@@ -67,13 +70,23 @@ describe('vocabulary (ux §1)', () => {
   });
 
   it('explains non-passed steps', () => {
-    expect(checkExplanation({ status: 'passed', exitCode: 0, timeoutSeconds: 300 })).toBeNull();
-    expect(checkExplanation({ status: 'failed', exitCode: 1, timeoutSeconds: 300 })).toBe('Exited with code 1.');
-    expect(checkExplanation({ status: 'failed', exitCode: null, timeoutSeconds: 300 })).toBe('The step failed.');
-    expect(checkExplanation({ status: 'timed_out', exitCode: null, timeoutSeconds: 300 })).toBe('Stopped after 5 min: each step may run for at most 5 min.');
-    expect(checkExplanation({ status: 'error', exitCode: null, timeoutSeconds: 300 })).toBe(
+    const limits = { timeoutSeconds: 300, stepLimitSeconds: 300 };
+    expect(checkExplanation({ status: 'passed', exitCode: 0, ...limits })).toBeNull();
+    expect(checkExplanation({ status: 'failed', exitCode: 1, ...limits })).toBe('Exited with code 1.');
+    expect(checkExplanation({ status: 'failed', exitCode: null, ...limits })).toBe('The step failed.');
+    expect(checkExplanation({ status: 'timed_out', exitCode: null, ...limits })).toBe('Stopped after 5 min: each step may run for at most 5 min.');
+    expect(checkExplanation({ status: 'error', exitCode: null, ...limits })).toBe(
       'The step couldn’t run, for example because the package registry or the container runtime was unavailable. This doesn’t mean the code is wrong; the task is retried.',
     );
+  });
+
+  it('explains a timed-out step with the time it got and the configured limit, which can differ (CR-8)', () => {
+    // The run's deadline was nearer than the step limit, so the step got 2 min of its 5 min limit.
+    expect(checkExplanation({ status: 'timed_out', exitCode: null, timeoutSeconds: 120, stepLimitSeconds: 300 })).toBe(
+      'Stopped after 2 min: each step may run for at most 5 min.',
+    );
+    expect(checkExplanation({ status: 'timed_out', exitCode: null, timeoutSeconds: 120, stepLimitSeconds: null })).toBe('Stopped after 2 min.');
+    expect(checkExplanation({ status: 'timed_out', exitCode: null, timeoutSeconds: null, stepLimitSeconds: null })).toBe('Stopped because it ran too long.');
   });
 
   it('formats limits, durations, sizes and SHAs', () => {
@@ -89,6 +102,14 @@ describe('vocabulary (ux §1)', () => {
     expect(formatBytes(1500)).toBe('2 KB');
     expect(formatBytes(512)).toBe('512 bytes');
     expect(shortSha(sha('b'))).toBe('bbbbbbb');
+  });
+
+  it('words size limits in MB when they are whole mebibytes, otherwise like formatBytes', () => {
+    expect(formatSizeLimit(GUARDRAIL_LIMITS.maxFileBytes)).toBe('1 MB');
+    expect(formatSizeLimit(GUARDRAIL_LIMITS.maxTotalBytes)).toBe('400 KB');
+    expect(formatSizeLimit(2 * 1024 * 1024)).toBe('2 MB');
+    expect(formatSizeLimit(1536 * 1024)).toBe('1536 KB');
+    expect(formatSizeLimit(512)).toBe('512 bytes');
   });
 });
 
@@ -106,6 +127,16 @@ describe('checkSummaryText (ux §1.5, first match wins)', () => {
     expect(checkSummaryText(summary([null, null, null]), true)).toBe('Checks running (0 of 3 done)');
     expect(checkSummaryText(summary([null, null, null]), false)).toBe('No checks yet');
     expect(checkSummaryText(summary(['passed', 'passed', null]), false)).toBe('Checks incomplete (2 of 3)');
+  });
+  it('says “Not run” for checks a closed pull request never finished, even while the task runs again (QA-3)', () => {
+    const notRun = (statuses: (CheckRun['status'] | null)[]): CheckSummary => ({ ...summary(statuses), state: 'not_run' });
+    expect(checkSummaryText(notRun(['passed', null, null]), true)).toBe('Not run');
+    expect(checkSummaryText(notRun([null, null, null]), false)).toBe('Not run');
+    expect(checkSummaryDescription(notRun(['passed', null, null]))).toBe('Checks did not finish before this pull request was closed.');
+    // Failures still win, and other states carry no description.
+    expect(checkSummaryText({ ...summary(['passed', 'failed', null]), state: 'failed' }, false)).toBe('Checks failed: Build');
+    expect(checkSummaryDescription(summary(['passed', null, null]))).toBeNull();
+    expect(checkSummaryDescription({ ...summary(['passed', 'passed', 'passed']), state: 'passed' })).toBeNull();
   });
 });
 
@@ -227,6 +258,7 @@ describe('repositoryFailureText (ux §9.3)', () => {
     expect(repositoryFailureText('provider_not_found')).toBe('GitHub couldn’t find the repository or the owner set for the worker.');
     expect(repositoryFailureText('provider_unavailable')).toBe('The Git provider didn’t respond or asked to slow down.');
     expect(repositoryFailureText('repository_not_adopted')).toBe('A repository with this name already exists and wasn’t created by AI Company, so it wasn’t used.');
+    expect(repositoryFailureText('provider_mismatch')).toBe('This project’s repository was created with a different Git provider than the worker now uses.');
     expect(repositoryFailureText('checks_failed')).toBe('Creating the repository failed.');
     expect(repositoryFailureText(null)).toBe('Creating the repository failed.');
   });

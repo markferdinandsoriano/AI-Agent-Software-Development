@@ -79,18 +79,30 @@ export function formatBytes(bytes: number): string {
   return `${Math.ceil(bytes / 1024)} KB`;
 }
 
+const MEBIBYTE = 1024 * 1024;
+
+/** "1 MB", "400 KB": a size limit, in MB when it is a whole number of mebibytes, otherwise like formatBytes. */
+export function formatSizeLimit(bytes: number): string {
+  return bytes >= MEBIBYTE && bytes % MEBIBYTE === 0 ? `${bytes / MEBIBYTE} MB` : formatBytes(bytes);
+}
+
 /** The first 7 characters of a commit SHA. */
 export const shortSha = (sha: string): string => sha.slice(0, 7);
 
-/** The muted line under a non-passed step on the PR page (§1.4); null for passed and unknown statuses. */
-export function checkExplanation(run: { status: string; exitCode: number | null; timeoutSeconds: number | null }): string | null {
+/**
+ * The muted line under a non-passed step on the PR page (§1.4); null for passed and unknown statuses. A timed-out step
+ * names the time it actually got (`timeoutSeconds`, less than the limit when the run's deadline was nearer) and the
+ * configured limit (`stepLimitSeconds`).
+ */
+export function checkExplanation(run: { status: string; exitCode: number | null; timeoutSeconds: number | null; stepLimitSeconds: number | null }): string | null {
   switch (run.status) {
     case 'failed':
       return run.exitCode === null ? 'The step failed.' : `Exited with code ${run.exitCode}.`;
     case 'timed_out':
-      return run.timeoutSeconds
-        ? `Stopped after ${formatLimit(run.timeoutSeconds)}: each step may run for at most ${formatLimit(run.timeoutSeconds)}.`
-        : 'Stopped because it ran too long.';
+      if (!run.timeoutSeconds) return 'Stopped because it ran too long.';
+      return run.stepLimitSeconds
+        ? `Stopped after ${formatLimit(run.timeoutSeconds)}: each step may run for at most ${formatLimit(run.stepLimitSeconds)}.`
+        : `Stopped after ${formatLimit(run.timeoutSeconds)}.`;
     case 'error':
       return 'The step couldn’t run, for example because the package registry or the container runtime was unavailable. This doesn’t mean the code is wrong; the task is retried.';
     default:
@@ -98,7 +110,13 @@ export function checkExplanation(run: { status: string; exitCode: number | null;
   }
 }
 
-/** The check summary of one head commit (§1.5): short phrases with a status word, first match wins. */
+/** Checks a merged or closed pull request never finished (`not_run`): neutral words, never a failure. */
+const CHECKS_NOT_RUN = { label: 'Not run', description: 'Checks did not finish before this pull request was closed.' } as const;
+
+/**
+ * The check summary of one head commit (§1.5): short phrases with a status word, first match wins. `not_run` comes
+ * before "running", so an old closed pull request never reads as running while its task runs again.
+ */
 export function checkSummaryText(summary: CheckSummary, running: boolean): string {
   const failing = summary.steps.find((s) => s.status === 'failed' || s.status === 'timed_out');
   if (failing) return `Checks failed: ${stepLabel(failing.step)}`;
@@ -106,9 +124,15 @@ export function checkSummaryText(summary: CheckSummary, running: boolean): strin
   if (broken) return `Checks couldn’t run: ${stepLabel(broken.step)}`;
   const done = summary.steps.filter((s) => s.status !== null).length;
   if (done === CHECK_STEPS.length && summary.steps.every((s) => s.status === 'passed')) return 'Checks passed';
+  if (summary.state === 'not_run') return CHECKS_NOT_RUN.label;
   if (running && done < CHECK_STEPS.length) return `Checks running (${done} of 3 done)`;
   if (done === 0) return 'No checks yet';
   return `Checks incomplete (${done} of 3)`;
+}
+
+/** The muted reason shown with the summary text; null except for `not_run`. */
+export function checkSummaryDescription(summary: CheckSummary): string | null {
+  return summary.state === 'not_run' ? CHECKS_NOT_RUN.description : null;
 }
 
 const MERGE_SHORT: Record<MergeState, string> = {
@@ -257,6 +281,7 @@ const REPOSITORY_FAILURES: Record<string, string> = {
     'GitHub wouldn’t apply branch protection to the new repository, so it wasn’t used: without protection, main could be changed without passing checks.',
   provider_unavailable: 'The Git provider didn’t respond or asked to slow down.',
   repository_not_adopted: 'A repository with this name already exists and wasn’t created by AI Company, so it wasn’t used.',
+  provider_mismatch: 'This project’s repository was created with a different Git provider than the worker now uses.',
 };
 
 /** Why a repository couldn't be set up (§9.3): the first sentence of the provider failure, or a generic one. */

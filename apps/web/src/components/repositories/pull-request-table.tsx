@@ -2,8 +2,8 @@ import Link from 'next/link';
 import type { PullRequestSummary, RepositoryBranch } from '@aico/shared';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableRowHeader } from '@aico/ui';
 import { formatDateTime } from '@/lib/format';
-import { checkSummaryText, mergeShort, pullRequestStatusBadge, pullRequestStatusWord } from '@/lib/repositories/format';
-import { LINK, MONO, PullRequestStatusBadge } from './parts';
+import { mergeShort, pullRequestStatusBadge, pullRequestStatusWord } from '@/lib/repositories/format';
+import { CheckSummaryText, LINK, MONO, PullRequestStatusBadge } from './parts';
 
 const TABLET_UP = 'hidden sm:table-cell';
 const DESKTOP = 'hidden lg:table-cell';
@@ -30,7 +30,6 @@ export function PullRequestTable({ items }: { items: readonly PullRequestSummary
       </TableHeader>
       <TableBody>
         {items.map((pr) => {
-          const checks = checkSummaryText(pr.checks, pr.task.status === 'running');
           const at = updatedAt(pr);
           return (
             <TableRow key={pr.id}>
@@ -50,7 +49,9 @@ export function PullRequestTable({ items }: { items: readonly PullRequestSummary
                 <PullRequestStatusBadge status={pr.status} />
               </TableCell>
               <TableCell className={`${TABLET_UP} align-top`}>{mergeShort(pr.mergeState)}</TableCell>
-              <TableCell className={`${TABLET_UP} align-top`}>{checks}</TableCell>
+              <TableCell className={`${TABLET_UP} align-top`}>
+                <CheckSummaryText summary={pr.checks} running={pr.task.status === 'running'} />
+              </TableCell>
               <TableCell className={`${DESKTOP} align-top [overflow-wrap:anywhere]`}>{pr.task.title}</TableCell>
               <TableCell className={`${DESKTOP} align-top ${MONO}`}>{pr.branch}</TableCell>
               <TableCell className={`${DESKTOP} align-top whitespace-nowrap text-muted-foreground`}>

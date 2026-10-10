@@ -162,6 +162,8 @@ function engineeringFailureText(
       return 'GitHub wouldn’t apply branch protection to the new repository, so it wasn’t used: without protection, main could be changed without passing checks. Use a public repository or a plan that supports protected branches, then start a new project.';
     case 'repository_not_adopted':
       return 'A repository with this name already exists and wasn’t created by AI Company, so it wasn’t used. Rename or remove it, then retry.';
+    case 'provider_mismatch':
+      return 'This project’s repository was created with a different Git provider than the worker now uses. Switch the worker back to that provider, or ask an admin to move the repository.';
     case 'sandbox_unavailable':
       return `The isolated container for checks couldn’t start on the worker. Nothing was merged.${retryTail(context)}`;
     default:
