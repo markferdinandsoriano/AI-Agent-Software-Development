@@ -5,7 +5,7 @@
   "packageManager": "pnpm@12.10.1",
   "engines": { "node": ">=24" },
   "scripts": {
-    "dev": "turbo run dev --filter=@aico/api --filter=@aico/web",
+    "dev": "turbo run dev --filter=@aico/api --filter=@aico/web --filter=@aico/worker",
     "build": "turbo run build",
     "typecheck": "turbo run typecheck",
     "lint": "turbo run lint",
