@@ -28,6 +28,19 @@ describe('apps/api dependency rule (docs/architecture/overview.md)', () => {
     expect(messages.filter((m) => m.includes('Only apps/worker runs agents'))).toHaveLength(1);
   });
 
+  it('rejects git and sandbox packages: only the worker runs git and podman (Phase 4)', async () => {
+    const messages = await restrictedImports(
+      [
+        "import { LocalGitProvider } from '@aico/git-provider';",
+        "import { PodmanSandboxRunner } from '@aico/execution-sandbox';",
+        'export const used = [LocalGitProvider, PodmanSandboxRunner];',
+        '',
+      ].join('\n'),
+    );
+    expect(messages).toHaveLength(2);
+    expect(messages.filter((m) => m.includes('Only apps/worker runs'))).toHaveLength(2);
+  });
+
   it('allows @aico/orchestration/control', async () => {
     expect(await restrictedImports("import { retryTask } from '@aico/orchestration/control';\nexport const used = retryTask;\n")).toEqual([]);
   });

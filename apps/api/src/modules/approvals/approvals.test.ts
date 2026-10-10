@@ -12,6 +12,8 @@ import {
   testPrisma,
   type TestSession,
 } from '../../../test/helpers.ts';
+import { FakeTransport } from '@aico/agent-runtime';
+import { planningOnly } from '@aico/orchestration/testing';
 import { runProjectWork } from '../../../test/orchestration.ts';
 
 let app: FastifyInstance;
@@ -53,7 +55,7 @@ describe('GET /approvals', () => {
           { role: 'ENGINEERING_LEAD', runnable: true, dependsOn: ['requirements', 'backlog'] },
           { role: 'PRODUCT_MANAGER', runnable: true, dependsOn: ['requirements'] },
           { role: 'BUSINESS_ANALYST', runnable: true, dependsOn: [] },
-          { role: 'FRONTEND', runnable: false, dependsOn: ['technical-plan'] },
+          { role: 'SECURITY', runnable: false, dependsOn: ['technical-plan'] },
         ],
       },
     });
@@ -109,7 +111,7 @@ describe('POST /approvals/:id/approve and /reject', () => {
     expect(opposite.statusCode).toBe(409);
     expect(errorResponseSchema.parse(opposite.json()).error).toMatchObject({ code: 'APPROVAL_ALREADY_DECIDED', details: { status: 'approved' } });
 
-    await runProjectWork(project.id);
+    await runProjectWork(project.id, new FakeTransport({ respond: planningOnly() }));
     expect((await testPrisma.project.findUniqueOrThrow({ where: { id: project.id } })).status).toBe('completed');
   });
 

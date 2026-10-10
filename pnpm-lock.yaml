@@ -248,6 +248,12 @@ importers:
       '@aico/config':
         specifier: workspace:*
         version: link:../../packages/config
+      '@aico/execution-sandbox':
+        specifier: workspace:*
+        version: link:../../packages/execution-sandbox
+      '@aico/git-provider':
+        specifier: workspace:*
+        version: link:../../packages/git-provider
       '@aico/observability':
         specifier: workspace:*
         version: link:../../packages/observability

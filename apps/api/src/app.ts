@@ -21,6 +21,7 @@ import { overviewRoutes } from './modules/overview/routes.ts';
 import { projectRoutes } from './modules/projects/routes.ts';
 import { approvalRoutes } from './modules/approvals/routes.ts';
 import { artifactRoutes } from './modules/artifacts/routes.ts';
+import { checkRunRoutes, pullRequestRoutes, repositoryRoutes } from './modules/repositories/routes.ts';
 import { organizationRoutes } from './modules/organization/routes.ts';
 import { runRoutes } from './modules/runs/routes.ts';
 import { taskRoutes } from './modules/tasks/routes.ts';
@@ -59,6 +60,9 @@ const routes: { plugin: FastifyPluginAsyncZod; prefix: string }[] = [
   { plugin: runRoutes, prefix: '/runs' },
   { plugin: approvalRoutes, prefix: '/approvals' },
   { plugin: artifactRoutes, prefix: '/artifacts' },
+  { plugin: repositoryRoutes, prefix: '/repositories' },
+  { plugin: pullRequestRoutes, prefix: '/pull-requests' },
+  { plugin: checkRunRoutes, prefix: '/check-runs' },
   { plugin: usageRoutes, prefix: '/usage' },
   { plugin: organizationRoutes, prefix: '/organization' },
   { plugin: eventRoutes, prefix: '/events' },

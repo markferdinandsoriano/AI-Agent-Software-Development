@@ -103,7 +103,7 @@ export async function getArtifact(
   id: string,
 ): Promise<ArtifactDetail> {
   const { row, content } = await loadVerified(prisma, store, log, ctx, id);
-  const [versions, inputs] = await Promise.all([
+  const [versions, inputs, pullRequest] = await Promise.all([
     prisma.artifact.findMany({
       where: { taskId: row.taskId, organizationId: ctx.organizationId },
       select: { id: true, version: true, createdAt: true },
@@ -112,6 +112,13 @@ export async function getArtifact(
     row.task.artifactInputIds.length === 0
       ? Promise.resolve([] as ArtifactRefDto[])
       : prisma.artifact.findMany({ where: { id: { in: row.task.artifactInputIds }, organizationId: ctx.organizationId }, select: artifactRefSelect }),
+    // A code change's merged pull request (Phase 4); its diff stats are in the content.
+    row.kind === 'code_change'
+      ? prisma.pullRequest.findFirst({
+          where: { organizationId: ctx.organizationId, taskId: row.taskId, status: 'merged' },
+          select: { id: true, number: true, repositoryId: true, repository: { select: { name: true } } },
+        })
+      : Promise.resolve(null),
   ]);
   const inputOrder = new Map(row.task.artifactInputIds.map((inputId, i) => [inputId, i]));
   return {
@@ -119,6 +126,9 @@ export async function getArtifact(
     content,
     versions: versions.map((v) => ({ id: v.id, version: v.version, createdAt: v.createdAt.toISOString() })),
     inputArtifacts: [...inputs].sort((a, b) => (inputOrder.get(a.id) ?? 0) - (inputOrder.get(b.id) ?? 0)),
+    pullRequest: pullRequest
+      ? { id: pullRequest.id, number: pullRequest.number, repositoryId: pullRequest.repositoryId, repositoryName: pullRequest.repository.name }
+      : null,
   };
 }
 

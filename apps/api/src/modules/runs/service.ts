@@ -11,7 +11,7 @@ import {
 import { notFound } from '../../lib/errors.ts';
 import { toPage } from '../../lib/pagination.ts';
 import type { OrgContext } from '../../plugins/auth.ts';
-import { agentRefSelect, EMPTY_USAGE, formatUsd, type RunUsage, storageFailureOf, toAgentRef } from '../projects/mappers.ts';
+import { agentRefSelect, EMPTY_USAGE, engineeringRunFields, formatUsd, type RunUsage, storageFailureOf, toAgentRef } from '../projects/mappers.ts';
 
 const runSelect = {
   id: true,
@@ -28,6 +28,9 @@ const runSelect = {
   retryable: true,
   costUnknown: true,
   createdAt: true,
+  failureDetail: true,
+  guardrailReasons: true,
+  runTimeoutSeconds: true,
   agent: { select: agentRefSelect },
   task: { select: { title: true, maxAttempts: true } },
   project: { select: { name: true } },
@@ -94,6 +97,7 @@ export async function listRuns(prisma: PrismaClient, ctx: OrgContext, query: Run
       storageFailure: storageFailureOf(row),
       costUnknown: row.costUnknown,
       createdAt: row.createdAt.toISOString(),
+      ...engineeringRunFields(row),
     };
   });
   return { items, nextCursor: page.nextCursor };

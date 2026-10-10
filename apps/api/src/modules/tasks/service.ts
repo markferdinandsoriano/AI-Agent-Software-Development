@@ -1,11 +1,12 @@
 import type { Prisma, PrismaClient } from '@aico/database';
 import { retryTask } from '@aico/orchestration/control';
-import { AUDIT_ACTIONS, type BoardTask, TASK_STATUSES, type TaskListQuery, type TaskListResponse, type TaskStatusCounts } from '@aico/shared';
+import { type ApprovalKind, AUDIT_ACTIONS, type BoardTask, TASK_STATUSES, type TaskListQuery, type TaskListResponse, type TaskStatusCounts } from '@aico/shared';
 import { recordAudit } from '../../lib/audit.ts';
 import { runControl } from '../../lib/control.ts';
 import { toPage } from '../../lib/pagination.ts';
 import type { OrgContext } from '../../plugins/auth.ts';
 import { agentRefSelect, toAgentRef } from '../projects/mappers.ts';
+import { pendingApprovalKinds, taskPullRequests } from '../repositories/pull-requests.ts';
 
 const boardSelect = {
   id: true,
@@ -25,7 +26,19 @@ const boardSelect = {
 } as const;
 type BoardRow = Prisma.TaskGetPayload<{ select: typeof boardSelect }>;
 
-function toBoardTask(row: BoardRow): BoardTask {
+type Db = PrismaClient | Prisma.TransactionClient;
+
+/** Board extras (Phase 4): the latest pull request of coding tasks and the approval awaiting tasks wait for. */
+async function boardExtras(db: Db, organizationId: string, rows: BoardRow[]) {
+  const coding = rows.filter((r) => r.assigneeRole === 'FRONTEND' || r.assigneeRole === 'BACKEND').map((r) => r.id);
+  const awaiting = [...new Set(rows.filter((r) => r.status === 'awaiting_approval').map((r) => r.projectId))];
+  const [pullRequests, approvalKinds] = await Promise.all([taskPullRequests(db, organizationId, coding), pendingApprovalKinds(db, organizationId, awaiting)]);
+  return { pullRequests, approvalKinds };
+}
+
+function toBoardTask(row: BoardRow, extras: Awaited<ReturnType<typeof boardExtras>>): BoardTask {
+  const latest = extras.pullRequests.get(row.id)?.latest;
+  const approvalKind: ApprovalKind | null = row.status === 'awaiting_approval' ? (extras.approvalKinds.get(row.id) ?? null) : null;
   return {
     id: row.id,
     projectId: row.projectId,
@@ -41,6 +54,8 @@ function toBoardTask(row: BoardRow): BoardTask {
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     finishedAt: row.finishedAt?.toISOString() ?? null,
+    latestPullRequest: latest ? { id: latest.id, number: latest.number, mergeState: latest.mergeState } : null,
+    approvalKind,
   };
 }
 
@@ -68,7 +83,8 @@ export async function listTasks(prisma: PrismaClient, ctx: OrgContext, query: Ta
   const counts = Object.fromEntries(TASK_STATUSES.map((status) => [status, 0])) as TaskStatusCounts;
   for (const row of grouped) counts[row.status] = row._count._all;
   const page = toPage(rows, query.limit);
-  return { items: page.items.map(toBoardTask), nextCursor: page.nextCursor, counts };
+  const extras = await boardExtras(prisma, ctx.organizationId, page.items);
+  return { items: page.items.map((row) => toBoardTask(row, extras)), nextCursor: page.nextCursor, counts };
 }
 
 /** POST /tasks/:id/retry (REQ-14): the orchestration control re-queues the task; audited when it changed. */
@@ -102,6 +118,6 @@ export async function retry(
         ip: options.ip,
       });
     }
-    return toBoardTask(task);
+    return toBoardTask(task, await boardExtras(tx, ctx.organizationId, [task]));
   });
 }

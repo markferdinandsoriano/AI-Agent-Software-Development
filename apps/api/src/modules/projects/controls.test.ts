@@ -12,6 +12,8 @@ import {
   testPrisma,
   type TestSession,
 } from '../../../test/helpers.ts';
+import { FakeTransport } from '@aico/agent-runtime';
+import { planningOnly } from '@aico/orchestration/testing';
 import { runProjectWork } from '../../../test/orchestration.ts';
 
 let app: FastifyInstance;
@@ -146,7 +148,7 @@ describe('GET /projects/:id and task outputs', () => {
   it('no longer embeds outputs; serves each on demand (REQ-21)', async () => {
     const owner = await company();
     const project = await startProject(app, owner);
-    await runProjectWork(project.id);
+    await runProjectWork(project.id, new FakeTransport({ respond: planningOnly() }));
     const viewer = await createMemberSession(app, owner.organizationId, 'VIEWER');
     const detail = projectDetailSchema.parse(
       (await app.inject({ method: 'GET', url: `/api/v1/projects/${project.id}`, headers: authed(viewer.cookie) })).json(),
@@ -154,7 +156,7 @@ describe('GET /projects/:id and task outputs', () => {
     expect(detail.status).toBe('completed');
     for (const task of detail.tasks) expect(task).not.toHaveProperty('output');
     const root = detail.tasks[0]!;
-    const pm = detail.tasks.find((t) => t.assigneeRole === 'FRONTEND')!;
+    const pm = detail.tasks.find((t) => t.assigneeRole === 'SECURITY')!;
     expect(root.hasOutput).toBe(true);
     expect(pm.hasOutput).toBe(false);
     expect(detail.runs.every((run) => run.costUnknown === false)).toBe(true);
