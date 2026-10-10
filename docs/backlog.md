@@ -47,7 +47,8 @@ Monorepo, shared contract, PostgreSQL and Prisma with integrity constraints, ses
 - The latest-per-task artifact list (`GET /artifacts`) uses a NOT EXISTS over newer versions; its cost grows with superseded versions. Past about 5 versions per task, add a `latest` marker (a separate table or a partial index) instead.
 - The API sends no response compression. Add it at the reverse proxy if the API is ever exposed beyond the web server.
 - `GET /projects/:id/handoffs` carries every task's full objective (up to 4,000 characters, ≤ 51 tasks). Truncate objectives in the list if projects grow.
-- The filesystem artifact store checks intermediate directories by path, not by file descriptor (ADR 0009 Consequences); a hardened driver would use descriptor-relative operations.
+- The filesystem artifact store checks intermediate directories by path, not by file descriptor (ADR 0009 Consequences); a hardened driver would use descriptor-relative operations. Fold in `artifacts:gc --apply`: it lists the store twice (plan, then delete) and applies the 50% rail only to the first listing; the hardened driver should delete from one snapshot.
+- Real-model run, 2026-10-10 (master, `claude-cli`, `claude-haiku-5-5`, fake-free): the full chain CEO → BA → PM → Eng Lead succeeded on the first try for $0.038820 in total. The PM produced 9 epics with 29 stories; the Eng Lead produced 32 engineering tasks, and its call took 194 s, within the 300 s default then in force, which is why PM and Eng Lead runs now default to 900 s (`WORKER_PLANNING_RUN_TIMEOUT_SECONDS`). The per-agent cost and time split was not recorded in the repository; add it here from the run log.
 
 ## Phase 2: Functional Agent Orchestration (2A and 2B done)
 1. Spike and ADR: durable workflow engine (Temporal vs a PostgreSQL job table with an outbox).

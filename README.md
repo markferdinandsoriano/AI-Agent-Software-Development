@@ -81,7 +81,8 @@ The test and e2e helpers drop and recreate the `public` schema before each run. 
 | `WORKER_QUEUE` | worker | `orchestration` | Job queue to poll. Keep the default (the API enqueues there); tests use a private queue |
 | `WORKER_DEFAULT_DAILY_LIMIT_USD` | worker, api | `5.00` | Daily cost ceiling for agents whose configuration has no daily cost limit, enforced by the worker like an agent's own limit. The API reads it only to report effective limits on the Budget page and to refuse retries: **set the same value for both** |
 | `WORKER_DEFAULT_RUN_BUDGET_USD` | worker | `0.50` | `--max-budget-usd` for agents without a daily cost limit (with a limit, the remaining daily budget is used) |
-| `WORKER_RUN_TIMEOUT_SECONDS` | worker | `300` | Deadline for one run, including the corrective call |
+| `WORKER_RUN_TIMEOUT_SECONDS` | worker | `300` | Deadline for one run, including the corrective call (CEO and Business Analyst) |
+| `WORKER_PLANNING_RUN_TIMEOUT_SECONDS` | worker | `900` | The same deadline for Product Manager and Engineering Lead runs, whose outputs are large (a real Eng Lead call took 194 s) |
 | `WORKER_HEARTBEAT_MS` | worker | `30000` | Lease renewal interval (100–30000). Each heartbeat also checks for an owner cancel, so it bounds how long a cancelled run keeps going (plus the CLI's 5 s kill grace). e2e uses 500 |
 | `WORKER_FAKE_DELAY_MS` | worker | `0` | Simulated latency per call for the `fake` transport |
 | `WORKER_HEALTH_PORT` / `WORKER_HEALTH_HOST` | worker | unset / `127.0.0.1` | When set, serves `GET /health` (200 while polling, 503 otherwise) |
