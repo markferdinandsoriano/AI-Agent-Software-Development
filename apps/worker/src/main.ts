@@ -5,7 +5,7 @@ import { createPrismaClient } from '@aico/database';
 import { createLogger } from '@aico/observability';
 import { Orchestrator } from '@aico/orchestration';
 import { ORCHESTRATION_QUEUE } from '@aico/shared';
-import { type WorkerEnv, loadWorkerEnv } from './env.ts';
+import { type WorkerEnv, loadWorkerEnv, workerPoolSize } from './env.ts';
 import { type HealthServer, startHealthServer } from './health.ts';
 import { createTransport } from './transport.ts';
 import { Worker } from './worker.ts';
@@ -23,7 +23,7 @@ try {
 }
 
 const logger = createLogger({ name: 'worker', level: env.LOG_LEVEL });
-const prisma = createPrismaClient(env.DATABASE_URL);
+const prisma = createPrismaClient(env.DATABASE_URL, { poolSize: workerPoolSize(env) });
 const transport = createTransport(env);
 const orchestrator = new Orchestrator({
   prisma,
@@ -33,6 +33,7 @@ const orchestrator = new Orchestrator({
   workerId: `${hostname()}:${process.pid}`,
   runTimeoutMs: env.WORKER_RUN_TIMEOUT_SECONDS * 1000,
   defaultRunBudgetUsd: env.WORKER_DEFAULT_RUN_BUDGET_USD,
+  defaultDailyLimitUsd: env.WORKER_DEFAULT_DAILY_LIMIT_USD,
 });
 const worker = new Worker({ orchestrator, concurrency: env.WORKER_CONCURRENCY, pollIntervalMs: env.WORKER_POLL_INTERVAL_MS, logger });
 let health: HealthServer | undefined;

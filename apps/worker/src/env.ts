@@ -9,7 +9,8 @@ export const workerEnvSchema = z
     DATABASE_URL: z.string().min(1),
     /** Defaults to `fake` under NODE_ENV=test and `claude-cli` otherwise (ADR 0007). */
     WORKER_MODEL_TRANSPORT: z.enum(MODEL_TRANSPORTS).optional(),
-    WORKER_CONCURRENCY: int(1, 32).default(2),
+    /** Capped at 8: each in-flight run holds a model call and needs pool headroom (see workerPoolSize). */
+    WORKER_CONCURRENCY: int(1, 8).default(2),
     WORKER_POLL_INTERVAL_MS: int(50, 60_000).default(1000),
     CLAUDE_CLI_PATH: z.string().min(1).default('claude'),
     /** Transport cap per run for agents without a daily cost limit (A-6). */
@@ -17,6 +18,11 @@ export const workerEnvSchema = z
       .string()
       .regex(/^\d{1,4}(\.\d{1,6})?$/, 'Expected a USD amount such as 0.50')
       .default('0.50'),
+    /** Daily cost ceiling for agents whose configuration sets no dailyCostLimitUsd. */
+    WORKER_DEFAULT_DAILY_LIMIT_USD: z
+      .string()
+      .regex(/^\d{1,6}(\.\d{1,2})?$/, 'Expected a USD amount such as 5.00')
+      .default('5.00'),
     WORKER_RUN_TIMEOUT_SECONDS: int(10, 3600).default(300),
     /** Simulated latency for the fake transport (e2e can observe running tasks). */
     WORKER_FAKE_DELAY_MS: int(0, 600_000).default(0),
@@ -52,4 +58,9 @@ export function loadWorkerEnv(source: Record<string, string | undefined> = proce
   const result = workerEnvSchema.safeParse(source);
   if (!result.success) throw new Error(`Invalid worker configuration:\n${z.prettifyError(result.error)}`);
   return result.data;
+}
+
+/** One connection per in-flight run's transactions, plus headroom for the poll loop, the reaper and heartbeats. */
+export function workerPoolSize(env: Pick<WorkerEnv, 'WORKER_CONCURRENCY'>): number {
+  return env.WORKER_CONCURRENCY + 3;
 }

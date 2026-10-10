@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
-import { loadWorkerEnv } from './env.ts';
+import { loadWorkerEnv, workerPoolSize } from './env.ts';
 import { createTransport } from './transport.ts';
 
 const base = { DATABASE_URL: 'postgresql://localhost/x' };
@@ -16,6 +16,7 @@ describe('loadWorkerEnv', () => {
       WORKER_POLL_INTERVAL_MS: 1000,
       CLAUDE_CLI_PATH: 'claude',
       WORKER_DEFAULT_RUN_BUDGET_USD: '0.50',
+      WORKER_DEFAULT_DAILY_LIMIT_USD: '5.00',
       WORKER_RUN_TIMEOUT_SECONDS: 300,
       LOG_LEVEL: 'info',
     });
@@ -26,7 +27,10 @@ describe('loadWorkerEnv', () => {
   it('requires DATABASE_URL and validates numbers and amounts', () => {
     expect(() => loadWorkerEnv({})).toThrow(/DATABASE_URL/);
     expect(() => loadWorkerEnv({ ...base, WORKER_CONCURRENCY: '0' })).toThrow(/WORKER_CONCURRENCY/);
+    expect(() => loadWorkerEnv({ ...base, WORKER_CONCURRENCY: '9' })).toThrow(/WORKER_CONCURRENCY/);
+    expect(loadWorkerEnv({ ...base, WORKER_CONCURRENCY: '8' }).WORKER_CONCURRENCY).toBe(8);
     expect(() => loadWorkerEnv({ ...base, WORKER_DEFAULT_RUN_BUDGET_USD: 'lots' })).toThrow(/WORKER_DEFAULT_RUN_BUDGET_USD/);
+    expect(() => loadWorkerEnv({ ...base, WORKER_DEFAULT_DAILY_LIMIT_USD: '-1' })).toThrow(/WORKER_DEFAULT_DAILY_LIMIT_USD/);
   });
 
   it('refuses the anthropic-api transport (not implemented)', () => {
@@ -36,6 +40,12 @@ describe('loadWorkerEnv', () => {
   it('refuses the fake transport in production', () => {
     expect(() => loadWorkerEnv({ ...base, NODE_ENV: 'production', WORKER_MODEL_TRANSPORT: 'fake' })).toThrow(/production/);
     expect(loadWorkerEnv({ ...base, NODE_ENV: 'production' }).WORKER_MODEL_TRANSPORT).toBe('claude-cli');
+  });
+});
+
+describe('workerPoolSize', () => {
+  it('sizes the database pool to the concurrency plus headroom for polling and heartbeats', () => {
+    expect(workerPoolSize(loadWorkerEnv({ ...base, WORKER_CONCURRENCY: '8' }))).toBe(11);
   });
 });
 

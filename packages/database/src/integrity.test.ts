@@ -209,6 +209,18 @@ describe('database integrity', () => {
     }
   });
 
+  it('honours a configured pool size', async () => {
+    const small = createPrismaClient(TEST_DATABASE_URL, { poolSize: 1 });
+    try {
+      // With one connection, two concurrent sleeps run one after the other.
+      const started = Date.now();
+      await Promise.all([small.$queryRaw`SELECT pg_sleep(0.3)::text`, small.$queryRaw`SELECT pg_sleep(0.3)::text`]);
+      expect(Date.now() - started).toBeGreaterThanOrEqual(550);
+    } finally {
+      await small.$disconnect();
+    }
+  });
+
   it('refuses to reset a non-test database', async () => {
     await expect(resetDatabase('postgresql://postgres:postgres@127.0.0.1:54329/ai_company')).rejects.toThrow(
       /Refusing to reset database "ai_company"/,

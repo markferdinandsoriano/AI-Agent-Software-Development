@@ -1,6 +1,7 @@
 generator client {
-  provider = "prisma-client"
-  output   = "../src/generated/prisma"
+  provider        = "prisma-client"
+  previewFeatures = ["partialIndexes"]
+  output          = "../src/generated/prisma"
 }
 
 datasource db {
@@ -433,6 +434,8 @@ model Job {
   updatedAt      DateTime     @updatedAt @db.Timestamptz(3)
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
 
-  @@index([queue, status, runAfter])
-  @@index([queue, status, leaseExpiresAt])
+  /// Partial indexes: done/dead jobs accumulate but are never polled, so they stay out of the claim and reaper indexes.
+  /// Predicates are written in PostgreSQL's normalized form (IN becomes = ANY) so `migrate dev` sees no drift.
+  @@index([queue, status, runAfter], where: raw("status = ANY (ARRAY['queued'::\"JobStatus\", 'leased'::\"JobStatus\"])"))
+  @@index([queue, status, leaseExpiresAt], where: raw("status = 'leased'::\"JobStatus\""))
 }
