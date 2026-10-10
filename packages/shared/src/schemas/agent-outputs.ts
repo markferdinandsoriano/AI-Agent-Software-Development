@@ -779,6 +779,25 @@ export interface ReviewReferenceContext {
   testCaseIds: readonly string[];
   /** The open defects of the reviewer's source sent in the prompt: `previousDefects` lists each exactly once (A-17). */
   openDefectIds: readonly string[];
+  /**
+   * Each open defect's identity (`reviewDefectIdentity`, by id): a defect the output marks `fixed` while one of its own
+   * findings (or, QA, a `not_covered` criterion) has the same identity is a contradiction the reviewer must correct (CR-1).
+   */
+  openDefectIdentities?: ReadonlyMap<string, string>;
+}
+
+/**
+ * A review finding's identity: category, path, CWE and the normalized title (case and spacing). The defect fingerprint
+ * is sha256 of `<source>|<identity>` (A-16); the same identity re-reports the same defect.
+ */
+export function reviewDefectIdentity(input: { category: string; path: string | null | undefined; cwe: string | null | undefined; title: string }): string {
+  const title = input.title.trim().toLowerCase().replace(/\s+/g, ' ');
+  return `${input.category}|${input.path ?? ''}|${input.cwe ?? ''}|${title}`;
+}
+
+/** The title of the `high` missing-test finding synthesized for a `not_covered` acceptance criterion (REQ-40). */
+export function missingTestTitle(criterionIndex: number): string {
+  return `Acceptance criterion ${criterionIndex} has no test`;
 }
 
 /**
@@ -931,6 +950,30 @@ function reviewReferenceIssues(schemaId: 'security.review' | 'qa.review', output
     });
   }
   issues.push(...exactlyOnceIssues('previousDefects', output.previousDefects.map((d) => d.defectId), ctx.openDefectIds, 'defect'));
+  if (ctx.openDefectIdentities && ctx.openDefectIdentities.size > 0) {
+    // CR-1: what this review reports, by identity (its findings, and QA's not_covered criteria as missing-test findings).
+    const reported = new Map<string, string>();
+    output.findings.forEach((f, i) => {
+      const identity = reviewDefectIdentity({ category: f.category, path: f.path, cwe: 'cwe' in f ? f.cwe : null, title: f.title });
+      if (!reported.has(identity)) reported.set(identity, `findings.${i}`);
+    });
+    if (schemaId === 'qa.review') {
+      (output as QaReviewOutput).criteria.forEach((c, i) => {
+        if (c.status !== 'not_covered') return;
+        const identity = reviewDefectIdentity({ category: 'missing_test', path: null, cwe: null, title: missingTestTitle(c.index) });
+        if (!reported.has(identity)) reported.set(identity, `criteria.${i}`);
+      });
+    }
+    output.previousDefects.forEach((d, i) => {
+      if (d.status !== 'fixed') return;
+      const identity = ctx.openDefectIdentities?.get(d.defectId);
+      const where = identity === undefined ? undefined : reported.get(identity);
+      if (where === undefined) return;
+      issues.push(
+        `previousDefects.${i}.status: The defect "${d.defectId}" is marked fixed, but "${where}" of this review reports the same problem again. Mark it still_present, or remove that entry if the defect really is fixed.`,
+      );
+    });
+  }
   return issues;
 }
 

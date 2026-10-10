@@ -20,10 +20,12 @@ import {
   codeChangeArtifactSchema,
   engineerCodeChangeOutputSchema,
   findOutputAcceptanceIssues,
+  missingTestTitle,
   outputJsonSchema,
   parseAgentOutput,
   qaReviewOutputSchema,
   qaTestPlanOutputSchema,
+  reviewDefectIdentity,
   securityReviewOutputSchema,
 } from './agent-outputs.ts';
 import { approvalSchema, approveApprovalBodySchema, approvalTaskIds, pendingApprovalSchema } from './approvals.ts';
@@ -218,7 +220,7 @@ const qaReview = {
   findings: [],
   previousDefects: [],
 };
-const reviewContext = (over: Partial<{ criteriaCount: number; testCaseIds: string[]; openDefectIds: string[] }> = {}) => ({
+const reviewContext = (over: Partial<{ criteriaCount: number; testCaseIds: string[]; openDefectIds: string[]; openDefectIdentities: Map<string, string> }> = {}) => ({
   review: {
     trackedFiles: new Map([
       ['api/src/briefs.ts', 10],
@@ -265,6 +267,24 @@ describe('security.review and qa.review v1 (REQ-39, AC-31, AC-32)', () => {
     expect(noNotes[0]).toMatch(/not testable/);
     const unknownDefect = findOutputAcceptanceIssues('security.review', { ...securityReview, previousDefects: [{ defectId: id2, status: 'fixed', note: 'ok' }] }, reviewContext({ openDefectIds: [id] }));
     expect(unknownDefect).toEqual([expect.stringMatching(/Unknown defect id/), expect.stringMatching(/is missing/)]);
+  });
+
+  it('a defect marked fixed that the same review reports again is a corrective issue (CR-1)', () => {
+    const identity = reviewDefectIdentity({ category: finding.category, path: finding.path, cwe: finding.cwe, title: finding.title });
+    const ctx = reviewContext({ openDefectIds: [id], openDefectIdentities: new Map([[id, identity]]) });
+    const fixedAgain = { ...securityReview, previousDefects: [{ defectId: id, status: 'fixed', note: 'Fixed.' }] };
+    expect(findOutputAcceptanceIssues('security.review', fixedAgain, ctx)).toEqual([expect.stringMatching(/^previousDefects\.0\.status: .*"findings\.0".*still_present/)]);
+    // The title is compared normalized (case and spacing), as the fingerprint does.
+    const retitled = { ...fixedAgain, findings: [{ ...finding, title: '  sql BUILT   from input ' }] };
+    expect(findOutputAcceptanceIssues('security.review', retitled, ctx)).toHaveLength(1);
+    expect(findOutputAcceptanceIssues('security.review', { ...fixedAgain, previousDefects: [{ defectId: id, status: 'still_present', note: 'Still.' }] }, ctx)).toEqual([]);
+    expect(findOutputAcceptanceIssues('security.review', { ...fixedAgain, findings: [] }, ctx)).toEqual([]);
+    // QA: a criterion answered not_covered is the synthesized missing-test defect of that criterion.
+    const missing = reviewDefectIdentity({ category: 'missing_test', path: null, cwe: null, title: missingTestTitle(1) });
+    const qaCtx = reviewContext({ openDefectIds: [id], openDefectIdentities: new Map([[id, missing]]) });
+    const notCovered = { ...qaReview, criteria: [{ ...qaReview.criteria[0]!, status: 'not_covered', tests: [], testCaseIds: [] }], previousDefects: [{ defectId: id, status: 'fixed', note: 'Covered now.' }] };
+    expect(findOutputAcceptanceIssues('qa.review', notCovered, qaCtx)).toEqual([expect.stringMatching(/^previousDefects\.0\.status: .*"criteria\.0"/)]);
+    expect(findOutputAcceptanceIssues('qa.review', { ...notCovered, criteria: qaReview.criteria }, qaCtx)).toEqual([]);
   });
 });
 
