@@ -1,0 +1,35 @@
+import { render, screen, within } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
+import { completedProject, project, run, task } from '../../../test/project-fixtures';
+import { ProjectTotals } from './project-totals';
+
+describe('ProjectTotals', () => {
+  it('shows the API totals with the test-transport label for fake runs', () => {
+    render(<ProjectTotals project={completedProject()} />);
+    const card = screen.getByRole('region', { name: 'Cost and usage' });
+    const total = within(card).getByText('Total cost').nextElementSibling;
+    expect(total).toHaveTextContent('$0.013200');
+    expect(total).toHaveTextContent('Test transport');
+    expect(within(card).getByText('Runs').nextElementSibling).toHaveTextContent('2');
+    expect(within(card).getByText('Input tokens').nextElementSibling).toHaveTextContent('3,000');
+    expect(within(card).getByText('Output tokens').nextElementSibling).toHaveTextContent('1,250');
+    expect(within(card).queryByText('Cache read tokens')).not.toBeInTheDocument();
+    expect(within(card).getByText('Includes every run, including failed and retried ones. Costs are reported by the model transport for each run.')).toBeInTheDocument();
+  });
+
+  it('shows zero cost verbatim and cache tokens when present, without a test label for real runs', () => {
+    const root = task();
+    render(
+      <ProjectTotals
+        project={project({
+          runs: [run(root.id)],
+          totals: { runCount: 1, inputTokens: 0, outputTokens: 0, cacheReadTokens: 12, cacheWriteTokens: 0, costUsd: '0.000000' },
+        })}
+      />,
+    );
+    expect(screen.getByText('$0.000000')).toBeInTheDocument();
+    expect(screen.getByText('Cache read tokens').nextElementSibling).toHaveTextContent('12');
+    expect(screen.getByText('Cache write tokens').nextElementSibling).toHaveTextContent('0');
+    expect(screen.queryByText('Test transport')).not.toBeInTheDocument();
+  });
+});
