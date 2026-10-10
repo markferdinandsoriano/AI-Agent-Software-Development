@@ -5,11 +5,11 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { FAKE_OUTPUTS, type FakeReply, type FakeResponder, type FakeScenario, FakeTransport, fakeLeakedToken, fakeSecurityReview, fakeTestPlan, type GenerateRequest, type ModelTransport } from '@aico/agent-runtime';
-import { createPrismaClient, type Prisma } from '@aico/database';
+import { createPrismaClient, type Prisma, type PrismaClient } from '@aico/database';
 import { TEST_DATABASE_URL } from '@aico/database/testing';
 import { type FakeAuditResponder, FakeSandboxRunner, type FakeSandboxResponder, type SandboxRunRequest } from '@aico/execution-sandbox';
-import { type GitProvider, GitWorkspace, LocalGitProvider, scanSecrets, squashMessage } from '@aico/git-provider';
-import { createLogger } from '@aico/observability';
+import { type GitProvider, GitProviderError, GitWorkspace, LocalGitProvider, scanSecrets, squashMessage } from '@aico/git-provider';
+import { createLogger, type Logger } from '@aico/observability';
 import { DEFAULT_QUALITY_POLICY, type EngineeringLeadTechnicalPlanOutput, type QualityGatePayload, type QualityPolicy } from '@aico/shared';
 import { createAgent, createCompany, createProject, testArtifactStore, uniqueQueue } from '../test/fixtures.ts';
 import { cancelProject, decideApproval } from './control.ts';
@@ -56,6 +56,9 @@ interface SetupOptions {
   reviewCallTimeoutMs?: number;
   decisionReserveMs?: number;
   codingRunTimeoutMs?: number;
+  logger?: Logger;
+  /** The client the orchestrator and pipeline use (tests inject failures into single queries). */
+  wrapPrisma?: (client: PrismaClient) => PrismaClient;
 }
 
 async function setup(options: SetupOptions = {}) {
@@ -73,10 +76,10 @@ async function setup(options: SetupOptions = {}) {
   const transport = options.transport ? options.transport(fake) : fake;
   const store = testArtifactStore();
   const orch = new Orchestrator({
-    prisma,
+    prisma: options.wrapPrisma ? options.wrapPrisma(prisma) : prisma,
     transport,
     artifactStore: store,
-    logger,
+    logger: options.logger ?? logger,
     queue: uniqueQueue('quality'),
     workerId: 'w1',
     heartbeatMs: options.heartbeatMs ?? 30_000,
@@ -239,6 +242,178 @@ describe('a blocking security finding fixed in round 1 (AC-34)', () => {
   });
 });
 
+/** A logger whose warn lines the test reads. */
+function capturingLogger() {
+  const lines: { level: number; msg: string; error?: { message: string } }[] = [];
+  const log = createLogger({ name: 'test', level: 'warn', destination: { write: (line: string) => void lines.push(JSON.parse(line) as (typeof lines)[number]) } });
+  return { log, warnings: () => lines.filter((l) => l.level === 40) };
+}
+
+describe('best-effort steps that fail are logged, not swallowed (CR-3, the merge lease release)', () => {
+  it('a failure to enforce the organization limit after a review is a warning; the run still merges', async () => {
+    const captured = capturingLogger();
+    const s = await setup({ logger: captured.log });
+    const real = s.orch.enforceOrganizationLimit.bind(s.orch);
+    // The review runner passes only `calls`; the orchestrator's own completion passes the whole result.
+    s.orch.enforceOrganizationLimit = async (organizationId, result) => {
+      if (!('status' in result)) throw new Error('connection reset');
+      return real(organizationId, result);
+    };
+    await s.orch.drain();
+    expect((await s.byKey('api')).status).toBe('succeeded');
+    const warned = captured.warnings().filter((l) => l.msg === 'Could not enforce the organization cost limit after a review');
+    expect(warned).toHaveLength(2);
+    expect(warned[0]!.error).toMatchObject({ message: 'connection reset' });
+  });
+
+  it('a failed merge lease release is a warning; the merge stands', async () => {
+    const captured = capturingLogger();
+    let releases = 0;
+    const s = await setup({
+      logger: captured.log,
+      wrapPrisma: (client) =>
+        new Proxy(client, {
+          get(target, prop) {
+            if (prop === '$executeRaw') {
+              return (strings: TemplateStringsArray, ...values: unknown[]) =>
+                // The second release is the merge's (the first is the repository provisioning's).
+                strings.join('?').includes('"mergeLeaseToken" = NULL') && ++releases === 2 ? Promise.reject(new Error('connection reset')) : target.$executeRaw(strings, ...values);
+            }
+            const value = Reflect.get(target, prop, target) as unknown;
+            return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+          },
+        }),
+    });
+    await s.orch.drain();
+    expect((await s.byKey('api')).status).toBe('succeeded');
+    expect(releases).toBeGreaterThanOrEqual(2);
+    expect(captured.warnings().filter((l) => l.msg === 'Could not release the merge lease; it expires on its own')).toHaveLength(1);
+  });
+});
+
+describe('a defect marked fixed that the same review reports again (CR-1)', () => {
+  it('gets the corrective call; the defect stays open and blocking and the round is changes_requested', async () => {
+    const respond: FakeResponder = (request) => {
+      if (request.outputSchemaId !== 'security.review') return { kind: 'fixture' };
+      const inputs = handoffInputs(request.prompt);
+      const open = inputs.openDefects as { id: string; category: 'injection'; cwe: string; path: string; line: number; title: string }[];
+      if (inputs.round !== 1 || open.length === 0) return { kind: 'fixture' };
+      const d = open[0]!;
+      const again = { id: 'SF-1', severity: 'high' as const, category: d.category, cwe: d.cwe, path: d.path, line: d.line, title: d.title, description: 'Still unvalidated.', recommendation: 'Validate it.' };
+      // The first answer contradicts itself (fixed, and reported again); the corrected one says still_present.
+      const corrective = request.prompt.includes('<validation_errors>');
+      return { kind: 'output', output: { summary: 'Still there.', scope: ['input'], findings: [again], previousDefects: [{ defectId: d.id, status: corrective ? 'still_present' : 'fixed', note: 'n' }] } };
+    };
+    const s = await setup({ scenarios: { api: 'security_fixed_round1' }, quality: { maxRemediationRounds: 1 }, respond });
+    await s.orch.drain();
+    const api = await s.byKey('api');
+    expect(api.status).toBe('awaiting_approval');
+    const round1 = reviewPrompts(s, 'security.review').filter((r) => handoffInputs(r.prompt).round === 1);
+    expect(round1).toHaveLength(2);
+    expect(round1[1]!.prompt).toMatch(/previousDefects\.0\.status: The defect [^ ]+ is marked fixed, but [^ ]*findings\.0/);
+    const pr = await pullRequestOf(s, api.id);
+    expect(pr.reviews.filter((r) => r.kind === 'security').map((r) => [r.round, r.verdict])).toEqual([
+      [0, 'changes_requested'],
+      [1, 'changes_requested'],
+    ]);
+    const defects = await prisma.defect.findMany({ where: { pullRequestId: pr.id } });
+    expect(defects.map((d) => [d.status, d.blocking])).toEqual([['open', true]]);
+    expect(((await prisma.approval.findFirstOrThrow({ where: { subjectId: api.id } })).payload as unknown as QualityGatePayload).stoppedBecause).toBe('rounds_exhausted');
+  });
+
+  it('a contradiction still there after the corrective call fails the review as invalid, never as a fix', async () => {
+    const respond: FakeResponder = (request) => {
+      if (request.outputSchemaId !== 'security.review') return { kind: 'fixture' };
+      const inputs = handoffInputs(request.prompt);
+      const open = inputs.openDefects as { id: string; category: 'injection'; cwe: string; path: string; line: number; title: string }[];
+      if (inputs.round !== 1 || open.length === 0) return { kind: 'fixture' };
+      const d = open[0]!;
+      const again = { id: 'SF-1', severity: 'high' as const, category: d.category, cwe: d.cwe, path: d.path, line: d.line, title: d.title, description: 'x', recommendation: 'y' };
+      return { kind: 'output', output: { summary: 'Fixed.', scope: [], findings: [again], previousDefects: [{ defectId: d.id, status: 'fixed', note: 'n' }] } };
+    };
+    const s = await setup({ scenarios: { api: 'security_fixed_round1' }, respond });
+    await s.orch.drain();
+    const api = await s.byKey('api');
+    expect(api.status).toBe('failed');
+    expect(await prisma.agentRun.findFirstOrThrow({ where: { taskId: api.id, parentRunId: null } })).toMatchObject({ failureDetail: 'review_invalid' });
+    const pr = await pullRequestOf(s, api.id);
+    expect(pr.status).toBe('closed');
+    expect(await prisma.defect.count({ where: { pullRequestId: pr.id, status: 'fixed' } })).toBe(0);
+  });
+});
+
+describe('what the git provider sees: statuses and bodies (R1: AC-24, A-21)', () => {
+  /** A provider that records every status and body it is given, in order, around the local provider. */
+  const recordingProvider = (log: { kind: 'status' | 'open' | 'body' | 'merge'; state?: string; text: string }[]) => (local: LocalGitProvider) => {
+    const base: GitProvider = local;
+    return Object.assign(Object.create(local) as LocalGitProvider, {
+      publishStatus: async (input: Parameters<GitProvider['publishStatus']>[0]) => {
+        log.push({ kind: 'status', state: input.state, text: input.description });
+        return base.publishStatus(input);
+      },
+      openPullRequest: async (input: Parameters<GitProvider['openPullRequest']>[0]) => {
+        log.push({ kind: 'open', text: input.body });
+        return base.openPullRequest(input);
+      },
+      updatePullRequestBody: async (input: Parameters<GitProvider['updatePullRequestBody']>[0]) => {
+        log.push({ kind: 'body', text: input.body });
+        return base.updatePullRequestBody(input);
+      },
+      merge: async (input: Parameters<LocalGitProvider['merge']>[0]) => {
+        log.push({ kind: 'merge', text: `#${input.number}` });
+        return local.merge(input);
+      },
+    });
+  };
+
+  /** No finding, defect or path text reaches a status description or a pull request body (A-21). */
+  async function expectNoDefectText(log: { text: string }[], pullRequestId: string) {
+    const defects = await prisma.defect.findMany({ where: { pullRequestId } });
+    expect(defects.length).toBeGreaterThan(0);
+    const published = log.map((e) => e.text).join('\n');
+    for (const d of defects) {
+      for (const text of [d.id, d.title, d.description, d.recommendation, d.findingId, d.cwe, d.path]) {
+        if (text) expect(published).not.toContain(text);
+      }
+    }
+  }
+
+  it('success only after the reviews pass, immediately before the merge; no defect text anywhere', async () => {
+    const log: { kind: 'status' | 'open' | 'body' | 'merge'; state?: string; text: string }[] = [];
+    const s = await setup({ scenarios: { api: 'security_fixed_round1' }, gitProvider: recordingProvider(log) });
+    await s.orch.drain();
+    const api = await s.byKey('api');
+    expect(api.status).toBe('succeeded');
+    const statuses = log.filter((e) => e.kind === 'status');
+    const successes = statuses.filter((e) => e.state === 'success');
+    expect(successes).toEqual([{ kind: 'status', state: 'success', text: 'quality gate passed' }]);
+    const success = log.indexOf(successes[0]!);
+    // Both review rounds (round 0 asked for changes, round 1 passed) ran before it; nothing but pending came earlier.
+    const lastReviews = log.findLastIndex((e) => e.kind === 'status' && e.text === 'security and QA reviews are running (round 1)');
+    expect(log.some((e) => e.text === 'security and QA reviews are running (round 0)')).toBe(true);
+    expect(lastReviews).toBeGreaterThan(-1);
+    expect(lastReviews).toBeLessThan(success);
+    expect(log.slice(0, success).filter((e) => e.kind === 'status').every((e) => e.state === 'pending')).toBe(true);
+    expect(log[success + 1]).toMatchObject({ kind: 'merge' });
+    const pr = await pullRequestOf(s, api.id);
+    await expectNoDefectText(log, pr.id);
+  });
+
+  it('on exhaustion: failure "awaiting owner decision", never success, no defect text anywhere', async () => {
+    const log: { kind: 'status' | 'open' | 'body' | 'merge'; state?: string; text: string }[] = [];
+    const s = await setup({ scenarios: { api: 'exhaust' }, gitProvider: recordingProvider(log) });
+    await s.orch.drain();
+    const api = await s.byKey('api');
+    expect(api.status).toBe('awaiting_approval');
+    const statuses = log.filter((e) => e.kind === 'status');
+    expect(statuses.some((e) => e.state === 'success')).toBe(false);
+    expect(statuses.at(-1)).toEqual({ kind: 'status', state: 'failure', text: 'awaiting owner decision' });
+    expect(log.some((e) => e.kind === 'merge')).toBe(false);
+    const pr = await pullRequestOf(s, api.id);
+    await expectNoDefectText(log, pr.id);
+  });
+});
+
 describe('exhaustion, the owner decision and resume (AC-36, AC-37, AC-38, AC-40)', () => {
   const exhaust = (extra: SetupOptions = {}) => setup({ scenarios: { api: 'exhaust' }, ...extra });
 
@@ -289,6 +464,59 @@ describe('exhaustion, the owner decision and resume (AC-36, AC-37, AC-38, AC-40)
     expect(await prisma.costRecord.count({ where: { runId: resume.id } })).toBe(0);
     expect(s.mainLog()[0]).toContain(`AICO-Task: ${api.id}`);
     expect(await prisma.pullRequestReview.count({ where: { parentRunId: resume.id } })).toBe(0);
+  });
+
+  it('a resume run whose merge fails retryably keeps the pull request awaiting the decision; the retry merges with no model call (CR-2)', async () => {
+    let successes = 0;
+    const s = await exhaust({
+      gitProvider: (local) =>
+        Object.assign(Object.create(local) as LocalGitProvider, {
+          publishStatus: async (input: Parameters<GitProvider['publishStatus']>[0]) => {
+            if (input.state === 'success' && successes++ === 0) throw new GitProviderError('provider_unavailable', 'GitHub failed while publishing the status (status 502).', true);
+          },
+        }),
+    });
+    await s.orch.drain();
+    const api = await s.byKey('api');
+    const pr = await pullRequestOf(s, api.id);
+    const approval = await prisma.approval.findFirstOrThrow({ where: { subjectId: api.id } });
+    await tx((db) => decideApproval(db, { organizationId: s.organizationId, approvalId: approval.id, userId: s.userId, decision: 'approve', reason: 'Ship it', queue: s.orch.queue }));
+    const calls = s.fake.requests.length;
+    const [job] = await s.orch.claim(1);
+    expect(await s.orch.process(job!)).toBe('retry');
+    const first = await prisma.agentRun.findFirstOrThrow({ where: { taskId: api.id, parentRunId: null, attempt: 2 } });
+    expect(first).toMatchObject({ status: 'failed', retryable: true });
+    // Still open and waiting for the accepted decision: the retry resumes it.
+    expect(await prisma.pullRequest.findUniqueOrThrow({ where: { id: pr.id } })).toMatchObject({ status: 'open', phase: 'awaiting_decision', closedReason: null });
+    expect((await s.byKey('api')).status).toBe('queued');
+    await s.makeDue();
+    await s.orch.drain();
+    expect((await s.byKey('api')).status).toBe('succeeded');
+    expect(await prisma.pullRequest.findUniqueOrThrow({ where: { id: pr.id } })).toMatchObject({ status: 'merged' });
+    expect(s.fake.requests.length).toBe(calls);
+    const retry = await prisma.agentRun.findFirstOrThrow({ where: { taskId: api.id, parentRunId: null, attempt: 3 } });
+    expect(retry.status).toBe('succeeded');
+    expect(await prisma.costRecord.count({ where: { runId: { in: [first.id, retry.id] } } })).toBe(0);
+    expect(s.mainLog()[0]).toContain(`AICO-Task: ${api.id}`);
+  });
+
+  it('a resume run whose merge fails without a retry closes the pull request (CR-2)', async () => {
+    const s = await exhaust({
+      gitProvider: (local) =>
+        Object.assign(Object.create(local) as LocalGitProvider, {
+          publishStatus: async (input: Parameters<GitProvider['publishStatus']>[0]) => {
+            if (input.state === 'success') throw new GitProviderError('provider_refused', 'GitHub refused the status (status 403).', false);
+          },
+        }),
+    });
+    await s.orch.drain();
+    const api = await s.byKey('api');
+    const pr = await pullRequestOf(s, api.id);
+    const approval = await prisma.approval.findFirstOrThrow({ where: { subjectId: api.id } });
+    await tx((db) => decideApproval(db, { organizationId: s.organizationId, approvalId: approval.id, userId: s.userId, decision: 'approve', reason: 'Ship it', queue: s.orch.queue }));
+    await s.orch.drain();
+    expect((await s.byKey('api')).status).toBe('failed');
+    expect(await prisma.pullRequest.findUniqueOrThrow({ where: { id: pr.id } })).toMatchObject({ status: 'closed', closedReason: 'run_failed' });
   });
 
   it('reruns install, build, lint and test with trigger resumed when main moved before the resume run (AC-38)', async () => {
@@ -761,6 +989,35 @@ describe('policy snapshot, docs-only changes and the test-results file (AC-6, AC
   });
 });
 
+/**
+ * The orchestrator's heartbeat, pausable (R4): `pause` stops renewals and waits for one in flight, so a lease the test
+ * expires is not renewed behind its back; `resume` lets the next renewal find the lease gone.
+ */
+function pausableHeartbeat(orch: Orchestrator) {
+  const real = orch.heartbeat.bind(orch);
+  const inFlight = new Set<Promise<unknown>>();
+  let paused = false;
+  orch.heartbeat = (job) => {
+    if (paused) return Promise.resolve('held' as const);
+    const renewal = real(job);
+    inFlight.add(renewal);
+    renewal.then(
+      () => inFlight.delete(renewal),
+      () => inFlight.delete(renewal),
+    );
+    return renewal;
+  };
+  return {
+    pause: async () => {
+      paused = true;
+      await Promise.allSettled([...inFlight]);
+    },
+    resume: () => {
+      paused = false;
+    },
+  };
+}
+
 describe('cancel and crash during reviews (AC-43, AC-44)', () => {
   /** A transport whose review calls wait until released (or aborted). */
   function holdingReviews(release: Promise<void>) {
@@ -814,6 +1071,7 @@ describe('cancel and crash during reviews (AC-43, AC-44)', () => {
       release = r;
     });
     const s = await setup({ transport: holdingReviews(gate), heartbeatMs: 100 });
+    const heartbeats = pausableHeartbeat(s.orch);
     await s.runPlanning();
     const [job] = await s.orch.claim(1);
     const running = s.orch.process(job!);
@@ -822,9 +1080,12 @@ describe('cancel and crash during reviews (AC-43, AC-44)', () => {
     while ((await prisma.agentRun.count({ where: { taskId: api.id, parentRunId: { not: null }, status: 'running' } })) < 2 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
     const coding = await prisma.agentRun.findFirstOrThrow({ where: { taskId: api.id, parentRunId: null } });
     expect(existsSync(path.join(s.workspaceRoot, 'rv', coding.id))).toBe(true);
-    // The worker "dies": its lease expires and another worker reaps it.
+    // The worker "dies": its heartbeat stops (no renewal in flight), its lease expires and another worker reaps it.
+    await heartbeats.pause();
     await prisma.job.update({ where: { id: job!.id }, data: { leaseExpiresAt: new Date(Date.now() - 1000) } });
     expect(await s.orch.withWorkerId('w2').reapExpiredLeases()).toBe(1);
+    // Back to life: its next renewal finds the lease gone and stops the run.
+    heartbeats.resume();
     const reaped = await prisma.agentRun.findMany({ where: { taskId: api.id, attempt: 1 } });
     expect(reaped).toHaveLength(3);
     expect(reaped.every((r) => r.status === 'failed' && r.failureCategory === 'timeout')).toBe(true);

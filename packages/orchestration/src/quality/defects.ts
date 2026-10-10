@@ -2,7 +2,10 @@ import { createHash } from 'node:crypto';
 import { isProtectedPath } from '@aico/git-provider';
 import {
   type DefectSource,
+  missingTestTitle,
   type QaReviewOutput,
+  reviewDefectIdentity,
+  type ReviewVerdict,
   type SecurityReviewOutput,
   type Severity,
   SEVERITIES,
@@ -18,8 +21,7 @@ const sha256 = (value: string) => createHash('sha256').update(value).digest('hex
 
 /** A review finding's fingerprint: source, category, path, CWE and the normalized title (A-16). */
 export function reviewFingerprint(input: { source: DefectSource; category: string; path: string | null; cwe: string | null; title: string }): string {
-  const title = input.title.trim().toLowerCase().replace(/\s+/g, ' ');
-  return sha256(`${input.source}|${input.category}|${input.path ?? ''}|${input.cwe ?? ''}|${title}`);
+  return sha256(`${input.source}|${reviewDefectIdentity(input)}`);
 }
 
 /** A secret hit's fingerprint (never the value: its own 12-hex fingerprint). */
@@ -77,7 +79,7 @@ export function reviewFindings(kind: 'security' | 'qa', output: SecurityReviewOu
         severity: 'high',
         category: 'missing_test',
         cwe: null,
-        title: `Acceptance criterion ${c.index} has no test`,
+        title: missingTestTitle(c.index),
         description: `Criterion ${c.index}: ${acceptanceCriteria[c.index - 1] ?? ''}`.slice(0, 2000),
         recommendation: 'Add a test that covers this acceptance criterion.',
         path: null,
@@ -98,4 +100,38 @@ export function severityCounts(severities: readonly Severity[]): Record<Severity
 
 export function isBlocking(severity: Severity, blockSeverity: Severity): boolean {
   return severityAtLeast(severity, blockSeverity);
+}
+
+/** One finding settled against the open defects: the defect it becomes (an open one with its fingerprint, or new). */
+export type SettledFinding = RecordedFinding & { defectId: string; isNew: boolean; fingerprint: string };
+
+/**
+ * Settles a validated review against the pull request's open defects of its source (REQ-40, REQ-43): which defect each
+ * finding becomes, which open defects are fixed, and the verdict. A defect the review marks `fixed` while one of its
+ * findings re-reports it (same fingerprint) stays open (CR-1): the contradiction is ignored, never a fix.
+ */
+export function settleReview(input: {
+  kind: 'security' | 'qa';
+  output: SecurityReviewOutput | QaReviewOutput;
+  acceptanceCriteria: readonly string[];
+  openDefects: readonly { id: string; blocking: boolean; fingerprint: string }[];
+  blockSeverity: Severity;
+  newId: () => string;
+}): { findings: SettledFinding[]; fixedIds: string[]; contradictedIds: string[]; verdict: ReviewVerdict } {
+  const source: DefectSource = input.kind === 'security' ? 'security_review' : 'qa_review';
+  const byFingerprint = new Map(input.openDefects.map((d) => [d.fingerprint, d.id]));
+  const findings = reviewFindings(input.kind, input.output, input.acceptanceCriteria).map((finding): SettledFinding => {
+    const fingerprint = reviewFingerprint({ source, category: finding.category, path: finding.path, cwe: finding.cwe, title: finding.title });
+    const existing = byFingerprint.get(fingerprint);
+    const defectId = existing ?? input.newId();
+    if (!existing) byFingerprint.set(fingerprint, defectId);
+    return { ...finding, fingerprint, defectId, isNew: !existing };
+  });
+  const reReported = new Set(findings.filter((f) => !f.isNew).map((f) => f.defectId));
+  const marked = input.output.previousDefects.filter((d) => d.status === 'fixed').map((d) => d.defectId);
+  const fixedIds = marked.filter((id) => !reReported.has(id));
+  const contradictedIds = marked.filter((id) => reReported.has(id));
+  const stillBlocking =
+    input.openDefects.some((d) => d.blocking && !fixedIds.includes(d.id)) || findings.some((f) => f.isNew && isBlocking(f.severity, input.blockSeverity));
+  return { findings, fixedIds, contradictedIds, verdict: stillBlocking ? 'changes_requested' : 'passed' };
 }

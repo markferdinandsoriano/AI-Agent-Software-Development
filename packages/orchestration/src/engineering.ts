@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { lstat, readFile, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
 import {
   type AgentRunResult,
@@ -13,9 +12,9 @@ import {
   type RuntimeEvent,
   type TaskHandoff,
 } from '@aico/agent-runtime';
-import { type ArtifactStore, auditLogStorageKey, checkLogStorageKey, uuidv7 } from '@aico/artifact-store';
+import { type ArtifactStore, checkLogStorageKey, uuidv7 } from '@aico/artifact-store';
 import { Prisma, type PrismaClient } from '@aico/database';
-import { CappedLog, logTail, type SandboxRunner } from '@aico/execution-sandbox';
+import { logTail, type SandboxRunner } from '@aico/execution-sandbox';
 import {
   agentTextLines,
   branchNameFor,
@@ -30,8 +29,6 @@ import {
   removeWorkspace,
   renderPullRequestBody,
   scanSecrets,
-  type SecretFinding,
-  secretScanReport,
   squashMessage,
   TEMPLATE_VERSION,
   workspacePaths,
@@ -69,9 +66,13 @@ import {
   type TestCase,
 } from '@aico/shared';
 import { checkPreCall, orgLimitReached, runBudgetUsd } from './budget.ts';
+import { describeError } from './describe-error.ts';
+import { cancelled, Fatal } from './fatal.ts';
 import { lockProject, orgSpentTodayUsd, spentTodayUsd } from './queue.ts';
-import { type Advisory, parseAuditReport } from './quality/audit.ts';
-import { auditFingerprint, secretFingerprint, severityCounts } from './quality/defects.ts';
+import { runDependencyAudit } from './quality/audit-run.ts';
+import type { CheckRunRecord } from './quality/check-records.ts';
+import { severityCounts } from './quality/defects.ts';
+import { recordSecrets } from './quality/secrets.ts';
 import { capText, LOG_TAIL_FOR_QA_BYTES, parseTestResults, REVIEW_DIFF_MAX_BYTES, type TestEvidence, TEST_RESULTS_MAX_BYTES } from './quality/evidence.ts';
 import { type ReviewOutcome, type ReviewerPick, ReviewRunner } from './quality/reviews.ts';
 import { suspendAgent, writeEvents } from './workflow.ts';
@@ -108,11 +109,6 @@ export interface PipelineBudget {
   defaultRunBudgetUsd: string;
   defaultDailyLimitUsd: string | null;
   enforceOrganizationLimit: (organizationId: string, calls: readonly CallRecord[]) => Promise<unknown>;
-}
-
-/** Only an error's name and message reach logs: git stderr and response bodies never do (S-Sug3). */
-function describeError(error: unknown): { name: string; message: string } {
-  return error instanceof Error ? { name: error.name, message: error.message.slice(0, 300) } : { name: 'Error', message: String(error).slice(0, 300) };
 }
 
 /** The quality-gate decision a coding run ends with (REQ-46): written atomically with the run's end by completion. */
@@ -163,8 +159,11 @@ export interface CodingRunInput {
   policy: QualityPolicy;
   /** The reviewers chosen at preflight (REQ-32); a kind off by policy is absent. */
   reviewers: Partial<Record<ReviewKind, ReviewerPick>>;
-  /** Set when the run resumes an accepted quality gate (REQ-48): no model call, merge only. */
-  resume: { pullRequestId: string } | null;
+  /**
+   * Set when the run resumes an accepted quality gate (REQ-48): no model call, merge only. A retryable failure keeps the
+   * pull request open and awaiting the decision so the retry resumes it, unless this is the final attempt (CR-2).
+   */
+  resume: { pullRequestId: string; finalAttempt: boolean } | null;
   /** The test cases of the task's key (REQ-12), also given to the QA review. */
   testCases: TestCase[];
   testCasesTruncated: boolean;
@@ -180,26 +179,7 @@ const DEFAULT_REVIEW_CALL_TIMEOUT_MS = 600_000;
 const DEFAULT_DECISION_RESERVE_MS = 300_000;
 const DEFAULT_MERGE_LEASE_MS = 120_000;
 const LOG_TAIL_BYTES = 8 * 1024;
-const AUDIT_CACHE_HOURS = 24;
-const AUDIT_STALE_DAYS = 7;
-const AUDIT_LOG_MAX_BYTES = 256 * 1024;
-/** The audit container's own cap (P-5): a manifest-only `npm audit` needs seconds; a hung registry must not take 5 min. */
-export const AUDIT_TIMEOUT_MAX_MS = 60_000;
 const TX_OPTIONS = { timeout: 15_000, maxWait: 10_000 } as const;
-
-class Fatal extends Error {
-  constructor(
-    readonly failure: RunFailure,
-    readonly detail: RunFailureDetail | null,
-    readonly status: 'failed' | 'cancelled' | 'timed_out' = 'failed',
-    readonly failedStep: CheckStep | null = null,
-    readonly block: CodingOutcome['block'] = null,
-  ) {
-    super(failure.message);
-  }
-}
-
-const cancelled = () => new Fatal({ category: 'model_error', message: 'The run was stopped.', retryable: true }, null, 'cancelled');
 
 function providerFatal(error: unknown, fallback: string): Fatal {
   if (error instanceof GitProviderError) {
@@ -322,6 +302,8 @@ export class EngineeringPipeline {
     const pendingCost = () => acc.calls.reduce((sum, call) => sum.plus(call.costUsd), new Prisma.Decimal(0));
     let workspace: GitWorkspace | null = null;
     let result: AgentRunResult = { status: 'failed', calls: [], events: [], costUnknown: false };
+    /** The failure the run ended with (the catch below), for the resume rule of the finally (CR-2). */
+    let ended: Fatal | null = null;
     const finish = (r: AgentRunResult) => ({
       result: { ...r, calls: acc.calls, events: [...pre, ...acc.events, ...post], costUnknown: acc.costUnknown || r.costUnknown },
       outcome,
@@ -539,7 +521,13 @@ export class EngineeringPipeline {
           outcome.pullRequestId = pr.id;
           const trigger: CheckRunTrigger = mode === 'remediation' ? 'remediation' : ctx.callIndex === 0 ? 'initial' : 'corrected';
           // The secrets record of this head: passed (blocking hits never get here), non-blocking hits tracked as defects.
-          await this.recordSecrets(input, { pullRequestId: pr.id, repositoryId: repository.id, head, trigger, findings, emit: ctx.emit });
+          await recordSecrets({ prisma: this.prisma, storeCheckRun: (row) => this.storeCheckRun(input, row, ctx.emit) }, input, {
+            pullRequestId: pr.id,
+            repositoryId: repository.id,
+            head,
+            trigger,
+            findings,
+          });
           const checks = await this.runChecks(input, ws, repository.name, {
             pullRequestId: pr.id,
             head,
@@ -570,7 +558,12 @@ export class EngineeringPipeline {
           }
           // The dependency audit (REQ-26, REQ-27): not the agent's fault when it fails, so never a corrective issue (A-4).
           await this.setPhase(pr.id, 'scanning');
-          const audit = await this.runAudit(input, ws, { pullRequestId: pr.id, repositoryId: repository.id, head, trigger, deadline, signal, emit: ctx.emit });
+          const audit = await runDependencyAudit(
+            { prisma: this.prisma, artifactStore: this.artifactStore, sandbox: this.options.sandbox, stepTimeoutMs: this.stepTimeoutMs, storeCheckRun: (row) => this.storeCheckRun(input, row, ctx.emit) },
+            input,
+            ws,
+            { pullRequestId: pr.id, repositoryId: repository.id, head, trigger, deadline, signal, emit: ctx.emit },
+          );
           if (audit.error) {
             outcome.failureDetail = 'check_infrastructure';
             outcome.failedStep = 'audit';
@@ -754,13 +747,23 @@ export class EngineeringPipeline {
       if (fatal.failedStep) outcome.failedStep = fatal.failedStep;
       if (fatal.block) outcome.block = fatal.block;
       outcome.decision = null;
+      ended = fatal;
       return finish({ ...result, status: fatal.status, output: undefined, failure: fatal.failure });
     } finally {
-      // A pull request waiting for an owner decision stays open (REQ-46); every other unmerged one closes.
+      // A pull request waiting for an owner decision stays open (REQ-46), and so does an accepted one whose resume run
+      // failed retryably (CR-2): back to awaiting_decision, the retry merges it without a model call. Every other
+      // unmerged one closes (a conflict, the owner's cancel, a failure without a retry).
       if (outcome.pullRequestId && !outcome.merged && !outcome.decision) {
-        await this.closeIfOpen(outcome.pullRequestId, this.closedReasonFor(outcome, signal)).catch((error: unknown) =>
-          log.warn({ error: describeError(error) }, 'Could not close the pull request'),
-        );
+        const resumeRetry =
+          input.resume !== null &&
+          outcome.pullRequestId === input.resume.pullRequestId &&
+          !input.resume.finalAttempt &&
+          ended !== null &&
+          ended.failure.retryable &&
+          outcome.failureDetail !== 'merge_conflict' &&
+          !ownerCancelled();
+        const settle = resumeRetry ? this.setPhase(outcome.pullRequestId, 'awaiting_decision') : this.closeIfOpen(outcome.pullRequestId, this.closedReasonFor(outcome, signal));
+        await settle.catch((error: unknown) => log.warn({ error: describeError(error) }, resumeRetry ? 'Could not put the pull request back to awaiting its decision' : 'Could not close the pull request'));
       }
       const removal = workspace ? workspace.remove() : removeWorkspace(this.options.workspaceRoot, input.runId);
       await removal.catch((error: unknown) => log.warn({ error: describeError(error) }, 'Could not remove the workspace'));
@@ -999,10 +1002,10 @@ export class EngineeringPipeline {
   /** The transport cap of a remediation call, recomputed from what the agent and the organization have left (REQ-44). */
   private async remediationBudgetUsd(input: CodingRunInput, pending: Prisma.Decimal): Promise<string> {
     const [spent, organization] = await Promise.all([
-      spentTodayUsd(this.prisma as unknown as Prisma.TransactionClient, input.organizationId, input.agentId),
+      spentTodayUsd(this.prisma, input.organizationId, input.agentId),
       this.prisma.organization.findUniqueOrThrow({ where: { id: input.organizationId }, select: { dailyCostLimitUsd: true } }),
     ]);
-    const orgSpent = organization.dailyCostLimitUsd === null ? null : (await orgSpentTodayUsd(this.prisma as unknown as Prisma.TransactionClient, input.organizationId)).plus(pending);
+    const orgSpent = organization.dailyCostLimitUsd === null ? null : (await orgSpentTodayUsd(this.prisma, input.organizationId)).plus(pending);
     const config = await this.prisma.agentConfigVersion.findUniqueOrThrow({ where: { id: input.agentConfigVersionId }, select: { dailyCostLimitUsd: true } });
     return runBudgetUsd({
       spentTodayUsd: spent.plus(pending),
@@ -1110,19 +1113,7 @@ export class EngineeringPipeline {
 
   private async storeCheckRun(
     input: CodingRunInput,
-    row: {
-      pullRequestId: string;
-      head: string;
-      step: CheckStep;
-      status: CheckRunStatus;
-      trigger: CheckRunTrigger;
-      durationMs: number;
-      exitCode: number | null;
-      timeoutSeconds: number | null;
-      log: Buffer;
-      logTruncated: boolean;
-      summary: string;
-    },
+    row: CheckRunRecord,
     emit: (t: RuntimeEvent['type'], p: Record<string, unknown>) => void,
   ): Promise<string> {
     const checkRunId = uuidv7();
@@ -1159,230 +1150,6 @@ export class EngineeringPipeline {
     });
     emit('check.finished', { checkRunId, step: row.step, status: row.status, durationMs: row.durationMs, exitCode: row.exitCode, trigger: row.trigger, sha: row.head });
     return checkRunId;
-  }
-
-  /** The `secrets` record (REQ-20): passed, the redacted report as its log, non-blocking hits as open defects. */
-  private async recordSecrets(
-    input: CodingRunInput,
-    ctx: { pullRequestId: string; repositoryId: string; head: string; trigger: CheckRunTrigger; findings: SecretFinding[]; emit: (t: RuntimeEvent['type'], p: Record<string, unknown>) => void },
-  ): Promise<void> {
-    await this.storeCheckRun(
-      input,
-      {
-        pullRequestId: ctx.pullRequestId,
-        head: ctx.head,
-        step: 'secrets',
-        status: 'passed',
-        trigger: ctx.trigger,
-        durationMs: 0,
-        exitCode: null,
-        timeoutSeconds: null,
-        log: Buffer.from(secretScanReport(ctx.findings, input.policy.blockSeverity), 'utf8'),
-        logTruncated: false,
-        summary: ctx.findings.length === 0 ? 'No secrets found.' : `${ctx.findings.length} non-blocking finding(s), tracked as defects.`,
-      },
-      ctx.emit,
-    );
-    if (ctx.findings.length === 0) return;
-    const existing = new Set(
-      (await this.prisma.defect.findMany({ where: { pullRequestId: ctx.pullRequestId, source: 'secrets', status: 'open' }, select: { fingerprint: true } })).map((d) => d.fingerprint),
-    );
-    const fresh = ctx.findings
-      .map((f) => ({ f, fingerprint: secretFingerprint({ ruleId: f.ruleId, path: f.path, fingerprint12: f.fingerprint12 }) }))
-      .filter(({ fingerprint }) => !existing.has(fingerprint) && existing.add(fingerprint));
-    if (fresh.length === 0) return;
-    await this.prisma.defect.createMany({
-      data: fresh.map(({ f, fingerprint }) => ({
-        organizationId: input.organizationId,
-        projectId: input.projectId,
-        repositoryId: ctx.repositoryId,
-        taskId: input.taskId,
-        pullRequestId: ctx.pullRequestId,
-        runId: input.runId,
-        source: 'secrets' as const,
-        severity: f.severity,
-        category: 'secrets',
-        title: `Possible secret (${f.ruleId}) in ${f.path.slice(0, 150)}`.slice(0, 200),
-        description: `The secret scanner matched rule ${f.ruleId} ${f.line === 0 ? `in the file name ${f.path} (masked)` : `at ${f.path}:${f.line}`}. The value is never stored.`.slice(0, 2000),
-        recommendation: 'Move the value to configuration read at runtime, or confirm it is not a secret.',
-        path: f.path.startsWith('agent:') ? null : f.path,
-        line: f.path.startsWith('agent:') || f.line < 1 ? null : f.line,
-        fingerprint,
-        blocking: false,
-        remediable: false,
-        round: 0,
-        ruleId: f.ruleId,
-        preview: f.preview.slice(0, 100),
-      })),
-    });
-  }
-
-  /**
-   * The dependency audit (REQ-26, REQ-27): `lockfileSha256` from git; a result under 24 h old is reused; otherwise the
-   * manifest-only container runs; a failed run falls back to a result up to 7 days old (stale), else `error` (fail
-   * closed). Advisories at or above the policy's severity become repository-scoped defects; an accepted or won't-fix one
-   * does not block; a fixed or obsolete one that is reported again becomes a new open defect (S5-3); an open one missing
-   * from this audit becomes fixed. The container gets min(step timeout, 60 s) (P-5).
-   */
-  private async runAudit(
-    input: CodingRunInput,
-    ws: GitWorkspace,
-    ctx: { pullRequestId: string; repositoryId: string; head: string; trigger: CheckRunTrigger; deadline: number; signal: AbortSignal; emit: (t: RuntimeEvent['type'], p: Record<string, unknown>) => void },
-  ): Promise<{ error: boolean; blockingIds: string[] }> {
-    const record = (status: CheckRunStatus, summary: string, log: Buffer, durationMs: number, timeoutSeconds: number | null, exitCode: number | null = null) =>
-      this.storeCheckRun(input, { pullRequestId: ctx.pullRequestId, head: ctx.head, step: 'audit', status, trigger: ctx.trigger, durationMs, exitCode, timeoutSeconds, log, logTruncated: false, summary }, ctx.emit);
-    if (!input.policy.audit) {
-      await record('skipped', 'Off by policy.', Buffer.from('The dependency audit is off in the quality policy snapshot.\n'), 0, null);
-      return { error: false, blockingIds: [] };
-    }
-    const started = Date.now();
-    const lockfile = await ws.readBlob(ctx.head, 'package-lock.json');
-    if (!lockfile) {
-      await record('error', 'The commit has no package-lock.json.', Buffer.from('No package-lock.json at the head.\n'), 0, null);
-      return { error: true, blockingIds: [] };
-    }
-    const lockfileSha256 = (await import('node:crypto')).createHash('sha256').update(lockfile).digest('hex');
-    const newest = async (hours: number) =>
-      (
-        await this.prisma.$queryRaw<{ id: string; advisories: unknown; ranAt: Date }[]>`
-          SELECT id, advisories, "ranAt" FROM "DependencyAudit"
-          WHERE "repositoryId" = ${ctx.repositoryId}::uuid AND "lockfileSha256" = ${lockfileSha256} AND status <> 'error'
-            AND "ranAt" > now() - ${hours} * interval '1 hour'
-          ORDER BY "ranAt" DESC LIMIT 1`
-      )[0] ?? null;
-    let advisories: Advisory[] | null = null;
-    let cached = false;
-    let stale: Date | null = null;
-    let containerSeconds: number | null = null;
-    let exitCode: number | null = null;
-    let log: Buffer = Buffer.alloc(0);
-    const hit = await newest(AUDIT_CACHE_HOURS);
-    if (hit) {
-      advisories = hit.advisories as Advisory[];
-      cached = true;
-    } else {
-      const scratch = await mkdtemp(path.join(tmpdir(), 'aico-audit-'));
-      try {
-        // Only the manifests and the lockfile of the head commit, from git (never the workspace, REQ-26).
-        const manifests = (await ws.treeEntries(ctx.head)).filter((e) => (e.path === 'package.json' || e.path.endsWith('/package.json') || e.path === 'package-lock.json') && !e.path.includes('node_modules/') && (e.mode === '100644' || e.mode === '100755'));
-        for (const manifest of manifests) {
-          const bytes = await ws.readBlob(ctx.head, manifest.path);
-          if (!bytes) continue;
-          const target = path.join(scratch, manifest.path);
-          await mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-          await writeFile(target, bytes, { mode: 0o644 });
-        }
-        const remaining = ctx.deadline - Date.now();
-        if (remaining <= 0) throw new Fatal({ category: 'timeout', message: 'The coding run timed out.', retryable: true }, null, 'timed_out');
-        const timeoutMs = Math.min(this.stepTimeoutMs, AUDIT_TIMEOUT_MAX_MS, remaining);
-        containerSeconds = Math.max(1, Math.round(timeoutMs / 1000));
-        const run = await this.options.sandbox.audit({ manifestDir: scratch, runId: input.runId, signal: ctx.signal, timeoutMs }).catch(() => null);
-        if (run?.aborted || ctx.signal.aborted) throw cancelled();
-        exitCode = run?.exitCode ?? null;
-        log = run?.log ?? Buffer.alloc(0);
-        const parsed = run?.status === 'completed' ? parseAuditReport(run.report.toString('utf8')) : null;
-        if (parsed) {
-          advisories = parsed;
-          const auditId = uuidv7();
-          const key = auditLogStorageKey({ organizationId: input.organizationId, projectId: input.projectId, auditId });
-          const capped = new CappedLog(AUDIT_LOG_MAX_BYTES);
-          capped.write(run?.report ?? Buffer.alloc(0));
-          const stored = await this.artifactStore.put(key, capped.toBuffer()).catch(() => null);
-          if (stored) {
-            await this.prisma.dependencyAudit.create({
-              data: {
-                id: auditId,
-                organizationId: input.organizationId,
-                repositoryId: ctx.repositoryId,
-                lockfileSha256,
-                status: parsed.length > 0 ? 'failed' : 'passed',
-                advisories: parsed as unknown as Prisma.InputJsonValue,
-                counts: severityCounts(parsed.map((a) => a.severity)),
-                logKey: key,
-                logSha256: stored.sha256,
-                logSizeBytes: stored.size,
-              },
-            });
-          }
-        } else {
-          const fallback = await newest(AUDIT_STALE_DAYS * 24);
-          if (fallback) {
-            advisories = fallback.advisories as Advisory[];
-            stale = fallback.ranAt;
-          }
-        }
-      } finally {
-        await rm(scratch, { recursive: true, force: true }).catch(() => undefined);
-      }
-    }
-    const durationMs = Date.now() - started;
-    if (!advisories) {
-      await record('error', 'The dependency audit could not run and no result from the last 7 days exists.', log.length > 0 ? log : Buffer.from('npm audit failed.\n'), durationMs, containerSeconds, exitCode);
-      ctx.emit('audit.finished', { status: 'error', cached: false, stale: false });
-      return { error: true, blockingIds: [] };
-    }
-    const blockingAdvisories = advisories.filter((a) => severityAtLeast(a.severity, input.policy.blockSeverity));
-    const blockingIds = await this.prisma.$transaction(async (tx) => {
-      await lockProject(tx, input.projectId);
-      const ids: string[] = [];
-      const fingerprints = advisories.map((a) => auditFingerprint({ advisoryId: a.id, packageName: a.package }));
-      for (const advisory of blockingAdvisories) {
-        const fingerprint = auditFingerprint({ advisoryId: advisory.id, packageName: advisory.package });
-        // S5-3: only an accepted or won't-fix decision suppresses an advisory; one whose defect was fixed or made obsolete
-        // and that is reported again blocks again, as a new open defect (the unique index allows only one live row).
-        const live = await tx.defect.findFirst({
-          where: { repositoryId: ctx.repositoryId, source: 'audit', fingerprint, status: { in: ['open', 'accepted', 'wont_fix'] } },
-          select: { id: true, status: true },
-        });
-        if (live) {
-          if (live.status === 'open') ids.push(live.id);
-          continue;
-        }
-        const created = await tx.defect.create({
-          data: {
-            organizationId: input.organizationId,
-            projectId: input.projectId,
-            repositoryId: ctx.repositoryId,
-            taskId: input.taskId,
-            pullRequestId: ctx.pullRequestId,
-            runId: input.runId,
-            source: 'audit',
-            severity: advisory.severity,
-            category: 'dependency',
-            title: `${advisory.package}: ${advisory.title}`.slice(0, 200),
-            description: `npm advisory ${advisory.id} affects ${advisory.package} ${advisory.range}.${advisory.fixAvailable ? ' A fix is available upstream.' : ''}`.slice(0, 2000),
-            recommendation: 'Update the dependency in the project template (people, not agents, change dependencies), or accept the risk.',
-            fingerprint,
-            blocking: true,
-            remediable: false,
-            findingId: advisory.id,
-            advisoryUrl: advisory.url,
-          },
-          select: { id: true },
-        });
-        ids.push(created.id);
-      }
-      // An open audit defect this audit no longer reports is fixed (REQ-27, A-5).
-      await tx.defect.updateMany({
-        where: { repositoryId: ctx.repositoryId, source: 'audit', status: 'open', fingerprint: { notIn: fingerprints } },
-        data: { status: 'fixed', resolvedAt: new Date(), resolvedByRunId: input.runId },
-      });
-      return ids;
-    }, TX_OPTIONS);
-    const summary = [
-      `${advisories.length} advisor${advisories.length === 1 ? 'y' : 'ies'}, ${blockingIds.length} blocking at or above ${input.policy.blockSeverity}`,
-      cached ? '(cached result)' : null,
-      stale ? `(stale result from ${stale.toISOString().slice(0, 10)})` : null,
-    ]
-      .filter(Boolean)
-      .join(' ');
-    const reportLog = Buffer.from(
-      `${summary}\n\n${advisories.map((a) => `- ${a.severity} ${a.package} ${a.range} advisory ${a.id}${a.url ? ` ${a.url}` : ''}`).join('\n')}\n`,
-      'utf8',
-    );
-    await record(blockingIds.length > 0 ? 'failed' : 'passed', summary, reportLog, durationMs, cached || stale ? null : containerSeconds, cached || stale ? null : exitCode);
-    ctx.emit('audit.finished', { status: blockingIds.length > 0 ? 'failed' : 'passed', cached, stale: stale !== null, advisoryCount: advisories.length, blockingAdvisoryCount: blockingIds.length });
-    return { error: false, blockingIds };
   }
 
   // ---------------------------------------------------------------------------------------------------------------
@@ -1532,10 +1299,13 @@ export class EngineeringPipeline {
     return count === 1;
   }
 
+  /** Best effort: a lease left behind expires on its own (mergeLeaseMs), but waiting runs stall until then. */
   private async releaseLease(repositoryId: string, token: string): Promise<void> {
     await this.prisma.$executeRaw`
       UPDATE "Repository" SET "mergeLeaseToken" = NULL, "mergeLeaseExpiresAt" = NULL
-      WHERE id = ${repositoryId}::uuid AND "mergeLeaseToken" = ${token}::uuid`.catch(() => undefined);
+      WHERE id = ${repositoryId}::uuid AND "mergeLeaseToken" = ${token}::uuid`.catch((error: unknown) =>
+      this.logger.warn({ repositoryId, error: describeError(error) }, 'Could not release the merge lease; it expires on its own'),
+    );
   }
 
   // ---------------------------------------------------------------------------------------------------------------

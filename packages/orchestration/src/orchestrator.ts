@@ -185,8 +185,11 @@ export interface StartedRun {
   policy: QualityPolicy;
   /** Phase 5 coding runs: the reviewers chosen at preflight (REQ-32). */
   reviewers: Partial<Record<ReviewKind, { agentId: string }>>;
-  /** Phase 5: the run resumes an accepted quality gate (REQ-48): no model call. */
-  resume: { pullRequestId: string } | null;
+  /**
+   * Phase 5: the run resumes an accepted quality gate (REQ-48): no model call. `finalAttempt`: no retry follows a
+   * failure, so the pull request closes instead of waiting for one (CR-2).
+   */
+  resume: { pullRequestId: string; finalAttempt: boolean } | null;
   /** Phase 5 coding runs: the test plan artifact of the task's `qa-test-plan` dependency (REQ-12), loaded after commit. */
   testPlan: InputArtifactRef | null;
   /** The task's delegation key (test cases are filtered by it). */
@@ -718,7 +721,7 @@ export class Orchestrator {
         const resumable = await this.resumableQualityGate(tx, task.id);
         if (resumable) {
           // REQ-48, A-9: no reviewer preflight; the pull request's own snapshot governs its merge.
-          resume = { pullRequestId: resumable.pullRequestId };
+          resume = { pullRequestId: resumable.pullRequestId, finalAttempt: job.attempts >= job.maxAttempts };
           policy = resumable.policy ?? policy;
         } else {
           const picked = await this.pickReviewers(tx, { organizationId: task.organizationId, assigneeAgentId: agent.id, policy });

@@ -21,16 +21,18 @@ import {
   type QaReviewOutput,
   type QualityGate,
   type QualityPolicy,
+  reviewDefectIdentity,
   type ReviewKind,
   type ReviewVerdict,
   type SecurityReviewOutput,
   type TestCase,
   taskIdempotencyKey,
 } from '@aico/shared';
+import { describeError } from '../describe-error.ts';
 import { checkPostCall, checkPreCall, effectiveDailyLimit, orgLimitReached, runBudgetUsd } from '../budget.ts';
 import { lockAgentRow, lockOrganizationRow, lockProject, orgSpentTodayUsd, spentTodayUsd } from '../queue.ts';
 import { runtimeEvents, suspendAgent, writeEvents } from '../workflow.ts';
-import { isBlocking, isRemediable, type RecordedFinding, reviewFindings, reviewFingerprint, severityCounts } from './defects.ts';
+import { isBlocking, isRemediable, type SettledFinding, settleReview, severityCounts } from './defects.ts';
 import { capText, type TestEvidence } from './evidence.ts';
 
 /**
@@ -168,6 +170,7 @@ export class ReviewRunner {
           criteriaCount: ctx.task.acceptanceCriteria.length,
           testCaseIds: ctx.testCases.map((c) => c.id),
           openDefectIds: openDefects.map((d) => d.id),
+          openDefectIdentities: new Map(openDefects.map((d) => [d.id, reviewDefectIdentity(d)])),
         },
       },
       workspace: { dir: ctx.exportDir, mode: 'read' },
@@ -188,7 +191,14 @@ export class ReviewRunner {
     try {
       return await this.complete(kind, started, ctx, result, openDefects);
     } finally {
-      if (result.calls.length > 0) await this.options.enforceOrganizationLimit(ctx.organizationId, result.calls).catch(() => undefined);
+      if (result.calls.length > 0) {
+        await this.options.enforceOrganizationLimit(ctx.organizationId, result.calls).catch((error: unknown) =>
+          runLogger(this.options.logger, { organizationId: ctx.organizationId, runId: started.runId, traceId: ctx.traceId }).warn(
+            { error: describeError(error) },
+            'Could not enforce the organization cost limit after a review',
+          ),
+        );
+      }
     }
   }
 
@@ -398,7 +408,7 @@ export class ReviewRunner {
     // reviewer writes this source's defects of this pull request).
     let plan: {
       output: SecurityReviewOutput | QaReviewOutput;
-      findings: (RecordedFinding & { defectId: string; isNew: boolean; fingerprint: string })[];
+      findings: SettledFinding[];
       fixedIds: string[];
       verdict: ReviewVerdict;
       document: { key: string; sha256: string; size: number };
@@ -410,18 +420,10 @@ export class ReviewRunner {
     if ((redactedOutput?.count ?? 0) + redactedEvents.count > 0) log.warn({ reviewId, redacted: (redactedOutput?.count ?? 0) + redactedEvents.count }, 'Secret values were masked in a review');
     if (result.status === 'succeeded') {
       const output = redactedOutput?.value as SecurityReviewOutput | QaReviewOutput;
-      const byFingerprint = new Map(openDefects.map((d) => [d.fingerprint, d.id]));
-      const findings = reviewFindings(kind, output, ctx.task.acceptanceCriteria).map((finding) => {
-        const fingerprint = reviewFingerprint({ source, category: finding.category, path: finding.path, cwe: finding.cwe, title: finding.title });
-        const existing = byFingerprint.get(fingerprint);
-        const defectId = existing ?? uuidv7();
-        if (!existing) byFingerprint.set(fingerprint, defectId);
-        return { ...finding, fingerprint, defectId, isNew: !existing };
-      });
-      const fixedIds = output.previousDefects.filter((d) => d.status === 'fixed').map((d) => d.defectId);
-      const stillBlocking =
-        openDefects.some((d) => d.blocking && !fixedIds.includes(d.id)) || findings.some((f) => f.isNew && isBlocking(f.severity, ctx.policy.blockSeverity));
-      const verdict: ReviewVerdict = stillBlocking ? 'changes_requested' : 'passed';
+      const settled = settleReview({ kind, output, acceptanceCriteria: ctx.task.acceptanceCriteria, openDefects, blockSeverity: ctx.policy.blockSeverity, newId: uuidv7 });
+      const { findings, fixedIds, verdict } = settled;
+      // CR-1: the corrective call asks the reviewer to resolve this; a contradiction left after it never fixes a defect.
+      if (settled.contradictedIds.length > 0) log.warn({ reviewId, defectIds: settled.contradictedIds }, 'A review marked defects fixed that it reported again; they stay open');
       const doc = {
         kind,
         output,
