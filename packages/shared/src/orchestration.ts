@@ -65,3 +65,6 @@ export const TASK_MAX_ATTEMPTS = 3;
 export function taskIdempotencyKey(taskId: string): string {
   return `task:${taskId}`;
 }
+
+/** The job queue the API enqueues project work on and the worker polls. */
+export const ORCHESTRATION_QUEUE = 'orchestration';

@@ -27,7 +27,7 @@ describe('departments', () => {
     expect(items).toHaveLength(9);
     const engineering = items.find((d) => d.name === 'Engineering')!;
     expect(items.filter((d) => d.parentDepartmentId === engineering.id)).toHaveLength(4);
-    expect(items.every((d) => d.agentCount === 0)).toBe(true);
+    expect(items.every((d) => d.agentCount === 0 && d.archivedAgentCount === 0)).toBe(true);
   });
 
   it('creates top-level and nested departments and audits them', async () => {
@@ -176,6 +176,23 @@ describe('departments', () => {
     const blocked = await app.inject({ method: 'DELETE', url: url(qa.id), headers: authed(owner.cookie) });
     expect(blocked.statusCode).toBe(409);
     expect(errorResponseSchema.parse(blocked.json()).error.details).toMatchObject({ agentCount: 1, childCount: 0 });
+  });
+
+  it('counts archived agents separately and still refuses to delete their department', async () => {
+    const owner = await signUp(app);
+    const qa = (await list(owner)).find((d) => d.name === 'Quality Assurance')!;
+    const base = { organizationId: owner.organizationId, departmentId: qa.id, role: 'QA' as const };
+    await testPrisma.agent.create({ data: { ...base, name: 'Retired', archivedAt: new Date() } });
+    await testPrisma.agent.create({ data: { ...base, name: 'Retired 2', archivedAt: new Date() } });
+    const listed = (await list(owner)).find((d) => d.id === qa.id)!;
+    expect(listed).toMatchObject({ agentCount: 0, archivedAgentCount: 2 });
+    const blocked = await app.inject({ method: 'DELETE', url: url(qa.id), headers: authed(owner.cookie) });
+    expect(blocked.statusCode).toBe(409);
+    expect(errorResponseSchema.parse(blocked.json()).error.details).toEqual({
+      agentCount: 0,
+      archivedAgentCount: 2,
+      childCount: 0,
+    });
   });
 
   it('audits updates and deletions with metadata', async () => {

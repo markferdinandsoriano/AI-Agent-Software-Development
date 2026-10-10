@@ -46,6 +46,8 @@ const VIEWER_VISIBLE_METADATA_KEYS = new Set([
   'agentId',
   'superseded',
   'fromOrganizationId',
+  'reason',
+  'projectId',
 ]);
 
 /** Viewers get a redacted view: no client IP and no personal identifiers in metadata. */

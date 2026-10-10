@@ -6,8 +6,14 @@ import { lockOrganization } from '../../lib/locks.ts';
 import type { OrgContext } from '../../plugins/auth.ts';
 import { wouldCreateCycle } from './tree.ts';
 
-const withAgentCount = { _count: { select: { agents: true } } } as const;
+/** Loads each agent's archived state so active and archived agents are counted separately. */
+const withAgentCount = { agents: { select: { archivedAt: true } } } as const;
 type DepartmentRow = Prisma.DepartmentGetPayload<{ include: typeof withAgentCount }>;
+
+function agentCounts(row: DepartmentRow): { agentCount: number; archivedAgentCount: number } {
+  const archivedAgentCount = row.agents.filter((agent) => agent.archivedAt !== null).length;
+  return { agentCount: row.agents.length - archivedAgentCount, archivedAgentCount };
+}
 
 function toDepartment(row: DepartmentRow): Department {
   return {
@@ -15,7 +21,7 @@ function toDepartment(row: DepartmentRow): Department {
     name: row.name,
     description: row.description,
     parentDepartmentId: row.parentDepartmentId,
-    agentCount: row._count.agents,
+    ...agentCounts(row),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
@@ -158,9 +164,12 @@ export async function deleteDepartment(prisma: PrismaClient, ctx: OrgContext, id
     await lockOrganization(tx, ctx.organizationId);
     const current = await findInOrg(tx, ctx, id);
     const childCount = await tx.department.count({ where: { parentDepartmentId: id, organizationId: ctx.organizationId } });
-    if (current._count.agents > 0 || childCount > 0) {
+    const { agentCount, archivedAgentCount } = agentCounts(current);
+    // Archived agents keep their department (their runs reference it), so they block deletion too.
+    if (agentCount > 0 || archivedAgentCount > 0 || childCount > 0) {
       throw conflict('Move or delete this department’s agents and sub-departments first.', {
-        agentCount: current._count.agents,
+        agentCount,
+        archivedAgentCount,
         childCount,
       });
     }

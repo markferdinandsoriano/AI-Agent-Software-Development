@@ -11,8 +11,8 @@ export const overviewRoutes: FastifyPluginAsyncZod = async (app) => {
     const now = new Date();
     const [departments, agents, enabledAgents, members, pendingInvitations, recent] = await Promise.all([
       prisma.department.count({ where: { organizationId } }),
-      prisma.agent.count({ where: { organizationId } }),
-      prisma.agent.count({ where: { organizationId, enabled: true } }),
+      prisma.agent.count({ where: { organizationId, archivedAt: null } }),
+      prisma.agent.count({ where: { organizationId, enabled: true, archivedAt: null } }),
       prisma.membership.count({ where: { organizationId } }),
       prisma.invitation.count({
         where: { organizationId, acceptedAt: null, revokedAt: null, expiresAt: { gt: now } },

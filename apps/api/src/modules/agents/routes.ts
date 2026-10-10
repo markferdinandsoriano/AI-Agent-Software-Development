@@ -12,9 +12,9 @@ import {
 } from '@aico/shared';
 import { requireOrg } from '../../plugins/auth.ts';
 import {
+  archiveAgent,
   createAgent,
   createConfigVersion,
-  deleteAgent,
   getAgent,
   listAgents,
   listConfigVersions,
@@ -43,7 +43,7 @@ export const agentRoutes: FastifyPluginAsyncZod = async (app) => {
   );
 
   app.delete('/:id', { schema: { params: idParamsSchema } }, async (request, reply) => {
-    await deleteAgent(prisma, requireOrg(request, 'ADMIN'), request.params.id, request.ip);
+    await archiveAgent(prisma, requireOrg(request, 'ADMIN'), request.params.id, request.ip);
     return reply.status(204).send();
   });
 

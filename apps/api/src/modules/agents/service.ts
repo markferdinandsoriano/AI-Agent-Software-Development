@@ -15,6 +15,8 @@ import { toPage } from '../../lib/pagination.ts';
 import type { OrgContext } from '../../plugins/auth.ts';
 import { agentInclude, configVersionInclude, toAgent, toConfigVersion } from './mappers.ts';
 
+const ARCHIVED_MESSAGE = 'This agent is archived and can no longer be changed.';
+
 function configData(config: AgentConfigInput) {
   return {
     provider: config.provider,
@@ -44,6 +46,7 @@ export async function listAgents(prisma: PrismaClient, ctx: OrgContext, query: A
   const rows = await prisma.agent.findMany({
     where: {
       organizationId: ctx.organizationId,
+      archivedAt: null,
       ...(query.departmentId ? { departmentId: query.departmentId } : {}),
       ...(query.cursor ? { id: { gt: query.cursor } } : {}),
     },
@@ -70,7 +73,7 @@ export async function createAgent(
     await assertDepartmentInOrg(tx, ctx, body.departmentId);
     if (body.role === 'CEO') {
       const existingCeo = await tx.agent.findFirst({
-        where: { organizationId: ctx.organizationId, role: 'CEO' },
+        where: { organizationId: ctx.organizationId, role: 'CEO', archivedAt: null },
         select: { id: true },
       });
       if (existingCeo) throw conflict('This organization already has a CEO agent.');
@@ -120,18 +123,24 @@ export async function updateAgent(
     if (body.departmentId) await assertDepartmentInOrg(tx, ctx, body.departmentId);
     const current = await tx.agent.findFirstOrThrow({
       where: { id, organizationId: ctx.organizationId },
-      select: { name: true, departmentId: true, enabled: true },
+      select: { name: true, departmentId: true, enabled: true, archivedAt: true, suspendedAt: true },
     });
+    if (current.archivedAt) throw conflict(ARCHIVED_MESSAGE);
     const changes: Partial<Pick<UpdateAgentBody, 'name' | 'departmentId' | 'enabled'>> = {};
     if (body.name !== undefined && body.name !== current.name) changes.name = body.name;
     if (body.departmentId !== undefined && body.departmentId !== current.departmentId) {
       changes.departmentId = body.departmentId;
     }
     if (body.enabled !== undefined && body.enabled !== current.enabled) changes.enabled = body.enabled;
-    const changedFields = Object.keys(changes);
+    // Re-enabling is how an admin lifts a budget suspension (suspension always sets enabled=false).
+    const clearsSuspension = body.enabled === true && current.suspendedAt !== null;
+    const changedFields: string[] = [...Object.keys(changes), ...(clearsSuspension ? ['suspended'] : [])];
     if (changedFields.length === 0) return loadAgent(tx, ctx, id);
 
-    await tx.agent.update({ where: { id }, data: changes });
+    await tx.agent.update({
+      where: { id },
+      data: { ...changes, ...(clearsSuspension ? { suspendedAt: null, suspendedReason: null } : {}) },
+    });
     await recordAudit(tx, {
       organizationId: ctx.organizationId,
       actorUserId: ctx.userId,
@@ -145,19 +154,20 @@ export async function updateAgent(
   });
 }
 
-export async function deleteAgent(prisma: PrismaClient, ctx: OrgContext, id: string, ip: string | null): Promise<void> {
+/** DELETE archives: history (config versions, runs, costs) stays reproducible. Idempotent. */
+export async function archiveAgent(prisma: PrismaClient, ctx: OrgContext, id: string, ip: string | null): Promise<void> {
   await prisma.$transaction(async (tx) => {
     if (!(await lockAgent(tx, ctx.organizationId, id))) throw notFound('Agent');
-    const agent = await tx.agent.findFirst({
+    const agent = await tx.agent.findFirstOrThrow({
       where: { id, organizationId: ctx.organizationId },
-      select: { name: true, role: true },
+      select: { name: true, role: true, archivedAt: true },
     });
-    if (!agent) throw notFound('Agent');
-    await tx.agent.delete({ where: { id } });
+    if (agent.archivedAt) return;
+    await tx.agent.update({ where: { id }, data: { archivedAt: new Date() } });
     await recordAudit(tx, {
       organizationId: ctx.organizationId,
       actorUserId: ctx.userId,
-      action: AUDIT_ACTIONS.AGENT_DELETED,
+      action: AUDIT_ACTIONS.AGENT_ARCHIVED,
       targetType: 'agent',
       targetId: id,
       metadata: { name: agent.name, role: agent.role },
@@ -189,6 +199,8 @@ export async function createConfigVersion(
 ): Promise<AgentConfigVersion> {
   return prisma.$transaction(async (tx) => {
     if (!(await lockAgent(tx, ctx.organizationId, agentId))) throw notFound('Agent');
+    const agent = await tx.agent.findFirstOrThrow({ where: { id: agentId }, select: { archivedAt: true } });
+    if (agent.archivedAt) throw conflict(ARCHIVED_MESSAGE);
     const latest = await tx.agentConfigVersion.aggregate({ where: { agentId }, _max: { version: true } });
     const version = (latest._max.version ?? 0) + 1;
     const row = await tx.agentConfigVersion.create({

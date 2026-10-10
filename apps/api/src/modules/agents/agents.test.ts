@@ -191,15 +191,78 @@ describe('agents', () => {
     expect(positive.items.map((a) => a.name)).toEqual(['A1', 'A2', 'A3']);
   });
 
-  it('deletes an agent and its versions', async () => {
+  it('archives an agent instead of deleting it, keeping its versions (idempotent)', async () => {
     const owner = await signUp(app);
     const agent = agentSchema.parse((await createAgent(owner)).json());
-    const deleted = await app.inject({ method: 'DELETE', url: `/api/v1/agents/${agent.id}`, headers: authed(owner.cookie) });
-    expect(deleted.statusCode).toBe(204);
+    const archive = () =>
+      app.inject({ method: 'DELETE', url: `/api/v1/agents/${agent.id}`, headers: authed(owner.cookie) });
+    expect((await archive()).statusCode).toBe(204);
+
+    const list = agentListResponseSchema.parse(
+      (await app.inject({ method: 'GET', url: '/api/v1/agents', headers: authed(owner.cookie) })).json(),
+    );
+    expect(list.items.map((a) => a.id)).not.toContain(agent.id);
+    const detail = await app.inject({ method: 'GET', url: `/api/v1/agents/${agent.id}`, headers: authed(owner.cookie) });
+    expect(detail.statusCode).toBe(200);
+    expect(agentSchema.parse(detail.json()).archivedAt).not.toBeNull();
+    expect(await testPrisma.agentConfigVersion.count({ where: { agentId: agent.id } })).toBe(1);
+
+    expect((await archive()).statusCode).toBe(204);
     expect(
-      (await app.inject({ method: 'GET', url: `/api/v1/agents/${agent.id}`, headers: authed(owner.cookie) })).statusCode,
-    ).toBe(404);
-    expect(await testPrisma.agentConfigVersion.count({ where: { agentId: agent.id } })).toBe(0);
+      await testPrisma.auditLog.count({ where: { organizationId: owner.organizationId, action: 'agent.archived' } }),
+    ).toBe(1);
+  });
+
+  it('refuses edits and new config versions on an archived agent', async () => {
+    const owner = await signUp(app);
+    const agent = agentSchema.parse((await createAgent(owner)).json());
+    await app.inject({ method: 'DELETE', url: `/api/v1/agents/${agent.id}`, headers: authed(owner.cookie) });
+    const patch = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/agents/${agent.id}`,
+      headers: authed(owner.cookie),
+      payload: { name: 'Renamed' },
+    });
+    expect(patch.statusCode).toBe(409);
+    expect(errorResponseSchema.parse(patch.json()).error.code).toBe('CONFLICT');
+    expect((await newVersion(owner, agent.id, config)).statusCode).toBe(409);
+    expect(await testPrisma.agentConfigVersion.count({ where: { agentId: agent.id } })).toBe(1);
+  });
+
+  it('lets a new CEO be registered once the old one is archived', async () => {
+    const owner = await signUp(app);
+    const executive = await departmentId(owner, 'Executive Office');
+    const first = agentSchema.parse(
+      (await createAgent(owner, { role: 'CEO', name: 'Chief', departmentId: executive })).json(),
+    );
+    await app.inject({ method: 'DELETE', url: `/api/v1/agents/${first.id}`, headers: authed(owner.cookie) });
+    expect((await createAgent(owner, { role: 'CEO', name: 'Chief 2', departmentId: executive })).statusCode).toBe(201);
+  });
+
+  it('clears a budget suspension when an admin re-enables the agent', async () => {
+    const owner = await signUp(app);
+    const agent = agentSchema.parse((await createAgent(owner)).json());
+    await testPrisma.agent.update({
+      where: { id: agent.id },
+      data: { enabled: false, suspendedAt: new Date(), suspendedReason: 'daily_cost_limit' },
+    });
+    const suspended = agentSchema.parse(
+      (await app.inject({ method: 'GET', url: `/api/v1/agents/${agent.id}`, headers: authed(owner.cookie) })).json(),
+    );
+    expect(suspended).toMatchObject({ enabled: false, suspendedReason: 'daily_cost_limit' });
+
+    const response = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/agents/${agent.id}`,
+      headers: authed(owner.cookie),
+      payload: { enabled: true },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(agentSchema.parse(response.json())).toMatchObject({ enabled: true, suspendedAt: null, suspendedReason: null });
+    const row = await testPrisma.auditLog.findFirstOrThrow({
+      where: { organizationId: owner.organizationId, action: 'agent.updated', targetId: agent.id },
+    });
+    expect(row.metadata).toMatchObject({ changedFields: ['enabled', 'suspended'], enabled: true });
   });
 
   it('lets viewers read but not write', async () => {
@@ -336,15 +399,16 @@ describe('agents', () => {
 });
 
 describe('agent audit coverage', () => {
-  it('audits config version creation and agent deletion', async () => {
+  it('audits config version creation and agent archiving', async () => {
     const owner = await signUp(app);
     const agent = agentSchema.parse((await createAgent(owner)).json());
     expect((await newVersion(owner, agent.id, { ...config, model: 'claude-opus-5-5' })).statusCode).toBe(201);
     expect(await testPrisma.auditLog.count({ where: { organizationId: owner.organizationId, action: 'agent.config_version_created' } })).toBe(1);
-    expect(await testPrisma.auditLog.count({ where: { organizationId: owner.organizationId, action: 'agent.deleted' } })).toBe(0);
+    expect(await testPrisma.auditLog.count({ where: { organizationId: owner.organizationId, action: 'agent.archived' } })).toBe(0);
     await app.inject({ method: 'DELETE', url: `/api/v1/agents/${agent.id}`, headers: authed(owner.cookie) });
-    const deleted = await testPrisma.auditLog.findMany({ where: { organizationId: owner.organizationId, action: 'agent.deleted' } });
-    expect(deleted).toHaveLength(1);
-    expect(deleted[0]).toMatchObject({ targetId: agent.id, actorUserId: owner.userId });
+    const archived = await testPrisma.auditLog.findMany({ where: { organizationId: owner.organizationId, action: 'agent.archived' } });
+    expect(archived).toHaveLength(1);
+    expect(archived[0]).toMatchObject({ targetId: agent.id, actorUserId: owner.userId, metadata: { name: 'Ada', role: 'BUSINESS_ANALYST' } });
+    expect(await testPrisma.auditLog.count({ where: { organizationId: owner.organizationId, action: 'agent.deleted' } })).toBe(0);
   });
 });
