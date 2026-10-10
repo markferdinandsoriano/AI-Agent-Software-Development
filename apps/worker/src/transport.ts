@@ -12,3 +12,13 @@ export function createTransport(env: WorkerEnv): ModelTransport {
       throw new Error('The anthropic-api transport is not implemented yet (ADR 0007).');
   }
 }
+
+/** Startup warning for transports that spend real money (pnpm dev runs the worker with claude-cli by default). */
+export function transportWarning(env: WorkerEnv): string | null {
+  if (env.WORKER_MODEL_TRANSPORT !== 'claude-cli') return null;
+  return (
+    'Model transport is claude-cli: agent runs bill the Claude login on this machine ' +
+    `(daily default limit $${env.WORKER_DEFAULT_DAILY_LIMIT_USD}, per-run cap $${env.WORKER_DEFAULT_RUN_BUDGET_USD}). ` +
+    'Set WORKER_MODEL_TRANSPORT=fake to run without cost.'
+  );
+}

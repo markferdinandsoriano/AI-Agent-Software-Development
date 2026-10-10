@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { loadWorkerEnv, workerPoolSize } from './env.ts';
-import { createTransport } from './transport.ts';
+import { createTransport, transportWarning } from './transport.ts';
 
 const base = { DATABASE_URL: 'postgresql://localhost/x' };
 
@@ -73,4 +73,19 @@ describe('worker entry point', () => {
       expect((error as { stderr: string }).stderr).toMatch(/WORKER_MODEL_TRANSPORT/);
     });
   }
+});
+
+describe('transportWarning', () => {
+  it('warns that claude-cli bills the Claude login, with the effective limits', () => {
+    const warning = transportWarning(
+      loadWorkerEnv({ ...base, NODE_ENV: 'development', WORKER_DEFAULT_DAILY_LIMIT_USD: '3.00', WORKER_DEFAULT_RUN_BUDGET_USD: '0.25' }),
+    );
+    expect(warning).toBe(
+      'Model transport is claude-cli: agent runs bill the Claude login on this machine (daily default limit $3.00, per-run cap $0.25). Set WORKER_MODEL_TRANSPORT=fake to run without cost.',
+    );
+  });
+
+  it('says nothing for the fake transport', () => {
+    expect(transportWarning(loadWorkerEnv({ ...base, NODE_ENV: 'test' }))).toBeNull();
+  });
 });

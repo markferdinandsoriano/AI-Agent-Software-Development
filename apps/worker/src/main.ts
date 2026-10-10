@@ -7,7 +7,7 @@ import { Orchestrator } from '@aico/orchestration';
 import { ORCHESTRATION_QUEUE } from '@aico/shared';
 import { type WorkerEnv, loadWorkerEnv, workerPoolSize } from './env.ts';
 import { type HealthServer, startHealthServer } from './health.ts';
-import { createTransport } from './transport.ts';
+import { createTransport, transportWarning } from './transport.ts';
 import { Worker } from './worker.ts';
 
 // Local development convenience: load the repo-root .env without overriding variables already set.
@@ -66,6 +66,8 @@ try {
   if (env.WORKER_HEALTH_PORT !== undefined) {
     health = await startHealthServer({ worker, host: env.WORKER_HEALTH_HOST, port: env.WORKER_HEALTH_PORT });
   }
+  const warning = transportWarning(env);
+  if (warning) logger.warn({ transport: transport.name }, warning);
   logger.info(
     { transport: transport.name, concurrency: env.WORKER_CONCURRENCY, healthPort: health?.port ?? null },
     'Worker started',
