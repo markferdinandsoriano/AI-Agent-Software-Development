@@ -53,13 +53,24 @@ export const runInclude = {
   agentConfigVersion: { select: { version: true } },
 } as const;
 
-/** Phase 4 run fields (UX §9): the failure detail, the final guardrail reasons (codes and paths only) and the deadline. */
-export function engineeringRunFields(row: {
-  failureDetail: string | null;
-  guardrailReasons: Prisma.JsonValue;
-  runTimeoutSeconds: number | null;
-  failedStep: EngineeringRunFields['failedStep'];
-}): EngineeringRunFields {
+/**
+ * Engineering run fields (UX §9): the failure detail, the final guardrail reasons (codes, paths, and for secrets the line
+ * and rule; never a value), the deadline, and from Phase 5 the run's purpose, parent and round and, for `needs_input`
+ * runs, the quality-gate approval waiting on it.
+ */
+export function engineeringRunFields(
+  row: {
+    status: string;
+    failureDetail: string | null;
+    guardrailReasons: Prisma.JsonValue;
+    runTimeoutSeconds: number | null;
+    failedStep: EngineeringRunFields['failedStep'];
+    purpose: EngineeringRunFields['purpose'];
+    parentRunId: string | null;
+    round: number;
+  },
+  qualityGateApprovalId: string | null = null,
+): EngineeringRunFields {
   const reasons = Array.isArray(row.guardrailReasons) ? row.guardrailReasons : [];
   return {
     failureDetail: row.failureDetail as RunFailureDetail | null,
@@ -67,11 +78,24 @@ export function engineeringRunFields(row: {
       if (typeof reason !== 'object' || reason === null || Array.isArray(reason)) return [];
       const code = (reason as { code?: unknown }).code;
       const path = (reason as { path?: unknown }).path;
+      const line = (reason as { line?: unknown }).line;
+      const ruleId = (reason as { ruleId?: unknown }).ruleId;
       if (typeof code !== 'string' || !(GUARDRAIL_REASON_CODES as readonly string[]).includes(code)) return [];
-      return [{ code: code as GuardrailReasonCode, ...(typeof path === 'string' ? { path: path.slice(0, 500) } : {}) }];
+      return [
+        {
+          code: code as GuardrailReasonCode,
+          ...(typeof path === 'string' ? { path: path.slice(0, 500) } : {}),
+          ...(typeof line === 'number' && Number.isInteger(line) && line > 0 ? { line } : {}),
+          ...(typeof ruleId === 'string' ? { ruleId: ruleId.slice(0, 64) } : {}),
+        },
+      ];
     }),
     runTimeoutSeconds: row.runTimeoutSeconds,
     failedStep: row.failedStep,
+    purpose: row.purpose,
+    parentRunId: row.parentRunId,
+    round: row.round,
+    qualityGateApprovalId: row.purpose === 'task' && row.status === 'needs_input' ? qualityGateApprovalId : null,
   };
 }
 
@@ -79,6 +103,12 @@ export function engineeringRunFields(row: {
 export interface TaskEngineering {
   pullRequests: Map<string, { latest: TaskPullRequest; earlier: TaskPullRequestRef[] }>;
   approvalKinds: Map<string, ApprovalKind>;
+  /** Phase 5: each task's parent role (the retry extension's rule). */
+  parentRoles: Map<string, ProjectTask['assigneeRole']>;
+  /** Phase 5: the latest quality-gate approval per task (for `needs_input` runs). */
+  qualityGateApprovals: Map<string, string>;
+  /** Phase 5: review runs nested in each coding run, and their cost. */
+  reviewsByRun: Map<string, { count: number; costUsd: Prisma.Decimal }>;
 }
 
 type ProjectRow = Prisma.ProjectGetPayload<{ include: typeof projectInclude }>;
@@ -147,6 +177,7 @@ function toTask(row: TaskRow, engineering: TaskEngineering): ProjectTask {
     artifacts: row.artifacts,
     traceIds: row.traceIds,
     estimate: row.estimate as ProjectTask['estimate'],
+    parentRole: engineering.parentRoles.get(row.id) ?? null,
     latestPullRequest: prs?.latest ?? null,
     earlierPullRequests: prs?.earlier ?? [],
     approvalKind: row.status === 'awaiting_approval' ? (engineering.approvalKinds.get(row.id) ?? null) : null,
@@ -158,7 +189,8 @@ function toTask(row: TaskRow, engineering: TaskEngineering): ProjectTask {
   };
 }
 
-function toRun(row: RunRow, usage: RunUsage): ProjectRun {
+function toRun(row: RunRow, usage: RunUsage, engineering: TaskEngineering): ProjectRun {
+  const reviews = engineering.reviewsByRun.get(row.id);
   return {
     id: row.id,
     taskId: row.taskId,
@@ -182,7 +214,9 @@ function toRun(row: RunRow, usage: RunUsage): ProjectRun {
     retryable: row.retryable,
     costUnknown: row.costUnknown,
     createdAt: row.createdAt.toISOString(),
-    ...engineeringRunFields(row),
+    reviewRunCount: reviews?.count ?? 0,
+    reviewCostUsd: formatUsd(reviews?.costUsd),
+    ...engineeringRunFields(row, engineering.qualityGateApprovals.get(row.taskId) ?? null),
   };
 }
 
@@ -202,16 +236,16 @@ export function toProjectDetail(
   engineering: TaskEngineering,
   repository: ProjectDetail['repository'],
 ): ProjectDetail {
+  // Totals cover every run of the project, review runs included (their cost records share the project).
   const totals = { ...EMPTY_USAGE };
-  const mappedRuns = runs.map((run) => {
-    const usage = usageByRun.get(run.id) ?? EMPTY_USAGE;
+  for (const usage of usageByRun.values()) {
     totals.inputTokens += usage.inputTokens;
     totals.outputTokens += usage.outputTokens;
     totals.cacheReadTokens += usage.cacheReadTokens;
     totals.cacheWriteTokens += usage.cacheWriteTokens;
     totals.costUsd = totals.costUsd.plus(usage.costUsd);
-    return toRun(run, usage);
-  });
+  }
+  const mappedRuns = runs.map((run) => toRun(run, usageByRun.get(run.id) ?? EMPTY_USAGE, engineering));
   const costUsd = formatUsd(totals.costUsd);
   return {
     ...toProjectSummary(project, costUsd),

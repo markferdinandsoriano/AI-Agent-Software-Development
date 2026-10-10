@@ -29,6 +29,22 @@ import {
   type TestSession,
 } from '../../../test/helpers.ts';
 import { runEngineeringWork } from '../../../test/orchestration.ts';
+import { gatedProject } from '../../../test/phase5.ts';
+import { Prisma } from '@aico/database';
+import { FAKE_OUTPUTS, FakeTransport } from '@aico/agent-runtime';
+import { QUALITY_GATES } from '@aico/shared';
+
+/** The fake plan's design, backend and frontend tasks (the Phase 4 shape): two pull requests, each reviewed (Phase 5). */
+const threeTasks = () =>
+  new FakeTransport({
+    respond: (request) =>
+      request.outputSchemaId === 'engineering_lead.technical_plan'
+        ? {
+            kind: 'output',
+            output: { ...FAKE_OUTPUTS['engineering_lead.technical_plan'], engineeringTasks: FAKE_OUTPUTS['engineering_lead.technical_plan'].engineeringTasks.filter((t) => ['design-ui', 'api', 'web'].includes(t.key)) },
+          }
+        : { kind: 'fixture' },
+  });
 
 let app: FastifyInstance;
 beforeAll(async () => {
@@ -38,14 +54,14 @@ afterAll(() => app.close());
 
 const get = (session: TestSession, url: string) => app.inject({ method: 'GET', url: `/api/v1${url}`, headers: authed(session.cookie) });
 
-/** An organization whose project ran the whole Phase 4 flow: design spec, two merged pull requests. */
+/** An organization whose project ran the whole flow: test plan, design spec, two reviewed and merged pull requests. */
 async function engineeredProject() {
   const owner = await signUp(app);
   await setOrganization(owner.organizationId, { requirePlanApproval: false });
   await registerPlanningTeam(app, owner);
   await registerEngineeringTeam(app, owner);
   const project = await startProject(app, owner);
-  await runEngineeringWork(project.id);
+  await runEngineeringWork(project.id, { transport: threeTasks() });
   const repository = await testPrisma.repository.findUniqueOrThrow({ where: { projectId: project.id } });
   const prs = await testPrisma.pullRequest.findMany({ where: { projectId: project.id }, orderBy: { number: 'asc' }, include: { checkRuns: { orderBy: { id: 'asc' } } } });
   return { owner, project, repository, prs };
@@ -65,7 +81,7 @@ describe('GET /repositories and /repositories/:id (REQ-27)', () => {
       defaultBranch: 'main',
       status: 'ready',
       externalUrl: null,
-      templateVersion: 1,
+      templateVersion: 2,
       pullRequestCounts: { open: 0, merged: 2, closed: 0 },
       mainSha: prs[1]!.mergedSha,
       failureDetail: null,
@@ -115,17 +131,47 @@ describe('GET /pull-requests/:id (REQ-27)', () => {
       project: { status: 'completed' },
       repository: { provider: 'local', defaultBranch: 'main', externalUrl: null },
       checks: { state: 'passed' },
+      // Phase 5 (REQ-61, AC-49).
+      prePhase5: false,
+      mergeReady: true,
+      remediationRounds: 0,
+      reviewedHeadSha: web.reviewedHeadSha,
+      pendingApprovalId: null,
+      acceptedGate: null,
+      acceptanceCriteria: ['Both pages work end to end.'],
+      defectCounts: { open: 0, blockingOpen: 0 },
     });
+    expect(detail.gates.map((g) => [g.gate, g.required, g.status])).toEqual(QUALITY_GATES.map((gate) => [gate, true, 'passed']));
+    expect(detail.gates.find((g) => g.gate === 'security_review')!.reviewId).toBe(detail.reviews.find((r) => r.kind === 'security')!.id);
+    expect(detail.gates.find((g) => g.gate === 'install')!.checkRunId).toBe(detail.checkRuns.find((c) => c.step === 'install')!.id);
+    expect(detail.reviews.map((r) => [r.kind, r.round, r.verdict, r.hasDocument]).sort()).toEqual([
+      ['qa', 0, 'passed', true],
+      ['security', 0, 'passed', true],
+    ]);
+    expect(detail.reviews.every((r) => r.agent !== null)).toBe(true);
+    expect(detail.gatePolicy).toMatchObject({ v: 1, securityReview: true, qaReview: true, blockSeverity: 'high', maxRemediationRounds: 2 });
+    expect(Number(detail.cost.codingUsd)).toBeGreaterThan(0);
+    expect(Number(detail.cost.reviewUsd)).toBe(0.016);
+    expect(detail.testPlanArtifactId).not.toBeNull();
     expect(detail.dependencies.map((d) => [d.assigneeRole, d.status]).sort()).toEqual([
       ['BACKEND', 'succeeded'],
+      // Phase 5: the QA test plan (REQ-10).
+      ['QA', 'succeeded'],
       ['UI_UX', 'succeeded'],
     ]);
-    expect(detail.checkRuns.every((c) => c.timeoutSeconds === 300 && c.stepLimitSeconds === 300)).toBe(true);
-    expect(detail.checkRuns.map((c) => [c.step, c.status, c.trigger, c.exitCode, c.logTruncated])).toEqual([
-      ['install', 'passed', 'initial', 0, false],
-      ['build', 'passed', 'initial', 0, false],
-      ['test', 'passed', 'initial', 0, false],
+    const sandbox = detail.checkRuns.filter((c) => ['install', 'build', 'lint', 'test'].includes(c.step));
+    expect(sandbox.every((c) => c.timeoutSeconds === 300 && c.stepLimitSeconds === 300)).toBe(true);
+    expect(detail.checkRuns.find((c) => c.step === 'secrets')).toMatchObject({ timeoutSeconds: null, stepLimitSeconds: null });
+    expect(detail.checkRuns.map((c) => [c.step, c.status, c.trigger, c.logTruncated])).toEqual([
+      ['secrets', 'passed', 'initial', false],
+      ['install', 'passed', 'initial', false],
+      ['build', 'passed', 'initial', false],
+      ['lint', 'passed', 'initial', false],
+      ['test', 'passed', 'initial', false],
+      ['audit', 'passed', 'initial', false],
     ]);
+    expect(sandbox.every((c) => c.exitCode === 0)).toBe(true);
+    expect(detail.checks.steps.map((step) => step.step)).toEqual(['install', 'build', 'lint', 'test', 'audit', 'secrets']);
     expect(detail.diffStats.map((d) => d.path.startsWith('web/src/'))).toEqual([true, true]);
     expect(detail.codeChange.testsAdded).toHaveLength(1);
     expect(detail.body).toContain('written by an AI agent');
@@ -171,7 +217,7 @@ describe('step limits and closed pull requests (CR-8, QA-3)', () => {
     const pr = await testPrisma.pullRequest.create({
       data: {
         organizationId: merged.organizationId, projectId: merged.projectId, repositoryId: merged.repositoryId, taskId: merged.taskId, runId: merged.runId,
-        attempt: 2, number: 3, branch: 'task/web-2', title: merged.title, headSha: 'f'.repeat(40), baseSha: merged.baseSha, body: 'B',
+        attempt: 2, number: 99, branch: 'task/web-2', title: merged.title, headSha: 'f'.repeat(40), baseSha: merged.baseSha, body: 'B',
         codeChange: merged.codeChange as object, diffStats: [], status: 'closed', closedReason: 'cancelled', closedAt: new Date(),
       },
     });
@@ -188,7 +234,7 @@ describe('GET /check-runs/:id/log (REQ-27, AC-17)', () => {
   it('serves the verified log as a plain-text attachment, and refuses a tampered one', async () => {
     const { owner, prs } = await engineeredProject();
     const viewer = await createMemberSession(app, owner.organizationId, 'VIEWER');
-    const check = prs[0]!.checkRuns[2]!;
+    const check = prs[0]!.checkRuns.find((c) => c.step === 'test')!;
     const response = await get(viewer, `/check-runs/${check.id}/log`);
     expect(response.statusCode).toBe(200);
     expect(response.headers['content-type']).toBe(CHECK_LOG_CONTENT_TYPE);
@@ -217,13 +263,27 @@ describe('project detail, board and runs (UX §20 items 6–8)', () => {
     expect(web.latestPullRequest).toMatchObject({ id: prs[1]!.id, number: 2, branch: 'task/web-1', status: 'merged', mergeState: 'merged', checkSummary: { state: 'passed' } });
     expect(web.earlierPullRequests).toEqual([]);
     expect(detail.tasks.find((t) => t.delegationKey === 'design-ui')!.latestPullRequest).toBeNull();
+    expect(web.latestPullRequest).toMatchObject({ gateState: 'passed', openDefectCount: 0 });
     const codingRun = detail.runs.find((r) => r.taskId === web.id)!;
-    expect(codingRun).toMatchObject({ failureDetail: null, guardrailReasons: [], runTimeoutSeconds: 3600, failedStep: null });
+    expect(codingRun).toMatchObject({ failureDetail: null, guardrailReasons: [], runTimeoutSeconds: 7200, failedStep: null, purpose: 'task', parentRunId: null, round: 0 });
+    // Phase 5 (REQ-55): the project's runs are top-level; review runs are counted on their coding run; totals cover all.
+    expect(detail.runs.every((r) => r.purpose === 'task')).toBe(true);
+    expect(codingRun).toMatchObject({ reviewRunCount: 2, reviewCostUsd: '0.016000' });
+    expect(detail.totals.runCount).toBe(detail.runs.length);
+    const allCost = await testPrisma.costRecord.aggregate({ where: { projectId: project.id }, _sum: { costUsd: true } });
+    expect(detail.totals.costUsd).toBe(allCost._sum.costUsd!.toFixed(6));
+    expect(detail.tasks.find((t) => t.delegationKey === 'qa-test-plan')).toMatchObject({ assigneeRole: 'QA', outputSchemaId: 'qa.test_plan', estimate: null, parentRole: 'ENGINEERING_LEAD' });
 
     const board = taskListResponseSchema.parse((await get(owner, `/tasks?projectId=${project.id}&assigneeRole=FRONTEND`)).json());
     expect(board.items[0]!.latestPullRequest).toEqual({ id: prs[1]!.id, number: 2, mergeState: 'merged' });
     const runs = runListResponseSchema.parse((await get(owner, `/runs?projectId=${project.id}`)).json());
     expect(runs.items.every((r) => Array.isArray(r.guardrailReasons))).toBe(true);
+    // Agent Activity lists review runs with their purpose, parent and round (REQ-55, REQ-72).
+    const reviewRuns = runs.items.filter((r) => r.parentRunId === codingRun.id);
+    expect(reviewRuns.map((r) => [r.purpose, r.round, r.status]).sort()).toEqual([
+      ['qa_review', 0, 'succeeded'],
+      ['security_review', 0, 'succeeded'],
+    ]);
   });
 });
 
@@ -266,12 +326,14 @@ describe('technical-plan approval through /approvals (AC-5)', () => {
     const technical = pending.items[0]!;
     if (technical.kind !== 'technical_plan') throw new Error('expected a technical_plan approval');
     expect(technical.payload.tasks.map((t) => [t.key, t.runnable, t.agentName])).toEqual([
+      ['qa-test-plan', true, 'QA'],
       ['design-ui', true, 'UI_UX'],
       ['api', true, 'BACKEND'],
       ['web', true, 'FRONTEND'],
-      ['security-review', false, null],
-      ['qa', false, null],
+      ['security-review', true, 'SECURITY'],
+      ['qa', true, 'QA'],
     ]);
+    expect(technical.payload.tasks[0]!.estimate).toBeNull();
     expect(technical.payload.engineeringLead.name).toBe('ENGINEERING_LEAD');
     const planArtifact = artifactDetailSchema.parse((await get(owner, `/artifacts/${technical.payload.technicalPlanArtifactId}`)).json());
     expect(planArtifact.kind).toBe('technical_plan');
@@ -280,7 +342,7 @@ describe('technical-plan approval through /approvals (AC-5)', () => {
     expect(detail.pendingApproval).toMatchObject({ id: technical.id, kind: 'technical_plan', createdAt: technical.createdAt });
     expect(detail.tasks.find((t) => t.delegationKey === 'api')).toMatchObject({ status: 'awaiting_approval', approvalKind: 'technical_plan' });
     const board = taskListResponseSchema.parse((await get(owner, `/tasks?projectId=${project.id}&status=awaiting_approval`)).json());
-    expect(board.items.map((t) => t.approvalKind)).toEqual(['technical_plan', 'technical_plan', 'technical_plan']);
+    expect(board.items.map((t) => t.approvalKind)).toEqual(Array.from({ length: 6 }, () => 'technical_plan'));
 
     const viewer = await createMemberSession(app, owner.organizationId, 'VIEWER');
     expect((await app.inject({ method: 'POST', url: `/api/v1/approvals/${technical.id}/approve`, headers: authed(viewer.cookie) })).statusCode).toBe(403);
@@ -293,6 +355,25 @@ describe('technical-plan approval through /approvals (AC-5)', () => {
     expect(await testPrisma.auditLog.count({ where: { organizationId: owner.organizationId, action: 'approval.approved', targetId: technical.id } })).toBe(1);
     await runEngineeringWork(project.id);
     expect((await testPrisma.project.findUniqueOrThrow({ where: { id: project.id } })).status).toBe('completed');
-    expect(await testPrisma.pullRequest.count({ where: { projectId: project.id, status: 'merged' } })).toBe(2);
+    expect(await testPrisma.pullRequest.count({ where: { projectId: project.id, status: 'merged' } })).toBe(4);
+  });
+});
+
+describe('pull request quality gate on the detail (REQ-61, AC-49)', () => {
+  it('reports the gates, reviews, defect counts and merge readiness of a gated pull request', async () => {
+    const { owner, pullRequestId } = await gatedProject(app, { scenario: 'exhaust' });
+    const detail = pullRequestDetailSchema.parse((await get(owner, `/pull-requests/${pullRequestId}`)).json());
+    expect(detail).toMatchObject({ prePhase5: false, mergeReady: false, status: 'open', mergeState: 'awaiting_decision', pendingApprovalId: expect.any(String), acceptedGate: null });
+    expect(detail.gates.map((g) => g.gate)).toEqual([...QUALITY_GATES]);
+    expect(detail.gates.find((g) => g.gate === 'security_review')).toMatchObject({ status: 'changes_requested', required: true });
+    expect(detail.reviews.length).toBeGreaterThan(0);
+    expect(detail.defectCounts.blockingOpen).toBeGreaterThan(0);
+  });
+
+  it('marks a pull request without a policy snapshot as pre-Phase-5 with no gates', async () => {
+    const { owner, pullRequestId } = await gatedProject(app);
+    await testPrisma.pullRequest.update({ where: { id: pullRequestId }, data: { gatePolicy: Prisma.DbNull } });
+    const detail = pullRequestDetailSchema.parse((await get(owner, `/pull-requests/${pullRequestId}`)).json());
+    expect(detail).toMatchObject({ prePhase5: true, gates: [], gatePolicy: null });
   });
 });

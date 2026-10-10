@@ -98,4 +98,47 @@ describe('renderArtifactMarkdown', () => {
   it('says so when content matches no known schema', () => {
     expect(renderArtifactMarkdown(meta, { nope: true })).toContain('does not match a known document format');
   });
+
+  it('renders a test plan grouped by task key, escaped (Phase 5, REQ-70)', () => {
+    const plan = {
+      summary: 'Plan <b>',
+      strategy: 'Unit first.',
+      testCases: [
+        { id: 'TC-1', title: 'Saves a brief', type: 'unit', traceIds: ['FR-1'], taskKeys: ['api', 'web'], preconditions: [], steps: ['Post'], expected: 'Stored.' },
+        { id: 'TC-2', title: 'Shows status [x](javascript:alert(1))', type: 'manual', traceIds: ['ST-2'], taskKeys: ['web'], preconditions: ['Logged in'], steps: ['Open'], expected: 'Shown.' },
+      ],
+      risks: [],
+      outOfScope: ['Load testing'],
+    };
+    const md = renderArtifactMarkdown({ ...meta, kind: 'test_plan', schemaId: 'qa.test_plan' }, plan);
+    expect(md).toContain('- Document: Test plan');
+    expect(md).toContain('### api');
+    expect(md).toContain('### web');
+    expect(md.indexOf('### api')).toBeLessThan(md.indexOf('### web'));
+    expect(md.match(/#### TC-1/g)).toHaveLength(2);
+    expect(md).toContain('Traces to: FR-1');
+    expect(md).not.toMatch(/<b>|\]\(javascript/);
+  });
+
+  it('renders the quality record and a no-change rationale of a code change (REQ-50, REQ-70)', () => {
+    const change = { summary: 'S', approach: 'A', testsAdded: [], followUps: [] };
+    const merged = renderArtifactMarkdown(
+      { ...meta, kind: 'code_change', schemaId: 'engineer.code_change' },
+      {
+        ...change,
+        delivery: { pullRequestNumber: 3, branch: 'task/api-1', mergedSha: 'a'.repeat(40), files: [] },
+        quality: { rounds: 1, gates: [{ gate: 'security_review', status: 'passed' }], reviewIds: [], defectCounts: { open: 0, fixed: 1, accepted: 0 } },
+      },
+    );
+    expect(merged).toContain('## Quality gate');
+    expect(merged).toContain('- Remediation rounds: 1');
+    expect(merged).toContain('| security\\_review | passed |');
+    const none = renderArtifactMarkdown(
+      { ...meta, kind: 'code_change', schemaId: 'engineer.code_change' },
+      { ...change, noChangeRationale: 'x'.repeat(40), delivery: null, noChange: { rationale: 'The input is already validated by the framework.' } },
+    );
+    expect(none).toContain('## No change needed');
+    expect(none).toContain('No pull request was opened');
+    expect(none).not.toContain('## Delivery');
+  });
 });

@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { FakeTransport } from '@aico/agent-runtime';
-import { boardTaskSchema, errorResponseSchema, taskListResponseSchema } from '@aico/shared';
+import { boardTaskSchema, errorResponseSchema, retryTaskResponseSchema, taskListResponseSchema } from '@aico/shared';
 import {
   authed,
   createAgentViaApi,
@@ -14,6 +14,7 @@ import {
   type TestSession,
 } from '../../../test/helpers.ts';
 import { runProjectWork } from '../../../test/orchestration.ts';
+import { gatedProject } from '../../../test/phase5.ts';
 
 let app: FastifyInstance;
 beforeAll(async () => {
@@ -49,8 +50,8 @@ describe('GET /tasks', () => {
     const second = await startProject(app, owner, 'Second');
     const viewer = await createMemberSession(app, owner.organizationId, 'VIEWER');
 
-    // First: CEO, EL, PM, BA succeeded; the CEO's SECURITY delegation and 5 engineering tasks blocked (no UI/UX,
-    // frontend or backend agent: no_eligible_agent; SECURITY and QA: phase 5).
+    // First: CEO, EL, PM, BA succeeded; the QA test plan and 5 engineering tasks blocked (no UI/UX, frontend, backend,
+    // SECURITY or QA agent: no_eligible_agent; Phase 5 runs every role).
     const all = await list(viewer, '?limit=100');
     expect(all.items.map((t) => t.projectName)).toEqual(['Second', ...Array.from({ length: 10 }, () => 'First')]);
     expect(all.counts).toMatchObject({ queued: 1, succeeded: 4, blocked: 6, pending: 0, awaiting_approval: 0 });
@@ -66,7 +67,7 @@ describe('GET /tasks', () => {
     expect(frontend.items.map((t) => [t.assigneeRole, t.blockedReason, t.latestPullRequest, t.approvalKind])).toEqual([['FRONTEND', 'no_eligible_agent', null, null]]);
     expect(frontend.counts).toMatchObject({ blocked: 1, succeeded: 0, queued: 0 });
     const laterPhase = await list(viewer, '?assigneeRole=SECURITY&assigneeRole=QA');
-    expect(laterPhase.items.map((t) => t.blockedReason)).toEqual(Array.from({ length: 3 }, () => 'role_not_runnable_until_phase_5'));
+    expect(laterPhase.items.map((t) => t.blockedReason)).toEqual(Array.from({ length: 3 }, () => 'no_eligible_agent'));
     expect(laterPhase.counts.blocked).toBe(3);
     expect((await app.inject({ method: 'GET', url: '/api/v1/tasks?assigneeRole=JANITOR', headers: authed(viewer.cookie) })).statusCode).toBe(400);
 
@@ -148,5 +149,43 @@ describe('POST /tasks/:id/retry', () => {
     await testPrisma.agent.update({ where: { id: baTask.assigneeAgentId! }, data: { enabled: false } });
     const unavailable = await retry(owner, baTask.id);
     expect(errorResponseSchema.parse(unavailable.json()).error).toMatchObject({ code: 'AGENT_UNAVAILABLE', details: { reason: 'agent_unavailable' } });
+  });
+});
+
+describe('POST /tasks/:id/retry: the Phase 5 extension (REQ-17)', () => {
+  it('retries an engineering task parked before Phase 5 and reopens its blocked dependents; refuses non-engineering tasks', async () => {
+    const { owner, project, apiTaskId } = await gatedProject(app);
+    const retry = (session: TestSession, id: string) => app.inject({ method: 'POST', url: `/api/v1/tasks/${id}/retry`, headers: authed(session.cookie) });
+    const dependent = await testPrisma.task.create({
+      data: {
+        organizationId: owner.organizationId,
+        projectId: project.id,
+        parentTaskId: (await testPrisma.task.findUniqueOrThrow({ where: { id: apiTaskId } })).parentTaskId,
+        title: 'Parked dependent',
+        objective: 'Show the backend data.',
+        acceptanceCriteria: ['Shows data'],
+        assigneeRole: 'FRONTEND',
+        outputSchemaId: 'engineer.code_change',
+        status: 'blocked',
+        blockedReason: 'dependency_not_runnable_until_phase_5',
+        delegationKey: 'parked',
+      },
+    });
+    await testPrisma.taskDependency.create({ data: { organizationId: owner.organizationId, taskId: dependent.id, dependsOnTaskId: apiTaskId } });
+    await testPrisma.task.update({ where: { id: apiTaskId }, data: { status: 'blocked', blockedReason: 'role_not_runnable_until_phase_5' } });
+    const viewer = await createMemberSession(app, owner.organizationId, 'VIEWER');
+    const stranger = await signUp(app);
+    expect((await retry(viewer, apiTaskId)).statusCode).toBe(403);
+    expect((await retry(stranger, apiTaskId)).statusCode).toBe(404);
+    const response = await retry(owner, apiTaskId);
+    expect(response.statusCode, response.body).toBe(200);
+    expect(retryTaskResponseSchema.parse(response.json())).toMatchObject({ id: apiTaskId, status: 'queued', reopenedTaskIds: [dependent.id] });
+    expect(await testPrisma.task.findUniqueOrThrow({ where: { id: dependent.id } })).toMatchObject({ status: 'pending', blockedReason: null });
+
+    const ba = await testPrisma.task.findFirstOrThrow({ where: { projectId: project.id, assigneeRole: 'BUSINESS_ANALYST' } });
+    await testPrisma.task.update({ where: { id: ba.id }, data: { status: 'blocked', blockedReason: 'role_not_runnable_until_phase_5' } });
+    const refused = await retry(owner, ba.id);
+    expect(refused.statusCode).toBe(409);
+    expect(errorResponseSchema.parse(refused.json()).error).toMatchObject({ code: 'TASK_NOT_RETRYABLE', details: { reason: 'not_engineering_task' } });
   });
 });

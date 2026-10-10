@@ -4,10 +4,12 @@ import {
   type BusinessAnalystRequirementsOutput,
   type BusinessAnalystRequirementsV1Output,
   type CodeChangeDelivery,
+  type CodeChangeQuality,
   type EngineerCodeChangeOutput,
   type EngineeringLeadTechnicalPlanOutput,
   parseAgentOutput,
   type ProductManagerBacklogOutput,
+  type QaTestPlanOutput,
   type UiUxDesignSpecOutput,
 } from '@aico/shared';
 
@@ -65,6 +67,7 @@ const KIND_LABELS: Record<ArtifactKind, string> = {
   requirements: 'Requirements specification',
   backlog: 'Product backlog',
   technical_plan: 'Technical plan',
+  test_plan: 'Test plan',
   design_spec: 'Design specification',
   code_change: 'Code change',
 };
@@ -100,12 +103,26 @@ function designSpec(doc: UiUxDesignSpecOutput): string[] {
   ];
 }
 
-function codeChange(doc: EngineerCodeChangeOutput, delivery: CodeChangeDelivery | null): string[] {
+function codeChange(
+  doc: EngineerCodeChangeOutput,
+  delivery: CodeChangeDelivery | null,
+  extra: { noChange: { rationale: string } | null; quality: CodeChangeQuality | null } = { noChange: null, quality: null },
+): string[] {
   return [
     ...section('Summary', [e(doc.summary)]),
     ...section('Approach', [e(doc.approach)]),
     ...section('Tests added', list(doc.testsAdded)),
     ...section('Follow-ups', list(doc.followUps)),
+    // Phase 5 (ADR 0014): a SECURITY or QA result with no change; no pull request.
+    ...(extra.noChange ? section('No change needed', [e(extra.noChange.rationale), '', '_No pull request was opened._']) : []),
+    ...(extra.quality
+      ? section('Quality gate', [
+          `- Remediation rounds: ${extra.quality.rounds}`,
+          `- Defects: ${extra.quality.defectCounts.open} open, ${extra.quality.defectCounts.fixed} fixed, ${extra.quality.defectCounts.accepted} accepted`,
+          '',
+          ...table(['Gate', 'Status'], extra.quality.gates.map((g) => [g.gate, g.status])),
+        ])
+      : []),
     ...(delivery
       ? section('Delivery', [
           `- Pull request: #${delivery.pullRequestNumber}`,
@@ -118,6 +135,43 @@ function codeChange(doc: EngineerCodeChangeOutput, delivery: CodeChangeDelivery 
           ),
         ])
       : []),
+  ];
+}
+
+/** The QA test plan (Phase 5): cases grouped by task key, in first-seen order. */
+function testPlan(doc: QaTestPlanOutput): string[] {
+  const keys: string[] = [];
+  for (const c of doc.testCases) for (const key of c.taskKeys) if (!keys.includes(key)) keys.push(key);
+  return [
+    ...section('Summary', [e(doc.summary)]),
+    ...section('Strategy', [e(doc.strategy)]),
+    ...section(
+      'Test cases by task',
+      keys.flatMap((key) => [
+        `### ${e(key)}`,
+        '',
+        ...doc.testCases
+          .filter((c) => c.taskKeys.includes(key))
+          .flatMap((c) => [
+            `#### ${e(c.id)}: ${e(c.title)}`,
+            '',
+            `Type: ${e(c.type)} · Traces to: ${e(c.traceIds.join(', '))}`,
+            '',
+            'Preconditions:',
+            '',
+            ...list(c.preconditions),
+            '',
+            'Steps:',
+            '',
+            ...list(c.steps),
+            '',
+            `Expected: ${e(c.expected)}`,
+            '',
+          ]),
+      ]),
+    ),
+    ...section('Risks', list(doc.risks)),
+    ...section('Out of scope', list(doc.outOfScope)),
   ];
 }
 
@@ -290,7 +344,8 @@ export function renderArtifactMarkdown(meta: MarkdownMeta, content: unknown): st
   else if (parsed.schemaId === 'product_manager.backlog') body = backlog(parsed.data);
   else if (parsed.schemaId === 'engineering_lead.technical_plan') body = technicalPlan(parsed.data);
   else if (parsed.schemaId === 'ui_ux.design_spec') body = designSpec(parsed.data);
-  else if (parsed.schemaId === 'engineer.code_change') body = codeChange(parsed.data, parsed.delivery);
+  else if (parsed.schemaId === 'engineer.code_change') body = codeChange(parsed.data, parsed.delivery, { noChange: parsed.noChange ?? null, quality: parsed.quality ?? null });
+  else if (parsed.schemaId === 'qa.test_plan') body = testPlan(parsed.data);
   else body = ['_The stored content does not match a known document format._'];
   return `${[...header, ...body].join('\n').replace(/\n{3,}/g, '\n\n').trimEnd()}\n`;
 }

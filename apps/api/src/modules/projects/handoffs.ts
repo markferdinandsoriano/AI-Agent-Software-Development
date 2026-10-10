@@ -80,8 +80,13 @@ export async function listHandoffs(prisma: PrismaClient, ctx: OrgContext, projec
       },
     }),
     prisma.artifact.findMany({ where, select: { id: true, kind: true, version: true, title: true, taskId: true }, orderBy: [{ taskId: 'asc' }, { version: 'asc' }] }),
-    // The latest attempt per task.
-    prisma.agentRun.findMany({ where, orderBy: [{ taskId: 'asc' }, { attempt: 'desc' }], distinct: ['taskId'], select: { id: true, taskId: true, attempt: true, status: true } }),
+    // The latest attempt per task: top-level runs only, review runs share their coding run's attempt (REQ-55).
+    prisma.agentRun.findMany({
+      where: { ...where, parentRunId: null },
+      orderBy: [{ taskId: 'asc' }, { attempt: 'desc' }],
+      distinct: ['taskId'],
+      select: { id: true, taskId: true, attempt: true, status: true },
+    }),
   ]);
   const toRef = (a: (typeof artifacts)[number]): ArtifactRefDto => ({ id: a.id, kind: a.kind, version: a.version, title: a.title });
   const byId = new Map(artifacts.map((a) => [a.id, a]));
