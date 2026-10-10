@@ -108,13 +108,14 @@ export async function decide(
       }),
     );
     if (result.changed) {
+      const project = await tx.project.findUniqueOrThrow({ where: { id: result.projectId }, select: { name: true } });
       await recordAudit(tx, {
         organizationId: ctx.organizationId,
         actorUserId: ctx.userId,
         action: decision.decision === 'approve' ? AUDIT_ACTIONS.APPROVAL_APPROVED : AUDIT_ACTIONS.APPROVAL_REJECTED,
         targetType: 'approval',
         targetId: approvalId,
-        metadata: { projectId: result.projectId, ...(decision.decision === 'reject' ? { rejectionReason: decision.reason } : {}) },
+        metadata: { projectId: result.projectId, projectName: project.name, ...(decision.decision === 'reject' ? { rejectionReason: decision.reason } : {}) },
         ip,
       });
     }

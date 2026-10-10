@@ -91,7 +91,9 @@ describe('POST /approvals/:id/approve and /reject', () => {
       reason: null,
     });
     expect((await decide(admin, approvalId, 'approve')).statusCode).toBe(200);
-    expect(await testPrisma.auditLog.count({ where: { organizationId: owner.organizationId, action: 'approval.approved' } })).toBe(1);
+    const approvedAudits = await testPrisma.auditLog.findMany({ where: { organizationId: owner.organizationId, action: 'approval.approved' } });
+    expect(approvedAudits).toHaveLength(1);
+    expect(approvedAudits[0]!.metadata).toMatchObject({ projectId: project.id, projectName: 'Todo app' });
     const ba = await testPrisma.task.findFirstOrThrow({ where: { projectId: project.id, assigneeRole: 'BUSINESS_ANALYST' } });
     expect(ba.status).toBe('queued');
 
@@ -123,7 +125,7 @@ describe('POST /approvals/:id/approve and /reject', () => {
       (await app.inject({ method: 'GET', url: '/api/v1/audit-logs?limit=100', headers: authed(viewer.cookie) })).json(),
     );
     const entry = audit.items.find((e) => e.action === 'approval.rejected')!;
-    expect(entry).toMatchObject({ targetType: 'approval', targetId: approvalId });
+    expect(entry).toMatchObject({ targetType: 'approval', targetId: approvalId, metadata: { projectName: 'Todo app' } });
     expect(JSON.stringify(entry)).not.toContain('Too broad');
     const ownerAudit = auditLogListResponseSchema.parse(
       (await app.inject({ method: 'GET', url: '/api/v1/audit-logs?limit=100', headers: authed(owner.cookie) })).json(),

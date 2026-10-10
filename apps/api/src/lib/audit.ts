@@ -48,6 +48,9 @@ const VIEWER_VISIBLE_METADATA_KEYS = new Set([
   'fromOrganizationId',
   'reason',
   'projectId',
+  // Work content, visible to every member like briefs (A-22).
+  'projectName',
+  'taskTitle',
 ]);
 
 /** Viewers get a redacted view: no client IP and no personal identifiers in metadata. */

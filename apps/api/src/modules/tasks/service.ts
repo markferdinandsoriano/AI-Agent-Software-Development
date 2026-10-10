@@ -91,6 +91,8 @@ export async function retry(
         targetId: taskId,
         metadata: {
           projectId: result.projectId,
+          projectName: task.project.name,
+          taskTitle: task.title,
           from: result.from,
           to: task.status,
           projectReopened: result.projectReopened,

@@ -51,7 +51,8 @@ export const usageResponseSchema = z.object({
   to: isoDateTimeSchema,
   totals: usageTotalsSchema,
   byProject: z.array(usageTotalsSchema.extend({ projectId: z.uuid(), name: z.string() })),
-  byAgent: z.array(usageTotalsSchema.extend({ agentId: z.uuid(), name: z.string(), role: z.enum(AGENT_ROLES) })),
+  /** `archived`: the agent was archived since; its spend still counts. */
+  byAgent: z.array(usageTotalsSchema.extend({ agentId: z.uuid(), name: z.string(), role: z.enum(AGENT_ROLES), archived: z.boolean() })),
   byDepartment: z.array(usageTotalsSchema.extend({ departmentId: z.uuid(), name: z.string() })),
   byModel: z.array(usageTotalsSchema.extend({ model: z.string() })),
   limits: z.object({

@@ -89,7 +89,12 @@ describe('GET /usage', () => {
       expect(total.inputTokens).toBe(month.totals.inputTokens);
     }
     expect(month.byProject.map((p) => p.name).sort()).toEqual(['First', 'Second']);
-    expect(month.byAgent.find((a) => a.agentId === ceo.id)).toMatchObject({ costUsd: '0.008400', runCount: 3, role: 'CEO' });
+    expect(month.byAgent.find((a) => a.agentId === ceo.id)).toMatchObject({ costUsd: '0.008400', runCount: 3, role: 'CEO', archived: false });
+    // An archived agent keeps its history and says so.
+    await testPrisma.agent.update({ where: { id: ba.id }, data: { archivedAt: new Date() } });
+    const afterArchive = await get('30d');
+    expect(afterArchive.byAgent.find((a) => a.agentId === ba.id)).toMatchObject({ archived: true, costUsd: '0.018000' });
+    await testPrisma.agent.update({ where: { id: ba.id }, data: { archivedAt: null } });
     expect(month.byDepartment.map((d) => d.name).sort()).toEqual(['Business Analysis', 'Executive Office']);
     expect(month.byModel).toEqual([expect.objectContaining({ model: 'claude-haiku-5-5', costUsd: '0.026400' })]);
 

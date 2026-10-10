@@ -226,7 +226,7 @@ describe('usage and organization settings', () => {
       to: now,
       totals,
       byProject: [{ projectId: id, name: 'P', ...totals }],
-      byAgent: [{ agentId: id, name: 'CEO', role: 'CEO', ...totals }],
+      byAgent: [{ agentId: id, name: 'CEO', role: 'CEO', archived: false, ...totals }],
       byDepartment: [{ departmentId: id, name: 'Executive Office', ...totals }],
       byModel: [{ model: 'claude-haiku-5-5', ...totals }],
       limits: {
@@ -240,6 +240,7 @@ describe('usage and organization settings', () => {
       },
     });
     expect(usage.limits.agents[0]?.state).toBe('near');
+    expect(usage.byAgent[0]?.archived).toBe(false);
   });
 
   it('validates the settings patch', () => {

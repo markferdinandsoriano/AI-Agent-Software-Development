@@ -98,7 +98,18 @@ describe('POST /tasks/:id/retry', () => {
     const audits = await testPrisma.auditLog.findMany({ where: { organizationId: owner.organizationId, action: 'task.retried' } });
     expect(audits).toHaveLength(1);
     expect(audits[0]).toMatchObject({ actorUserId: admin.userId, targetType: 'task', targetId: baTask.id });
-    expect(audits[0]!.metadata).toMatchObject({ projectId: project.id, from: 'failed', to: 'queued' });
+    expect(audits[0]!.metadata).toMatchObject({
+      projectId: project.id,
+      projectName: 'Todo app',
+      taskTitle: 'Specify requirements',
+      from: 'failed',
+      to: 'queued',
+    });
+    // Titles and names are work content (A-22): viewers see them in the audit log.
+    const viewer = await createMemberSession(app, owner.organizationId, 'VIEWER');
+    const log = await app.inject({ method: 'GET', url: '/api/v1/audit-logs?limit=100', headers: authed(viewer.cookie) });
+    const entry = (log.json() as { items: { action: string; metadata: Record<string, unknown> }[] }).items.find((e) => e.action === 'task.retried');
+    expect(entry?.metadata).toMatchObject({ projectName: 'Todo app', taskTitle: 'Specify requirements' });
 
     // The retried task runs (and fails again) with the real orchestrator.
     await runProjectWork(project.id, failingBa());

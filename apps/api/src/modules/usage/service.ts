@@ -163,7 +163,7 @@ export async function getUsage(
   const byAgent = [...groupBy(rows, (r) => r.agentId)].map(([agentId, acc]) => {
     const agent = agentById.get(agentId);
     if (!agent) throw new Error(`Cost record agent ${agentId} is not in the organization`);
-    return { agentId, name: agent.name, role: agent.role, ...toTotals(acc) };
+    return { agentId, name: agent.name, role: agent.role, archived: agent.archivedAt !== null, ...toTotals(acc) };
   });
   const byDepartment = [...groupBy(rows, (r) => agentById.get(r.agentId)?.departmentId ?? '')].map(([departmentId, acc]) => ({
     departmentId,
