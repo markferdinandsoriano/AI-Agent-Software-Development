@@ -123,8 +123,8 @@ const approvalBaseSchema = z.object({
   decidedBy: z.object({ id: z.uuid(), name: z.string() }).nullable(),
   decidedAt: isoDateTimeSchema.nullable(),
   /**
-   * The decision reason (A-22: visible to every member, like briefs): the rejection reason, and from Phase 5 the
-   * approve reason when one was given (required for `quality_gate`, A-24).
+   * The decision reason: the rejection reason, and from Phase 5 the approve reason when one was given (required for
+   * `quality_gate`, A-24). Null for a VIEWER, for every kind (Phase 5 fix S5-9, like `decisionReason` in the audit log).
    */
   reason: z.string().nullable(),
 });

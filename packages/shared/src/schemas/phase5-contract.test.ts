@@ -8,6 +8,7 @@ import {
   isRetryableTask,
   isTestPath,
   mergeStateFor,
+  QUALITY_GATE_STOP_REASONS,
   QUALITY_GATES,
   type QualityPolicy,
   RUN_FAILURE_DETAILS,
@@ -48,7 +49,8 @@ describe('Phase 5 vocabulary (REQ-1)', () => {
     expect(CODING_ROLES).toEqual(['FRONTEND', 'BACKEND', 'SECURITY', 'QA']);
     expect(RUN_STATUSES).toContain('needs_input');
     expect(RUN_FAILURE_DETAILS).toEqual(expect.arrayContaining(['review_unavailable', 'review_invalid', 'gate_rejected']));
-    expect(GUARDRAIL_REASON_CODES).toEqual(expect.arrayContaining(['secret_detected', 'outside_role_scope']));
+    expect(GUARDRAIL_REASON_CODES).toEqual(expect.arrayContaining(['secret_detected', 'outside_role_scope', 'binary_file']));
+    expect(QUALITY_GATE_STOP_REASONS).toEqual(['rounds_exhausted', 'not_remediable', 'agent_budget', 'org_budget', 'time_exhausted']);
     expect(AGENT_EVENT_TYPES).toEqual(
       expect.arrayContaining(['secrets.scanned', 'audit.finished', 'review.started', 'review.finished', 'defects.recorded', 'remediation.started', 'gate.decided']),
     );
@@ -348,6 +350,8 @@ describe('quality_gate approvals (REQ-7, REQ-62)', () => {
     expect(approvalTaskIds(approval.payload)).toEqual([id]);
     expect(pendingApprovalSchema.parse({ id, kind: 'quality_gate', createdAt: now, payload }).kind).toBe('quality_gate');
     expect(approvalSchema.safeParse({ ...base, kind: 'quality_gate', payload: { ...payload, stoppedBecause: 'bored' }, currentDefectStatuses: [] }).success).toBe(false);
+    // P-1: too little run time for another round.
+    expect(approvalSchema.parse({ ...base, kind: 'quality_gate', payload: { ...payload, stoppedBecause: 'time_exhausted' }, currentDefectStatuses: [] }).kind).toBe('quality_gate');
   });
 
   it('the approve body is optional with a 1–1000 character reason', () => {

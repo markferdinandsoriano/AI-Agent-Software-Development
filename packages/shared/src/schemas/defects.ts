@@ -83,7 +83,7 @@ export const defectDetailSchema = defectSchema.extend({
   /** `fixed` review defects: the later review that reported it fixed. */
   fixedByReview: z.object({ id: z.uuid(), round: z.number().int().nonnegative() }).nullable(),
   resolvedBy: z.object({ id: z.uuid(), name: z.string() }).nullable(),
-  /** The decision reason (accepted, wont_fix); visible to every member (A-22). */
+  /** The decision reason (accepted, wont_fix); null for a VIEWER (Phase 5 fix S5-9, like the audit log's decisionReason). */
   resolutionReason: z.string().nullable(),
   /** Audit defects: the advisory link (https only). */
   advisoryUrl: z.url({ protocol: /^https$/ }).nullable(),

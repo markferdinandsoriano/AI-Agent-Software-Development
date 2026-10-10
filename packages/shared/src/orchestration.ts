@@ -397,8 +397,10 @@ export type RunFailureDetail = (typeof RUN_FAILURE_DETAILS)[number];
 /**
  * Why a diff was rejected before commit (REQ-19). `tests_not_changed`: a `testsAdded` path is not in the diff.
  * `secret_detected` (Phase 5): a blocking secret in an added line or in the agent's text (path, line and rule id only,
- * never the value; agent text fields use the path `agent:<field>`). `outside_role_scope` (Phase 5): a QA change touched a
- * file that is not a test or documentation.
+ * never the value; agent text fields use the path `agent:<field>`; a secret in a changed file name has no `line` and a
+ * masked `path`). `outside_role_scope` (Phase 5): a QA change touched a file that is not a test or documentation.
+ * `binary_file` (Phase 5 fix S5-2): the change adds or modifies a binary file (git: NUL bytes) that is not a png, jpg,
+ * jpeg, gif, webp or ico image.
  */
 export const GUARDRAIL_REASON_CODES = [
   'protected_path',
@@ -411,6 +413,7 @@ export const GUARDRAIL_REASON_CODES = [
   'tests_not_changed',
   'secret_detected',
   'outside_role_scope',
+  'binary_file',
 ] as const;
 export type GuardrailReasonCode = (typeof GUARDRAIL_REASON_CODES)[number];
 export interface GuardrailReason {
@@ -513,7 +516,11 @@ export const DEFECT_RESOLUTION_STATUSES = ['accepted', 'wont_fix'] as const;
 export type DefectResolutionStatus = (typeof DEFECT_RESOLUTION_STATUSES)[number];
 
 /** Why a pull request waits for an owner decision (the `quality_gate` approval payload, REQ-7). */
-export const QUALITY_GATE_STOP_REASONS = ['rounds_exhausted', 'not_remediable', 'agent_budget', 'org_budget'] as const;
+/**
+ * `time_exhausted` (P-1): too little of the run's deadline was left for another review or remediation round (twice the
+ * review call timeout plus a merge reserve), so the run stopped for the owner instead of timing out.
+ */
+export const QUALITY_GATE_STOP_REASONS = ['rounds_exhausted', 'not_remediable', 'agent_budget', 'org_budget', 'time_exhausted'] as const;
 export type QualityGateStopReason = (typeof QUALITY_GATE_STOP_REASONS)[number];
 
 /** Pre-Phase-5 coding tasks and others report `not_applicable` (REQ-61). */
