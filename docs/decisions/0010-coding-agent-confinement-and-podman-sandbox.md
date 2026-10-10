@@ -20,3 +20,5 @@ A coding run has two halves. The **agent half** is the CLI with file tools only,
 - Agents cannot run tests themselves; they get check results and log tails back from the orchestrator for one corrective attempt.
 - The install step needs registry access; a registry mirror or vendored cache can remove that later.
 - The `fake` sandbox driver keeps unit tests and e2e independent of Podman; integration tests exercise the real driver when Podman is present and are skipped with a clear message otherwise.
+- Install network (security review S-L3): the install container uses the default network, so it can reach any external host, not only the registry; the worker host's loopback is not reachable. Mitigations: no secrets or tokens in the container, `--ignore-scripts`, a lockfile agents cannot change, and a shared npm cache mounted read-only once warm (one per lockfile). A registry mirror with egress filtering would close it.
+- Disk (S-M1): `--ulimit fsize` (512 MiB per file), `--ulimit nofile=4096`, the workspace mounted `nosuid,nodev`, and a watchdog that stops a step when the workspace passes 2 GiB.

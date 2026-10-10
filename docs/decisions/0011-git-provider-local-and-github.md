@@ -16,3 +16,4 @@ Git operations run as `git` subprocesses with an argument array (no shell) in th
 - Everything runs offline in development and tests with the `local` driver.
 - The GitHub driver is exercised by mocked-request unit tests and one recorded manual run against a throwaway repository; it creates real repositories, so it is opt-in by configuration.
 - A GitHub App (installation tokens, webhooks) can replace the token later behind the same interface.
+- With the github provider, the template's CI workflow runs agent-written code and tests on GitHub's runners with network access (security review S-L5); the merge gate is still the worker's own `aico/checks` status. Provisioning adopts an existing repository (local or GitHub) only when it carries the template marker file `.aico-template`, so a same-named repository that AI Company did not create is never used.

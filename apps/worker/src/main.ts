@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { createPrismaClient } from '@aico/database';
 import { createLogger } from '@aico/observability';
 import { Orchestrator } from '@aico/orchestration';
-import { prepareEngineering, sweepContainers, sweepWorkspaces } from './engineering.ts';
+import { prepareEngineering, sandboxCapacityWarning, sweepContainers, sweepWorkspaces } from './engineering.ts';
 import { type WorkerEnv, loadWorkerEnv, workerPoolSize } from './env.ts';
 import { type HealthServer, startHealthServer } from './health.ts';
 import { createWorkerArtifactStore } from './store.ts';
@@ -73,7 +73,7 @@ async function shutdown(signal: string): Promise<void> {
   try {
     // Aborting in-flight runs kills their containers (podman kill, rm -f) and deletes their workspaces.
     await worker.stop();
-    if (env.WORKER_SANDBOX_DRIVER === 'podman') await sweepContainers(prisma).catch(() => undefined);
+    if (env.WORKER_SANDBOX_DRIVER === 'podman') await sweepContainers(prisma, engineering.instanceId).catch(() => undefined);
     await health?.close();
   } catch (error) {
     exitCode = 1;
@@ -90,13 +90,15 @@ process.on('SIGTERM', () => void shutdown('SIGTERM'));
 
 try {
   // Leftovers of a crash (REQ-13, REQ-14): containers and workspaces whose run is not running.
-  const containers = env.WORKER_SANDBOX_DRIVER === 'podman' ? await sweepContainers(prisma) : [];
+  const containers = env.WORKER_SANDBOX_DRIVER === 'podman' ? await sweepContainers(prisma, engineering.instanceId) : [];
   const workspaces = await sweepWorkspaces(prisma, engineering.options.workspaceRoot);
   if (containers.length + workspaces.length > 0) logger.warn({ containers: containers.length, workspaces: workspaces.length }, 'Removed leftovers of stopped runs');
   worker.start();
   if (env.WORKER_HEALTH_PORT !== undefined) {
     health = await startHealthServer({ worker, host: env.WORKER_HEALTH_HOST, port: env.WORKER_HEALTH_PORT });
   }
+  const capacity = sandboxCapacityWarning(env);
+  if (capacity) logger.warn({ concurrency: env.WORKER_SANDBOX_CONCURRENCY }, capacity);
   const warning = transportWarning(env);
   if (warning) logger.warn({ transport: transport.name }, warning);
   logger.info(

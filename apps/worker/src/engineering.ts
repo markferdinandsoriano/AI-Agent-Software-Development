@@ -1,13 +1,16 @@
 import { existsSync } from 'node:fs';
+import { availableParallelism, totalmem } from 'node:os';
 import { mkdir, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { PrismaClient } from '@aico/database';
 import {
+  DEFAULT_PODMAN_LIMITS,
   FakeSandboxRunner,
   limitSandboxConcurrency,
   PodmanSandboxRunner,
   preparePodman,
+  sandboxInstanceId,
   type SandboxRunner,
   sweepManagedContainers,
 } from '@aico/execution-sandbox';
@@ -19,10 +22,16 @@ import type { WorkerEnv } from './env.ts';
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-export function engineeringDirectories(env: Pick<WorkerEnv, 'WORKER_GIT_REPOS_DIR' | 'WORKER_WORKSPACE_DIR'>): { reposDir: string; workspaceRoot: string; templateDir: string } {
+export function engineeringDirectories(env: Pick<WorkerEnv, 'WORKER_GIT_REPOS_DIR' | 'WORKER_WORKSPACE_DIR' | 'WORKER_NPM_CACHE_DIR'>): {
+  reposDir: string;
+  workspaceRoot: string;
+  npmCacheDir: string;
+  templateDir: string;
+} {
   return {
     reposDir: env.WORKER_GIT_REPOS_DIR ?? path.join(repoRoot, '.data', 'repos'),
     workspaceRoot: env.WORKER_WORKSPACE_DIR ?? path.join(repoRoot, '.data', 'workspaces'),
+    npmCacheDir: env.WORKER_NPM_CACHE_DIR ?? path.join(repoRoot, '.data', 'npm-cache'),
     // The template ships with the repository (the bundle does not copy it).
     templateDir: path.join(repoRoot, 'packages', 'git-provider', 'template'),
   };
@@ -40,7 +49,30 @@ export function createGitProvider(env: WorkerEnv, dirs: { reposDir: string; temp
  * Worker start (REQ-13): the git provider, the sandbox (podman checked, its image pinned by digest) and the
  * directories. Throws with a clear message when anything is unavailable, so the worker never starts half-configured.
  */
-export async function prepareEngineering(env: WorkerEnv): Promise<{ options: EngineeringOptions; sandboxImage: string | null }> {
+/**
+ * This installation's id (S-L2): containers carry it and sweeps touch only containers that carry it, so two workers on
+ * one host (another database or workspace root) never remove each other's containers.
+ */
+export function workerInstanceId(env: Pick<WorkerEnv, 'DATABASE_URL' | 'WORKER_WORKSPACE_DIR' | 'WORKER_GIT_REPOS_DIR' | 'WORKER_NPM_CACHE_DIR'>): string {
+  return sandboxInstanceId([env.DATABASE_URL, engineeringDirectories(env).workspaceRoot]);
+}
+
+/** P4: a warning when the configured sandboxes could need more memory or CPUs than the host has. */
+export function sandboxCapacityWarning(
+  env: Pick<WorkerEnv, 'WORKER_SANDBOX_DRIVER' | 'WORKER_SANDBOX_CONCURRENCY'>,
+  host: { memoryBytes: number; cpus: number } = { memoryBytes: totalmem(), cpus: availableParallelism() },
+): string | null {
+  if (env.WORKER_SANDBOX_DRIVER !== 'podman') return null;
+  const memory = env.WORKER_SANDBOX_CONCURRENCY * 1024 * 1024 * 1024;
+  const cpus = env.WORKER_SANDBOX_CONCURRENCY * 2;
+  if (memory <= host.memoryBytes && cpus <= host.cpus) return null;
+  return (
+    `WORKER_SANDBOX_CONCURRENCY=${env.WORKER_SANDBOX_CONCURRENCY} allows ${memory / 1024 ** 3} GiB and ${cpus} CPUs of containers, ` +
+    `but this host has ${(host.memoryBytes / 1024 ** 3).toFixed(1)} GiB and ${host.cpus} CPUs; lower it to avoid swapping and slow checks.`
+  );
+}
+
+export async function prepareEngineering(env: WorkerEnv): Promise<{ options: EngineeringOptions; sandboxImage: string | null; instanceId: string }> {
   const dirs = engineeringDirectories(env);
   if (!existsSync(path.join(dirs.templateDir, 'package-lock.json'))) {
     throw new Error(`The project template is missing (${dirs.templateDir}).`);
@@ -49,16 +81,26 @@ export async function prepareEngineering(env: WorkerEnv): Promise<{ options: Eng
   if (env.WORKER_GIT_PROVIDER === 'local') await mkdir(dirs.reposDir, { recursive: true, mode: 0o700 });
   let sandbox: SandboxRunner;
   let sandboxImage: string | null = null;
+  const instanceId = workerInstanceId(env);
   if (env.WORKER_SANDBOX_DRIVER === 'podman') {
     const prepared = await preparePodman({ image: env.WORKER_SANDBOX_IMAGE });
     sandboxImage = prepared.image;
-    sandbox = new PodmanSandboxRunner({ image: prepared.image });
+    await mkdir(dirs.npmCacheDir, { recursive: true, mode: 0o700 });
+    sandbox = new PodmanSandboxRunner({
+      image: prepared.image,
+      instanceId,
+      maxWorkspaceBytes: env.WORKER_SANDBOX_MAX_WORKSPACE_BYTES,
+      npmCacheRoot: dirs.npmCacheDir,
+      limits: { ...DEFAULT_PODMAN_LIMITS, maxFileBytes: env.WORKER_SANDBOX_MAX_FILE_BYTES },
+    });
   } else {
     sandbox = new FakeSandboxRunner({ delayMs: env.WORKER_FAKE_SANDBOX_DELAY_MS, nodeEnv: env.NODE_ENV });
   }
   return {
     sandboxImage,
+    instanceId,
     options: {
+      maxWorkspaceBytes: env.WORKER_SANDBOX_MAX_WORKSPACE_BYTES,
       gitProvider: createGitProvider(env, dirs),
       sandbox: limitSandboxConcurrency(sandbox, env.WORKER_SANDBOX_CONCURRENCY),
       workspaceRoot: dirs.workspaceRoot,
@@ -94,7 +136,7 @@ export async function sweepWorkspaces(prisma: PrismaClient, workspaceRoot: strin
   return removed;
 }
 
-/** Kills and removes managed containers whose run is not running (startup and shutdown, AC-20). */
-export function sweepContainers(prisma: PrismaClient): Promise<string[]> {
-  return sweepManagedContainers({ isRunning: (ids) => runningRunIds(prisma, ids) });
+/** Kills and removes this instance's containers whose run is not running (startup and shutdown, AC-20, S-L2). */
+export function sweepContainers(prisma: PrismaClient, instanceId: string): Promise<string[]> {
+  return sweepManagedContainers({ instanceId, isRunning: (ids) => runningRunIds(prisma, ids) });
 }

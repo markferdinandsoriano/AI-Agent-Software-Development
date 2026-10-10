@@ -10,7 +10,7 @@ import { FakeSandboxRunner } from '@aico/execution-sandbox';
 import { GitHubGitProvider, LocalGitProvider } from '@aico/git-provider';
 import { createCompany, createProject, testArtifactStore, uniqueQueue } from '@aico/orchestration/testing';
 import { ARTIFACT_GC_GRACE_MS, runArtifactsGc } from './artifacts-gc.ts';
-import { createGitProvider, engineeringDirectories, prepareEngineering, sweepWorkspaces } from './engineering.ts';
+import { createGitProvider, engineeringDirectories, prepareEngineering, sandboxCapacityWarning, sweepWorkspaces, workerInstanceId } from './engineering.ts';
 import { loadWorkerEnv } from './env.ts';
 
 const prisma = createPrismaClient(TEST_DATABASE_URL);
@@ -41,6 +41,8 @@ describe('Phase 4 worker configuration (AC-16, REQ-13, REQ-17, REQ-23)', () => {
       WORKER_GIT_PROVIDER: 'local',
       WORKER_CODING_RUN_TIMEOUT_SECONDS: 3600,
       WORKER_CODING_CALL_TIMEOUT_SECONDS: 900,
+      WORKER_SANDBOX_MAX_FILE_BYTES: 512 * 1024 * 1024,
+      WORKER_SANDBOX_MAX_WORKSPACE_BYTES: 2 * 1024 * 1024 * 1024,
     });
     expect(loadWorkerEnv({ ...base, NODE_ENV: 'development' }).WORKER_SANDBOX_DRIVER).toBe('podman');
     expect(refusal({ WORKER_CODING_RUN_TIMEOUT_SECONDS: '3601' })).toMatch(/WORKER_CODING_RUN_TIMEOUT_SECONDS/);
@@ -75,6 +77,23 @@ describe('Phase 4 worker configuration (AC-16, REQ-13, REQ-17, REQ-23)', () => {
     expect(options).toMatchObject({ stepTimeoutMs: 300_000, callTimeoutMs: 900_000, workspaceRoot: path.join(root, 'work') });
     expect(existsSync(path.join(root, 'repos'))).toBe(true);
     expect(() => new FakeSandboxRunner({ nodeEnv: 'production' })).toThrow();
+  });
+});
+
+describe('instance id and capacity (S-L2, P4)', () => {
+  it('derives a stable hex instance id per database and workspace root', () => {
+    const a = loadWorkerEnv({ ...base, NODE_ENV: 'test', WORKER_WORKSPACE_DIR: '/w/a' });
+    const b = loadWorkerEnv({ ...base, NODE_ENV: 'test', WORKER_WORKSPACE_DIR: '/w/b' });
+    expect(workerInstanceId(a)).toMatch(/^[0-9a-f]{16}$/);
+    expect(workerInstanceId(a)).toBe(workerInstanceId({ ...a }));
+    expect(workerInstanceId(a)).not.toBe(workerInstanceId(b));
+  });
+
+  it('warns when the sandbox concurrency exceeds the host’s memory or CPUs', () => {
+    const host = { memoryBytes: 4 * 1024 ** 3, cpus: 4 };
+    expect(sandboxCapacityWarning({ WORKER_SANDBOX_DRIVER: 'podman', WORKER_SANDBOX_CONCURRENCY: 2 }, host)).toBeNull();
+    expect(sandboxCapacityWarning({ WORKER_SANDBOX_DRIVER: 'podman', WORKER_SANDBOX_CONCURRENCY: 3 }, host)).toMatch(/lower it/);
+    expect(sandboxCapacityWarning({ WORKER_SANDBOX_DRIVER: 'fake', WORKER_SANDBOX_CONCURRENCY: 8 }, host)).toBeNull();
   });
 });
 

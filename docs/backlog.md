@@ -70,6 +70,8 @@ Business Analyst, Product Manager and Engineering Lead workflows; requirements s
 - Install has registry network (`npm ci --ignore-scripts`): a registry mirror or a vendored cache would remove it (ADR 0010).
 - Coding runs are slow and costly compared to planning; measure the manual real run (cost, duration) and consider per-project caps.
 - Bare repositories under `WORKER_GIT_REPOS_DIR` are never deleted; add retention with project deletion when that exists.
+- The project detail carries the full pending technical_plan payload (about 60 KB typical, bounded near 1 MB by 40 tasks): move it to `GET /approvals/:id` and send only the approval id and kind with the project.
+- Shared npm caches under `WORKER_NPM_CACHE_DIR` (one per lockfile) are never pruned.
 
 ## Phase 4: Autonomous Engineering
 Isolated execution sandboxes; GitHub App integration (repositories, branches, pushes, PRs, CI status, branch protection); frontend and backend coding agents; build and test execution; Repositories page.

@@ -67,6 +67,12 @@ export const workerEnvSchema = z
     WORKER_SANDBOX_CONCURRENCY: int(1, 8).default(2),
     /** Limit of each install, build or test step. */
     WORKER_SANDBOX_STEP_TIMEOUT_SECONDS: int(10, 3600).default(300),
+    /** Largest file a sandbox step may write (RLIMIT_FSIZE, S-M1). */
+    WORKER_SANDBOX_MAX_FILE_BYTES: int(1024 * 1024, 16 * 1024 * 1024 * 1024).default(512 * 1024 * 1024),
+    /** A step is stopped when its workspace grows past this; changes over it are rejected before `git add` (S-M1). */
+    WORKER_SANDBOX_MAX_WORKSPACE_BYTES: int(64 * 1024 * 1024, 64 * 1024 * 1024 * 1024).default(2 * 1024 * 1024 * 1024),
+    /** Absolute root of the shared npm caches (one per lockfile, read-only once warm, P1); default `<repo>/.data/npm-cache`. */
+    WORKER_NPM_CACHE_DIR: absolutePath.optional(),
     /** Simulated duration of each fake sandbox step (e2e). */
     WORKER_FAKE_SANDBOX_DELAY_MS: int(0, 600_000).default(0),
     /** `local` (bare repositories on this host; default) or `github` (needs GITHUB_TOKEN and GITHUB_OWNER). */
