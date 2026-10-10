@@ -740,6 +740,8 @@ model Repository {
   mainSha             String?
   mergeLeaseToken     String?            @db.Uuid
   mergeLeaseExpiresAt DateTime?          @db.Timestamptz(3)
+  /// S5-6: the HMAC key of this repository's secret fingerprints (64 hex, random). Worker-only: never in an API response.
+  secretSalt          String             @default(dbgenerated("encode(sha256((((gen_random_uuid())::text || (gen_random_uuid())::text))::bytea), 'hex'::text)"))
   createdAt           DateTime           @default(now()) @db.Timestamptz(3)
   updatedAt           DateTime           @updatedAt @db.Timestamptz(3)
   organization        Organization       @relation(fields: [organizationId], references: [id], onDelete: Restrict)
@@ -922,7 +924,8 @@ model Defect {
   resolvedBy       User?          @relation(fields: [resolvedById], references: [id], onDelete: Restrict)
   resolvedByRun    AgentRun?      @relation("DefectResolvedByRun", fields: [resolvedByRunId], references: [id], onDelete: Restrict)
 
-  @@unique([repositoryId, fingerprint], where: raw("(source = 'audit'::\"DefectSource\")"), map: "Defect_audit_fingerprint_key")
+  /// S5-3: one live (open, accepted or won't-fix) audit defect per advisory; a fixed or obsolete one may reappear.
+  @@unique([repositoryId, fingerprint], where: raw("((source = 'audit'::\"DefectSource\") AND (status = ANY (ARRAY['open'::\"DefectStatus\", 'accepted'::\"DefectStatus\", 'wont_fix'::\"DefectStatus\"])))"), map: "Defect_audit_fingerprint_key")
   @@index([organizationId, projectId, status, id])
   @@index([organizationId, id])
   @@index([pullRequestId, status])

@@ -256,3 +256,62 @@ describe('Phase 5 notifications (AC-50)', () => {
     expect(JSON.stringify(received)).not.toMatch(/Secret (title|body|finding)/);
   });
 });
+
+describe('Phase 5 review fixes (S5-3, S5-6, P-9)', () => {
+  it('an audit fingerprint is unique among open, accepted and won’t-fix defects; a fixed or obsolete one may reappear as a new open defect', async () => {
+    const g = await graph();
+    const fingerprint = randomUUID().replace(/-/g, '').repeat(2);
+    const audit = (extra: Record<string, unknown> = {}) => defect(g, { source: 'audit', remediable: false, fingerprint, ...extra });
+    const first = await prisma.defect.create({ data: audit() });
+    await expect(prisma.defect.create({ data: audit() })).rejects.toMatchObject({ code: 'P2002' });
+    await prisma.defect.update({ where: { id: first.id }, data: { status: 'fixed', resolvedAt: new Date() } });
+    const second = await prisma.defect.create({ data: audit() });
+    await prisma.defect.update({ where: { id: second.id }, data: { status: 'accepted', resolvedAt: new Date(), resolutionReason: 'ok' } });
+    // An accepted one suppresses: no open duplicate may exist next to it.
+    await expect(prisma.defect.create({ data: audit() })).rejects.toMatchObject({ code: 'P2002' });
+    const fingerprint2 = randomUUID().replace(/-/g, '').repeat(2);
+    const wontFix = await prisma.defect.create({ data: defect(g, { source: 'audit', remediable: false, fingerprint: fingerprint2 }) });
+    await prisma.defect.update({ where: { id: wontFix.id }, data: { status: 'wont_fix', resolvedAt: new Date(), resolutionReason: 'no' } });
+    await expect(prisma.defect.create({ data: defect(g, { source: 'audit', remediable: false, fingerprint: fingerprint2 }) })).rejects.toMatchObject({ code: 'P2002' });
+  });
+
+  it('every repository gets its own random 64-hex secret fingerprint salt', async () => {
+    const a = await graph();
+    const b = await graph();
+    const salts = await prisma.repository.findMany({ where: { id: { in: [a.repository.id, b.repository.id] } }, select: { secretSalt: true } });
+    expect(salts.map((r) => r.secretSalt)).toEqual([expect.stringMatching(/^[0-9a-f]{64}$/), expect.stringMatching(/^[0-9a-f]{64}$/)]);
+    expect(salts[0]!.secretSalt).not.toBe(salts[1]!.secretSalt);
+    await expect(prisma.repository.update({ where: { id: a.repository.id }, data: { secretSalt: 'short' } })).rejects.toThrow(/Repository_secret_salt_check/);
+  });
+
+  it('notifies defect.status once per statement and (pull request, status), with defectId only when one row changed', async () => {
+    const g = await graph();
+    const other = await prisma.pullRequest.create({
+      data: {
+        organizationId: g.organization.id, projectId: g.project.id, repositoryId: g.repository.id, taskId: g.task.id, runId: g.run.id, attempt: 2,
+        number: 2, branch: 'task/api-2', title: 't', headSha: sha('c'), baseSha: sha('b'), body: '', codeChange: { summary: 's', approach: 'a', testsAdded: [], followUps: [] },
+      },
+    });
+    const events = () => received.filter((event) => event.projectId === g.project.id && event.type === 'defect.status');
+    await prisma.defect.createMany({ data: [defect(g), defect(g), defect(g), defect(g, { pullRequestId: other.id })] });
+    await waitFor(() => (events().length >= 2 ? true : undefined));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const inserted = events();
+    expect(inserted).toHaveLength(2);
+    expect(inserted.find((e) => e.pullRequestId === g.pullRequest.id)).toEqual({
+      v: 1, organizationId: g.organization.id, type: 'defect.status', projectId: g.project.id, pullRequestId: g.pullRequest.id, taskId: g.task.id, status: 'open', at: expect.any(String),
+    });
+    const single = inserted.find((e) => e.pullRequestId === other.id);
+    const otherDefect = await prisma.defect.findFirstOrThrow({ where: { pullRequestId: other.id } });
+    expect(single).toMatchObject({ defectId: otherDefect.id, status: 'open' });
+    received.length = 0;
+    // Two rows to fixed in one statement: one event without defectId; an update that changes no status: none.
+    const two = await prisma.defect.findMany({ where: { pullRequestId: g.pullRequest.id }, take: 2, select: { id: true } });
+    await prisma.defect.updateMany({ where: { id: { in: two.map((d) => d.id) } }, data: { status: 'fixed', resolvedAt: new Date() } });
+    await prisma.defect.updateMany({ where: { pullRequestId: g.pullRequest.id, status: 'open' }, data: { title: 'renamed' } });
+    await waitFor(() => (events().length >= 1 ? true : undefined));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(events()).toEqual([expect.objectContaining({ pullRequestId: g.pullRequest.id, status: 'fixed' })]);
+    expect(events()[0]).not.toHaveProperty('defectId');
+  });
+});
