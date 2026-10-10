@@ -1,6 +1,5 @@
 import { z } from 'zod';
-import { DEFAULT_DAILY_LIMIT_USD, DEFAULT_RUN_BUDGET_USD } from '@aico/orchestration';
-import { MODEL_TRANSPORTS } from '@aico/shared';
+import { DEFAULT_DAILY_LIMIT_USD, DEFAULT_RUN_BUDGET_USD, MODEL_TRANSPORTS } from '@aico/shared';
 
 const int = (min: number, max: number) => z.coerce.number().int().min(min).max(max);
 
@@ -25,6 +24,11 @@ export const workerEnvSchema = z
       .regex(/^\d{1,6}(\.\d{1,2})?$/, 'Expected a USD amount such as 5.00')
       .default(DEFAULT_DAILY_LIMIT_USD),
     WORKER_RUN_TIMEOUT_SECONDS: int(10, 3600).default(300),
+    /**
+     * Lease renewal interval; each heartbeat also checks for an owner cancel, so it bounds cancel latency (REQ-6).
+     * The lease (120 s) stays far longer than two heartbeats.
+     */
+    WORKER_HEARTBEAT_MS: int(100, 30_000).default(30_000),
     /** Simulated latency for the fake transport (e2e can observe running tasks). */
     WORKER_FAKE_DELAY_MS: int(0, 600_000).default(0),
     /** When set, serves GET /health (readiness for the e2e harness). */

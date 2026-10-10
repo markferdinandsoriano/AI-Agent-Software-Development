@@ -3,7 +3,7 @@ import { FakeTransport } from '@aico/agent-runtime';
 import { createPrismaClient } from '@aico/database';
 import { TEST_DATABASE_URL } from '@aico/database/testing';
 import { createLogger } from '@aico/observability';
-import { Orchestrator } from '@aico/orchestration';
+import { cancelProject, Orchestrator } from '@aico/orchestration';
 import { createCompany, createProject, uniqueQueue } from '@aico/orchestration/testing';
 import { startHealthServer } from './health.ts';
 import { Worker } from './worker.ts';
@@ -12,8 +12,8 @@ const prisma = createPrismaClient(TEST_DATABASE_URL);
 afterAll(() => prisma.$disconnect());
 const logger = createLogger({ name: 'worker-test', level: 'silent' });
 
-function worker(transport = new FakeTransport(), concurrency = 2) {
-  const orchestrator = new Orchestrator({ prisma, transport, logger, queue: uniqueQueue('worker'), workerId: 'test-worker' });
+function worker(transport = new FakeTransport(), concurrency = 2, heartbeatMs?: number) {
+  const orchestrator = new Orchestrator({ prisma, transport, logger, queue: uniqueQueue('worker'), workerId: 'test-worker', heartbeatMs });
   return { orchestrator, worker: new Worker({ orchestrator, concurrency, pollIntervalMs: 50, logger }) };
 }
 
@@ -82,6 +82,31 @@ describe('worker end to end (fake transport)', () => {
     expect(await prisma.job.findUniqueOrThrow({ where: { id: job.id } })).toMatchObject({ status: 'queued', attempts: 0 });
     expect((await prisma.task.findUniqueOrThrow({ where: { id: task.id } })).status).toBe('queued');
     expect(w.inFlight).toBe(0);
+  });
+});
+
+describe('owner cancel through the worker loop', () => {
+  it('aborts the in-flight run at the next heartbeat and starts nothing else', async () => {
+    const { orchestrator, worker: w } = worker(new FakeTransport({ delayMs: 60_000 }), 2, 200);
+    const company = await createCompany(prisma);
+    const { task, project, job } = await createProject(prisma, { ...company, ceoId: company.ceo.id, queue: orchestrator.queue });
+    w.start();
+    try {
+      await waitFor(() => prisma.task.findUniqueOrThrow({ where: { id: task.id } }), (t) => t.status === 'running');
+      await prisma.$transaction((tx) => cancelProject(tx, { organizationId: company.organizationId, projectId: project.id, userId: company.userId }));
+      const finished = await waitFor(
+        () => prisma.project.findUniqueOrThrow({ where: { id: project.id } }),
+        (p) => p.status === 'cancelled',
+        5_000,
+      );
+      expect(finished.status).toBe('cancelled');
+    } finally {
+      await w.stop();
+    }
+    expect((await prisma.job.findUniqueOrThrow({ where: { id: job.id } })).status).toBe('done');
+    expect(await prisma.agentRun.findMany({ where: { projectId: project.id }, select: { status: true, failureCategory: true } })).toEqual([
+      { status: 'cancelled', failureCategory: 'cancelled_by_owner' },
+    ]);
   });
 });
 

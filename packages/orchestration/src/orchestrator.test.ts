@@ -61,8 +61,8 @@ describe('job queue', () => {
   it('renews a held lease and reports a lost one', async () => {
     const { orch } = await setup();
     const [job] = await orch.claim(1);
-    expect(await orch.heartbeat(job!)).toBe(true);
-    expect(await orch.heartbeat({ ...job!, leaseToken: '00000000-0000-4000-8000-000000000000' })).toBe(false);
+    expect(await orch.heartbeat(job!)).toBe('held');
+    expect(await orch.heartbeat({ ...job!, leaseToken: '00000000-0000-4000-8000-000000000000' })).toBe('lost');
   });
 });
 
@@ -367,7 +367,7 @@ describe('heartbeat', () => {
   it('stops the run at once when the lease is lost', async () => {
     const { orch, task } = await setup({}, orchestrator(new FakeTransport({ delayMs: 5_000 }), { heartbeatMs: 20 }));
     const [job] = await orch.claim(1);
-    orch.heartbeat = async () => false;
+    orch.heartbeat = async () => 'lost';
     const started = Date.now();
     await orch.process(job!);
     expect(Date.now() - started).toBeLessThan(2_000);

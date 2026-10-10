@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Prisma } from '@aico/database';
 import { backoffMs } from './backoff.ts';
-import { checkPostCall, checkPreCall, effectiveDailyLimit, runBudgetUsd } from './budget.ts';
+import { budgetState, checkOrgPreCall, checkPostCall, checkPreCall, effectiveDailyLimit, orgLimitReached, runBudgetUsd } from './budget.ts';
 import { planDelegations } from './delegation.ts';
 import { deriveProjectStatus } from './project-status.ts';
 import { assertTaskTransition, canTransitionTask } from './state-machine.ts';
@@ -40,6 +40,31 @@ describe('budget checks', () => {
     ).toBe('0.200000');
     // Decimal, not float: 0.3 - 0.1 is exactly 0.2.
     expect(runBudgetUsd({ spentTodayUsd: D('0.1'), dailyLimitUsd: D('0.3'), defaultRunBudgetUsd: '0.50' })).toBe('0.200000');
+  });
+
+  it('bounds the transport cap by what the organization limit leaves (REQ-18)', () => {
+    const base = { spentTodayUsd: D('0.25'), dailyLimitUsd: D('1.00'), defaultRunBudgetUsd: '0.50' };
+    expect(runBudgetUsd({ ...base, orgRemainingUsd: D('0.1') })).toBe('0.100000');
+    expect(runBudgetUsd({ ...base, orgRemainingUsd: D('5') })).toBe('0.750000');
+    expect(runBudgetUsd({ ...base, orgRemainingUsd: null })).toBe('0.750000');
+    expect(runBudgetUsd({ ...base, orgRemainingUsd: D('-1') })).toBe('0.000000');
+  });
+
+  it('blocks before the call when the organization spend reached its limit, never without a limit', () => {
+    expect(checkOrgPreCall({ orgSpentTodayUsd: D('10'), orgDailyLimitUsd: D('10.00') })).toBe(true);
+    expect(checkOrgPreCall({ orgSpentTodayUsd: D('9.999999'), orgDailyLimitUsd: D('10.00') })).toBe(false);
+    expect(checkOrgPreCall({ orgSpentTodayUsd: D('1000'), orgDailyLimitUsd: null })).toBe(false);
+    expect(orgLimitReached(D('10'), D('10'))).toBe(true);
+    expect(orgLimitReached(D('9'), null)).toBe(false);
+  });
+
+  it('classifies spend against a limit as ok, near (80%) or over', () => {
+    expect(budgetState(D('0'), D('5'))).toBe('ok');
+    expect(budgetState(D('3.999999'), D('5'))).toBe('ok');
+    expect(budgetState(D('4'), D('5'))).toBe('near');
+    expect(budgetState(D('5'), D('5'))).toBe('over');
+    expect(budgetState(D('100'), null)).toBe('ok');
+    expect(budgetState(D('0'), D('0'))).toBe('over');
   });
 });
 
@@ -89,6 +114,15 @@ describe('deriveProjectStatus', () => {
     expect(deriveProjectStatus([t('succeeded'), t('blocked', 'role_not_runnable_until_phase_3')])).toBe('completed');
   });
 
+  it('stays active while delegated tasks await plan approval', () => {
+    expect(deriveProjectStatus([t('succeeded'), t('awaiting_approval')])).toBe('active');
+  });
+
+  it('completes when the plan was rejected (tasks cancelled with plan_rejected)', () => {
+    expect(deriveProjectStatus([t('succeeded'), t('cancelled', 'plan_rejected'), t('blocked', 'role_not_runnable_until_phase_3')])).toBe('completed');
+    expect(deriveProjectStatus([t('succeeded'), t('cancelled')])).toBe('failed');
+  });
+
   it('fails when any task failed or is blocked for another reason', () => {
     expect(deriveProjectStatus([t('succeeded'), t('failed')])).toBe('failed');
     expect(deriveProjectStatus([t('succeeded'), t('blocked', 'budget_exceeded')])).toBe('failed');
@@ -103,7 +137,18 @@ describe('task state machine', () => {
     expect(canTransitionTask('running', 'succeeded')).toBe(true);
     expect(canTransitionTask('running', 'queued')).toBe(true);
     expect(canTransitionTask('succeeded', 'running')).toBe(false);
-    expect(canTransitionTask('blocked', 'queued')).toBe(false);
+    expect(canTransitionTask('cancelled', 'queued')).toBe(false);
     expect(() => assertTaskTransition('failed', 'succeeded')).toThrow(/failed → succeeded/);
+  });
+
+  it('allows the 2B transitions: approval, retry and reopening dependents', () => {
+    expect(canTransitionTask('awaiting_approval', 'pending')).toBe(true);
+    expect(canTransitionTask('awaiting_approval', 'cancelled')).toBe(true);
+    expect(canTransitionTask('awaiting_approval', 'queued')).toBe(false);
+    expect(canTransitionTask('failed', 'queued')).toBe(true);
+    expect(canTransitionTask('blocked', 'queued')).toBe(true);
+    expect(canTransitionTask('blocked', 'pending')).toBe(true);
+    expect(canTransitionTask('failed', 'pending')).toBe(false);
+    expect(canTransitionTask('succeeded', 'queued')).toBe(false);
   });
 });

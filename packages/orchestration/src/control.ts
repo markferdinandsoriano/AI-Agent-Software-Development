@@ -1,0 +1,299 @@
+import type { Prisma } from '@aico/database';
+import {
+  type ErrorCode,
+  isRetryableTask,
+  MAX_ACTIVE_PROJECTS_PER_ORGANIZATION,
+  OPEN_PROJECT_STATUSES,
+  ORCHESTRATION_QUEUE,
+  type ProjectStatus,
+  TASK_MAX_ATTEMPTS,
+  type TaskStatus,
+} from '@aico/shared';
+import { checkPreCall, effectiveDailyLimit, orgLimitReached } from './budget.ts';
+import { lockOrganizationRow, orgSpentTodayUsd, resetQueuedJobsRunAfter, spentTodayUsd } from './queue.ts';
+import { enqueueTaskJob, resolveProject, settleCancellingProject, transitionTask } from './workflow.ts';
+
+/**
+ * `@aico/orchestration/control`: the owner's controls (pause, resume, cancel, retry, plan decisions) as functions
+ * the API runs inside its own transaction, before writing its audit row (A-1). They are the only task-status writes
+ * outside the worker, and they go through the same state machine. This module must not import
+ * `@aico/agent-runtime` (no model transport code in the API bundle).
+ *
+ * Lock order: organization → project → approval → agent (the API's order; the worker takes job → project → agent
+ * and never the organization after a project).
+ */
+
+type Tx = Prisma.TransactionClient;
+
+export type ControlErrorCode = Extract<
+  ErrorCode,
+  | 'NOT_FOUND'
+  | 'CONFLICT'
+  | 'TASK_NOT_RETRYABLE'
+  | 'AGENT_UNAVAILABLE'
+  | 'AGENT_BUDGET_EXCEEDED'
+  | 'ORG_BUDGET_EXCEEDED'
+  | 'PROJECT_CANCELLED'
+  | 'TOO_MANY_ACTIVE_PROJECTS'
+  | 'APPROVAL_ALREADY_DECIDED'
+>;
+
+/** A refused control. `details.reason` is a stable machine-readable reason; the message is user-safe. */
+export class ControlError extends Error {
+  constructor(
+    readonly code: ControlErrorCode,
+    message: string,
+    readonly details: { reason: string } & Record<string, unknown>,
+  ) {
+    super(message);
+    this.name = 'ControlError';
+  }
+}
+
+export interface ControlResult {
+  /** False for an idempotent repeat: nothing was written, and the caller writes no audit row. */
+  changed: boolean;
+}
+
+const notFound = (resource: string) => new ControlError('NOT_FOUND', `${resource} not found.`, { reason: 'not_found' });
+
+function invalidTransition(status: ProjectStatus, action: string): ControlError {
+  return new ControlError('CONFLICT', `A ${status} project cannot be ${action}.`, { reason: 'invalid_transition', status });
+}
+
+/** Locks the project row (organization-scoped); a project of another organization is not found. */
+async function lockedProject(tx: Tx, organizationId: string, projectId: string): Promise<{ status: ProjectStatus }> {
+  const rows = await tx.$queryRaw<{ status: ProjectStatus }[]>`
+    SELECT status::text AS status FROM "Project"
+    WHERE id = ${projectId}::uuid AND "organizationId" = ${organizationId}::uuid FOR NO KEY UPDATE`;
+  const row = rows[0];
+  if (!row) throw notFound('Project');
+  return row;
+}
+
+async function openProjectCount(tx: Tx, organizationId: string, exceptProjectId?: string): Promise<number> {
+  return tx.project.count({
+    where: {
+      organizationId,
+      status: { in: [...OPEN_PROJECT_STATUSES] },
+      ...(exceptProjectId ? { id: { not: exceptProjectId } } : {}),
+    },
+  });
+}
+
+const tooManyProjects = () =>
+  new ControlError(
+    'TOO_MANY_ACTIVE_PROJECTS',
+    `This organization already has ${MAX_ACTIVE_PROJECTS_PER_ORGANIZATION} open projects. Finish or cancel one first.`,
+    { reason: 'too_many_active_projects', limit: MAX_ACTIVE_PROJECTS_PER_ORGANIZATION },
+  );
+
+async function assertOrgUnderLimit(tx: Tx, organizationId: string): Promise<void> {
+  const organization = await tx.organization.findUniqueOrThrow({ where: { id: organizationId }, select: { dailyCostLimitUsd: true } });
+  if (organization.dailyCostLimitUsd === null) return;
+  const spent = await orgSpentTodayUsd(tx, organizationId);
+  if (orgLimitReached(spent, organization.dailyCostLimitUsd)) {
+    throw new ControlError('ORG_BUDGET_EXCEEDED', "The organization's daily cost limit has been reached.", {
+      reason: 'org_budget_exceeded',
+      limitUsd: organization.dailyCostLimitUsd.toFixed(2),
+      spentTodayUsd: spent.toFixed(6),
+    });
+  }
+}
+
+/** active → paused: no new run starts; the in-flight run finishes and is kept. */
+export async function pauseProject(
+  tx: Tx,
+  input: { organizationId: string; projectId: string; userId: string },
+): Promise<ControlResult & { status: ProjectStatus }> {
+  const project = await lockedProject(tx, input.organizationId, input.projectId);
+  if (project.status === 'paused') return { changed: false, status: 'paused' };
+  if (project.status !== 'active') throw invalidTransition(project.status, 'paused');
+  await tx.project.update({
+    where: { id: input.projectId },
+    data: { status: 'paused', pausedAt: new Date(), pausedById: input.userId, pausedReason: 'owner' },
+  });
+  return { changed: true, status: 'paused' };
+}
+
+/**
+ * paused → active. Refused while the organization is at its daily limit (A-14) or over the open-project cap.
+ * Deferred jobs become due at once.
+ */
+export async function resumeProject(
+  tx: Tx,
+  input: { organizationId: string; projectId: string },
+): Promise<ControlResult & { status: ProjectStatus }> {
+  await lockOrganizationRow(tx, input.organizationId);
+  const project = await lockedProject(tx, input.organizationId, input.projectId);
+  if (project.status === 'active') return { changed: false, status: 'active' };
+  if (project.status !== 'paused') throw invalidTransition(project.status, 'resumed');
+  await assertOrgUnderLimit(tx, input.organizationId);
+  if ((await openProjectCount(tx, input.organizationId, input.projectId)) >= MAX_ACTIVE_PROJECTS_PER_ORGANIZATION) throw tooManyProjects();
+  await tx.project.update({
+    where: { id: input.projectId },
+    data: { status: 'active', pausedAt: null, pausedById: null, pausedReason: null },
+  });
+  await resetQueuedJobsRunAfter(tx, input);
+  return { changed: true, status: 'active' };
+}
+
+/**
+ * active/paused → cancelling → cancelled (terminal). Waiting tasks are cancelled and a pending plan approval is
+ * cancelled at once; a running task is stopped by the worker's next heartbeat, and the project becomes cancelled
+ * when nothing runs (now, if nothing does).
+ */
+export async function cancelProject(
+  tx: Tx,
+  input: { organizationId: string; projectId: string; userId: string },
+): Promise<ControlResult & { status: ProjectStatus }> {
+  const project = await lockedProject(tx, input.organizationId, input.projectId);
+  if (project.status === 'cancelling' || project.status === 'cancelled') return { changed: false, status: project.status };
+  if (project.status !== 'active' && project.status !== 'paused') throw invalidTransition(project.status, 'cancelled');
+  const now = new Date();
+  // pending/queued/awaiting_approval → cancelled are all state-machine transitions (state-machine.ts).
+  await tx.task.updateMany({
+    where: { projectId: input.projectId, status: { in: ['pending', 'queued', 'awaiting_approval'] } },
+    data: { status: 'cancelled', finishedAt: now },
+  });
+  await tx.approval.updateMany({
+    where: { organizationId: input.organizationId, subjectType: 'project', subjectId: input.projectId, status: 'pending' },
+    data: { status: 'cancelled', decidedAt: now },
+  });
+  await tx.project.update({
+    where: { id: input.projectId },
+    data: { status: 'cancelling', cancelledAt: now, cancelledById: input.userId, pausedAt: null, pausedById: null, pausedReason: null },
+  });
+  await settleCancellingProject(tx, input.projectId);
+  const after = await tx.project.findUniqueOrThrow({ where: { id: input.projectId }, select: { status: true } });
+  return { changed: true, status: after.status };
+}
+
+/**
+ * Re-queues a `failed` task, or one `blocked` for budget or an unavailable agent (REQ-14, A-12), on its existing
+ * job row and key (C-4). Dependents blocked on it are reopened transitively (A-15), and a finished project
+ * reopens. A task already back in line (an earlier retry) is an idempotent no-op.
+ */
+export async function retryTask(
+  tx: Tx,
+  input: { organizationId: string; taskId: string; defaultDailyLimitUsd: string | null; queue?: string },
+): Promise<ControlResult & { projectReopened: boolean; reopenedTaskIds: string[]; projectId: string; from: TaskStatus }> {
+  const ref = await tx.task.findFirst({ where: { id: input.taskId, organizationId: input.organizationId }, select: { projectId: true } });
+  if (!ref) throw notFound('Task');
+  await lockOrganizationRow(tx, input.organizationId);
+  const project = await lockedProject(tx, input.organizationId, ref.projectId);
+  const task = await tx.task.findUniqueOrThrow({
+    where: { id: input.taskId },
+    include: { assignee: { include: { currentConfigVersion: true } } },
+  });
+  const unchanged = { changed: false, projectReopened: false, reopenedTaskIds: [], projectId: ref.projectId, from: task.status };
+  if (task.status === 'pending' || task.status === 'queued' || task.status === 'running') return unchanged;
+  if (!isRetryableTask(task)) {
+    throw new ControlError('TASK_NOT_RETRYABLE', 'This task cannot be retried.', {
+      reason: task.status === 'blocked' ? 'blocked_reason' : 'status',
+      status: task.status,
+      blockedReason: task.blockedReason,
+    });
+  }
+  if (project.status === 'cancelling' || project.status === 'cancelled') {
+    throw new ControlError('PROJECT_CANCELLED', 'The project was cancelled; its tasks cannot be retried.', { reason: 'project_cancelled' });
+  }
+  const agent = task.assignee;
+  const config = agent?.currentConfigVersion ?? null;
+  if (!agent || !config || !agent.enabled || agent.archivedAt !== null || agent.suspendedAt !== null) {
+    throw new ControlError('AGENT_UNAVAILABLE', 'The assigned agent is archived, disabled or suspended. Enable it first.', {
+      reason: 'agent_unavailable',
+    });
+  }
+  const spent = await spentTodayUsd(tx, input.organizationId, agent.id);
+  const limit = effectiveDailyLimit(config.dailyCostLimitUsd, input.defaultDailyLimitUsd);
+  if (checkPreCall({ spentTodayUsd: spent, dailyLimitUsd: limit })) {
+    throw new ControlError('AGENT_BUDGET_EXCEEDED', "The assigned agent has reached today's cost limit.", {
+      reason: 'agent_budget_exceeded',
+      limitUsd: limit?.toFixed(2) ?? null,
+      spentTodayUsd: spent.toFixed(6),
+    });
+  }
+  await assertOrgUnderLimit(tx, input.organizationId);
+  const reopen = project.status === 'completed' || project.status === 'failed';
+  if (reopen && (await openProjectCount(tx, input.organizationId)) >= MAX_ACTIVE_PROJECTS_PER_ORGANIZATION) throw tooManyProjects();
+
+  await transitionTask(tx, task.id, task.status, 'queued', {
+    blockedReason: null,
+    finishedAt: null,
+    // "attempt n of max" stays coherent: this retry grants a fresh set of attempts.
+    maxAttempts: task.attempts + TASK_MAX_ATTEMPTS,
+  });
+  await enqueueTaskJob(tx, { organizationId: input.organizationId, taskId: task.id, queue: input.queue ?? ORCHESTRATION_QUEUE });
+
+  const reopenedTaskIds: string[] = [];
+  let frontier = [task.id];
+  while (frontier.length > 0) {
+    const dependents = await tx.taskDependency.findMany({
+      where: { dependsOnTaskId: { in: frontier }, task: { status: 'blocked', blockedReason: 'dependency_not_satisfiable' } },
+      select: { taskId: true },
+    });
+    const next = [...new Set(dependents.map((d) => d.taskId))].filter((id) => !reopenedTaskIds.includes(id));
+    for (const id of next) {
+      await transitionTask(tx, id, 'blocked', 'pending', { blockedReason: null, finishedAt: null });
+      reopenedTaskIds.push(id);
+    }
+    frontier = next;
+  }
+  if (reopen) {
+    await tx.project.update({ where: { id: ref.projectId }, data: { status: 'active', completedAt: null } });
+  }
+  await resolveProject(tx, { projectId: ref.projectId, queue: input.queue ?? ORCHESTRATION_QUEUE });
+  return { changed: true, projectReopened: reopen, reopenedTaskIds, projectId: ref.projectId, from: task.status };
+}
+
+/**
+ * Approves or rejects a pending plan (REQ-15). Approve: the plan's tasks become pending and dependency-free ones are
+ * enqueued (their jobs wait while the project is paused). Reject: they are cancelled with `plan_rejected`, and the
+ * project completes when nothing else can run. Repeating the same decision is a no-op; the opposite decision, or
+ * deciding a cancelled approval, is refused.
+ */
+export async function decideApproval(
+  tx: Tx,
+  input: {
+    organizationId: string;
+    approvalId: string;
+    userId: string;
+    decision: 'approve' | 'reject';
+    reason?: string;
+    queue?: string;
+  },
+): Promise<ControlResult & { projectId: string }> {
+  const ref = await tx.approval.findFirst({
+    where: { id: input.approvalId, organizationId: input.organizationId },
+    select: { subjectId: true },
+  });
+  if (!ref) throw notFound('Approval');
+  await lockedProject(tx, input.organizationId, ref.subjectId);
+  const [approval] = await tx.$queryRaw<{ status: string }[]>`
+    SELECT status::text AS status FROM "Approval" WHERE id = ${input.approvalId}::uuid FOR NO KEY UPDATE`;
+  const target = input.decision === 'approve' ? 'approved' : 'rejected';
+  if (approval?.status === target) return { changed: false, projectId: ref.subjectId };
+  if (approval?.status !== 'pending') {
+    throw new ControlError('APPROVAL_ALREADY_DECIDED', 'This approval was already decided or cancelled.', {
+      reason: 'already_decided',
+      status: approval?.status ?? null,
+    });
+  }
+  const now = new Date();
+  await tx.approval.update({
+    where: { id: input.approvalId },
+    data: { status: target, decidedById: input.userId, decidedAt: now, reason: input.decision === 'reject' ? (input.reason ?? null) : null },
+  });
+  // awaiting_approval → pending | cancelled are state-machine transitions (state-machine.ts).
+  await tx.task.updateMany({
+    where: { projectId: ref.subjectId, status: 'awaiting_approval' },
+    data: input.decision === 'approve' ? { status: 'pending' } : { status: 'cancelled', blockedReason: 'plan_rejected', finishedAt: now },
+  });
+  await resolveProject(tx, { projectId: ref.subjectId, queue: input.queue ?? ORCHESTRATION_QUEUE });
+  return { changed: true, projectId: ref.subjectId };
+}
+
+export { budgetState, effectiveDailyLimit, orgLimitReached } from './budget.ts';
+export { orgSpentTodayUsd, spentTodayUsd } from './queue.ts';
+export { TaskConflictError } from './workflow.ts';

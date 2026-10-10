@@ -13,13 +13,16 @@ import {
   type AgentOutputSchemaId,
   type AgentRole,
   type CeoDelegationOutput,
+  AUDIT_ACTIONS,
+  DEFAULT_DAILY_LIMIT_USD,
+  DEFAULT_RUN_BUDGET_USD,
   isTerminalTaskStatus,
   ROLE_OUTPUT_SCHEMA_IDS,
   taskIdempotencyKey,
 } from '@aico/shared';
 import { backoffMs } from './backoff.ts';
-import { HeartbeatPolicy } from './heartbeat.ts';
-import { checkPostCall, checkPreCall, effectiveDailyLimit, runBudgetUsd } from './budget.ts';
+import { type HeartbeatResult, HeartbeatPolicy } from './heartbeat.ts';
+import { checkOrgPreCall, checkPostCall, checkPreCall, effectiveDailyLimit, orgLimitReached, runBudgetUsd } from './budget.ts';
 import {
   type ClaimedJob,
   claimJobs,
@@ -27,7 +30,9 @@ import {
   finishJob,
   holdsLease,
   lockJob,
+  lockOrganizationRow,
   lockProject,
+  orgSpentTodayUsd,
   renewLease,
   requeueJob,
   spentTodayUsd,
@@ -35,8 +40,10 @@ import {
 import {
   blockTask,
   createDelegatedTasks,
+  notifyLiveEvent,
   resolveProject,
   runtimeEvents,
+  settleCancellingProject,
   suspendAgent,
   transitionTask,
   writeEvents,
@@ -63,9 +70,10 @@ export interface OrchestratorOptions {
 export const DEFAULT_LEASE_MS = 120_000;
 export const DEFAULT_HEARTBEAT_MS = 30_000;
 export const DEFAULT_RUN_TIMEOUT_MS = 300_000;
-/** Single source for these defaults: apps/worker's env schema uses them too. */
-export const DEFAULT_RUN_BUDGET_USD = '0.50';
-export const DEFAULT_DAILY_LIMIT_USD = '5.00';
+/** Re-exported from @aico/shared (A-7: the API reports the same default limit the worker enforces). */
+export { DEFAULT_DAILY_LIMIT_USD, DEFAULT_RUN_BUDGET_USD };
+/** A job claimed for a paused project goes back in line this far ahead, its attempt refunded (REQ-4). */
+export const PAUSED_DEFER_MS = 30_000;
 
 const TX_OPTIONS = { timeout: 15_000, maxWait: 10_000 } as const;
 const LEASE_EXPIRED_MESSAGE = 'The worker running this attempt stopped responding (lease expired); the task will be retried.';
@@ -89,8 +97,19 @@ export interface StartedRun {
   handoff: TaskHandoff;
 }
 
-export type StartOutcome = StartedRun | { kind: 'finished' | 'skipped' | 'lost' };
-export type ProcessOutcome = 'succeeded' | 'retry' | 'failed' | 'blocked' | 'budget_exceeded' | 'requeued' | 'late' | 'skipped' | 'lost';
+export type StartOutcome = StartedRun | { kind: 'finished' | 'skipped' | 'lost' | 'deferred' | 'cancelled' };
+export type ProcessOutcome =
+  | 'succeeded'
+  | 'retry'
+  | 'failed'
+  | 'blocked'
+  | 'budget_exceeded'
+  | 'requeued'
+  | 'late'
+  | 'skipped'
+  | 'lost'
+  | 'deferred'
+  | 'cancelled';
 
 /**
  * The only writer of task, run and job status (agent execution contract, invariant 1). Each step is one short
@@ -129,8 +148,11 @@ export class Orchestrator {
     return claimJobs(this.prisma, { queue: this.queue, workerId: this.options.workerId, limit, leaseMs: this.leaseMs });
   }
 
-  heartbeat(job: ClaimedJob): Promise<boolean> {
-    return renewLease(this.prisma, job, this.leaseMs);
+  /** Renews the lease and reports whether the run should go on (`held`), lost its lease, or is being cancelled. */
+  async heartbeat(job: ClaimedJob): Promise<HeartbeatResult> {
+    const { held, projectStatus } = await renewLease(this.prisma, job, this.leaseMs);
+    if (!held) return 'lost';
+    return projectStatus === 'cancelling' || projectStatus === 'cancelled' ? 'cancelling' : 'held';
   }
 
   /** Claims and processes due jobs one at a time until none is due (tests and tooling). */
@@ -146,23 +168,27 @@ export class Orchestrator {
     return processed;
   }
 
-  /** Runs one claimed job end to end. `shutdown` aborting stops the model call and puts the task back in line. */
+  /**
+   * Runs one claimed job end to end. `shutdown` aborting stops the model call and puts the task back in line; a
+   * heartbeat that finds the project cancelling stops it for good (completeRun decides from the project status).
+   */
   async process(job: ClaimedJob, shutdown?: AbortSignal): Promise<ProcessOutcome> {
     const started = await this.startRun(job);
     if (started.kind !== 'started') return started.kind === 'finished' ? 'blocked' : started.kind;
 
     const controller = new AbortController();
-    const onShutdown = () => controller.abort();
+    const onShutdown = () => controller.abort('shutdown');
     shutdown?.addEventListener('abort', onShutdown, { once: true });
-    if (shutdown?.aborted) controller.abort();
+    if (shutdown?.aborted) controller.abort('shutdown');
     const policy = new HeartbeatPolicy();
     const heartbeat = setInterval(() => {
       this.heartbeat(job)
-        .then((held) => (held ? 'held' : 'lost'), () => 'error' as const)
+        .catch(() => 'error' as const)
         .then((outcome) => {
-          if (policy.record(outcome)) {
-            this.logger.warn({ jobId: job.id, outcome }, 'Stopping run: lease lost or heartbeat failing');
-            controller.abort();
+          const reason = policy.record(outcome);
+          if (reason && !controller.signal.aborted) {
+            this.logger.warn({ jobId: job.id, outcome, reason }, 'Stopping run');
+            controller.abort(reason);
           }
         });
     }, this.heartbeatMs);
@@ -211,6 +237,18 @@ export class Orchestrator {
       if (task.status !== 'queued') {
         await finishJob(tx, job.id, 'dead', `Task was ${task.status} when its job ran`);
         return { kind: 'skipped' as const };
+      }
+      // Owner controls (REQ-4, REQ-5): a paused project starts nothing (the claim is undone and retried later);
+      // a cancelled one cancels the task.
+      if (task.project.status === 'paused') {
+        await requeueJob(tx, job.id, { delayMs: PAUSED_DEFER_MS, refundAttempt: true });
+        return { kind: 'deferred' as const };
+      }
+      if (task.project.status === 'cancelling' || task.project.status === 'cancelled') {
+        await transitionTask(tx, task.id, 'queued', 'cancelled');
+        await finishJob(tx, job.id, 'done');
+        await settleCancellingProject(tx, task.projectId);
+        return { kind: 'cancelled' as const };
       }
 
       const resolve = () => resolveProject(tx, { projectId: task.projectId, queue: this.queue });
@@ -262,6 +300,34 @@ export class Orchestrator {
         return { kind: 'finished' as const };
       }
 
+      // Organization daily limit (REQ-16): checked first; the agent is not at fault, so it is not suspended.
+      const organization = await tx.organization.findUniqueOrThrow({ where: { id: task.organizationId }, select: { dailyCostLimitUsd: true } });
+      const orgLimit = organization.dailyCostLimitUsd;
+      const orgSpent = orgLimit === null ? null : await orgSpentTodayUsd(tx, task.organizationId);
+      if (orgLimit !== null && orgSpent !== null && checkOrgPreCall({ orgSpentTodayUsd: orgSpent, orgDailyLimitUsd: orgLimit })) {
+        const run = await tx.agentRun.create({
+          data: {
+            ...runBase,
+            status: 'budget_exceeded',
+            startedAt: now,
+            finishedAt: now,
+            failureMessage: "The organization's daily cost limit was already reached; no model call was made.",
+            retryable: false,
+          },
+        });
+        await writeEvents(tx, { organizationId: task.organizationId, runId: run.id, traceId }, [
+          {
+            type: 'budget.blocked',
+            payload: { phase: 'pre', scope: 'organization', spentTodayUsd: orgSpent.toFixed(6), dailyLimitUsd: orgLimit.toFixed(2) },
+          },
+          { type: 'run.finished', payload: { status: 'budget_exceeded', accepted: false } },
+        ]);
+        await blockTask(tx, task.id, 'queued', 'org_budget_exceeded', { attempts: attempt });
+        await finishJob(tx, job.id, 'done');
+        await resolve();
+        return { kind: 'finished' as const };
+      }
+
       const spent = await spentTodayUsd(tx, task.organizationId, agent.id);
       const limit = effectiveDailyLimit(config.dailyCostLimitUsd, this.defaultDailyLimitUsd);
       const limitSource = config.dailyCostLimitUsd === null ? 'worker_default' : 'agent';
@@ -280,7 +346,7 @@ export class Orchestrator {
         await writeEvents(tx, { organizationId: task.organizationId, runId: run.id, traceId }, [
           {
             type: 'budget.blocked',
-            payload: { phase: 'pre', reason: preBlocked, spentTodayUsd: spent.toFixed(6), dailyLimitUsd: limit?.toString() ?? null, limitSource },
+            payload: { phase: 'pre', scope: 'agent', reason: preBlocked, spentTodayUsd: spent.toFixed(6), dailyLimitUsd: limit?.toString() ?? null, limitSource },
           },
           { type: 'run.finished', payload: { status: 'budget_exceeded', accepted: false } },
         ]);
@@ -298,6 +364,7 @@ export class Orchestrator {
         dailyLimitUsd: config.dailyCostLimitUsd,
         defaultRunBudgetUsd: this.defaultRunBudgetUsd,
         defaultDailyLimitUsd: this.defaultDailyLimitUsd,
+        orgRemainingUsd: orgLimit !== null && orgSpent !== null ? orgLimit.minus(orgSpent) : null,
       });
       await writeEvents(tx, { organizationId: task.organizationId, runId: run.id, traceId }, [
         {
@@ -391,6 +458,12 @@ export class Orchestrator {
    * task. Without the lease, or for a task already terminal, only cost and events are recorded (idempotent).
    */
   async completeRun(job: ClaimedJob, started: StartedRun, result: AgentRunResult): Promise<ProcessOutcome> {
+    const outcome = await this.recordCompletion(job, started, result);
+    if (result.calls.length > 0) await this.enforceOrganizationLimit(started.organizationId, result);
+    return outcome;
+  }
+
+  private async recordCompletion(job: ClaimedJob, started: StartedRun, result: AgentRunResult): Promise<ProcessOutcome> {
     const log = runLogger(this.logger, { organizationId: started.organizationId, runId: started.runId, traceId: started.traceId });
     const outcome = await this.prisma.$transaction(async (tx): Promise<ProcessOutcome> => {
       const locked = await lockJob(tx, job.id);
@@ -423,7 +496,7 @@ export class Orchestrator {
       const task = await tx.task.findUniqueOrThrow({ where: { id: started.taskId } });
       const run = await tx.agentRun.findUniqueOrThrow({ where: { id: started.runId } });
       const finishRun = (data: Prisma.AgentRunUpdateInput) =>
-        tx.agentRun.update({ where: { id: started.runId }, data: { finishedAt: new Date(), ...data } });
+        tx.agentRun.update({ where: { id: started.runId }, data: { finishedAt: new Date(), costUnknown: result.costUnknown, ...data } });
       const finished = (payload: Record<string, unknown>) => writeEvents(tx, eventCtx, [{ type: 'run.finished', payload }]);
       const resolve = () => resolveProject(tx, { projectId: started.projectId, queue: this.queue });
 
@@ -440,7 +513,7 @@ export class Orchestrator {
       }
       const suspendForBudget = async () => {
         if (!budgetReason) return;
-        await writeEvents(tx, eventCtx, [{ type: 'budget.blocked', payload: { phase: 'post', reason: budgetReason, ...budgetPayload } }]);
+        await writeEvents(tx, eventCtx, [{ type: 'budget.blocked', payload: { phase: 'post', scope: 'agent', reason: budgetReason, ...budgetPayload } }]);
         await suspendAgent(tx, { organizationId: started.organizationId, agentId: started.agentId, reason: budgetReason, runId: started.runId, projectId: started.projectId });
       };
 
@@ -453,6 +526,25 @@ export class Orchestrator {
         await suspendForBudget();
         await finished({ status: run.status === 'running' ? 'cancelled' : run.status, outcome: result.status, accepted: false, late: true });
         return 'late';
+      }
+
+      // REQ-7: decided from the project status under its lock, not from why the run stopped. A result arriving for a
+      // cancelled project is not accepted, even if valid (A-9); its cost is recorded above and the agent budget
+      // still applies.
+      const project = await tx.project.findUniqueOrThrow({ where: { id: started.projectId }, select: { status: true } });
+      if (project.status === 'cancelling' || project.status === 'cancelled') {
+        await finishRun({
+          status: 'cancelled',
+          failureCategory: 'cancelled_by_owner',
+          failureMessage: 'The project was cancelled; this run was stopped and its result was not used.',
+          retryable: false,
+        });
+        await transitionTask(tx, task.id, 'running', 'cancelled');
+        await finishJob(tx, job.id, 'done');
+        await suspendForBudget();
+        await finished({ status: 'cancelled', outcome: result.status, accepted: false, cancelledByOwner: true });
+        await resolve();
+        return 'cancelled';
       }
 
       if (budgetReason) {
@@ -522,6 +614,50 @@ export class Orchestrator {
     return outcome;
   }
 
+  /**
+   * After a paid run commits (REQ-17, C-6): when the organization's spend has reached its daily limit, pause every
+   * active project of the organization (audited, system actor) and notify `budget.org_limit`. A separate
+   * transaction taking organization → projects in id order, so it never takes the organization lock after a
+   * project lock. The crossing run's output was already accepted (A-17). If the worker dies before this runs, the
+   * pre-call check still contains spend.
+   */
+  async enforceOrganizationLimit(organizationId: string, result: Pick<AgentRunResult, 'calls'>): Promise<number> {
+    return this.prisma.$transaction(async (tx) => {
+      await lockOrganizationRow(tx, organizationId);
+      const organization = await tx.organization.findUniqueOrThrow({ where: { id: organizationId }, select: { dailyCostLimitUsd: true } });
+      const limit = organization.dailyCostLimitUsd;
+      if (limit === null) return 0;
+      const spent = await orgSpentTodayUsd(tx, organizationId);
+      if (!orgLimitReached(spent, limit)) return 0;
+      const runCost = result.calls.reduce((sum, call) => sum.plus(call.costUsd), new Prisma.Decimal(0));
+      const crossing = !orgLimitReached(spent.minus(runCost), limit);
+      const active = await tx.$queryRaw<{ id: string; name: string }[]>`
+        SELECT id, name FROM "Project" WHERE "organizationId" = ${organizationId}::uuid AND status = 'active'
+        ORDER BY id FOR NO KEY UPDATE`;
+      const now = new Date();
+      for (const project of active) {
+        const { count } = await tx.project.updateMany({
+          where: { id: project.id, status: 'active' },
+          data: { status: 'paused', pausedAt: now, pausedById: null, pausedReason: 'org_budget_exceeded' },
+        });
+        if (count === 0) continue;
+        await tx.auditLog.create({
+          data: {
+            organizationId,
+            actorUserId: null,
+            action: AUDIT_ACTIONS.PROJECT_PAUSED,
+            targetType: 'project',
+            targetId: project.id,
+            metadata: { name: project.name, reason: 'org_daily_limit', spentTodayUsd: spent.toFixed(6), limitUsd: limit.toFixed(2) },
+          },
+        });
+      }
+      if (crossing || active.length > 0) await notifyLiveEvent(tx, { organizationId, type: 'budget.org_limit', status: 'reached' });
+      if (active.length > 0) this.logger.warn({ organizationId, paused: active.length }, 'Organization daily limit reached; paused active projects');
+      return active.length;
+    }, TX_OPTIONS);
+  }
+
   /** Closes runs whose worker lost its lease and puts their jobs back in line (or dead-letters the last attempt). */
   async reapExpiredLeases(limit = 20): Promise<number> {
     let reaped = 0;
@@ -537,7 +673,30 @@ export class Orchestrator {
           return true;
         }
         await lockProject(tx, task.projectId);
+        const project = await tx.project.findUniqueOrThrow({ where: { id: task.projectId }, select: { status: true } });
         const stale = await tx.agentRun.findMany({ where: { taskId: task.id, status: 'running' } });
+        if (project.status === 'cancelling' || project.status === 'cancelled') {
+          // The worker died while the owner was cancelling: finish the cancel (E9).
+          for (const run of stale) {
+            await tx.agentRun.update({
+              where: { id: run.id },
+              data: {
+                status: 'cancelled',
+                failureCategory: 'cancelled_by_owner',
+                failureMessage: 'The project was cancelled while the worker running this attempt stopped responding.',
+                retryable: false,
+                finishedAt: new Date(),
+              },
+            });
+            await writeEvents(tx, { organizationId: run.organizationId, runId: run.id, traceId: run.traceId }, [
+              { type: 'run.finished', payload: { status: 'cancelled', accepted: false, leaseExpired: true, cancelledByOwner: true } },
+            ]);
+          }
+          if (task.status === 'running' || task.status === 'queued') await transitionTask(tx, task.id, task.status, 'cancelled');
+          await finishJob(tx, jobId, 'done');
+          await settleCancellingProject(tx, task.projectId);
+          return true;
+        }
         for (const run of stale) {
           await tx.agentRun.update({
             where: { id: run.id },

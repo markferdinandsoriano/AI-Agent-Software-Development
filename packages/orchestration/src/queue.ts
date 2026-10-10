@@ -1,4 +1,5 @@
 import { Prisma, type PrismaClient } from '@aico/database';
+import type { ProjectStatus } from '@aico/shared';
 import { z } from 'zod';
 
 /**
@@ -66,13 +67,24 @@ export async function claimJobs(
   return claimed;
 }
 
-/** Extends a held lease. False means the lease is gone (expired and reclaimed, or finished elsewhere). */
-export async function renewLease(prisma: PrismaClient, job: ClaimedJob, leaseMs: number): Promise<boolean> {
-  const count = await prisma.$executeRaw`
+/**
+ * Extends a held lease and reads the task's project status in the same round trip, so the heartbeat can stop a run
+ * whose project is being cancelled (REQ-6). `held: false` means the lease is gone (expired and reclaimed, or
+ * finished elsewhere).
+ */
+export async function renewLease(
+  prisma: PrismaClient,
+  job: ClaimedJob,
+  leaseMs: number,
+): Promise<{ held: boolean; projectStatus: ProjectStatus | null }> {
+  const rows = await prisma.$queryRaw<{ projectStatus: ProjectStatus | null }[]>`
     UPDATE "Job"
     SET "leaseExpiresAt" = now() + ${leaseMs} * interval '1 millisecond', "updatedAt" = now()
-    WHERE id = ${job.id}::uuid AND "leaseToken" = ${job.leaseToken}::uuid AND status = 'leased'`;
-  return count === 1;
+    WHERE id = ${job.id}::uuid AND "leaseToken" = ${job.leaseToken}::uuid AND status = 'leased'
+    RETURNING (
+      SELECT p.status::text FROM "Task" t JOIN "Project" p ON p.id = t."projectId" WHERE t.id = ${job.taskId}::uuid
+    ) AS "projectStatus"`;
+  return { held: rows.length === 1, projectStatus: rows[0]?.projectStatus ?? null };
 }
 
 export interface LockedJob {
@@ -96,7 +108,18 @@ export function holdsLease(locked: LockedJob | null, job: ClaimedJob): boolean {
   return locked !== null && locked.status === 'leased' && locked.leaseToken === job.leaseToken;
 }
 
-/** Serializes everything that changes one project's task graph and status. Lock order: job → project → agent. */
+/**
+ * Serializes organization-wide checks (project cap, organization limit pause). Lock order: organization before any
+ * project; never taken after a project lock in the same transaction.
+ */
+export async function lockOrganizationRow(tx: Prisma.TransactionClient, organizationId: string): Promise<void> {
+  await tx.$queryRaw`SELECT id FROM "Organization" WHERE id = ${organizationId}::uuid FOR NO KEY UPDATE`;
+}
+
+/**
+ * Serializes everything that changes one project's task graph and status. Lock order: (organization →) job →
+ * project → approval → agent. The API never locks a job row it might wait on (see resetQueuedJobsRunAfter).
+ */
 export async function lockProject(tx: Prisma.TransactionClient, projectId: string): Promise<void> {
   await tx.$queryRaw`SELECT id FROM "Project" WHERE id = ${projectId}::uuid FOR NO KEY UPDATE`;
 }
@@ -135,11 +158,39 @@ export async function expiredLeaseJobIds(prisma: PrismaClient, queue: string, li
   return rows.map((row) => row.id);
 }
 
+/**
+ * Makes a project's waiting (queued, not leased) jobs due now — used on resume so deferred work starts within one
+ * poll. SKIP LOCKED: a job row another transaction holds is left alone rather than waited on (no lock cycle with
+ * the worker's job → project order).
+ */
+export async function resetQueuedJobsRunAfter(tx: Prisma.TransactionClient, input: { organizationId: string; projectId: string }): Promise<void> {
+  await tx.$executeRaw`
+    UPDATE "Job" SET "runAfter" = now(), "updatedAt" = now()
+    WHERE id IN (
+      SELECT j.id FROM "Job" j
+      JOIN "Task" t ON t.id::text = j.payload->>'taskId'
+      WHERE j."organizationId" = ${input.organizationId}::uuid AND j.status = 'queued' AND j."runAfter" > now()
+        AND t."projectId" = ${input.projectId}::uuid
+      FOR UPDATE OF j SKIP LOCKED
+    )`;
+}
+
+/** Start of the current UTC day by the database clock ("today" for every budget, 2A A-2). */
+const TODAY = Prisma.sql`(date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')`;
+
+/** Today's (UTC, database clock) spend for the whole organization (the organization daily limit). */
+export async function orgSpentTodayUsd(tx: Prisma.TransactionClient, organizationId: string): Promise<Prisma.Decimal> {
+  const rows = await tx.$queryRaw<{ total: string }[]>`
+    SELECT COALESCE(SUM("costUsd"), 0)::text AS total FROM "CostRecord"
+    WHERE "organizationId" = ${organizationId}::uuid AND "createdAt" >= ${TODAY}`;
+  return new Prisma.Decimal(rows[0]?.total ?? '0');
+}
+
 /** Today's (UTC, database clock) spend for an agent across all its configuration versions. */
 export async function spentTodayUsd(tx: Prisma.TransactionClient, organizationId: string, agentId: string): Promise<Prisma.Decimal> {
   const rows = await tx.$queryRaw<{ total: string }[]>`
     SELECT COALESCE(SUM("costUsd"), 0)::text AS total FROM "CostRecord"
     WHERE "organizationId" = ${organizationId}::uuid AND "agentId" = ${agentId}::uuid
-      AND "createdAt" >= (date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')`;
+      AND "createdAt" >= ${TODAY}`;
   return new Prisma.Decimal(rows[0]?.total ?? '0');
 }

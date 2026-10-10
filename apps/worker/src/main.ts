@@ -32,6 +32,7 @@ const orchestrator = new Orchestrator({
   queue: ORCHESTRATION_QUEUE,
   workerId: `${hostname()}:${process.pid}`,
   runTimeoutMs: env.WORKER_RUN_TIMEOUT_SECONDS * 1000,
+  heartbeatMs: env.WORKER_HEARTBEAT_MS,
   defaultRunBudgetUsd: env.WORKER_DEFAULT_RUN_BUDGET_USD,
   defaultDailyLimitUsd: env.WORKER_DEFAULT_DAILY_LIMIT_USD,
 });

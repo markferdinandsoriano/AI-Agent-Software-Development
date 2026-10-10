@@ -6,4 +6,5 @@ export * from './orchestrator.ts';
 export * from './project-status.ts';
 export * from './queue.ts';
 export * from './state-machine.ts';
-export { resolveProject, suspendAgent, TaskConflictError } from './workflow.ts';
+export { resolveProject, settleCancellingProject, suspendAgent, TaskConflictError } from './workflow.ts';
+export * from './control.ts';

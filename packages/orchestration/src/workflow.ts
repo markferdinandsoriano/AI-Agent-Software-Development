@@ -1,11 +1,13 @@
 import type { RuntimeEvent } from '@aico/agent-runtime';
-import type { Prisma, TaskStatus } from '@aico/database';
+import type { Prisma, ProjectStatus, TaskStatus } from '@aico/database';
 import { capEventPayload } from '@aico/observability';
 import {
   AUDIT_ACTIONS,
   type AgentEventType,
   type AgentSuspendedReason,
   type CeoDelegationOutput,
+  type LiveEventType,
+  type ProjectPlanPayload,
   TASK_MAX_ATTEMPTS,
   type TaskBlockedReason,
   taskIdempotencyKey,
@@ -103,9 +105,24 @@ export async function suspendAgent(
   });
 }
 
+/**
+ * Puts a task's single job (key `task:<taskId>`, invariant 4) in line now: created on first enqueue, reset on a
+ * later one (an admin retry reuses the same row and key, C-4).
+ */
 export async function enqueueTaskJob(tx: Tx, input: { organizationId: string; taskId: string; queue: string }): Promise<void> {
-  await tx.job.create({
-    data: {
+  const reset = {
+    status: 'queued' as const,
+    attempts: 0,
+    maxAttempts: TASK_MAX_ATTEMPTS,
+    runAfter: new Date(),
+    lastError: null,
+    leaseToken: null,
+    leasedBy: null,
+    leaseExpiresAt: null,
+  };
+  await tx.job.upsert({
+    where: { idempotencyKey: taskIdempotencyKey(input.taskId) },
+    create: {
       organizationId: input.organizationId,
       queue: input.queue,
       kind: 'run_task',
@@ -113,48 +130,54 @@ export async function enqueueTaskJob(tx: Tx, input: { organizationId: string; ta
       idempotencyKey: taskIdempotencyKey(input.taskId),
       maxAttempts: TASK_MAX_ATTEMPTS,
     },
+    update: reset,
   });
 }
 
 /**
- * Creates the CEO's delegations as child tasks. The orchestrator assigns agents (never the model): the oldest
- * eligible Business Analyst of the same organization, or a blocked task when the role cannot run yet.
+ * Creates the CEO's delegations as child tasks, in bulk (one statement for tasks, one for dependencies). The
+ * orchestrator assigns agents (never the model): the oldest eligible Business Analyst of the same organization,
+ * or a blocked task when the role cannot run yet. When the organization requires plan approval and at least one
+ * delegation can run, runnable tasks wait as `awaiting_approval` behind one pending `project_plan` approval
+ * (REQ-10, A-10).
  */
 export async function createDelegatedTasks(
   tx: Tx,
   input: { organizationId: string; projectId: string; parentTaskId: string; ceoAgentId: string; output: CeoDelegationOutput },
-): Promise<void> {
-  if (input.output.delegations.length === 0) return;
-  const ba = await tx.agent.findFirst({
-    where: { organizationId: input.organizationId, role: 'BUSINESS_ANALYST', enabled: true, archivedAt: null, suspendedAt: null },
-    orderBy: { id: 'asc' },
-    select: { id: true },
-  });
-  const plan = planDelegations(input.output.delegations, { businessAnalystAgentId: ba?.id ?? null });
-  const idByKey = new Map<string, string>();
-  for (const planned of plan) {
-    const task = await tx.task.create({
-      data: {
-        organizationId: input.organizationId,
-        projectId: input.projectId,
-        parentTaskId: input.parentTaskId,
-        title: planned.title,
-        objective: planned.objective,
-        acceptanceCriteria: planned.acceptanceCriteria,
-        assigneeRole: planned.role,
-        assigneeAgentId: planned.assigneeAgentId,
-        createdByAgentId: input.ceoAgentId,
-        delegationKey: planned.key,
-        status: planned.status,
-        blockedReason: planned.blockedReason,
-        outputSchemaId: planned.outputSchemaId,
-        maxAttempts: TASK_MAX_ATTEMPTS,
-        ...(planned.status === 'blocked' ? { finishedAt: new Date() } : {}),
-      },
+): Promise<{ approvalId: string | null }> {
+  if (input.output.delegations.length === 0) return { approvalId: null };
+  const [ba, organization] = await Promise.all([
+    tx.agent.findFirst({
+      where: { organizationId: input.organizationId, role: 'BUSINESS_ANALYST', enabled: true, archivedAt: null, suspendedAt: null },
+      orderBy: { id: 'asc' },
       select: { id: true },
-    });
-    idByKey.set(planned.key, task.id);
-  }
+    }),
+    tx.organization.findUniqueOrThrow({ where: { id: input.organizationId }, select: { requirePlanApproval: true } }),
+  ]);
+  const plan = planDelegations(input.output.delegations, { businessAnalystAgentId: ba?.id ?? null });
+  const holdForApproval = organization.requirePlanApproval && plan.some((planned) => planned.status === 'pending');
+  const now = new Date();
+  const rows = await tx.task.createManyAndReturn({
+    data: plan.map((planned) => ({
+      organizationId: input.organizationId,
+      projectId: input.projectId,
+      parentTaskId: input.parentTaskId,
+      title: planned.title,
+      objective: planned.objective,
+      acceptanceCriteria: planned.acceptanceCriteria,
+      assigneeRole: planned.role,
+      assigneeAgentId: planned.assigneeAgentId,
+      createdByAgentId: input.ceoAgentId,
+      delegationKey: planned.key,
+      status: holdForApproval && planned.status === 'pending' ? ('awaiting_approval' as const) : planned.status,
+      blockedReason: planned.blockedReason,
+      outputSchemaId: planned.outputSchemaId,
+      maxAttempts: TASK_MAX_ATTEMPTS,
+      ...(planned.status === 'blocked' ? { finishedAt: now } : {}),
+    })),
+    select: { id: true, delegationKey: true },
+  });
+  const idByKey = new Map(rows.map((row) => [row.delegationKey, row.id]));
   // Keys were validated by the output schema (unique, known, acyclic), so every lookup resolves.
   const idFor = (key: string): string => {
     const id = idByKey.get(key);
@@ -171,16 +194,61 @@ export async function createDelegatedTasks(
     })),
   );
   if (dependencies.length > 0) await tx.taskDependency.createMany({ data: dependencies });
+  if (!holdForApproval) return { approvalId: null };
+
+  const payload: ProjectPlanPayload = {
+    summary: input.output.summary,
+    tasks: plan.map((planned) => ({
+      taskId: idFor(planned.key),
+      key: planned.key,
+      title: planned.title,
+      role: planned.role,
+      objective: planned.objective,
+      acceptanceCriteria: planned.acceptanceCriteria,
+      dependsOn: planned.dependsOn,
+      runnable: planned.status === 'pending',
+    })),
+  };
+  const approval = await tx.approval.create({
+    data: {
+      organizationId: input.organizationId,
+      kind: 'project_plan',
+      subjectType: 'project',
+      subjectId: input.projectId,
+      payload: payload as unknown as Prisma.InputJsonObject,
+    },
+    select: { id: true },
+  });
+  return { approvalId: approval.id };
 }
 
 const UNSATISFIABLE: readonly TaskStatus[] = ['failed', 'blocked', 'cancelled'];
+const FINALIZABLE: ProjectStatus[] = ['active', 'paused'];
 
 /**
- * Moves pending tasks forward after any task becomes terminal: all dependencies succeeded → queued with a job;
+ * A `cancelling` project with no running task becomes `cancelled` (REQ-9). Called wherever that can become true:
+ * the cancel itself, the claim, a run's completion and the reaper. The caller holds the project lock.
+ */
+export async function settleCancellingProject(tx: Tx, projectId: string): Promise<void> {
+  const running = await tx.task.count({ where: { projectId, status: 'running' } });
+  if (running === 0) {
+    await tx.project.updateMany({ where: { id: projectId, status: 'cancelling' }, data: { status: 'cancelled' } });
+  }
+}
+
+/**
+ * Moves pending tasks forward after any task changes: all dependencies succeeded → queued with a job;
  * any dependency failed/blocked/cancelled → blocked (repeated until nothing changes). Then derives the project
- * status. The caller holds the project lock.
+ * status. Work of a paused project is still enqueued (the claim defers it, REQ-11); a paused project whose tasks
+ * are all terminal finalizes (A-11). A cancelling or cancelled project is never finalized or given new work.
+ * The caller holds the project lock.
  */
 export async function resolveProject(tx: Tx, input: { projectId: string; queue: string }): Promise<void> {
+  const project = await tx.project.findUniqueOrThrow({ where: { id: input.projectId }, select: { status: true } });
+  if (project.status === 'cancelling' || project.status === 'cancelled') {
+    if (project.status === 'cancelling') await settleCancellingProject(tx, input.projectId);
+    return;
+  }
   for (let round = 0; round < 50; round++) {
     const pending = await tx.task.findMany({
       where: { projectId: input.projectId, status: 'pending' },
@@ -205,8 +273,19 @@ export async function resolveProject(tx: Tx, input: { projectId: string; queue: 
   const status = deriveProjectStatus(tasks);
   if (status !== 'active') {
     await tx.project.updateMany({
-      where: { id: input.projectId, status: 'active' },
-      data: { status, completedAt: new Date() },
+      where: { id: input.projectId, status: { in: FINALIZABLE } },
+      data: { status, completedAt: new Date(), pausedAt: null, pausedById: null, pausedReason: null },
     });
   }
+}
+
+/**
+ * Sends a live event that no status trigger covers (`budget.org_limit`). Delivered on commit with the transaction.
+ * `$executeRaw`, not `$queryRaw`: the function returns void, which Prisma cannot deserialize (C-12).
+ */
+export async function notifyLiveEvent(
+  tx: Tx,
+  fields: { organizationId: string; type: LiveEventType; status?: string; projectId?: string },
+): Promise<void> {
+  await tx.$executeRaw`SELECT aico_notify_event(${JSON.stringify(fields)}::jsonb)`;
 }
