@@ -38,9 +38,13 @@ export async function runArtifactsGc(options: {
       dryRun,
       graceMs: options.graceMs ?? ARTIFACT_GC_GRACE_MS,
       now: options.now,
+      // Artifact rows reference `artifact/*.json` objects; CheckRun rows reference `check-log/*.log` (Phase 4, A-14).
       isReferenced: async (keys) => {
-        const rows = await options.prisma.artifact.findMany({ where: { storageKey: { in: [...keys] } }, select: { storageKey: true } });
-        return new Set(rows.map((row) => row.storageKey));
+        const [artifacts, logs] = await Promise.all([
+          options.prisma.artifact.findMany({ where: { storageKey: { in: [...keys] } }, select: { storageKey: true } }),
+          options.prisma.checkRun.findMany({ where: { logKey: { in: [...keys] } }, select: { logKey: true } }),
+        ]);
+        return new Set([...artifacts.map((row) => row.storageKey), ...logs.map((row) => row.logKey)]);
       },
     });
   const plan = await sweep(true);

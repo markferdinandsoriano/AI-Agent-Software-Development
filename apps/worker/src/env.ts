@@ -4,6 +4,10 @@ import { ARTIFACT_STORE_DRIVERS } from '@aico/artifact-store';
 import { DEFAULT_DAILY_LIMIT_USD, DEFAULT_RUN_BUDGET_USD, MODEL_TRANSPORTS, ORCHESTRATION_QUEUE } from '@aico/shared';
 
 const int = (min: number, max: number) => z.coerce.number().int().min(min).max(max);
+const absolutePath = z
+  .string()
+  .min(1)
+  .refine((value) => path.isAbsolute(value), 'Must be an absolute path');
 
 export const workerEnvSchema = z
   .object({
@@ -50,15 +54,43 @@ export const workerEnvSchema = z
     /** Artifact store driver (ADR 0009): `filesystem`; `s3` is reserved and refused. */
     ARTIFACT_STORE_DRIVER: z.enum(ARTIFACT_STORE_DRIVERS).default('filesystem'),
     /** Absolute root of the filesystem store; default `<repo>/.data/artifacts` (A-8). Must match the API's. */
-    ARTIFACT_STORE_DIR: z
+    ARTIFACT_STORE_DIR: absolutePath.optional(),
+    // ---- Phase 4: engineering runs (ADRs 0010, 0011) ----
+    /** `podman` (rootless; default) or `fake` (tests and e2e; refused in production). Default `fake` under NODE_ENV=test. */
+    WORKER_SANDBOX_DRIVER: z.enum(['podman', 'fake']).optional(),
+    /** Pulled once if missing and pinned by digest at worker start. */
+    WORKER_SANDBOX_IMAGE: z
       .string()
-      .min(1)
-      .refine((value) => path.isAbsolute(value), 'Must be an absolute path')
+      .regex(/^[a-z0-9][a-z0-9._/:@-]{0,254}$/, 'An image reference such as docker.io/library/node:24-alpine')
+      .default('docker.io/library/node:24-alpine'),
+    /** Containers running at once across the worker (each up to 1 GB and 2 CPUs, REQ-31). */
+    WORKER_SANDBOX_CONCURRENCY: int(1, 8).default(2),
+    /** Limit of each install, build or test step. */
+    WORKER_SANDBOX_STEP_TIMEOUT_SECONDS: int(10, 3600).default(300),
+    /** Simulated duration of each fake sandbox step (e2e). */
+    WORKER_FAKE_SANDBOX_DELAY_MS: int(0, 600_000).default(0),
+    /** `local` (bare repositories on this host; default) or `github` (needs GITHUB_TOKEN and GITHUB_OWNER). */
+    WORKER_GIT_PROVIDER: z.enum(['local', 'github']).default('local'),
+    /** Fine-grained token for the github provider: read by the worker only, never logged, never given to agents. */
+    GITHUB_TOKEN: z.string().min(1).optional(),
+    /** User or organization that owns the project repositories (github provider). */
+    GITHUB_OWNER: z
+      .string()
+      .regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/, 'A GitHub user or organization name')
       .optional(),
+    /** Absolute directory of the local provider's bare repositories; default `<repo>/.data/repos`. */
+    WORKER_GIT_REPOS_DIR: absolutePath.optional(),
+    /** Absolute directory of run workspaces and their git dirs; default `<repo>/.data/workspaces`. */
+    WORKER_WORKSPACE_DIR: absolutePath.optional(),
+    /** Whole-run deadline of a coding run (model calls, checks and merge). */
+    WORKER_CODING_RUN_TIMEOUT_SECONDS: int(60, 3600).default(3600),
+    /** Cap of one coding model call within that deadline. */
+    WORKER_CODING_CALL_TIMEOUT_SECONDS: int(30, 3600).default(900),
   })
   .transform((env) => ({
     ...env,
     WORKER_MODEL_TRANSPORT: env.WORKER_MODEL_TRANSPORT ?? (env.NODE_ENV === 'test' ? 'fake' : 'claude-cli'),
+    WORKER_SANDBOX_DRIVER: env.WORKER_SANDBOX_DRIVER ?? (env.NODE_ENV === 'test' ? 'fake' : 'podman'),
   }))
   .superRefine((env, ctx) => {
     if (env.WORKER_MODEL_TRANSPORT === 'anthropic-api') {
@@ -74,6 +106,16 @@ export const workerEnvSchema = z
         path: ['ARTIFACT_STORE_DRIVER'],
         message: 's3 is not implemented yet (ADR 0009); use filesystem',
       });
+    }
+    if (env.WORKER_SANDBOX_DRIVER === 'fake' && env.NODE_ENV === 'production') {
+      ctx.addIssue({ code: 'custom', path: ['WORKER_SANDBOX_DRIVER'], message: 'fake runs no checks and is refused in production' });
+    }
+    if (env.WORKER_GIT_PROVIDER === 'github') {
+      if (env.NODE_ENV === 'test') {
+        ctx.addIssue({ code: 'custom', path: ['WORKER_GIT_PROVIDER'], message: 'github creates real repositories and is refused under NODE_ENV=test' });
+      }
+      if (!env.GITHUB_TOKEN) ctx.addIssue({ code: 'custom', path: ['GITHUB_TOKEN'], message: 'Required when WORKER_GIT_PROVIDER=github' });
+      if (!env.GITHUB_OWNER) ctx.addIssue({ code: 'custom', path: ['GITHUB_OWNER'], message: 'Required when WORKER_GIT_PROVIDER=github' });
     }
     if (env.WORKER_MODEL_TRANSPORT === 'fake' && env.NODE_ENV === 'production') {
       ctx.addIssue({

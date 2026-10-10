@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { createPrismaClient } from '@aico/database';
 import { createLogger } from '@aico/observability';
 import { Orchestrator } from '@aico/orchestration';
+import { prepareEngineering, sweepContainers, sweepWorkspaces } from './engineering.ts';
 import { type WorkerEnv, loadWorkerEnv, workerPoolSize } from './env.ts';
 import { type HealthServer, startHealthServer } from './health.ts';
 import { createWorkerArtifactStore } from './store.ts';
@@ -32,6 +33,16 @@ try {
 }
 
 const logger = createLogger({ name: 'worker', level: env.LOG_LEVEL });
+
+// Phase 4 (REQ-13): git provider, sandbox (podman present, image pinned by digest) and directories, or refuse to start.
+let engineering: Awaited<ReturnType<typeof prepareEngineering>>;
+try {
+  engineering = await prepareEngineering(env);
+} catch (error) {
+  process.stderr.write(`Engineering runs unavailable: ${error instanceof Error ? error.message : String(error)}\n`);
+  process.exit(1);
+}
+
 const prisma = createPrismaClient(env.DATABASE_URL, { poolSize: workerPoolSize(env) });
 const transport = createTransport(env);
 const orchestrator = new Orchestrator({
@@ -43,6 +54,8 @@ const orchestrator = new Orchestrator({
   workerId: `${hostname()}:${process.pid}`,
   runTimeoutMs: env.WORKER_RUN_TIMEOUT_SECONDS * 1000,
   planningRunTimeoutMs: env.WORKER_PLANNING_RUN_TIMEOUT_SECONDS * 1000,
+  codingRunTimeoutMs: env.WORKER_CODING_RUN_TIMEOUT_SECONDS * 1000,
+  engineering: engineering.options,
   heartbeatMs: env.WORKER_HEARTBEAT_MS,
   defaultRunBudgetUsd: env.WORKER_DEFAULT_RUN_BUDGET_USD,
   defaultDailyLimitUsd: env.WORKER_DEFAULT_DAILY_LIMIT_USD,
@@ -58,7 +71,9 @@ async function shutdown(signal: string): Promise<void> {
   logger.info({ signal }, 'Shutting down');
   let exitCode = 0;
   try {
+    // Aborting in-flight runs kills their containers (podman kill, rm -f) and deletes their workspaces.
     await worker.stop();
+    if (env.WORKER_SANDBOX_DRIVER === 'podman') await sweepContainers(prisma).catch(() => undefined);
     await health?.close();
   } catch (error) {
     exitCode = 1;
@@ -74,6 +89,10 @@ process.on('SIGINT', () => void shutdown('SIGINT'));
 process.on('SIGTERM', () => void shutdown('SIGTERM'));
 
 try {
+  // Leftovers of a crash (REQ-13, REQ-14): containers and workspaces whose run is not running.
+  const containers = env.WORKER_SANDBOX_DRIVER === 'podman' ? await sweepContainers(prisma) : [];
+  const workspaces = await sweepWorkspaces(prisma, engineering.options.workspaceRoot);
+  if (containers.length + workspaces.length > 0) logger.warn({ containers: containers.length, workspaces: workspaces.length }, 'Removed leftovers of stopped runs');
   worker.start();
   if (env.WORKER_HEALTH_PORT !== undefined) {
     health = await startHealthServer({ worker, host: env.WORKER_HEALTH_HOST, port: env.WORKER_HEALTH_PORT });
@@ -81,7 +100,15 @@ try {
   const warning = transportWarning(env);
   if (warning) logger.warn({ transport: transport.name }, warning);
   logger.info(
-    { transport: transport.name, queue: env.WORKER_QUEUE, concurrency: env.WORKER_CONCURRENCY, healthPort: health?.port ?? null },
+    {
+      transport: transport.name,
+      queue: env.WORKER_QUEUE,
+      concurrency: env.WORKER_CONCURRENCY,
+      healthPort: health?.port ?? null,
+      sandbox: env.WORKER_SANDBOX_DRIVER,
+      sandboxImage: engineering.sandboxImage,
+      gitProvider: env.WORKER_GIT_PROVIDER,
+    },
     'Worker started',
   );
 } catch (error) {

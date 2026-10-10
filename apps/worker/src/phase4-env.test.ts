@@ -1,0 +1,117 @@
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
+import { checkLogStorageKey, uuidv7 } from '@aico/artifact-store';
+import { createPrismaClient } from '@aico/database';
+import { TEST_DATABASE_URL } from '@aico/database/testing';
+import { FakeSandboxRunner } from '@aico/execution-sandbox';
+import { GitHubGitProvider, LocalGitProvider } from '@aico/git-provider';
+import { createCompany, createProject, testArtifactStore, uniqueQueue } from '@aico/orchestration/testing';
+import { ARTIFACT_GC_GRACE_MS, runArtifactsGc } from './artifacts-gc.ts';
+import { createGitProvider, engineeringDirectories, prepareEngineering, sweepWorkspaces } from './engineering.ts';
+import { loadWorkerEnv } from './env.ts';
+
+const prisma = createPrismaClient(TEST_DATABASE_URL);
+const scratch = mkdtempSync(path.join(tmpdir(), 'aico-worker-p4-'));
+afterAll(async () => {
+  await prisma.$disconnect();
+  rmSync(scratch, { recursive: true, force: true });
+});
+const base = { DATABASE_URL: 'postgresql://localhost/x' };
+const TOKEN = 'github_pat_NEVER_PRINT_ME';
+
+function refusal(source: Record<string, string>): string {
+  try {
+    loadWorkerEnv({ ...base, ...source });
+  } catch (error) {
+    return (error as Error).message;
+  }
+  throw new Error('expected a refusal');
+}
+
+describe('Phase 4 worker configuration (AC-16, REQ-13, REQ-17, REQ-23)', () => {
+  it('defaults: fake sandbox under test, podman otherwise; local provider; coding deadlines', () => {
+    expect(loadWorkerEnv({ ...base, NODE_ENV: 'test' })).toMatchObject({
+      WORKER_SANDBOX_DRIVER: 'fake',
+      WORKER_SANDBOX_IMAGE: 'docker.io/library/node:24-alpine',
+      WORKER_SANDBOX_CONCURRENCY: 2,
+      WORKER_SANDBOX_STEP_TIMEOUT_SECONDS: 300,
+      WORKER_GIT_PROVIDER: 'local',
+      WORKER_CODING_RUN_TIMEOUT_SECONDS: 3600,
+      WORKER_CODING_CALL_TIMEOUT_SECONDS: 900,
+    });
+    expect(loadWorkerEnv({ ...base, NODE_ENV: 'development' }).WORKER_SANDBOX_DRIVER).toBe('podman');
+    expect(refusal({ WORKER_CODING_RUN_TIMEOUT_SECONDS: '3601' })).toMatch(/WORKER_CODING_RUN_TIMEOUT_SECONDS/);
+    expect(refusal({ WORKER_GIT_REPOS_DIR: 'relative/repos' })).toMatch(/absolute/);
+  });
+
+  it('refuses github without GITHUB_TOKEN and GITHUB_OWNER, and under NODE_ENV=test; never prints the token', () => {
+    const missing = refusal({ NODE_ENV: 'development', WORKER_GIT_PROVIDER: 'github' });
+    expect(missing).toMatch(/GITHUB_TOKEN/);
+    expect(missing).toMatch(/GITHUB_OWNER/);
+    const underTest = refusal({ NODE_ENV: 'test', WORKER_GIT_PROVIDER: 'github', GITHUB_TOKEN: TOKEN, GITHUB_OWNER: 'aico' });
+    expect(underTest).toMatch(/refused under NODE_ENV=test/);
+    expect(underTest).not.toContain(TOKEN);
+    const ok = loadWorkerEnv({ ...base, NODE_ENV: 'development', WORKER_GIT_PROVIDER: 'github', GITHUB_TOKEN: TOKEN, GITHUB_OWNER: 'aico' });
+    const provider = createGitProvider(ok, engineeringDirectories(ok));
+    expect(provider).toBeInstanceOf(GitHubGitProvider);
+    expect(JSON.stringify(provider)).not.toContain(TOKEN);
+  });
+
+  it('refuses the fake sandbox and the fake transport in production', () => {
+    expect(refusal({ NODE_ENV: 'production', WORKER_SANDBOX_DRIVER: 'fake', WORKER_MODEL_TRANSPORT: 'claude-cli' })).toMatch(/WORKER_SANDBOX_DRIVER/);
+    expect(refusal({ NODE_ENV: 'production', WORKER_SANDBOX_DRIVER: 'podman', WORKER_MODEL_TRANSPORT: 'fake' })).toMatch(/WORKER_MODEL_TRANSPORT/);
+  });
+
+  it('prepares engineering with the local provider and the fake sandbox, creating the directories', async () => {
+    const root = path.join(scratch, randomUUID());
+    const env = loadWorkerEnv({ ...base, NODE_ENV: 'test', WORKER_GIT_REPOS_DIR: path.join(root, 'repos'), WORKER_WORKSPACE_DIR: path.join(root, 'work') });
+    const { options, sandboxImage } = await prepareEngineering(env);
+    expect(sandboxImage).toBeNull();
+    expect(options.gitProvider).toBeInstanceOf(LocalGitProvider);
+    expect(options.sandbox.name).toBe('fake');
+    expect(options).toMatchObject({ stepTimeoutMs: 300_000, callTimeoutMs: 900_000, workspaceRoot: path.join(root, 'work') });
+    expect(existsSync(path.join(root, 'repos'))).toBe(true);
+    expect(() => new FakeSandboxRunner({ nodeEnv: 'production' })).toThrow();
+  });
+});
+
+describe('startup sweeps (AC-20)', () => {
+  it('deletes workspaces and git dirs of runs that are not running, and keeps a running one', async () => {
+    const root = path.join(scratch, randomUUID());
+    const company = await createCompany(prisma);
+    const { task, project } = await createProject(prisma, { ...company, ceoId: company.ceo.id, queue: uniqueQueue('sweep') });
+    const run = await prisma.agentRun.create({
+      data: {
+        organizationId: company.organizationId, projectId: project.id, taskId: task.id, agentId: company.ceo.id,
+        agentConfigVersionId: company.ceo.currentConfigVersionId!, attempt: 1, status: 'running', idempotencyKey: `task:${task.id}`,
+        traceId: 'a'.repeat(32), model: 'm', transport: 'fake',
+      },
+    });
+    const stale = randomUUID();
+    for (const id of [run.id, stale]) for (const sub of ['ws', 'git']) mkdirSync(path.join(root, sub, id), { recursive: true });
+    mkdirSync(path.join(root, 'ws', 'not-a-run'));
+    expect(await sweepWorkspaces(prisma, root)).toEqual([stale]);
+    expect(existsSync(path.join(root, 'ws', run.id))).toBe(true);
+    expect(existsSync(path.join(root, 'ws', stale)) || existsSync(path.join(root, 'git', stale))).toBe(false);
+    expect(existsSync(path.join(root, 'ws', 'not-a-run'))).toBe(true);
+  });
+});
+
+describe('artifacts:gc and check logs (A-14)', () => {
+  it('treats CheckRun.logKey as referenced and sweeps an orphan log', async () => {
+    const store = testArtifactStore();
+    const organizationId = uuidv7();
+    const projectId = uuidv7();
+    const orphan = checkLogStorageKey({ organizationId, projectId, checkRunId: uuidv7() });
+    await store.put(orphan, Buffer.from('log'));
+    const referenced = checkLogStorageKey({ organizationId, projectId, checkRunId: uuidv7() });
+    await store.put(referenced, Buffer.from('log'));
+    const isReferencedSpy = { checkRun: { findMany: async () => [{ logKey: referenced }] }, artifact: { findMany: async () => [] } };
+    const result = await runArtifactsGc({ prisma: isReferencedSpy as never, store, apply: true, force: true, now: new Date(Date.now() + 2 * ARTIFACT_GC_GRACE_MS) });
+    expect(result.deleted).toEqual([orphan]);
+    expect(await store.exists(referenced)).toBe(true);
+  });
+});
