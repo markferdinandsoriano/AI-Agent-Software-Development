@@ -91,7 +91,7 @@ describe('Phase 4 schema', () => {
       prisma.task.update({ where: { id: g.task.id }, data: { status: 'blocked', blockedReason: 'dependency_not_runnable_until_phase_5' } }),
     ).resolves.toBeDefined();
     await expect(
-      prisma.approval.create({ data: { organizationId: g.organization.id, kind: 'technical_plan', subjectType: 'project', subjectId: g.project.id, payload: {} } }),
+      prisma.approval.create({ data: { organizationId: g.organization.id, kind: 'technical_plan', subjectType: 'project', subjectId: g.project.id, projectId: g.project.id, payload: {} } }),
     ).resolves.toBeDefined();
     await expect(
       prisma.agentEvent.create({ data: { organizationId: g.organization.id, runId: g.run.id, traceId: g.run.traceId, type: 'merge.finished' } }),
