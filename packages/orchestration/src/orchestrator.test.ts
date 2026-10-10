@@ -326,6 +326,36 @@ describe('retries and leases', () => {
   });
 });
 
+describe('heartbeat', () => {
+  it('keeps running through one failed heartbeat', async () => {
+    const { orch, task } = await setup({}, orchestrator(new FakeTransport({ delayMs: 150 }), { heartbeatMs: 20 }));
+    const [job] = await orch.claim(1);
+    let calls = 0;
+    const real = orch.heartbeat.bind(orch);
+    orch.heartbeat = async (j) => (++calls === 1 ? Promise.reject(new Error('db blip')) : real(j));
+    expect(await orch.process(job!)).toBe('succeeded');
+    expect((await prisma.task.findUniqueOrThrow({ where: { id: task.id } })).status).toBe('succeeded');
+  });
+
+  it('stops the run after two failed heartbeats in a row', async () => {
+    const { orch, task } = await setup({}, orchestrator(new FakeTransport({ delayMs: 5_000 }), { heartbeatMs: 20 }));
+    const [job] = await orch.claim(1);
+    orch.heartbeat = async () => Promise.reject(new Error('db down'));
+    expect(await orch.process(job!)).toBe('requeued');
+    expect((await prisma.agentRun.findFirstOrThrow({ where: { taskId: task.id } })).status).toBe('cancelled');
+  });
+
+  it('stops the run at once when the lease is lost', async () => {
+    const { orch, task } = await setup({}, orchestrator(new FakeTransport({ delayMs: 5_000 }), { heartbeatMs: 20 }));
+    const [job] = await orch.claim(1);
+    orch.heartbeat = async () => false;
+    const started = Date.now();
+    await orch.process(job!);
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect((await prisma.agentRun.findFirstOrThrow({ where: { taskId: task.id } })).status).not.toBe('running');
+  });
+});
+
 describe('budget enforcement', () => {
   it('blocks a run before any model call when today’s spend reached the limit, and suspends the agent', async () => {
     const transport = new FakeTransport();
@@ -365,6 +395,66 @@ describe('budget enforcement', () => {
     const [job] = await orch.claim(1);
     await orch.process(job!);
     expect(transport.requests[0]?.maxBudgetUsd).toBe('0.400000');
+  });
+
+  it('applies the worker default daily limit to an agent without one (pre-call)', async () => {
+    const transport = new FakeTransport();
+    const { orch, task, ceo, organizationId, userId } = await setup({}, orchestrator(transport, { defaultDailyLimitUsd: '5.00' }));
+    await seedSpend(prisma, { organizationId, userId, agentId: ceo.id, costUsd: '5.000000' });
+    await orch.drain();
+    expect(transport.requests).toHaveLength(0);
+    expect((await prisma.agentRun.findFirstOrThrow({ where: { taskId: task.id } })).status).toBe('budget_exceeded');
+    expect((await prisma.agent.findUniqueOrThrow({ where: { id: ceo.id } })).suspendedReason).toBe('daily_cost_limit');
+  });
+
+  it('caps the transport by the worker default daily limit when the agent has none', async () => {
+    const transport = new FakeTransport();
+    const { orch, ceo, organizationId, userId } = await setup({}, orchestrator(transport, { defaultDailyLimitUsd: '5.00' }));
+    await seedSpend(prisma, { organizationId, userId, agentId: ceo.id, costUsd: '4.800000' });
+    const [job] = await orch.claim(1);
+    await orch.process(job!);
+    expect(transport.requests[0]?.maxBudgetUsd).toBe('0.200000');
+  });
+
+  it('applies the worker default daily limit after the call', async () => {
+    const { orch, task } = await setup({}, orchestrator(new FakeTransport(), { defaultDailyLimitUsd: '0.004' }));
+    const [job] = await orch.claim(1);
+    await orch.process(job!);
+    expect((await prisma.agentRun.findFirstOrThrow({ where: { taskId: task.id } })).status).toBe('budget_exceeded');
+  });
+
+  it('checks the budget on a run cancelled by shutdown after a paid call, instead of requeueing it', async () => {
+    // Call 1 returns invalid output using 1,550 tokens; the corrective call hangs until the worker shuts down.
+    const transport = new FakeTransport({ respond: replies({ kind: 'invalid' }, { kind: 'timeout' }) });
+    const { orch, task, ceo, job } = await setup({ ceo: { maxTokensPerRun: 100 } }, orchestrator(transport));
+    const [claimed] = await orch.claim(1);
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 200);
+    expect(await orch.process(claimed!, controller.signal)).toBe('budget_exceeded');
+    expect(transport.requests).toHaveLength(2);
+    expect((await prisma.agentRun.findFirstOrThrow({ where: { taskId: task.id } })).status).toBe('budget_exceeded');
+    expect(await prisma.task.findUniqueOrThrow({ where: { id: task.id } })).toMatchObject({ status: 'blocked', blockedReason: 'budget_exceeded' });
+    expect((await prisma.job.findUniqueOrThrow({ where: { id: job.id } })).status).toBe('done');
+    expect((await prisma.agent.findUniqueOrThrow({ where: { id: ceo.id } })).suspendedReason).toBe('max_tokens_per_run');
+  });
+
+  it('suspends the agent when a late completion pushes it over its limit, without touching the task', async () => {
+    const transport = new FakeTransport({ respond: replies({ kind: 'fixture' }, { kind: 'fixture', costUsd: '0.020000' }) });
+    const { orch, task, ceo } = await setup({ ba: null, ceo: { dailyCostLimitUsd: '0.01' } }, orchestrator(transport));
+    const [first] = await orch.claim(1);
+    const started = await orch.startRun(first!);
+    if (started.kind !== 'started') throw new Error('expected a started run');
+    await prisma.job.update({ where: { id: first!.id }, data: { leaseExpiresAt: new Date(Date.now() - 1000) } });
+    await orch.reapExpiredLeases();
+    await makeDue(orch.queue);
+    await orch.drain();
+    const before = await prisma.task.findUniqueOrThrow({ where: { id: task.id } });
+
+    const late = await orch.execute(started);
+    expect(await orch.completeRun(first!, started, late)).toBe('late');
+    expect(await prisma.task.findUniqueOrThrow({ where: { id: task.id } })).toEqual(before);
+    expect(await prisma.agent.findUniqueOrThrow({ where: { id: ceo.id } })).toMatchObject({ enabled: false, suspendedReason: 'daily_cost_limit' });
+    expect(await prisma.agentEvent.count({ where: { runId: started.runId, type: 'budget.blocked' } })).toBe(1);
   });
 
   it('ends a run over its token limit as budget_exceeded, keeps the cost, rejects the output, suspends the agent', async () => {

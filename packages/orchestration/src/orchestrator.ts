@@ -18,7 +18,8 @@ import {
   taskIdempotencyKey,
 } from '@aico/shared';
 import { backoffMs } from './backoff.ts';
-import { checkPostCall, checkPreCall, runBudgetUsd } from './budget.ts';
+import { HeartbeatPolicy } from './heartbeat.ts';
+import { checkPostCall, checkPreCall, effectiveDailyLimit, runBudgetUsd } from './budget.ts';
 import {
   type ClaimedJob,
   claimJobs,
@@ -55,12 +56,15 @@ export interface OrchestratorOptions {
   runTimeoutMs?: number;
   /** Transport cap for agents without a daily limit (A-6). */
   defaultRunBudgetUsd?: string;
+  /** Daily limit applied to agents without their own (WORKER_DEFAULT_DAILY_LIMIT_USD); null disables it. */
+  defaultDailyLimitUsd?: string | null;
 }
 
 export const DEFAULT_LEASE_MS = 120_000;
 export const DEFAULT_HEARTBEAT_MS = 30_000;
 export const DEFAULT_RUN_TIMEOUT_MS = 300_000;
 export const DEFAULT_RUN_BUDGET_USD = '0.50';
+export const DEFAULT_DAILY_LIMIT_USD = '5.00';
 
 const TX_OPTIONS = { timeout: 15_000, maxWait: 10_000 } as const;
 const LEASE_EXPIRED_MESSAGE = 'The worker running this attempt stopped responding (lease expired); the task will be retried.';
@@ -101,6 +105,7 @@ export class Orchestrator {
   private readonly heartbeatMs: number;
   private readonly runTimeoutMs: number;
   private readonly defaultRunBudgetUsd: string;
+  private readonly defaultDailyLimitUsd: string | null;
 
   constructor(options: OrchestratorOptions) {
     this.options = options;
@@ -112,6 +117,7 @@ export class Orchestrator {
     this.heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
     this.runTimeoutMs = options.runTimeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
     this.defaultRunBudgetUsd = options.defaultRunBudgetUsd ?? DEFAULT_RUN_BUDGET_USD;
+    this.defaultDailyLimitUsd = options.defaultDailyLimitUsd === undefined ? DEFAULT_DAILY_LIMIT_USD : options.defaultDailyLimitUsd;
   }
 
   withWorkerId(workerId: string): Orchestrator {
@@ -148,12 +154,16 @@ export class Orchestrator {
     const onShutdown = () => controller.abort();
     shutdown?.addEventListener('abort', onShutdown, { once: true });
     if (shutdown?.aborted) controller.abort();
+    const policy = new HeartbeatPolicy();
     const heartbeat = setInterval(() => {
       this.heartbeat(job)
-        .then((held) => {
-          if (!held) controller.abort();
-        })
-        .catch(() => controller.abort());
+        .then((held) => (held ? 'held' : 'lost'), () => 'error' as const)
+        .then((outcome) => {
+          if (policy.record(outcome)) {
+            this.logger.warn({ jobId: job.id, outcome }, 'Stopping run: lease lost or heartbeat failing');
+            controller.abort();
+          }
+        });
     }, this.heartbeatMs);
     let result: AgentRunResult;
     try {
@@ -252,7 +262,8 @@ export class Orchestrator {
       }
 
       const spent = await spentTodayUsd(tx, task.organizationId, agent.id);
-      const limit = config.dailyCostLimitUsd;
+      const limit = effectiveDailyLimit(config.dailyCostLimitUsd, this.defaultDailyLimitUsd);
+      const limitSource = config.dailyCostLimitUsd === null ? 'worker_default' : 'agent';
       const preBlocked = checkPreCall({ spentTodayUsd: spent, dailyLimitUsd: limit });
       if (preBlocked) {
         const run = await tx.agentRun.create({
@@ -268,7 +279,7 @@ export class Orchestrator {
         await writeEvents(tx, { organizationId: task.organizationId, runId: run.id, traceId }, [
           {
             type: 'budget.blocked',
-            payload: { phase: 'pre', reason: preBlocked, spentTodayUsd: spent.toFixed(6), dailyLimitUsd: limit?.toFixed(2) ?? null },
+            payload: { phase: 'pre', reason: preBlocked, spentTodayUsd: spent.toFixed(6), dailyLimitUsd: limit?.toString() ?? null, limitSource },
           },
           { type: 'run.finished', payload: { status: 'budget_exceeded', accepted: false } },
         ]);
@@ -281,7 +292,12 @@ export class Orchestrator {
 
       const run = await tx.agentRun.create({ data: { ...runBase, status: 'running', startedAt: now } });
       await transitionTask(tx, task.id, 'queued', 'running', { attempts: attempt });
-      const budgetUsd = runBudgetUsd({ spentTodayUsd: spent, dailyLimitUsd: limit, defaultRunBudgetUsd: this.defaultRunBudgetUsd });
+      const budgetUsd = runBudgetUsd({
+        spentTodayUsd: spent,
+        dailyLimitUsd: config.dailyCostLimitUsd,
+        defaultRunBudgetUsd: this.defaultRunBudgetUsd,
+        defaultDailyLimitUsd: this.defaultDailyLimitUsd,
+      });
       await writeEvents(tx, { organizationId: task.organizationId, runId: run.id, traceId }, [
         {
           type: 'run.started',
@@ -311,7 +327,7 @@ export class Orchestrator {
         model: config.model,
         systemInstructions: config.systemInstructions,
         maxTokensPerRun: config.maxTokensPerRun,
-        dailyLimitUsd: limit?.toFixed(2) ?? null,
+        dailyLimitUsd: limit?.toString() ?? null,
         budgetUsd,
         handoff,
       };
@@ -410,13 +426,49 @@ export class Orchestrator {
       const finished = (payload: Record<string, unknown>) => writeEvents(tx, eventCtx, [{ type: 'run.finished', payload }]);
       const resolve = () => resolveProject(tx, { projectId: started.projectId, queue: this.queue });
 
+      // Post-call budget check on every path that paid for a model call (normal, cancelled, late), after the cost
+      // above is recorded, so spend from a run that is not accepted still suspends an agent that went over.
+      let budgetReason: Awaited<ReturnType<typeof checkPostCall>> = null;
+      let budgetPayload: Record<string, unknown> = {};
+      if (result.calls.length > 0) {
+        const runTokens = result.calls.reduce((sum, call) => sum + totalTokens(call.usage), 0);
+        const spent = await spentTodayUsd(tx, started.organizationId, started.agentId);
+        const limit = started.dailyLimitUsd === null ? null : new Prisma.Decimal(started.dailyLimitUsd);
+        budgetReason = checkPostCall({ runTokens, maxTokensPerRun: started.maxTokensPerRun, spentTodayUsd: spent, dailyLimitUsd: limit });
+        budgetPayload = { runTokens, maxTokensPerRun: started.maxTokensPerRun, spentTodayUsd: spent.toFixed(6), dailyLimitUsd: started.dailyLimitUsd };
+      }
+      const suspendForBudget = async () => {
+        if (!budgetReason) return;
+        await writeEvents(tx, eventCtx, [{ type: 'budget.blocked', payload: { phase: 'post', reason: budgetReason, ...budgetPayload } }]);
+        await suspendAgent(tx, { organizationId: started.organizationId, agentId: started.agentId, reason: budgetReason, runId: started.runId, projectId: started.projectId });
+      };
+
       if (!held || isTerminalTaskStatus(task.status) || run.status !== 'running') {
         if (run.status === 'running') {
           await finishRun({ status: 'cancelled', failureMessage: 'The worker lost its lease; this result was not used.', retryable: false });
         }
         if (held && locked) await finishJob(tx, job.id, 'done');
+        // The task belongs to another attempt now; only the agent is held to its budget.
+        await suspendForBudget();
         await finished({ status: run.status === 'running' ? 'cancelled' : run.status, outcome: result.status, accepted: false, late: true });
         return 'late';
+      }
+
+      if (budgetReason) {
+        await finishRun({
+          status: 'budget_exceeded',
+          failureMessage:
+            budgetReason === 'max_tokens_per_run'
+              ? `The run used ${String(budgetPayload.runTokens)} tokens, over the agent's limit of ${started.maxTokensPerRun}.`
+              : 'The run pushed the agent over its daily cost limit.',
+          retryable: false,
+        });
+        await blockTask(tx, task.id, 'running', 'budget_exceeded');
+        await suspendForBudget();
+        await finishJob(tx, job.id, 'done');
+        await finished({ status: 'budget_exceeded', outcome: result.status, accepted: false });
+        await resolve();
+        return 'budget_exceeded';
       }
 
       if (result.status === 'cancelled') {
@@ -425,35 +477,6 @@ export class Orchestrator {
         await requeueJob(tx, job.id, { delayMs: 0, refundAttempt: true, lastError: 'Worker stopped during the run' });
         await finished({ status: 'cancelled', accepted: false });
         return 'requeued';
-      }
-
-      if (result.calls.length > 0) {
-        const runTokens = result.calls.reduce((sum, call) => sum + totalTokens(call.usage), 0);
-        const spent = await spentTodayUsd(tx, started.organizationId, started.agentId);
-        const limit = started.dailyLimitUsd === null ? null : new Prisma.Decimal(started.dailyLimitUsd);
-        const reason = checkPostCall({ runTokens, maxTokensPerRun: started.maxTokensPerRun, spentTodayUsd: spent, dailyLimitUsd: limit });
-        if (reason) {
-          await finishRun({
-            status: 'budget_exceeded',
-            failureMessage:
-              reason === 'max_tokens_per_run'
-                ? `The run used ${runTokens} tokens, over the agent's limit of ${started.maxTokensPerRun}.`
-                : "The run pushed the agent over its daily cost limit.",
-            retryable: false,
-          });
-          await writeEvents(tx, eventCtx, [
-            {
-              type: 'budget.blocked',
-              payload: { phase: 'post', reason, runTokens, maxTokensPerRun: started.maxTokensPerRun, spentTodayUsd: spent.toFixed(6), dailyLimitUsd: started.dailyLimitUsd },
-            },
-          ]);
-          await blockTask(tx, task.id, 'running', 'budget_exceeded');
-          await suspendAgent(tx, { organizationId: started.organizationId, agentId: started.agentId, reason, runId: started.runId, projectId: started.projectId });
-          await finishJob(tx, job.id, 'done');
-          await finished({ status: 'budget_exceeded', outcome: result.status, accepted: false });
-          await resolve();
-          return 'budget_exceeded';
-        }
       }
 
       if (result.status === 'succeeded') {

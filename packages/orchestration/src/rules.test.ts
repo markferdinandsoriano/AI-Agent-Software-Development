@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Prisma } from '@aico/database';
 import { backoffMs } from './backoff.ts';
-import { checkPostCall, checkPreCall, runBudgetUsd } from './budget.ts';
+import { checkPostCall, checkPreCall, effectiveDailyLimit, runBudgetUsd } from './budget.ts';
 import { planDelegations } from './delegation.ts';
 import { deriveProjectStatus } from './project-status.ts';
 import { assertTaskTransition, canTransitionTask } from './state-machine.ts';
@@ -19,6 +19,8 @@ describe('budget checks', () => {
     expect(checkPreCall({ spentTodayUsd: D('1.00'), dailyLimitUsd: D('1.00') })).toBe('daily_cost_limit');
     expect(checkPreCall({ spentTodayUsd: D('0.999999'), dailyLimitUsd: D('1.00') })).toBeNull();
     expect(checkPreCall({ spentTodayUsd: D('99'), dailyLimitUsd: null })).toBeNull();
+    expect(effectiveDailyLimit(null, '5.00')?.toFixed(2)).toBe('5.00');
+    expect(effectiveDailyLimit(D('2'), '5.00')?.toFixed(2)).toBe('2.00');
   });
 
   it('flags a run over its token limit or a day pushed over its cost limit', () => {
@@ -32,6 +34,10 @@ describe('budget checks', () => {
   it('caps the transport at the remaining daily budget, or the default when there is no limit', () => {
     expect(runBudgetUsd({ spentTodayUsd: D('0.25'), dailyLimitUsd: D('1.00'), defaultRunBudgetUsd: '0.50' })).toBe('0.750000');
     expect(runBudgetUsd({ spentTodayUsd: D('0.25'), dailyLimitUsd: null, defaultRunBudgetUsd: '0.50' })).toBe('0.500000');
+    // Without an agent limit, the worker default daily limit still bounds the cap.
+    expect(
+      runBudgetUsd({ spentTodayUsd: D('4.80'), dailyLimitUsd: null, defaultRunBudgetUsd: '0.50', defaultDailyLimitUsd: '5.00' }),
+    ).toBe('0.200000');
     // Decimal, not float: 0.3 - 0.1 is exactly 0.2.
     expect(runBudgetUsd({ spentTodayUsd: D('0.1'), dailyLimitUsd: D('0.3'), defaultRunBudgetUsd: '0.50' })).toBe('0.200000');
   });
