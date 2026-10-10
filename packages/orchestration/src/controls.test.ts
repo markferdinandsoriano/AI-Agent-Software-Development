@@ -70,6 +70,8 @@ async function waitFor<T>(read: () => Promise<T> | T, done: (value: T) => boolea
 }
 
 const project = (id: string) => prisma.project.findUniqueOrThrow({ where: { id } });
+const makeDue = (queue: string) =>
+  prisma.job.updateMany({ where: { queue, status: 'queued' }, data: { runAfter: new Date(Date.now() - 1000) } });
 const task = (id: string) => prisma.task.findUniqueOrThrow({ where: { id } });
 
 describe('pause and resume', () => {
@@ -77,7 +79,12 @@ describe('pause and resume', () => {
     const { orch, project: p, task: t, job, userId, organizationId } = await setup();
     expect(await tx((db) => pauseProject(db, { organizationId, projectId: p.id, userId }))).toMatchObject({ changed: true });
     expect(await project(p.id)).toMatchObject({ status: 'paused', pausedById: userId, pausedReason: 'owner', pausedAt: expect.any(Date) });
+    // Pausing pushes the project's waiting jobs out (perf F6), so the poller does not churn on them.
+    expect((await prisma.job.findUniqueOrThrow({ where: { id: job.id } })).runAfter.getTime() - Date.now()).toBeGreaterThan(50 * 60_000);
+    expect(await orch.claim(1)).toEqual([]);
 
+    // A job that still comes due (e.g. enqueued before the pause committed) is deferred at claim.
+    await makeDue(orch.queue);
     const [claimed] = await orch.claim(1);
     expect(await orch.process(claimed!)).toBe('deferred');
     const after = await prisma.job.findUniqueOrThrow({ where: { id: job.id } });
@@ -101,6 +108,7 @@ describe('pause and resume', () => {
   it('resumes: the deferred job becomes due at once (AC-2)', async () => {
     const { orch, project: p, job, userId, organizationId } = await setup();
     await tx((db) => pauseProject(db, { organizationId, projectId: p.id, userId }));
+    await makeDue(orch.queue);
     const [claimed] = await orch.claim(1);
     await orch.process(claimed!);
     expect(await tx((db) => resumeProject(db, { organizationId, projectId: p.id }))).toMatchObject({ changed: true });
@@ -493,6 +501,57 @@ describe('organization daily limit', () => {
     expect(transport.requests[0]?.maxBudgetUsd).toBe('0.100000');
   });
 
+  it('splits the organization remainder among concurrent run starts instead of granting it to each (sec M3)', async () => {
+    const transport = new FakeTransport();
+    const orch = orchestrator(transport);
+    const { organizationId, userId, ceo } = await setup({ ceo: { dailyCostLimitUsd: '5.00' }, org: { dailyCostLimitUsd: '1.00' } }, orch);
+    await createProject(prisma, { organizationId, userId, ceoId: ceo.id, queue: orch.queue });
+    const other = await createAgent(prisma, { organizationId, userId, departmentId: ceo.departmentId }, { role: 'QA', name: 'Spender' });
+    await seedSpend(prisma, { organizationId, userId, agentId: other.id, costUsd: '0.900000' });
+    const jobs = await orch.claim(2);
+    expect(jobs).toHaveLength(2);
+    const started = await Promise.all(jobs.map((job) => orch.startRun(job)));
+    const budgets = started.map((run) => (run.kind === 'started' ? run.budgetUsd : run.kind)).sort();
+    // Serialized on the organization row: the second start sees the first one running and gets half of what is left.
+    expect(budgets).toEqual(['0.050000', '0.100000']);
+  });
+
+  it('takes the organization lock only when the organization has a limit (perf F2)', async () => {
+    const holdOrgLock = async (organizationId: string) => {
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => (release = resolve));
+      let locked!: () => void;
+      const isLocked = new Promise<void>((resolve) => (locked = resolve));
+      const holder = prisma.$transaction(async (db) => {
+        await db.$queryRaw`SELECT id FROM "Organization" WHERE id = ${organizationId}::uuid FOR NO KEY UPDATE`;
+        locked();
+        await released;
+      });
+      await isLocked;
+      return { release: async () => (release(), await holder) };
+    };
+
+    const unlimited = await setup();
+    const lockA = await holdOrgLock(unlimited.organizationId);
+    try {
+      const [job] = await unlimited.orch.claim(1);
+      // Completes while another transaction holds the organization row.
+      expect((await unlimited.orch.startRun(job!)).kind).toBe('started');
+    } finally {
+      await lockA.release();
+    }
+
+    const limited = await setup({ org: { dailyCostLimitUsd: '10.00' } });
+    const lockB = await holdOrgLock(limited.organizationId);
+    const [job] = await limited.orch.claim(1);
+    let done = false;
+    const starting = limited.orch.startRun(job!).then((r) => ((done = true), r));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(done).toBe(false);
+    await lockB.release();
+    expect((await starting).kind).toBe('started');
+  });
+
   it('keeps the crossing run’s output and pauses every active project (AC-14)', async () => {
     const transport = new FakeTransport({ respond: replies({ kind: 'fixture', costUsd: '0.020000' }) });
     const { orch, project: p, task: t, organizationId, userId, ceo } = await setup(
@@ -504,6 +563,7 @@ describe('organization daily limit', () => {
     await orch.process(job!);
     expect(await task(t.id)).toMatchObject({ status: 'succeeded' });
     expect((await project(second.project.id))).toMatchObject({ status: 'paused', pausedReason: 'org_budget_exceeded', pausedById: null });
+    expect((await prisma.job.findUniqueOrThrow({ where: { id: second.job.id } })).runAfter.getTime() - Date.now()).toBeGreaterThan(50 * 60_000);
     const audits = await prisma.auditLog.findMany({ where: { organizationId, action: 'project.paused' } });
     expect(audits.map((a) => a.targetId)).toContain(second.project.id);
     expect(audits.every((a) => a.actorUserId === null && (a.metadata as { reason?: string }).reason === 'org_daily_limit')).toBe(true);

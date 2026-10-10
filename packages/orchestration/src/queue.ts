@@ -109,16 +109,17 @@ export function holdsLease(locked: LockedJob | null, job: ClaimedJob): boolean {
 }
 
 /**
- * Serializes organization-wide checks (project cap, organization limit pause). Lock order: organization before any
- * project; never taken after a project lock in the same transaction.
+ * Serializes organization-wide checks: the project cap, run starts under an organization limit, and the limit pause.
+ * Always taken before any project lock in the same transaction, never after one.
  */
 export async function lockOrganizationRow(tx: Prisma.TransactionClient, organizationId: string): Promise<void> {
   await tx.$queryRaw`SELECT id FROM "Organization" WHERE id = ${organizationId}::uuid FOR NO KEY UPDATE`;
 }
 
 /**
- * Serializes everything that changes one project's task graph and status. Lock order: (organization →) job →
- * project → approval → agent. The API never locks a job row it might wait on (see resetQueuedJobsRunAfter).
+ * Serializes everything that changes one project's task graph and status. Lock order: worker job → organization
+ * (only with an organization limit) → project → agent; API organization → project → approval → agent. The API
+ * never waits on a job row (setQueuedJobsRunAfter skips locked ones; a retried job is never leased).
  */
 export async function lockProject(tx: Prisma.TransactionClient, projectId: string): Promise<void> {
   await tx.$queryRaw`SELECT id FROM "Project" WHERE id = ${projectId}::uuid FOR NO KEY UPDATE`;
@@ -158,18 +159,24 @@ export async function expiredLeaseJobIds(prisma: PrismaClient, queue: string, li
   return rows.map((row) => row.id);
 }
 
+/** A paused project's waiting jobs are pushed this far out (resume makes them due again), so pollers skip them. */
+export const PAUSED_JOB_DEFER_MS = 60 * 60_000;
+
 /**
- * Makes a project's waiting (queued, not leased) jobs due now — used on resume so deferred work starts within one
- * poll. SKIP LOCKED: a job row another transaction holds is left alone rather than waited on (no lock cycle with
- * the worker's job → project order).
+ * Sets when a project's waiting (queued, not leased) jobs become due: now on resume, PAUSED_JOB_DEFER_MS ahead on
+ * pause (perf F6). SKIP LOCKED: a job row another transaction holds is left alone rather than waited on (no lock
+ * cycle with the worker's job → project order). Job payloads are written only by the orchestrator (always a uuid).
  */
-export async function resetQueuedJobsRunAfter(tx: Prisma.TransactionClient, input: { organizationId: string; projectId: string }): Promise<void> {
+export async function setQueuedJobsRunAfter(
+  tx: Prisma.TransactionClient,
+  input: { organizationId: string; projectId: string; delayMs: number },
+): Promise<void> {
   await tx.$executeRaw`
-    UPDATE "Job" SET "runAfter" = now(), "updatedAt" = now()
+    UPDATE "Job" SET "runAfter" = now() + ${input.delayMs} * interval '1 millisecond', "updatedAt" = now()
     WHERE id IN (
       SELECT j.id FROM "Job" j
-      JOIN "Task" t ON t.id::text = j.payload->>'taskId'
-      WHERE j."organizationId" = ${input.organizationId}::uuid AND j.status = 'queued' AND j."runAfter" > now()
+      JOIN "Task" t ON t.id = (j.payload->>'taskId')::uuid
+      WHERE j."organizationId" = ${input.organizationId}::uuid AND j.status = 'queued'
         AND t."projectId" = ${input.projectId}::uuid
       FOR UPDATE OF j SKIP LOCKED
     )`;

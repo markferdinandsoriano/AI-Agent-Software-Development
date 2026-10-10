@@ -14,7 +14,7 @@ import {
 } from '@aico/shared';
 import { planDelegations } from './delegation.ts';
 import { deriveProjectStatus } from './project-status.ts';
-import { lockAgentRow } from './queue.ts';
+import { lockAgentRow, PAUSED_JOB_DEFER_MS } from './queue.ts';
 import { assertTaskTransition } from './state-machine.ts';
 
 type Tx = Prisma.TransactionClient;
@@ -109,12 +109,16 @@ export async function suspendAgent(
  * Puts a task's single job (key `task:<taskId>`, invariant 4) in line now: created on first enqueue, reset on a
  * later one (an admin retry reuses the same row and key, C-4).
  */
-export async function enqueueTaskJob(tx: Tx, input: { organizationId: string; taskId: string; queue: string }): Promise<void> {
+export async function enqueueTaskJob(
+  tx: Tx,
+  input: { organizationId: string; taskId: string; queue: string; delayMs?: number },
+): Promise<void> {
+  const runAfter = new Date(Date.now() + (input.delayMs ?? 0));
   const reset = {
     status: 'queued' as const,
     attempts: 0,
     maxAttempts: TASK_MAX_ATTEMPTS,
-    runAfter: new Date(),
+    runAfter,
     lastError: null,
     leaseToken: null,
     leasedBy: null,
@@ -129,6 +133,7 @@ export async function enqueueTaskJob(tx: Tx, input: { organizationId: string; ta
       payload: { taskId: input.taskId },
       idempotencyKey: taskIdempotencyKey(input.taskId),
       maxAttempts: TASK_MAX_ATTEMPTS,
+      runAfter,
     },
     update: reset,
   });
@@ -262,7 +267,13 @@ export async function resolveProject(tx: Tx, input: { projectId: string; queue: 
         changed = true;
       } else if (statuses.every((s) => s === 'succeeded')) {
         await transitionTask(tx, task.id, 'pending', 'queued');
-        await enqueueTaskJob(tx, { organizationId: task.organizationId, taskId: task.id, queue: input.queue });
+        // Work of a paused project waits until resume (which makes it due), so pollers do not churn on it.
+        await enqueueTaskJob(tx, {
+          organizationId: task.organizationId,
+          taskId: task.id,
+          queue: input.queue,
+          delayMs: project.status === 'paused' ? PAUSED_JOB_DEFER_MS : 0,
+        });
         changed = true;
       }
     }

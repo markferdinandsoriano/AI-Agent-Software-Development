@@ -33,7 +33,9 @@ import {
   lockOrganizationRow,
   lockProject,
   orgSpentTodayUsd,
+  PAUSED_JOB_DEFER_MS,
   renewLease,
+  setQueuedJobsRunAfter,
   requeueJob,
   spentTodayUsd,
 } from './queue.ts';
@@ -225,6 +227,11 @@ export class Orchestrator {
         await finishJob(tx, job.id, 'dead', 'Task not found');
         return { kind: 'skipped' as const };
       }
+      // With an organization limit, run starts of the organization serialize on its row (taken before the project,
+      // keeping organization → project order), so each sees the others' spend and running runs (sec M3). Without
+      // one, no organization lock is taken (perf F2).
+      const orgPeek = await tx.organization.findUniqueOrThrow({ where: { id: job.organizationId }, select: { dailyCostLimitUsd: true } });
+      if (orgPeek.dailyCostLimitUsd !== null) await lockOrganizationRow(tx, job.organizationId);
       await lockProject(tx, ref.projectId);
       const task = await tx.task.findUniqueOrThrow({
         where: { id: job.taskId },
@@ -304,6 +311,8 @@ export class Orchestrator {
       const organization = await tx.organization.findUniqueOrThrow({ where: { id: task.organizationId }, select: { dailyCostLimitUsd: true } });
       const orgLimit = organization.dailyCostLimitUsd;
       const orgSpent = orgLimit === null ? null : await orgSpentTodayUsd(tx, task.organizationId);
+      // Concurrent in-flight runs share what the organization limit leaves instead of each being granted all of it.
+      const runningInOrg = orgLimit === null ? 0 : await tx.agentRun.count({ where: { organizationId: task.organizationId, status: 'running' } });
       if (orgLimit !== null && orgSpent !== null && checkOrgPreCall({ orgSpentTodayUsd: orgSpent, orgDailyLimitUsd: orgLimit })) {
         const run = await tx.agentRun.create({
           data: {
@@ -364,7 +373,10 @@ export class Orchestrator {
         dailyLimitUsd: config.dailyCostLimitUsd,
         defaultRunBudgetUsd: this.defaultRunBudgetUsd,
         defaultDailyLimitUsd: this.defaultDailyLimitUsd,
-        orgRemainingUsd: orgLimit !== null && orgSpent !== null ? orgLimit.minus(orgSpent) : null,
+        orgRemainingUsd:
+          orgLimit !== null && orgSpent !== null
+            ? orgLimit.minus(orgSpent).dividedBy(runningInOrg + 1).toDecimalPlaces(6, Prisma.Decimal.ROUND_DOWN)
+            : null,
       });
       await writeEvents(tx, { organizationId: task.organizationId, runId: run.id, traceId }, [
         {
@@ -622,8 +634,12 @@ export class Orchestrator {
    * pre-call check still contains spend.
    */
   async enforceOrganizationLimit(organizationId: string, result: Pick<AgentRunResult, 'calls'>): Promise<number> {
+    // No limit: nothing to enforce and no organization lock taken (perf F2).
+    const peek = await this.prisma.organization.findUniqueOrThrow({ where: { id: organizationId }, select: { dailyCostLimitUsd: true } });
+    if (peek.dailyCostLimitUsd === null) return 0;
     return this.prisma.$transaction(async (tx) => {
       await lockOrganizationRow(tx, organizationId);
+      // Re-read under the lock: the limit may have changed since the peek.
       const organization = await tx.organization.findUniqueOrThrow({ where: { id: organizationId }, select: { dailyCostLimitUsd: true } });
       const limit = organization.dailyCostLimitUsd;
       if (limit === null) return 0;
@@ -641,6 +657,7 @@ export class Orchestrator {
           data: { status: 'paused', pausedAt: now, pausedById: null, pausedReason: 'org_budget_exceeded' },
         });
         if (count === 0) continue;
+        await setQueuedJobsRunAfter(tx, { organizationId, projectId: project.id, delayMs: PAUSED_JOB_DEFER_MS });
         await tx.auditLog.create({
           data: {
             organizationId,

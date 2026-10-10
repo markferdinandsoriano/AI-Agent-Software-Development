@@ -10,7 +10,7 @@ import {
   type TaskStatus,
 } from '@aico/shared';
 import { checkPreCall, effectiveDailyLimit, orgLimitReached } from './budget.ts';
-import { lockOrganizationRow, orgSpentTodayUsd, resetQueuedJobsRunAfter, spentTodayUsd } from './queue.ts';
+import { lockOrganizationRow, orgSpentTodayUsd, PAUSED_JOB_DEFER_MS, setQueuedJobsRunAfter, spentTodayUsd } from './queue.ts';
 import { enqueueTaskJob, resolveProject, settleCancellingProject, transitionTask } from './workflow.ts';
 
 /**
@@ -113,6 +113,7 @@ export async function pauseProject(
     where: { id: input.projectId },
     data: { status: 'paused', pausedAt: new Date(), pausedById: input.userId, pausedReason: 'owner' },
   });
+  await setQueuedJobsRunAfter(tx, { organizationId: input.organizationId, projectId: input.projectId, delayMs: PAUSED_JOB_DEFER_MS });
   return { changed: true, status: 'paused' };
 }
 
@@ -134,7 +135,7 @@ export async function resumeProject(
     where: { id: input.projectId },
     data: { status: 'active', pausedAt: null, pausedById: null, pausedReason: null },
   });
-  await resetQueuedJobsRunAfter(tx, input);
+  await setQueuedJobsRunAfter(tx, { organizationId: input.organizationId, projectId: input.projectId, delayMs: 0 });
   return { changed: true, status: 'active' };
 }
 
