@@ -146,7 +146,7 @@ test('a blocking finding fixed in a fix round merges; one that stays goes to a d
   await expect(defects).toContainText('High');
   await expect(defects).toContainText('Unvalidated input reaches a query');
   await expect(card.getByRole('heading', { name: 'What each choice does' })).toBeVisible();
-  await expect(card.getByRole('button', { name: /^Accept quality gate and merge pull request #\d+ for “Build the web pages”…$/ })).toHaveText('Accept and merge…');
+  await expect(card.getByRole('button', { name: /^Accept and merge pull request #\d+ for “Build the web pages”…$/ })).toHaveText('Accept and merge…');
   await expect(mainNav(owner).getByRole('link', { name: 'Approvals, 1 pending' })).toBeVisible();
   await accessibleInBothThemes(owner);
 
@@ -180,14 +180,14 @@ test('a blocking finding fixed in a fix round merges; one that stays goes to a d
   await expect(owner.getByRole('heading', { level: 2, name: 'Check history' })).toBeVisible();
 
   // "Read the review" moves focus to that review; an earlier round opens first.
-  await gate.getByRole('link', { name: 'Read the Security review, round 2' }).click();
+  await gate.getByRole('link', { name: 'Read the review: Security, round 2' }).click();
   await expect(owner.locator('article[id^="review-"]:focus')).toContainText('Security review');
   await accessibleInBothThemes(owner);
   await reflows(owner, 'Build the web pages');
 
   // Accept: a reason is required; afterwards focus moves to Merge state and the change merges (ux §7.3–7.4).
   await owner.goto(pullRequestUrl);
-  await decision.getByRole('button', { name: /^Accept quality gate/ }).click();
+  await decision.getByRole('button', { name: /^Accept and merge pull request/ }).click();
   const dialog = owner.getByRole('dialog', { name: /^Accept 1 blocking defect and merge pull request #\d+\?$/ });
   await expect(dialog.getByLabel(/^Reason/)).toBeFocused();
   await expectAccessible(owner);

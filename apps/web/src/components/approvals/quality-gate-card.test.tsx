@@ -64,6 +64,8 @@ describe('QualityGateCard (Phase 5 ux §7)', () => {
     expect(within(card).getByRole('link', { name: 'Pull request #7 for “Build the briefs API”' })).toHaveAttribute('href', `/pull-requests/${prId}`);
     expect(card).toHaveTextContent('Backend Developer task');
     expect(card).toHaveTextContent('commit aaaaaaa');
+    expect(card).toHaveTextContent(`(full SHA ${'a'.repeat(40)})`);
+    expect(card).not.toHaveTextContent('did not run on this change');
     expect(card).toHaveTextContent('The fix rounds ran out. The Backend Developer agent used 2 of 2 fix rounds, and 2 blocking defects are still open.');
     const gates = within(card).getByRole('list', { name: 'Gate results' });
     expect(within(gates).getAllByRole('listitem').map((li) => li.textContent?.replace('·', ''))).toEqual(['Install: passed', 'Lint: skipped', 'Security review: changes requested']);
@@ -74,7 +76,7 @@ describe('QualityGateCard (Phase 5 ux §7)', () => {
     expect(card).toHaveTextContent('The 2 listed defects are marked accepted with your reason. The task runs again and merges commit aaaaaaa with no new model call.');
     expect(card).not.toHaveTextContent('Accepted dependency advisories stay accepted');
     expect(within(card).getByRole('link', { name: 'Read the reviews on pull request #7' })).toHaveAttribute('href', `/pull-requests/${prId}#reviews-heading`);
-    expect(within(card).getByRole('button', { name: 'Accept quality gate and merge pull request #7 for “Build the briefs API”…' })).toHaveTextContent('Accept and merge…');
+    expect(within(card).getByRole('button', { name: 'Accept and merge pull request #7 for “Build the briefs API”…' })).toHaveTextContent('Accept and merge…');
     expect(within(card).getByRole('button', { name: 'Reject pull request #7 for “Build the briefs API”…' })).toHaveTextContent('Reject…');
   });
 
@@ -109,7 +111,7 @@ describe('QualityGateCard (Phase 5 ux §7)', () => {
       </>,
     );
     const user = userEvent.setup();
-    await user.click(screen.getByRole('button', { name: /^Accept quality gate/ }));
+    await user.click(screen.getByRole('button', { name: /^Accept and merge pull request/ }));
     const dialog = screen.getByRole('dialog', { name: 'Accept 2 blocking defects and merge pull request #7?' });
     expect(dialog).toHaveTextContent('Each listed defect is marked accepted with your reason, and the change merges into main without another review.');
     const reason = within(dialog).getByLabelText(/^Reason/);
@@ -138,6 +140,54 @@ describe('QualityGateCard (Phase 5 ux §7)', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Reject pull request' }));
     await waitFor(() => expect(within(dialog).getByRole('alert')).toHaveFocus());
     expect(within(dialog).getByLabelText(/^Reason/)).toHaveValue('No.');
+  });
+});
+
+describe('QualityGateCard when time ran out before the reviews (R3)', () => {
+  const unreviewed = (overrides: Partial<QualityGatePayload> = {}) =>
+    payload({
+      stoppedBecause: 'time_exhausted',
+      rounds: 0,
+      gates: [
+        { gate: 'install', status: 'passed' },
+        { gate: 'security_review', status: 'pending' },
+        { gate: 'qa_review', status: 'pending' },
+      ],
+      ...overrides,
+    });
+
+  it('says the reviews did not run next to the defect sentence, in the card and the dialog', async () => {
+    render(<QualityGateCard {...base} payload={unreviewed()} manage placement="approvals" />);
+    const notice = 'The Security and QA reviews did not run on this change. Accepting merges it unreviewed.';
+    expect(screen.getByText(/^Accept and merge$/).nextElementSibling).toHaveTextContent(`${notice} The 2 listed defects are marked accepted with your reason.`);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: /^Accept and merge pull request #7/ }));
+    const dialog = screen.getByRole('dialog', { name: 'Accept 2 blocking defects and merge pull request #7?' });
+    expect(dialog).toHaveTextContent(`${notice} Each listed defect is marked accepted with your reason`);
+  });
+
+  it('with no blocking defect: no “0 listed defects” sentence, a plain dialog title and hint', async () => {
+    render(<QualityGateCard {...base} payload={unreviewed({ blockingDefects: [], blockingDefectCount: 0 })} manage placement="approvals" />);
+    const card = screen.getByRole('article');
+    expect(card).not.toHaveTextContent(/0 listed|0 blocking defects are/);
+    expect(card).toHaveTextContent('Time ran out. Too little of the run’s time limit was left to review the change.');
+    expect(card).toHaveTextContent('No blocking defects were recorded.');
+    expect(screen.queryByRole('list', { name: 'Blocking defects' })).not.toBeInTheDocument();
+    expect(screen.getByText(/^Accept and merge$/).nextElementSibling).toHaveTextContent(
+      /^The Security and QA reviews did not run on this change\. Accepting merges it unreviewed\. The task runs again and merges commit aaaaaaa/,
+    );
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: /^Accept and merge pull request #7/ }));
+    const dialog = screen.getByRole('dialog', { name: 'Accept and merge pull request #7?' });
+    expect(dialog).toHaveTextContent('The Security and QA reviews did not run on this change. Accepting merges it unreviewed. The change merges into main without another review.');
+    expect(dialog).not.toHaveTextContent('Each listed defect');
+    expect(dialog).toHaveTextContent('Owners and admins can read this on the Approvals page.');
+  });
+
+  it('on the pull request page with no blocking defect: no empty disclosure', () => {
+    render(<QualityGateCard {...base} payload={unreviewed({ blockingDefects: [], blockingDefectCount: 0 })} manage placement="pull-request" />);
+    expect(screen.queryByText(/Show the 0/)).not.toBeInTheDocument();
+    expect(screen.getByText('No blocking defects were recorded.')).toBeInTheDocument();
   });
 });
 

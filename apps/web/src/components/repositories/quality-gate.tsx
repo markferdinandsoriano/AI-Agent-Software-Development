@@ -3,7 +3,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableRow
 import { AnchorLink } from '@/components/artifacts/anchor';
 import { Dot, GateResultBadge } from '@/components/quality/parts';
 import { RefreshButton } from '@/components/states/refresh-button';
-import { reviewKindWord, roundLabel } from '@/lib/quality/format';
+import { reviewKindWord, roundWord } from '@/lib/quality/format';
 import { fixRoundsLine, gateExplanations, gateRows, gateRunningLine, gateSummary, type GateRow } from '@/lib/quality/gates';
 import { shortSha } from '@/lib/repositories/format';
 import { DownloadLog } from './checks';
@@ -28,7 +28,7 @@ function Details({ row, pullRequestId }: { row: GateRow; pullRequestId: string }
     return (
       <AnchorLink
         targetId={`review-${row.review.id}`}
-        aria-label={`Read the ${reviewKindWord(row.review.kind)} review, ${roundLabel(row.review.round).toLowerCase()}`}
+        aria-label={`Read the review: ${reviewKindWord(row.review.kind)}, ${roundWord(row.review.round)}`}
         className="inline-block py-1 underline underline-offset-4"
       >
         Read the review

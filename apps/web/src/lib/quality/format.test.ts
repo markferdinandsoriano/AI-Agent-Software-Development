@@ -18,6 +18,7 @@ import {
   severityBadge,
   sortDefects,
   stopReasonSentence,
+  unreviewedNotice,
   verdictBadge,
 } from './format';
 
@@ -135,5 +136,46 @@ describe('other vocabularies', () => {
       rest: 'Too little of the run’s time limit was left for another fix round and its reviews, so 1 blocking defect is still open.',
     });
     expect(stopReasonSentence({ stoppedBecause: 'org_budget', rounds: 0, maxRounds: 2, count: 2, role: 'BACKEND' }).rest).toBe('before a fix round, so 2 blocking defects are still open.');
+  });
+
+  it('never says “0 blocking defects are still open” when time ran out before any defect', () => {
+    expect(stopReasonSentence({ stoppedBecause: 'time_exhausted', rounds: 0, maxRounds: 2, count: 0, role: 'BACKEND' })).toEqual({
+      lead: 'Time ran out.',
+      rest: 'Too little of the run’s time limit was left to review the change.',
+    });
+  });
+});
+
+describe('unreviewedNotice (R3: time ran out before the reviews)', () => {
+  const gates = (security: string, qa: string) => [
+    { gate: 'install' as const, status: 'passed' as const },
+    { gate: 'security_review' as const, status: security as never },
+    { gate: 'qa_review' as const, status: qa as never },
+  ];
+  it('says plainly that both reviews did not run and the merge is unreviewed', () => {
+    expect(unreviewedNotice({ stoppedBecause: 'time_exhausted', gates: gates('pending', 'pending') })).toBe(
+      'The Security and QA reviews did not run on this change. Accepting merges it unreviewed.',
+    );
+  });
+  it('names a review that did not finish, and one that did not run', () => {
+    expect(unreviewedNotice({ stoppedBecause: 'time_exhausted', gates: gates('timed_out', 'error') })).toBe(
+      'The Security and QA reviews did not finish on this change. Accepting merges it unreviewed.',
+    );
+    expect(unreviewedNotice({ stoppedBecause: 'time_exhausted', gates: gates('pending', 'timed_out') })).toBe(
+      'The Security review did not run and the QA review did not finish on this change. Accepting merges it unreviewed.',
+    );
+  });
+  it('says which review is missing when the other one ran', () => {
+    expect(unreviewedNotice({ stoppedBecause: 'time_exhausted', gates: gates('changes_requested', 'pending') })).toBe(
+      'The QA review did not run on this change. Accepting merges it without a QA review.',
+    );
+    expect(unreviewedNotice({ stoppedBecause: 'time_exhausted', gates: gates('skipped', 'pending') })).toBe(
+      'The QA review did not run on this change. Accepting merges it unreviewed.',
+    );
+  });
+  it('is null when the reviews ran, were turned off, or the gate stopped for another reason', () => {
+    expect(unreviewedNotice({ stoppedBecause: 'time_exhausted', gates: gates('changes_requested', 'passed') })).toBeNull();
+    expect(unreviewedNotice({ stoppedBecause: 'time_exhausted', gates: gates('skipped', 'skipped') })).toBeNull();
+    expect(unreviewedNotice({ stoppedBecause: 'rounds_exhausted', gates: gates('pending', 'pending') })).toBeNull();
   });
 });

@@ -66,7 +66,7 @@ describe('QualityGateSection (Phase 5 ux §3.2)', () => {
     expect(rows[2]).toHaveTextContent('Skipped');
     expect(rows[2]).toHaveTextContent('Required');
     expect(within(rows[0]!).getByRole('link', { name: 'Download log: Install, passed, commit aaaaaaa' })).toBeInTheDocument();
-    expect(within(rows[6]!).getByRole('link', { name: 'Read the Security review, first review' })).toHaveAttribute('href', `#review-${sec.id}`);
+    expect(within(rows[6]!).getByRole('link', { name: 'Read the review: Security, first review' })).toHaveAttribute('href', `#review-${sec.id}`);
     expect(screen.getByText(/repository was created from project template version 1/)).toBeInTheDocument();
     expect(screen.getByText('2 blocking findings.', { exact: false })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'See Security review, first review.' })).toHaveAttribute('href', `#review-${sec.id}`);
@@ -140,6 +140,8 @@ describe('ReviewsSection (Phase 5 ux §4)', () => {
     expect(security).toHaveAttribute('tabindex', '-1');
     expect(security).toHaveTextContent('1 blocking finding. Decided by the system from the severities, not by the agent.');
     expect(security).toHaveTextContent('Same agent that wrote the change, in a separate call');
+    expect(security).toHaveTextContent(`(full SHA ${sec.headSha})`);
+    expect(within(security).getByTitle(sec.headSha)).toBeInTheDocument();
     expect(security).toHaveTextContent('Written by an AI agent.');
     expect(security).toHaveTextContent('Checked the route. <script>x</script>');
     expect(container.querySelector('script')).toBeNull();

@@ -5,12 +5,12 @@ import { severityAtLeast } from '@aico/shared';
 import { Alert, Badge, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableRowHeader } from '@aico/ui';
 import { BlockingWord, Cwe, Dot, LINK, Location, MONO, PROSE, SeverityBadge, SUMMARY_ROW, VerdictBadge } from '@/components/quality/parts';
 import { RefreshButton } from '@/components/states/refresh-button';
+import { Sha } from './parts';
 import type { ApiError } from '@/lib/api/request';
 import { formatDateTime } from '@/lib/format';
 import { taskAnchorId } from '@/lib/projects/format';
 import { blockScope, categoryWord, coverageWord, defectStatusWord, plural, reviewKindWord, roundLabel, sortDefects } from '@/lib/quality/format';
 import { blockingCount } from '@/lib/quality/gates';
-import { shortSha } from '@/lib/repositories/format';
 
 export const REVIEWS_HEADING_ID = 'reviews-heading';
 
@@ -344,12 +344,7 @@ function ReviewArticle({ review, doc, ctx }: { review: PullRequestReview; doc: R
           </span>
         ) : null}
         {review.agent ? <Dot /> : null}
-        <span>
-          commit{' '}
-          <code title={review.headSha} className="font-mono text-xs">
-            {shortSha(review.headSha)}
-          </code>
-        </span>
+        <Sha sha={review.headSha} full />
         <Dot />
         <time dateTime={review.createdAt}>{formatDateTime(review.createdAt)}</time>
         <Dot />
@@ -419,7 +414,7 @@ export function ReviewsSection({
       </h2>
       <p className="max-w-prose text-sm text-muted-foreground">
         The Security and QA agents read the changed code with read-only access to a clean copy of commit{' '}
-        <code className="font-mono text-xs">{shortSha(reviewedSha)}</code>. They report findings; the system decides what blocks.
+        <Sha sha={reviewedSha} prefix={false} full />. They report findings; the system decides what blocks.
       </p>
       {newest === undefined ? (
         <p className="text-sm text-muted-foreground">No review has run on this pull request yet.</p>

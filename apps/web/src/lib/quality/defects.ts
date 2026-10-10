@@ -1,4 +1,4 @@
-import { DEFECT_STATUSES, SEVERITIES } from '@aico/shared';
+import { DEFECT_SOURCES, DEFECT_STATUSES, SEVERITIES } from '@aico/shared';
 import { defectStatusWord, sortDefects } from './format';
 
 /**
@@ -39,7 +39,6 @@ export interface DefectFilters {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const SOURCES = ['security_review', 'qa_review', 'secrets', 'audit'];
 
 const pick = (value: string | string[] | undefined) => (Array.isArray(value) ? value[0] : value);
 
@@ -60,7 +59,7 @@ export function parseDefectFilters(params: Record<string, string | string[] | un
     cursor: uuid('cursor'),
     status: oneOf('status', DEFECT_STATUSES),
     severity: oneOf('severity', SEVERITIES),
-    source: oneOf('source', SOURCES),
+    source: oneOf('source', DEFECT_SOURCES),
   };
 }
 

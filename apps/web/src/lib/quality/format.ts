@@ -3,6 +3,7 @@ import {
   type AgentRole,
   type DefectSource,
   type DefectStatus,
+  type GateStatus,
   QUALITY_GATES,
   type QualityGate,
   type QualityGateStopReason,
@@ -284,8 +285,38 @@ export function stopReasonSentence(input: { stoppedBecause: QualityGateStopReaso
     case 'org_budget':
       return { lead: 'The organization hit its daily limit', rest: `before a fix round, so ${stillOpen}` };
     case 'time_exhausted':
+      if (n === 0) return { lead: 'Time ran out.', rest: 'Too little of the run’s time limit was left to review the change.' };
       return { lead: 'Time ran out.', rest: `Too little of the run’s time limit was left for another fix round and its reviews, so ${stillOpen}` };
     default:
       return { lead: '', rest: stillOpen.charAt(0).toUpperCase() + stillOpen.slice(1) };
   }
+}
+
+const REVIEW_GATE_NAMES = [
+  ['security_review', 'Security'],
+  ['qa_review', 'QA'],
+] as const;
+const COMPLETED_REVIEW: readonly string[] = ['passed', 'failed', 'changes_requested'] satisfies GateStatus[];
+const reviewNames = (names: readonly string[]) => `${names.join(' and ')} ${names.length === 1 ? 'review' : 'reviews'}`;
+
+/**
+ * R3 (ux §7.2 item 6, §7.3): when time ran out and a review did not run (pending) or did not finish (timed out or
+ * error) on the head, the accept text says so plainly. Null otherwise, also for reviews the policy turned off.
+ */
+export function unreviewedNotice(input: { stoppedBecause: QualityGateStopReason | string; gates: readonly { gate: string; status: string }[] }): string | null {
+  if (input.stoppedBecause !== 'time_exhausted') return null;
+  const status = (gate: string) => input.gates.find((g) => g.gate === gate)?.status;
+  const notRun = REVIEW_GATE_NAMES.filter(([gate]) => status(gate) === 'pending').map(([, name]) => name);
+  const unfinished = REVIEW_GATE_NAMES.filter(([gate]) => status(gate) === 'timed_out' || status(gate) === 'error').map(([, name]) => name);
+  if (notRun.length === 0 && unfinished.length === 0) return null;
+  const clause =
+    notRun.length > 0 && unfinished.length > 0
+      ? `The ${reviewNames(notRun)} did not run and the ${reviewNames(unfinished)} did not finish`
+      : notRun.length > 0
+        ? `The ${reviewNames(notRun)} did not run`
+        : `The ${reviewNames(unfinished)} did not finish`;
+  const reviewed = REVIEW_GATE_NAMES.some(([gate]) => COMPLETED_REVIEW.includes(status(gate) ?? ''));
+  const missing = [...notRun, ...unfinished];
+  const consequence = reviewed && missing.length === 1 ? `Accepting merges it without a ${missing[0]} review.` : 'Accepting merges it unreviewed.';
+  return `${clause} on this change. ${consequence}`;
 }

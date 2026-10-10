@@ -3,10 +3,11 @@ import type { DefectStatus, ProjectStatus, QualityGatePayload } from '@aico/shar
 import { AGENT_ROLE_LABELS } from '@aico/shared';
 import { Alert, Badge } from '@aico/ui';
 import { ProjectStatusBadge } from '@/components/projects/status-badges';
+import { Sha } from '@/components/repositories/parts';
 import { Dot, LINK, Location, MONO, PROSE, SeverityBadge, SUMMARY_ROW } from '@/components/quality/parts';
 import { formatDateTime } from '@/lib/format';
 import { taskAnchorId } from '@/lib/projects/format';
-import { defectSourceWord, defectStatusWord, gateLabel, gateResult, orderGates, stopReasonSentence } from '@/lib/quality/format';
+import { defectSourceWord, defectStatusWord, gateLabel, gateResult, orderGates, stopReasonSentence, unreviewedNotice } from '@/lib/quality/format';
 import { shortSha } from '@/lib/repositories/format';
 import { type FocusAfter, QualityGateActions } from './approval-actions';
 
@@ -100,7 +101,9 @@ export function QualityGateSummary({
       </div>
       <div className="grid gap-1">
         <Sub className="text-sm font-semibold">Blocking defects ({payload.blockingDefectCount})</Sub>
-        {placement === 'pull-request' ? (
+        {payload.blockingDefectCount === 0 ? (
+          <p className="text-sm">No blocking defects were recorded.</p>
+        ) : placement === 'pull-request' ? (
           <details className="rounded-md border border-border px-3">
             <summary className={SUMMARY_ROW}>
               Show the {payload.blockingDefectCount} blocking {payload.blockingDefectCount === 1 ? 'defect' : 'defects'}
@@ -146,6 +149,7 @@ export function QualityGateCard({
   const sha7 = shortSha(pr.headSha);
   const n = payload.blockingDefectCount;
   const auditListed = payload.blockingDefects.some((defect) => defect.source === 'audit');
+  const unreviewed = unreviewedNotice(payload);
   const focusAfter: FocusAfter = onApprovals ? 'next-approval' : 'merge-state';
   const taskHref = `/projects/${project.id}#${taskAnchorId(payload.taskId)}`;
   return (
@@ -192,12 +196,7 @@ export function QualityGateCard({
             Requested <time dateTime={createdAt}>{formatDateTime(createdAt)}</time>
           </span>
           <Dot />
-          <span>
-            commit{' '}
-            <code title={pr.headSha} className="font-mono text-xs">
-              {sha7}
-            </code>
-          </span>
+          <Sha sha={pr.headSha} full />
           {project.status !== 'active' ? <ProjectStatusBadge status={project.status} /> : null}
         </p>
       </div>
@@ -213,8 +212,9 @@ export function QualityGateCard({
           <div>
             <dt className="font-medium">Accept and merge</dt>
             <dd className="max-w-prose">
-              The {n} listed {n === 1 ? 'defect is' : 'defects are'} marked accepted with your reason. The task runs again and merges
-              commit <code className={MONO}>{sha7}</code> with no new model call. If main has moved, install, build, lint and test run again first.
+              {unreviewed ? <span className="font-medium">{unreviewed} </span> : null}
+              {n > 0 ? `The ${n} listed ${n === 1 ? 'defect is' : 'defects are'} marked accepted with your reason. ` : null}
+              The task runs again and merges commit <code className={MONO}>{sha7}</code> with no new model call. If main has moved, install, build, lint and test run again first.
               {auditListed ? ' Accepted dependency advisories stay accepted for this repository.' : null}
             </dd>
           </div>
@@ -246,6 +246,7 @@ export function QualityGateCard({
           pullRequestNumber={pr.number}
           taskTitle={payload.taskTitle}
           defectCount={n}
+          unreviewed={unreviewed}
           nextApprovalId={nextApprovalId}
           focusAfter={focusAfter}
         />

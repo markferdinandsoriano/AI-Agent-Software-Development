@@ -196,6 +196,7 @@ export function QualityGateActions({
   pullRequestNumber,
   taskTitle,
   defectCount,
+  unreviewed,
   nextApprovalId,
   focusAfter,
 }: {
@@ -205,20 +206,40 @@ export function QualityGateActions({
   pullRequestNumber: number;
   taskTitle: string;
   defectCount: number;
+  /** R3: the reviews that did not run or finish on the head (`unreviewedNotice`), said before anything else. */
+  unreviewed: string | null;
   nextApprovalId: string | null;
   focusAfter: FocusAfter;
 }) {
+  const accepts = defectCount > 0;
+  const acceptDescription = [
+    unreviewed,
+    accepts
+      ? 'Each listed defect is marked accepted with your reason, and the change merges into main without another review.'
+      : 'The change merges into main without another review.',
+    'You can’t undo a merge from here.',
+  ]
+    .filter(Boolean)
+    .join(' ');
   const fields = { approvalId, projectId, pullRequestId, kind: 'quality_gate' };
   const onSuccess = () => focusNext(nextApprovalId, focusAfter);
   return (
     <div className="flex flex-col gap-2 sm:flex-row">
       <ReasonDialog
         triggerLabel="Accept and merge…"
-        triggerName={`Accept quality gate and merge pull request #${pullRequestNumber} for “${taskTitle}”…`}
+        triggerName={`Accept and merge pull request #${pullRequestNumber} for “${taskTitle}”…`}
         triggerClassName="w-full sm:w-auto"
-        title={`Accept ${defectCount} blocking ${defectCount === 1 ? 'defect' : 'defects'} and merge pull request #${pullRequestNumber}?`}
-        description="Each listed defect is marked accepted with your reason, and the change merges into main without another review. You can’t undo a merge from here."
-        hint="Saved on each accepted defect. Owners and admins can read it there. Up to 1,000 characters."
+        title={
+          accepts
+            ? `Accept ${defectCount} blocking ${defectCount === 1 ? 'defect' : 'defects'} and merge pull request #${pullRequestNumber}?`
+            : `Accept and merge pull request #${pullRequestNumber}?`
+        }
+        description={acceptDescription}
+        hint={
+          accepts
+            ? 'Saved on each accepted defect. Owners and admins can read it there. Up to 1,000 characters.'
+            : 'Owners and admins can read this on the Approvals page. Up to 1,000 characters.'
+        }
         submitLabel="Accept and merge"
         submitVariant="primary"
         pendingLabel="Accepting…"
