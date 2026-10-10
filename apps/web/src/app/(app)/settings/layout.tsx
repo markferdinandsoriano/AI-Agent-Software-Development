@@ -8,7 +8,7 @@ export default async function SettingsLayout({ children }: { children: ReactNode
   const role = getActiveRole(await getMe());
   return (
     <>
-      <PageHeader title="Settings" description="People, access and the record of every change." />
+      <PageHeader title="Settings" description="People, access, the quality policy and the record of every change." />
       <SettingsTabs canManage={role !== undefined && canManage(role)} />
       {children}
     </>

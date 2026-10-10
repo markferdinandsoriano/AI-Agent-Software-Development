@@ -85,3 +85,28 @@ describe('describePullRequestChanges (ux §5.8)', () => {
     expect(describePullRequestChanges(before, after)).toBe('Checks on commit bbbbbbb: install couldn’t run. Pull request closed: run failed.');
   });
 });
+
+describe('describePullRequestChanges: the quality gate (Phase 5 ux §3.6)', () => {
+  const gate = (overrides: Partial<PullRequestSnapshot> = {}) => pr({ reviews: [], blockingOpen: 0, remediationRounds: 0, maxRounds: 2, acceptedBy: null, ...overrides });
+  const rev = (id: string, kind: string, round: number, verdict: string, blocking = 0) => ({ id, kind, round, verdict, blocking });
+
+  it('puts the decision first', () => {
+    expect(describePullRequestChanges(gate({ mergeState: 'reviewing' }), gate({ mergeState: 'awaiting_decision', blockingOpen: 3 }))).toBe(
+      'Waiting for an owner or admin decision: 3 blocking defects.',
+    );
+    expect(describePullRequestChanges(gate({ mergeState: 'awaiting_decision' }), gate({ mergeState: 'rebasing', acceptedBy: 'Olive' }))).toBe(
+      'Quality gate accepted by Olive. Updating with main.',
+    );
+    expect(describePullRequestChanges(gate({ mergeState: 'awaiting_decision' }), gate({ mergeState: 'closed_gate_rejected', rejectedBy: 'Olive' }))).toBe(
+      'Quality gate rejected by Olive. Pull request closed.',
+    );
+  });
+
+  it('speaks a finished round of reviews in one sentence, then a fix round', () => {
+    const before = gate({ mergeState: 'reviewing' });
+    const after = gate({ mergeState: 'remediating', remediationRounds: 1, reviews: [rev('s', 'security', 0, 'changes_requested', 2), rev('q', 'qa', 0, 'passed')] });
+    expect(describePullRequestChanges(before, after)).toBe('Reviews, first review: security requested changes (2 blocking), QA passed. Fix round 1 of 2 started.');
+    expect(describePullRequestChanges(gate(), gate({ reviews: [rev('s2', 'security', 1, 'passed')] }))).toBe('Security review, round 1: passed.');
+    expect(describePullRequestChanges(gate(), gate({ reviews: [rev('q2', 'qa', 1, 'changes_requested', 1)] }))).toBe('QA review, round 1: changes requested, 1 blocking.');
+  });
+});

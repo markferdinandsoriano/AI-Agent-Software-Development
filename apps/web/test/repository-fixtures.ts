@@ -1,4 +1,5 @@
-import type { CheckRun, PullRequestDetail, PullRequestSummary, RepositoryDetail, RepositorySummary } from '@aico/shared';
+import { DEFAULT_QUALITY_POLICY, QUALITY_GATES } from '@aico/shared';
+import type { CheckRun, Gate, PullRequestDetail, PullRequestReview, PullRequestSummary, QualityPolicyDto, RepositoryDetail, RepositorySummary } from '@aico/shared';
 import { at, uuid } from './project-fixtures';
 
 export const sha = (c: string) => c.repeat(40);
@@ -121,4 +122,51 @@ export function pullRequestDetail(overrides: Partial<PullRequestDetail> = {}): P
     testPlanArtifactId: null,
     ...overrides,
   };
+}
+
+/** The eight gates of a Phase 5 pull request, every one passed (override by gate name). */
+export function gates(overrides: Partial<Record<Gate['gate'], Partial<Gate>>> = {}): Gate[] {
+  return QUALITY_GATES.map((gate) => ({
+    gate,
+    required: true,
+    status: 'passed' as const,
+    round: gate === 'security_review' || gate === 'qa_review' ? 0 : null,
+    checkRunId: null,
+    reviewId: null,
+    durationMs: 1500,
+    skipReason: null,
+    ...overrides[gate],
+  }));
+}
+
+export const policy = (overrides: Partial<QualityPolicyDto> = {}): QualityPolicyDto => ({ ...DEFAULT_QUALITY_POLICY, v: 1, ...overrides });
+
+export function review(overrides: Partial<PullRequestReview> = {}): PullRequestReview {
+  return {
+    id: uuid(),
+    pullRequestId: uuid(),
+    kind: 'security',
+    round: 0,
+    headSha: sha('a'),
+    verdict: 'passed',
+    counts: zeroSeverities(),
+    summary: 'Looked at the route.',
+    skipReason: null,
+    runId: uuid(),
+    agent: { id: uuid(), name: 'Sam Security' },
+    hasDocument: true,
+    createdAt: at,
+    ...overrides,
+  };
+}
+
+/** A Phase 5 pull request: every gate passed unless overridden. */
+export function phase5PullRequest(overrides: Partial<PullRequestDetail> = {}): PullRequestDetail {
+  return pullRequestDetail({
+    prePhase5: false,
+    gates: gates(),
+    gatePolicy: policy(),
+    reviewedHeadSha: sha('a'),
+    ...overrides,
+  });
 }

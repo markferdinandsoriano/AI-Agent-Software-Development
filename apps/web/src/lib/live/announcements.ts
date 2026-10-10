@@ -16,6 +16,8 @@ export type LiveScope =
   | 'repositories'
   | 'repository'
   | 'pullRequest'
+  | 'defects'
+  | 'defect'
   | 'nav';
 
 /** The record a page follows. A `string` is a project id (project and conversations pages). */
@@ -23,14 +25,16 @@ export interface LiveTarget {
   projectId?: string;
   repositoryId?: string;
   pullRequestId?: string;
-  /** Pull request page: its task first, then the tasks it depends on. */
+  /** Pull request page: its task first, then the tasks it depends on. Defects list: the task filter. */
   taskIds?: readonly string[];
+  /** Defect detail page. */
+  defectId?: string;
 }
 
 /** Conversations follows one project (ux spec §1.2): these types, filtered to its `projectId`. */
 const CONVERSATION_TYPES: readonly LiveEventType[] = ['task.status', 'run.status', 'artifact.created', 'project.status'];
 
-const SCOPE_TYPES: Record<Exclude<LiveScope, 'project' | 'conversations' | 'repository' | 'pullRequest'>, readonly LiveEventType[]> = {
+const SCOPE_TYPES: Record<Exclude<LiveScope, 'project' | 'conversations' | 'repository' | 'pullRequest' | 'defects' | 'defect'>, readonly LiveEventType[]> = {
   artifacts: ['artifact.created'],
   tasks: ['task.status', 'project.status', 'approval.status', 'pull_request.status'],
   repositories: ['repository.status', 'pull_request.status'],
@@ -50,7 +54,20 @@ const REPOSITORY_TYPES: readonly LiveEventType[] = ['repository.status', 'pull_r
 const sameOrMissing = (value: string | undefined, wanted: string | undefined) => value === undefined || value === wanted;
 
 export function liveFilter(scope: LiveScope, target: string | LiveTarget = {}): (event: LiveEvent) => boolean {
-  const { projectId, repositoryId, pullRequestId, taskIds = [] } = typeof target === 'string' ? { projectId: target } : target;
+  const { projectId, repositoryId, pullRequestId, taskIds = [], defectId } = typeof target === 'string' ? { projectId: target } : target;
+  if (scope === 'defects') {
+    // Phase 5 ux §2.1: defect changes matching the active project, pull request or task filter (any when unfiltered).
+    return (event) =>
+      event.type === 'defect.status' &&
+      (projectId === undefined || sameOrMissing(event.projectId, projectId)) &&
+      (pullRequestId === undefined || sameOrMissing(event.pullRequestId, pullRequestId)) &&
+      (taskIds[0] === undefined || sameOrMissing(event.taskId, taskIds[0]));
+  }
+  if (scope === 'defect') {
+    return (event) =>
+      (event.type === 'defect.status' && defectId !== undefined && sameOrMissing(event.defectId, defectId)) ||
+      (event.type === 'approval.status' && projectId !== undefined && sameOrMissing(event.projectId, projectId));
+  }
   if (scope === 'project') return (event) => event.type === 'budget.org_limit' || (projectId !== undefined && event.projectId === projectId);
   if (scope === 'repository') {
     return (event) => REPOSITORY_TYPES.includes(event.type) && repositoryId !== undefined && sameOrMissing(event.repositoryId, repositoryId);
@@ -63,7 +80,12 @@ export function liveFilter(scope: LiveScope, target: string | LiveTarget = {}): 
           // This pull request, or a newer attempt of the same task.
           return event.pullRequestId === undefined || event.pullRequestId === pullRequestId || (event.taskId !== undefined && event.taskId === taskIds[0]);
         case 'check_run.created':
+        case 'review.created':
+        case 'defect.status':
           return sameOrMissing(event.pullRequestId, pullRequestId);
+        case 'approval.status':
+          // A quality-gate decision on this pull request (the approval event names the project).
+          return projectId !== undefined && sameOrMissing(event.projectId, projectId);
         case 'task.status':
         case 'run.status':
           return event.taskId === undefined || taskIds.includes(event.taskId);
@@ -283,4 +305,45 @@ export function describeHandoffChanges(previous: ConversationsSnapshot, next: Co
   const outcome = projectSentence(previous.project, next.project);
   if (outcome) sentences.push(outcome);
   return sentences.join(' ');
+}
+
+// Defects (Phase 5 ux §6.3, §6.6) ------------------------------------------------------------------------------
+
+export interface DefectsSnapshot {
+  /** Only the first cursor page announces: rows never move on an older page. */
+  newest: boolean;
+  items: { id: string; status: string }[];
+}
+
+/** "{n} new defects." and "{n} defects changed status." (counts, one sentence each; first page only). */
+export function describeDefectListChanges(previous: DefectsSnapshot, next: DefectsSnapshot): string {
+  if (!next.newest) return '';
+  const before = new Map(previous.items.map((item) => [item.id, item.status]));
+  let created = 0;
+  let changed = 0;
+  for (const item of next.items) {
+    const old = before.get(item.id);
+    if (old === undefined) created += 1;
+    else if (old !== item.status) changed += 1;
+  }
+  const sentences: string[] = [];
+  if (created > 0) sentences.push(`${created} new ${created === 1 ? 'defect' : 'defects'}.`);
+  if (changed > 0) sentences.push(`${changed} ${changed === 1 ? 'defect' : 'defects'} changed status.`);
+  return sentences.join(' ');
+}
+
+export interface DefectSnapshot {
+  status: string;
+}
+
+const DEFECT_WORDS: Record<string, string> = { open: 'open', fixed: 'fixed', accepted: 'accepted', wont_fix: 'won’t fix', obsolete: 'obsolete' };
+
+/**
+ * "Defect marked accepted." / "Defect marked won’t fix." after a resolution (§6.5), "This defect is now {status word}."
+ * for other changes (§6.6). One region speaks both, so a decision made here is never announced twice.
+ */
+export function describeDefectChanges(previous: DefectSnapshot, next: DefectSnapshot): string {
+  if (previous.status === next.status) return '';
+  if (next.status === 'accepted' || next.status === 'wont_fix') return `Defect marked ${DEFECT_WORDS[next.status]}.`;
+  return `This defect is now ${DEFECT_WORDS[next.status] ?? next.status}.`;
 }

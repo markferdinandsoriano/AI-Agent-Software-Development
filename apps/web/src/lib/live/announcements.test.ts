@@ -8,6 +8,8 @@ import {
   describeArtifactChanges,
   describeHandoffChanges,
   describeApprovalChanges,
+  describeDefectChanges,
+  describeDefectListChanges,
   describeBoardChanges,
   describeBudgetChanges,
   liveFilter,
@@ -161,6 +163,28 @@ describe('liveFilter: Phase 4 pages (ux §2.1)', () => {
     expect(matches(ev('repository.status', { repositoryId: 'r1' }))).toBe(false);
     expect(liveFilter('pullRequest')(ev('check_run.created', { pullRequestId: 'pr1' }))).toBe(false);
   });
+  it('follows a pull request’s reviews, defects and quality-gate approval (Phase 5 ux §2.1)', () => {
+    const matches = liveFilter('pullRequest', { pullRequestId: 'pr1', taskIds: ['t1'], projectId: 'p1' });
+    expect(matches(ev('review.created', { pullRequestId: 'pr1' }))).toBe(true);
+    expect(matches(ev('review.created', { pullRequestId: 'pr2' }))).toBe(false);
+    expect(matches(ev('defect.status', { pullRequestId: 'pr1' }))).toBe(true);
+    expect(matches(ev('defect.status', { pullRequestId: 'pr2' }))).toBe(false);
+    expect(matches(ev('approval.status', { projectId: 'p1' }))).toBe(true);
+    expect(matches(ev('approval.status', { projectId: 'p2' }))).toBe(false);
+  });
+  it('follows the defects list by its filters, and one defect by id and project', () => {
+    expect(liveFilter('defects')(ev('defect.status', { projectId: 'p1' }))).toBe(true);
+    expect(liveFilter('defects')(ev('run.status', { projectId: 'p1' }))).toBe(false);
+    const filtered = liveFilter('defects', { projectId: 'p1', pullRequestId: 'pr1' });
+    expect(filtered(ev('defect.status', { projectId: 'p1', pullRequestId: 'pr1' }))).toBe(true);
+    expect(filtered(ev('defect.status', { projectId: 'p2', pullRequestId: 'pr1' }))).toBe(false);
+    expect(filtered(ev('defect.status', { projectId: 'p1', pullRequestId: 'pr2' }))).toBe(false);
+    const one = liveFilter('defect', { defectId: 'd1', projectId: 'p1' });
+    expect(one(ev('defect.status', { defectId: 'd1', projectId: 'p1' }))).toBe(true);
+    expect(one(ev('defect.status', { defectId: 'd2', projectId: 'p1' }))).toBe(false);
+    expect(one(ev('approval.status', { projectId: 'p1' }))).toBe(true);
+    expect(one(ev('approval.status', { projectId: 'p2' }))).toBe(false);
+  });
 });
 
 describe('liveFilter', () => {
@@ -280,5 +304,20 @@ describe('describeHandoffChanges', () => {
       ],
     };
     expect(describeHandoffChanges(before, after)).toBe('“B” is running. “C” failed. “D” is blocked. 1 more handoff changed. Project failed.');
+  });
+});
+
+describe('defect announcements (Phase 5 ux §6.3, §6.6)', () => {
+  it('counts new and changed defects on the first page only', () => {
+    const before = { newest: true, items: [{ id: 'a', status: 'open' }, { id: 'b', status: 'open' }] };
+    const after = { newest: true, items: [{ id: 'c', status: 'open' }, { id: 'a', status: 'fixed' }, { id: 'b', status: 'accepted' }] };
+    expect(describeDefectListChanges(before, after)).toBe('1 new defect. 2 defects changed status.');
+    expect(describeDefectListChanges({ ...before, newest: false }, { ...after, newest: false })).toBe('');
+  });
+  it('says what a defect became', () => {
+    expect(describeDefectChanges({ status: 'open' }, { status: 'wont_fix' })).toBe('Defect marked won’t fix.');
+    expect(describeDefectChanges({ status: 'open' }, { status: 'accepted' })).toBe('Defect marked accepted.');
+    expect(describeDefectChanges({ status: 'open' }, { status: 'fixed' })).toBe('This defect is now fixed.');
+    expect(describeDefectChanges({ status: 'open' }, { status: 'open' })).toBe('');
   });
 });

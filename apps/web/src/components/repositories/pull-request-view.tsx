@@ -2,8 +2,10 @@ import { CheckCircle2, Circle, XCircle } from 'lucide-react';
 import Link from 'next/link';
 import { Fragment, type ReactNode } from 'react';
 import { AGENT_ROLE_LABELS, type PullRequestDetail } from '@aico/shared';
+import { Alert } from '@aico/ui';
 import { formatDateTime } from '@/lib/format';
-import { taskAnchorId } from '@/lib/projects/format';
+import { formatUsd, taskAnchorId } from '@/lib/projects/format';
+import { blockScope, isStoppingStatus, plural, roundWord } from '@/lib/quality/format';
 import { groupChecksByHead, mergePath, mergeShort, pullRequestStatusWord, stepLabel } from '@/lib/repositories/format';
 import { LINK, MONO, Sha } from './parts';
 
@@ -52,12 +54,91 @@ function AttemptTail({ pr, manage }: { pr: PullRequestDetail; manage: boolean })
   return null;
 }
 
-/** The merge-state sentence (§1.6): built from recorded data only. */
-function MergeSentence({ pr, manage }: { pr: PullRequestDetail; manage: boolean }) {
+/** Who rejected a quality gate, from the decided approval (Phase 5 ux §1.9); null when it couldn’t be read. */
+export interface GateRejection {
+  name: string | null;
+  at: string | null;
+  reason: string | null;
+}
+
+const phase5 = (pr: PullRequestDetail) => !pr.prePhase5;
+const lintRequired = (pr: PullRequestDetail) => pr.gates.some((gate) => gate.gate === 'lint' && gate.required);
+
+function reviewers(pr: PullRequestDetail): string {
+  const on = pr.gates.filter((gate) => (gate.gate === 'security_review' || gate.gate === 'qa_review') && gate.required).map((gate) => gate.gate);
+  if (on.length === 2 || on.length === 0) return 'The Security and QA agents are';
+  return on[0] === 'security_review' ? 'The Security agent is' : 'The QA agent is';
+}
+
+/** The merge-state sentence (Phase 4 ux §1.6, Phase 5 ux §1.9): built from recorded data only. */
+function MergeSentence({ pr, manage, rejection }: { pr: PullRequestDetail; manage: boolean; rejection: GateRejection | null }) {
   const head = <Sha sha={pr.headSha} />;
+  const passed = phase5(pr) ? 'The quality gate passed.' : 'Checks passed.';
+  const max = pr.gatePolicy?.maxRemediationRounds ?? 0;
+  const blocking = pr.defectCounts.blockingOpen;
   switch (pr.mergeState) {
     case 'checks_running':
+      if (phase5(pr)) return <>Install, build, {lintRequired(pr) ? 'lint ' : ''}and test are running on {head}.</>;
       return <>Install, build and test are running on {head}.</>;
+    case 'scanning':
+      return (
+        <>
+          Install, build, {lintRequired(pr) ? 'lint ' : ''}and test passed on {head}. The dependency audit and the secret scan result are being recorded.
+        </>
+      );
+    case 'reviewing':
+      return (
+        <>
+          Checks and scans passed on {head}. {reviewers(pr)} reviewing the change ({roundWord(pr.remediationRounds)}).
+        </>
+      );
+    case 'remediating': {
+      const round = Math.max(pr.remediationRounds, 1);
+      return (
+        <>
+          The reviews found {plural(blocking, 'blocking defect', 'blocking defects')}. The {AGENT_ROLE_LABELS[pr.agent.role]} agent is fixing {blocking === 1 ? 'it' : 'them'} in fix
+          round {round} of {max}; checks, scans and reviews then run again on its new commit.
+        </>
+      );
+    }
+    case 'awaiting_decision':
+      if (max === 0) {
+        return (
+          <>
+            {plural(blocking, 'blocking defect is', 'blocking defects are')} still open. Fix rounds are set to 0 in the quality policy, so blocking findings
+            come straight to an owner or admin.
+          </>
+        );
+      }
+      return (
+        <>
+          {plural(blocking, 'blocking defect is', 'blocking defects are')} still open after {pr.remediationRounds} of {max} fix rounds. Nothing merges until an
+          owner or admin accepts the risk or rejects this pull request.
+        </>
+      );
+    case 'closed_gate_rejected':
+      return (
+        <>
+          Closed without merging: {rejection?.name ?? 'an owner or admin'} rejected the quality gate
+          {rejection?.at ? (
+            <>
+              {' '}
+              <time dateTime={rejection.at}>{formatDateTime(rejection.at)}</time>
+            </>
+          ) : null}
+          .{rejection?.reason ? <> Reason: “<span className="whitespace-pre-wrap">{rejection.reason}</span>”.</> : null} Its open defects were marked
+          obsolete.{' '}
+          {newerAttempt(pr) ? (
+            <AttemptTail pr={pr} manage={manage} />
+          ) : pr.task.status === 'failed' ? (
+            manage ? (
+              'The task failed. An owner or admin can retry it on the project page.'
+            ) : (
+              'The task failed.'
+            )
+          ) : null}
+        </>
+      );
     case 'fixing': {
       const failing = groupChecksByHead(pr.checkRuns)[0]?.runs.find((run) => run.status !== 'passed');
       return (
@@ -69,17 +150,17 @@ function MergeSentence({ pr, manage }: { pr: PullRequestDetail; manage: boolean 
     }
     case 'waiting_for_dependencies': {
       const waiting = pr.dependencies.filter((dependency) => dependency.status !== 'succeeded');
-      if (waiting.length === 0) return <>Checks passed. This pull request merges after the tasks it depends on are merged.</>;
+      if (waiting.length === 0) return <>{passed} This pull request merges after the tasks it depends on are merged.</>;
       return (
         <>
-          Checks passed. This pull request merges after {quotedTaskLinks(pr, waiting)} {waiting.length === 1 ? 'is' : 'are'} merged.
+          {passed} This pull request merges after {quotedTaskLinks(pr, waiting)} {waiting.length === 1 ? 'is' : 'are'} merged.
         </>
       );
     }
     case 'waiting_for_merge':
       return (
         <>
-          Checks passed. Another pull request in this repository is merging now, and this one merges after it. Merges happen one at a time so each starts
+          {passed} Another pull request in this repository is merging now, and this one merges after it. Merges happen one at a time so each starts
           from the latest main.
         </>
       );
@@ -126,16 +207,37 @@ function StepIcon({ state }: { state: string }) {
   return <Circle aria-hidden="true" className={className} />;
 }
 
-/** Merge state (§5.3): the short word, the sentence, then the four steps to merge as a vertical list of words. */
-export function MergeStateSection({ pr, manage }: { pr: PullRequestDetail; manage: boolean }) {
-  const steps = mergePath(pr);
+/** "The quality gate was accepted by {name} on {date} with {n} blocking defects open." after every sentence (§1.9). */
+function AcceptedTail({ pr }: { pr: PullRequestDetail }) {
+  const accepted = pr.acceptedGate;
+  if (!accepted) return null;
+  return (
+    <>
+      {' '}
+      The quality gate was accepted by {accepted.by?.name ?? 'an owner or admin'} on <time dateTime={accepted.at}>{formatDateTime(accepted.at)}</time> with{' '}
+      {plural(accepted.defectCount, 'blocking defect', 'blocking defects')} open.
+    </>
+  );
+}
+
+/**
+ * Merge state (§5.3): the short word, the sentence, then the four steps to merge as a vertical list of words. Its
+ * heading takes focus after a quality-gate decision on this page (Phase 5 ux §7.4).
+ */
+export function MergeStateSection({ pr, manage, rejection = null }: { pr: PullRequestDetail; manage: boolean; rejection?: GateRejection | null }) {
+  const steps = mergePath({
+    ...pr,
+    maxRounds: pr.gatePolicy?.maxRemediationRounds ?? null,
+    gateStopped: pr.gates.some((gate) => gate.required && isStoppingStatus(gate.status)),
+  });
   return (
     <section aria-labelledby="merge-state-heading" className="grid gap-3">
-      <h2 id="merge-state-heading" className="text-lg font-semibold">
+      <h2 id="merge-state-heading" tabIndex={-1} className="scroll-mt-20 text-lg font-semibold outline-none focus-visible:outline-2 focus-visible:outline-ring">
         Merge state
       </h2>
       <p className={PROSE}>
-        <span className="font-medium">Status:</span> {mergeShort(pr.mergeState)}. <MergeSentence pr={pr} manage={manage} />
+        <span className="font-medium">Status:</span> {mergeShort(pr.mergeState)}. <MergeSentence pr={pr} manage={manage} rejection={rejection} />
+        <AcceptedTail pr={pr} />
       </p>
       {pr.status === 'merged' && (pr.project.status === 'cancelled' || pr.project.status === 'cancelling') ? (
         <p className="text-sm">This change stays in main: cancelling a project doesn’t undo merges.</p>
@@ -204,6 +306,22 @@ export function PullRequestAbout({ pr }: { pr: PullRequestDetail }) {
             </dd>
           </>
         ) : null}
+        {pr.gatePolicy ? (
+          <>
+            <dt className="text-muted-foreground">Quality policy</dt>
+            <dd>
+              Blocks at {blockScope(pr.gatePolicy.blockSeverity)} or above · up to {plural(pr.gatePolicy.maxRemediationRounds, 'fix round', 'fix rounds')}{' '}
+              <span className="text-muted-foreground">(as set when this run started)</span>{' '}
+              <Link href="/settings/quality" className={LINK}>
+                Current policy
+              </Link>
+            </dd>
+            <dt className="text-muted-foreground">Cost</dt>
+            <dd className="tabular-nums">
+              {formatUsd(pr.cost.codingUsd)} for coding and {formatUsd(pr.cost.reviewUsd)} for reviews
+            </dd>
+          </>
+        ) : null}
         {pr.otherAttempts.length > 0 ? (
           <>
             <dt className="text-muted-foreground">Other attempts</dt>
@@ -222,6 +340,16 @@ export function PullRequestAbout({ pr }: { pr: PullRequestDetail }) {
         ) : null}
       </dl>
     </section>
+  );
+}
+
+/** A pull request opened before Phase 5 (§3.1): a notice instead of an empty gate panel. */
+export function PrePhase5Notice({ pr }: { pr: PullRequestDetail }) {
+  return (
+    <Alert variant="info" role="note" title={pr.status === 'merged' ? 'Merged before quality gates existed' : 'Opened before quality gates existed'}>
+      This pull request was checked with install, build and test only. No lint, dependency audit, secret scan or reviews ran, and code merged before Phase 5
+      isn’t reviewed afterwards.
+    </Alert>
   );
 }
 

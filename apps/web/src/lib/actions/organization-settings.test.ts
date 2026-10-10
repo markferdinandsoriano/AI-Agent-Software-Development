@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { revalidatePath } from 'next/cache';
 import { apiSend } from '../api/client';
-import { updateLimitsAction } from './organization-settings';
+import { updateLimitsAction, updateQualityPolicyAction } from './organization-settings';
 import { idleState } from './state';
 
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
@@ -49,5 +49,39 @@ describe('updateLimitsAction', () => {
       message: 'Can’t reach the API. Your changes are still here; try again.',
       values: { dailyCostLimitUsd: '10' },
     });
+  });
+});
+
+describe('updateQualityPolicyAction (Phase 5 ux §11.3)', () => {
+  const policyForm = (overrides: Record<string, string> = {}) =>
+    form({ lint: 'on', audit: 'off', securityReview: 'on', qaReview: 'on', blockSeverity: 'critical', maxRemediationRounds: '0', ...overrides });
+
+  it('always sends the whole policy object', async () => {
+    vi.mocked(apiSend).mockResolvedValue({ ok: true, data: {} } as never);
+    expect(await updateQualityPolicyAction(idleState, policyForm())).toMatchObject({ status: 'success', message: 'Quality policy saved.' });
+    expect(apiSend).toHaveBeenLastCalledWith(
+      'PATCH',
+      '/api/v1/organization/settings',
+      { qualityPolicy: { v: 1, lint: true, audit: false, securityReview: true, qaReview: true, blockSeverity: 'critical', maxRemediationRounds: 0 } },
+      expect.anything(),
+    );
+    expect(revalidatePath).toHaveBeenCalledWith('/settings/quality');
+  });
+
+  it('refuses tampered values before calling the API, keeping the input', async () => {
+    expect(await updateQualityPolicyAction(idleState, policyForm({ blockSeverity: 'extreme', maxRemediationRounds: '9' }))).toMatchObject({
+      status: 'error',
+      fieldErrors: { blockSeverity: ['Choose one of the listed options.'], maxRemediationRounds: ['Choose one of the listed options.'] },
+      values: { blockSeverity: 'extreme' },
+    });
+    expect(apiSend).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['FORBIDDEN', 403, 'Only the owner can change the quality policy. Your role may have changed; reload the page.'],
+    ['API_UNREACHABLE', 0, 'Can’t reach the API. Your changes are still here; try again.'],
+  ])('words %s', async (code, status, message) => {
+    vi.mocked(apiSend).mockResolvedValue({ ok: false, error: { status, code, message: 'no' } } as never);
+    expect(await updateQualityPolicyAction(idleState, policyForm())).toMatchObject({ status: 'error', message });
   });
 });

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { findUpcomingSection, isActivePath, NAV_ITEMS, UPCOMING_SECTIONS } from './navigation';
 
 describe('navigation', () => {
-  it('lists the eleven sections from the brief in order', () => {
+  it('lists the sections in order, Defects after Repositories (Phase 5 ux §2)', () => {
     expect(NAV_ITEMS.map((item) => item.label)).toEqual([
       'Company Overview',
       'Organization',
@@ -11,6 +11,7 @@ describe('navigation', () => {
       'Agent Activity',
       'Agent Conversations',
       'Repositories',
+      'Defects',
       'Artifacts',
       'Approvals',
       'Budget and Usage',
@@ -27,6 +28,7 @@ describe('navigation', () => {
       'activity',
       'conversations',
       'repositories',
+      'defects',
       'artifacts',
       'approvals',
       'budget',
@@ -38,12 +40,15 @@ describe('navigation', () => {
     const summary = (slug: string) => NAV_ITEMS.find((i) => i.slug === slug)?.summary;
     expect(summary('tasks')).toBe('Every task by status, across projects.');
     expect(summary('activity')).toBe('Runs in progress and recent runs, with tokens, cost and each run’s events.');
-    expect(summary('approvals')).toBe('Project plans and technical plans, waiting for your decision before agents act on them.');
-    expect(summary('repositories')).toBe('Each project’s code repository: branches, pull requests, checks and merge state.');
+    expect(summary('approvals')).toBe('Project plans, technical plans and quality-gate decisions, waiting for an owner or admin.');
+    expect(summary('repositories')).toBe('Each project’s code repository: pull requests, quality gates, reviews and merge state.');
+    expect(summary('defects')).toBe(
+      'Problems found by security and QA reviews, the dependency audit and the secret scan, with what was fixed and what was accepted.',
+    );
     expect(summary('budget')).toBe('AI spend by project, agent, department and model, with the organization’s daily limit.');
     expect(summary('conversations')).toBe('Every handoff between agents in a project, in order, with the documents each one carried.');
     expect(summary('artifacts')).toBe(
-      'Documents written by agents: requirements, backlogs, technical plans, design specs and code-change summaries, with versions and Markdown downloads.',
+      'Documents written by agents: requirements, backlogs, technical plans, test plans, design specs and code-change summaries, with versions and Markdown downloads.',
     );
     expect(NAV_ITEMS.some((i) => i.summary.includes('GitHub'))).toBe(false);
   });

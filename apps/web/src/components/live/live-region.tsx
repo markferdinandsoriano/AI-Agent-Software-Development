@@ -8,7 +8,11 @@ import {
   type BoardSnapshot,
   type BudgetSnapshot,
   type ConversationsSnapshot,
+  type DefectSnapshot,
+  type DefectsSnapshot,
   describeActivityChanges,
+  describeDefectChanges,
+  describeDefectListChanges,
   describeApprovalChanges,
   describeArtifactChanges,
   describeBoardChanges,
@@ -52,7 +56,9 @@ export type LiveRegionProps = Reset &
     | { scope: 'conversations'; projectId: string | undefined; snapshot: ConversationsSnapshot | null }
     | { scope: 'repositories'; snapshot: RepositoryListSnapshot | null }
     | { scope: 'repository'; repositoryId: string; snapshot: RepositorySnapshot | null }
-    | { scope: 'pullRequest'; pullRequestId: string; taskIds: readonly string[]; snapshot: PullRequestSnapshot | null }
+    | { scope: 'pullRequest'; pullRequestId: string; taskIds: readonly string[]; projectId?: string; snapshot: PullRequestSnapshot | null }
+    | { scope: 'defects'; filters: { projectId?: string | undefined; pullRequestId?: string | undefined; taskId?: string | undefined }; snapshot: DefectsSnapshot | null }
+    | { scope: 'defect'; defectId: string; projectId: string | undefined; snapshot: DefectSnapshot | null }
   );
 
 function describe(props: LiveRegionProps, previous: unknown): string {
@@ -78,6 +84,10 @@ function describe(props: LiveRegionProps, previous: unknown): string {
       return describeRepositoryChanges(previous as RepositorySnapshot, props.snapshot);
     case 'pullRequest':
       return describePullRequestChanges(previous as PullRequestSnapshot, props.snapshot);
+    case 'defects':
+      return describeDefectListChanges(previous as DefectsSnapshot, props.snapshot);
+    case 'defect':
+      return describeDefectChanges(previous as DefectSnapshot, props.snapshot);
   }
 }
 
@@ -87,11 +97,20 @@ function describe(props: LiveRegionProps, previous: unknown): string {
  * changed between two renders, once; never on first render, and never costs, tokens or times.
  */
 export function LiveRegion(props: LiveRegionProps) {
-  const projectId = props.scope === 'project' || props.scope === 'conversations' ? props.projectId : undefined;
+  const projectId =
+    props.scope === 'project' || props.scope === 'conversations' || props.scope === 'pullRequest' || props.scope === 'defect'
+      ? props.projectId
+      : props.scope === 'defects'
+        ? props.filters.projectId
+        : undefined;
+  const defectsFilters = props.scope === 'defects' ? props.filters : null;
   useLiveEvents(props.scope, {
     ...(projectId ? { projectId } : {}),
     ...(props.scope === 'repository' ? { repositoryId: props.repositoryId } : {}),
     ...(props.scope === 'pullRequest' ? { pullRequestId: props.pullRequestId, taskIds: props.taskIds } : {}),
+    ...(defectsFilters?.pullRequestId ? { pullRequestId: defectsFilters.pullRequestId } : {}),
+    ...(defectsFilters?.taskId ? { taskIds: [defectsFilters.taskId] } : {}),
+    ...(props.scope === 'defect' ? { defectId: props.defectId } : {}),
   });
   const signature = JSON.stringify(props.snapshot);
   const resetKey = props.resetKey ?? '';

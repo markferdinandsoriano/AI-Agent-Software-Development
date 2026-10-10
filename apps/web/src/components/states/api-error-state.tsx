@@ -6,7 +6,7 @@ import type { ApiError } from '@/lib/api/request';
 import { unavailableHeading } from '@/lib/home-gate';
 
 /** `as="h1"` is for pages where this is the only content, so the page still has exactly one h1. */
-export function ApiErrorState({ error, title, as: Heading = 'h2' }: { error: ApiError; title?: string; as?: 'h1' | 'h2' }) {
+export function ApiErrorState({ error, title, as: Heading = 'h2' }: { error: ApiError; title?: string; as?: 'h1' | 'h2' | 'h3' }) {
   const router = useRouter();
   const unreachable = error.code === 'API_UNREACHABLE';
   const heading = !unreachable && title ? title : unavailableHeading(error.code);
