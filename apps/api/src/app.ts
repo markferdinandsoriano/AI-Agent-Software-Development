@@ -1,0 +1,111 @@
+import cookie from '@fastify/cookie';
+import cors from '@fastify/cors';
+import helmet from '@fastify/helmet';
+import rateLimit from '@fastify/rate-limit';
+import Fastify, { type FastifyInstance } from 'fastify';
+import { serializerCompiler, validatorCompiler, type FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
+import type { Writable } from 'node:stream';
+import type { PrismaClient } from '@aico/database';
+import type { Env } from './env.ts';
+import { registerErrorHandling } from './lib/error-handler.ts';
+import { AppError } from './lib/errors.ts';
+import { authRoutes } from './modules/auth/routes.ts';
+import { agentRoutes } from './modules/agents/routes.ts';
+import { departmentRoutes } from './modules/departments/routes.ts';
+import { healthRoutes } from './modules/health/routes.ts';
+import { invitationRoutes } from './modules/invitations/routes.ts';
+import { memberRoutes } from './modules/members/routes.ts';
+import { auditRoutes } from './modules/audit/routes.ts';
+import { overviewRoutes } from './modules/overview/routes.ts';
+import { registerAuth } from './plugins/auth.ts';
+import { registerCsrfProtection } from './plugins/csrf.ts';
+
+export interface AppDependencies {
+  prisma: PrismaClient;
+  env: Env;
+}
+
+declare module 'fastify' {
+  interface FastifyInstance {
+    deps: AppDependencies;
+  }
+}
+
+const routes: { plugin: FastifyPluginAsyncZod; prefix: string }[] = [
+  { plugin: healthRoutes, prefix: '' },
+  { plugin: authRoutes, prefix: '/auth' },
+  { plugin: departmentRoutes, prefix: '/departments' },
+  { plugin: agentRoutes, prefix: '/agents' },
+  { plugin: memberRoutes, prefix: '/members' },
+  { plugin: invitationRoutes, prefix: '/invitations' },
+  { plugin: overviewRoutes, prefix: '/overview' },
+  { plugin: auditRoutes, prefix: '/audit-logs' },
+];
+
+/** Fastify's types reject a bare hop count, so express it as the equivalent trust function. */
+function toTrustProxy(value: Env['TRUST_PROXY']): boolean | string[] | ((address: string, hop: number) => boolean) {
+  return typeof value === 'number' ? (_address, hop) => hop < value : value;
+}
+
+/** Request URLs are logged, so strip query strings and bearer-style invitation tokens from them. */
+export function sanitizeLoggedUrl(url: string): string {
+  const path = url.split('?')[0] ?? '';
+  return path.replace(/(\/invitations\/lookup\/)[^/]+/, '$1[redacted]');
+}
+
+export async function buildApp(deps: AppDependencies, options: { logStream?: Writable } = {}): Promise<FastifyInstance> {
+  const app = Fastify({
+    logger: {
+      level: deps.env.LOG_LEVEL,
+      redact: {
+        paths: ['req.headers.cookie', 'req.headers.authorization', 'res.headers["set-cookie"]'],
+        censor: '[redacted]',
+      },
+      serializers: {
+        req: (request) => ({
+          method: request.method,
+          url: sanitizeLoggedUrl(request.url),
+          host: request.host,
+          remoteAddress: request.ip,
+          remotePort: request.socket?.remotePort,
+        }),
+      },
+      ...(options.logStream ? { stream: options.logStream } : {}),
+    },
+    trustProxy: toTrustProxy(deps.env.TRUST_PROXY),
+    bodyLimit: 256 * 1024,
+  });
+
+  app.decorate('deps', deps);
+  app.setValidatorCompiler(validatorCompiler);
+  app.setSerializerCompiler(serializerCompiler);
+  registerErrorHandling(app);
+  // Only JSON bodies are accepted; anything else (including text/plain) gets 415.
+  app.removeContentTypeParser('text/plain');
+  app.addHook('onSend', async (_request, reply) => {
+    reply.header('cache-control', 'no-store');
+  });
+
+  await app.register(helmet);
+  await app.register(cors, {
+    origin: [new URL(deps.env.WEB_ORIGIN).origin],
+    credentials: true,
+  });
+  await app.register(cookie);
+  await app.register(rateLimit, {
+    global: false,
+    errorResponseBuilder: (_request, context) =>
+      new AppError(429, 'RATE_LIMITED', `Too many attempts. Try again in ${context.after}.`),
+  });
+  registerCsrfProtection(app, deps.env.WEB_ORIGIN);
+  registerAuth(app);
+
+  await app.register(
+    async (api) => {
+      for (const route of routes) await api.register(route.plugin, { prefix: route.prefix });
+    },
+    { prefix: '/api/v1' },
+  );
+
+  return app;
+}

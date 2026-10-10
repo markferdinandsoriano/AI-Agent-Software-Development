@@ -1,0 +1,13 @@
+{
+  "$schema": "https://turborepo.com/schema.json",
+  "envMode": "loose",
+  "agentGuidance": false,
+  "tasks": {
+    "generate": { "outputs": ["src/generated/**"], "cache": false },
+    "build": { "dependsOn": ["^generate", "generate", "^build"], "outputs": ["dist/**", ".next/**", "!.next/cache/**"] },
+    "typecheck": { "dependsOn": ["^generate", "generate"] },
+    "lint": { "dependsOn": ["^generate", "generate"] },
+    "test": { "dependsOn": ["^generate", "generate"], "cache": false },
+    "dev": { "dependsOn": ["^generate"], "persistent": true, "cache": false }
+  }
+}

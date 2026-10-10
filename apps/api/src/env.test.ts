@@ -1,0 +1,74 @@
+import { describe, expect, it } from 'vitest';
+import { loadEnv } from './env.ts';
+
+const minimal = {
+  DATABASE_URL: 'postgresql://u:p@localhost:5432/db',
+  WEB_ORIGIN: 'http://localhost:3000',
+};
+
+describe('loadEnv', () => {
+  it('applies defaults', () => {
+    const env = loadEnv(minimal);
+    expect(env).toMatchObject({
+      NODE_ENV: 'development',
+      API_PORT: 4000,
+      SESSION_COOKIE_NAME: 'aico_session',
+      TRUST_PROXY: false,
+      AUTH_RATE_LIMIT_MAX: 10,
+    });
+  });
+
+  it('parses booleans and numbers from strings', () => {
+    const env = loadEnv({ ...minimal, TRUST_PROXY: 'true', API_PORT: '4100' });
+    expect(env.TRUST_PROXY).toBe(true);
+    expect(env.API_PORT).toBe(4100);
+  });
+
+  it('fails with a readable message when required values are missing', () => {
+    expect(() => loadEnv({})).toThrow(/Invalid environment configuration[\s\S]*DATABASE_URL/);
+  });
+});
+
+describe('loadEnv WEB_ORIGIN', () => {
+  it.each(['file:///x', 'data:text/plain,hi', 'ftp://example.com'])('rejects %s', (origin) => {
+    expect(() => loadEnv({ ...minimal, WEB_ORIGIN: origin })).toThrow(/WEB_ORIGIN/);
+  });
+
+  it('rejects http in production', () => {
+    expect(() => loadEnv({ ...minimal, NODE_ENV: 'production' })).toThrow(/https/);
+  });
+
+  it('accepts https in production', () => {
+    expect(
+      loadEnv({
+        ...minimal,
+        NODE_ENV: 'production',
+        WEB_ORIGIN: 'https://app.example.com',
+      }).NODE_ENV,
+    ).toBe('production');
+  });
+});
+
+describe('loadEnv TRUST_PROXY', () => {
+  it('accepts false', () => expect(loadEnv({ ...minimal, TRUST_PROXY: 'false' }).TRUST_PROXY).toBe(false));
+  it('accepts a hop count', () => expect(loadEnv({ ...minimal, TRUST_PROXY: '2' }).TRUST_PROXY).toBe(2));
+  it('accepts keywords, IPs and CIDRs', () => {
+    expect(loadEnv({ ...minimal, TRUST_PROXY: 'loopback' }).TRUST_PROXY).toEqual(['loopback']);
+    expect(loadEnv({ ...minimal, TRUST_PROXY: '10.0.0.0/8, 127.0.0.1' }).TRUST_PROXY).toEqual([
+      '10.0.0.0/8',
+      '127.0.0.1',
+    ]);
+  });
+  it('rejects zero hops and empty list entries', () => {
+    expect(() => loadEnv({ ...minimal, TRUST_PROXY: '0' })).toThrow(/TRUST_PROXY/);
+    expect(() => loadEnv({ ...minimal, TRUST_PROXY: 'loopback,' })).toThrow(/TRUST_PROXY/);
+  });
+});
+
+describe('loadEnv malformed WEB_ORIGIN', () => {
+  it.each(['not a url', ''])('reports %j as an invalid configuration', (origin) => {
+    expect(() => loadEnv({ ...minimal, WEB_ORIGIN: origin })).toThrow(
+      /Invalid environment configuration[\s\S]*WEB_ORIGIN/,
+    );
+  });
+});

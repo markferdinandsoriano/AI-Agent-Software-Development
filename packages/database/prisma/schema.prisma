@@ -1,0 +1,185 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum MemberRole {
+  OWNER
+  ADMIN
+  VIEWER
+}
+
+enum AgentRole {
+  CEO
+  BUSINESS_ANALYST
+  PRODUCT_MANAGER
+  UI_UX
+  ENGINEERING_LEAD
+  FRONTEND
+  BACKEND
+  SECURITY
+  QA
+}
+
+enum ModelProvider {
+  anthropic
+}
+
+model Organization {
+  id             String               @id @default(uuid(7)) @db.Uuid
+  name           String
+  slug           String               @unique
+  createdAt      DateTime             @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime             @updatedAt @db.Timestamptz(3)
+  memberships    Membership[]
+  sessions       Session[]
+  invitations    Invitation[]
+  departments    Department[]
+  agents         Agent[]
+  configVersions AgentConfigVersion[]
+  auditLogs      AuditLog[]
+}
+
+model User {
+  id                    String               @id @default(uuid(7)) @db.Uuid
+  email                 String               @unique
+  name                  String
+  passwordHash          String
+  createdAt             DateTime             @default(now()) @db.Timestamptz(3)
+  updatedAt             DateTime             @updatedAt @db.Timestamptz(3)
+  memberships           Membership[]
+  sessions              Session[]
+  invitationsSent       Invitation[]         @relation("InvitationInvitedBy")
+  invitationsAccepted   Invitation[]         @relation("InvitationAcceptedBy")
+  configVersionsCreated AgentConfigVersion[]
+  auditLogs             AuditLog[]
+}
+
+model Membership {
+  id             String       @id @default(uuid(7)) @db.Uuid
+  organizationId String       @db.Uuid
+  userId         String       @db.Uuid
+  role           MemberRole
+  createdAt      DateTime     @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime     @updatedAt @db.Timestamptz(3)
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, organizationId])
+  @@index([organizationId, role])
+}
+
+model Session {
+  id                   String        @id @default(uuid(7)) @db.Uuid
+  tokenHash            String        @unique
+  userId               String        @db.Uuid
+  activeOrganizationId String?       @db.Uuid
+  expiresAt            DateTime      @db.Timestamptz(3)
+  revokedAt            DateTime?     @db.Timestamptz(3)
+  lastUsedAt           DateTime      @default(now()) @db.Timestamptz(3)
+  createdAt            DateTime      @default(now()) @db.Timestamptz(3)
+  user                 User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  activeOrganization   Organization? @relation(fields: [activeOrganizationId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+}
+
+model Invitation {
+  id             String       @id @default(uuid(7)) @db.Uuid
+  organizationId String       @db.Uuid
+  email          String
+  role           MemberRole
+  tokenHash      String       @unique
+  invitedById    String       @db.Uuid
+  acceptedById   String?      @db.Uuid
+  expiresAt      DateTime     @db.Timestamptz(3)
+  acceptedAt     DateTime?    @db.Timestamptz(3)
+  revokedAt      DateTime?    @db.Timestamptz(3)
+  createdAt      DateTime     @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime     @updatedAt @db.Timestamptz(3)
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  invitedBy      User         @relation("InvitationInvitedBy", fields: [invitedById], references: [id], onDelete: Restrict)
+  acceptedBy     User?        @relation("InvitationAcceptedBy", fields: [acceptedById], references: [id], onDelete: Restrict)
+
+  @@index([organizationId, createdAt])
+  @@index([organizationId, email])
+}
+
+model Department {
+  id                 String       @id @default(uuid(7)) @db.Uuid
+  organizationId     String       @db.Uuid
+  name               String
+  description        String?
+  parentDepartmentId String?      @db.Uuid
+  createdAt          DateTime     @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime     @updatedAt @db.Timestamptz(3)
+  organization       Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  parent             Department?  @relation("DepartmentTree", fields: [parentDepartmentId], references: [id], onDelete: Restrict)
+  children           Department[] @relation("DepartmentTree")
+  agents             Agent[]
+
+  @@unique([organizationId, parentDepartmentId, name])
+  @@index([organizationId])
+}
+
+model Agent {
+  id                     String               @id @default(uuid(7)) @db.Uuid
+  organizationId         String               @db.Uuid
+  departmentId           String               @db.Uuid
+  name                   String
+  role                   AgentRole
+  enabled                Boolean              @default(true)
+  currentConfigVersionId String?              @unique @db.Uuid
+  createdAt              DateTime             @default(now()) @db.Timestamptz(3)
+  updatedAt              DateTime             @updatedAt @db.Timestamptz(3)
+  organization           Organization         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  department             Department           @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  configVersions         AgentConfigVersion[] @relation("AgentConfigVersions")
+  currentConfigVersion   AgentConfigVersion?  @relation("AgentCurrentConfig", fields: [currentConfigVersionId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([organizationId, departmentId])
+  @@index([organizationId, role])
+  @@index([departmentId])
+}
+
+model AgentConfigVersion {
+  id                 String        @id @default(uuid(7)) @db.Uuid
+  agentId            String        @db.Uuid
+  organizationId     String        @db.Uuid
+  version            Int
+  provider           ModelProvider
+  model              String
+  systemInstructions String
+  capabilities       String[]
+  maxTokensPerRun    Int?
+  dailyCostLimitUsd  Decimal?      @db.Decimal(10, 2)
+  createdById        String        @db.Uuid
+  createdAt          DateTime      @default(now()) @db.Timestamptz(3)
+  agent              Agent         @relation("AgentConfigVersions", fields: [agentId], references: [id], onDelete: Cascade)
+  currentFor         Agent?        @relation("AgentCurrentConfig")
+  organization       Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy          User          @relation(fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@unique([agentId, version])
+  @@index([organizationId])
+}
+
+model AuditLog {
+  id             String       @id @default(uuid(7)) @db.Uuid
+  organizationId String       @db.Uuid
+  actorUserId    String?      @db.Uuid
+  action         String
+  targetType     String
+  targetId       String?      @db.Uuid
+  metadata       Json         @default("{}")
+  ip             String?
+  createdAt      DateTime     @default(now()) @db.Timestamptz(3)
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  actor          User?        @relation(fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([organizationId, id])
+}

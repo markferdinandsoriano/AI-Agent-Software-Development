@@ -1,0 +1,29 @@
+{
+  "name": "ai-company",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.10.1",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "dev": "turbo run dev --filter=@aico/api --filter=@aico/web",
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck",
+    "lint": "turbo run lint",
+    "test": "turbo run test --concurrency=1",
+    "e2e": "pnpm --filter @aico/web e2e",
+    "db:start": "pnpm --filter @aico/database db:start",
+    "db:migrate": "pnpm --filter @aico/database db:migrate",
+    "db:generate": "pnpm --filter @aico/database generate",
+    "db:seed": "pnpm --filter @aico/api db:seed"
+  },
+  "devDependencies": {
+    "@eslint/js": "9.39.5",
+    "eslint": "9.39.5",
+    "eslint-plugin-jsx-a11y": "6.10.2",
+    "eslint-plugin-react-hooks": "7.1.1",
+    "globals": "17.13.0",
+    "turbo": "2.11.7",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.71.1"
+  }
+}

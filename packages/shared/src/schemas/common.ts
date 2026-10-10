@@ -1,0 +1,70 @@
+import { z } from 'zod';
+
+export const ERROR_CODES = [
+  'VALIDATION_FAILED',
+  'UNAUTHENTICATED',
+  'FORBIDDEN',
+  'NOT_FOUND',
+  'CONFLICT',
+  'RATE_LIMITED',
+  'CSRF_REJECTED',
+  'NO_ORGANIZATION',
+  'LOGIN_REQUIRED',
+  'INVITE_EMAIL_MISMATCH',
+  'INVITATION_INVALID',
+  'BAD_REQUEST',
+  'INTERNAL',
+] as const;
+export type ErrorCode = (typeof ERROR_CODES)[number];
+
+export const errorResponseSchema = z.object({
+  error: z.object({
+    code: z.enum(ERROR_CODES),
+    message: z.string(),
+    details: z.unknown().optional(),
+  }),
+});
+export type ErrorResponse = z.infer<typeof errorResponseSchema>;
+
+export const uuidSchema = z.uuid();
+export const isoDateTimeSchema = z.iso.datetime();
+
+export const NULL_CHARACTER_MESSAGE = 'Contains an invalid character';
+
+/** PostgreSQL text cannot store U+0000, so reject it at the boundary. */
+export function hasNoNullCharacters(value: string): boolean {
+  return !value.includes('\u0000');
+}
+
+export function nameSchema(max: number) {
+  return z
+    .string()
+    .trim()
+    .normalize('NFC')
+    .max(max, `Must be at most ${max} characters`)
+    .refine(hasNoNullCharacters, { message: NULL_CHARACTER_MESSAGE })
+    .refine((value) => /[^\s\p{Cf}]/u.test(value), { message: 'Required' });
+}
+
+export function hasDefinedValue(value: object): boolean {
+  return Object.values(value).some((entry) => entry !== undefined);
+}
+
+export const idParamsSchema = z.object({ id: z.uuid() });
+
+export const paginationQuerySchema = z.object({
+  cursor: z.uuid().optional(),
+  limit: z
+    .union([z.number(), z.string().regex(/^\d+$/, 'Must be a whole number').transform(Number)])
+    .pipe(z.number().int().min(1).max(100))
+    .default(25),
+});
+export type PaginationQuery = z.infer<typeof paginationQuerySchema>;
+
+export function paginatedSchema<T extends z.ZodType>(item: T) {
+  return z.object({ items: z.array(item), nextCursor: z.uuid().nullable() });
+}
+
+/** Every mutating request from the web app carries this header; the API rejects mutations without it. */
+export const CLIENT_HEADER_NAME = 'x-requested-with';
+export const CLIENT_HEADER_VALUE = 'ai-company-web';
