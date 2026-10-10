@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LiveEvent } from '@aico/shared';
-import { type EventSourceLike, LiveEventsController } from './controller';
+import { type EventSourceLike, LiveEventsController, REPLAY_MS } from './controller';
 
 class FakeEventSource implements EventSourceLike {
   static instances: FakeEventSource[] = [];
@@ -90,6 +90,41 @@ describe('LiveEventsController', () => {
     await vi.advanceTimersByTimeAsync(299);
     expect(refresh).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('replays a recent event to a page that subscribes after it arrived (render-to-subscribe gap, R2)', async () => {
+    controller.start();
+    latest().open();
+    // The previous page (e.g. the new-project form) wants nothing; the worker's update lands before the project page
+    // mounts, after its server render read the old state.
+    const previous = controller.subscribe({ matches: () => false, poll: true });
+    latest().emit('task.status', event({ status: 'blocked' }));
+    await vi.advanceTimersByTimeAsync(400);
+    expect(refresh).not.toHaveBeenCalled();
+    previous();
+    controller.subscribe({ matches: (e) => e.projectId === PROJECT, poll: true });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not replay events older than the window, events no page wants, or events a refresh already covered', async () => {
+    controller.start();
+    latest().open();
+    latest().emit('task.status', event());
+    await vi.advanceTimersByTimeAsync(REPLAY_MS + 1);
+    controller.subscribe({ matches: (e) => e.projectId === PROJECT, poll: true });
+    latest().emit('task.status', event({ projectId: '0190a000-0000-7000-8000-0000000000ff' }));
+    controller.subscribe({ matches: (e) => e.projectId === PROJECT, poll: true });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(refresh).not.toHaveBeenCalled();
+
+    // A matching event refreshes; re-subscribing afterwards (new task ids after the refresh) does not refresh again.
+    latest().emit('task.status', event());
+    await vi.advanceTimersByTimeAsync(300);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    controller.subscribe({ matches: (e) => e.projectId === PROJECT, poll: true });
+    await vi.advanceTimersByTimeAsync(1000);
     expect(refresh).toHaveBeenCalledTimes(1);
   });
 

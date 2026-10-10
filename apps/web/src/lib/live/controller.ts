@@ -28,6 +28,13 @@ export const MAX_WAIT_MS = 2000;
 export const FAILURES_BEFORE_FALLBACK = 3;
 export const FALLBACK_POLL_MS = 10_000;
 export const FALLBACK_RETRY_MS = 60_000;
+/**
+ * A page that subscribes within this long after an event arrived still gets it (R2): a page's server render can read
+ * the state just before an update that arrives before the page has mounted and subscribed (a client navigation
+ * after a form submit, for example), and the stream is not replayed (ADR 0008).
+ */
+export const REPLAY_MS = 10_000;
+const REPLAY_MAX_EVENTS = 50;
 /** Matches the stream's `retry:` for a refused connection, which the browser itself never reopens. */
 export const REOPEN_MS = 3000;
 const CLOSED = 2;
@@ -44,7 +51,8 @@ interface Options {
  * One EventSource per tab (REQ-30, ADR 0008). Events carry ids and statuses only, so a matching event just asks the
  * page to re-render from the server: 300 ms trailing debounce with a 2 s maximum wait. Hidden tabs are marked dirty
  * and refresh once on return. After 3 consecutive failures without an open, live pages poll every 10 s and the
- * stream is retried every 60 s (A-20).
+ * stream is retried every 60 s (A-20). A page that subscribes shortly after a matching event arrived refreshes once
+ * (REPLAY_MS), so an update between its server render and its mount is not lost.
  */
 export class LiveEventsController {
   private source: EventSourceLike | null = null;
@@ -59,6 +67,10 @@ export class LiveEventsController {
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private reopenTimer: ReturnType<typeof setTimeout> | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
+  /** Recent events, newest last, for pages that subscribe after they arrived (REPLAY_MS). */
+  private recent: { at: number; event: LiveEvent }[] = [];
+  /** When this tab last asked for a refresh: events before it are already on screen once that refresh lands. */
+  private lastRefreshAt = Number.NEGATIVE_INFINITY;
   private readonly now: () => number;
 
   constructor(private readonly options: Options) {
@@ -73,8 +85,14 @@ export class LiveEventsController {
     return () => this.listeners.delete(listener);
   };
 
+  /**
+   * Adds a page's interest. An event it matches that arrived in the last REPLAY_MS, after this tab's last refresh,
+   * may predate the page's mount but not its server render, so it asks for one refresh (debounced like any other).
+   */
   subscribe(subscriber: LiveSubscriber): () => void {
     this.subscribers.add(subscriber);
+    const since = Math.max(this.now() - REPLAY_MS, this.lastRefreshAt);
+    if (this.recent.some((entry) => entry.at > since && subscriber.matches(entry.event))) this.requestRefresh();
     return () => this.subscribers.delete(subscriber);
   }
 
@@ -92,6 +110,7 @@ export class LiveEventsController {
     if (this.pollTimer) clearInterval(this.pollTimer);
     this.debounceTimer = this.reopenTimer = this.pollTimer = null;
     this.firstRequestAt = null;
+    this.recent = [];
   }
 
   handleVisibilityChange(): void {
@@ -123,6 +142,7 @@ export class LiveEventsController {
   }
 
   private runRefresh(): void {
+    this.lastRefreshAt = this.now();
     this.setSnapshot({ ...this.snapshot, lastRefreshedAt: new Date(this.now()).toISOString() });
     this.options.refresh();
   }
@@ -200,6 +220,8 @@ export class LiveEventsController {
     const parsed = liveEventSchema.safeParse(json);
     if (!parsed.success) return;
     const event = parsed.data;
+    const now = this.now();
+    this.recent = [...this.recent.filter((entry) => entry.at > now - REPLAY_MS).slice(-(REPLAY_MAX_EVENTS - 1)), { at: now, event }];
     if ([...this.subscribers].some((subscriber) => subscriber.matches(event))) this.requestRefresh();
   }
 }

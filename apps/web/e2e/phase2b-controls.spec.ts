@@ -239,7 +239,18 @@ test('the owner sets an organization limit; spend at or over it stops new runs',
   await expect(page.getByRole('note').filter({ hasText: 'No new run starts anywhere in the organization until 00:00 UTC.' })).toBeVisible();
   await expectAccessible(page);
 
-  await submitProject(page, { name: 'Blocked by limit', brief: 'This one is over the limit.' });
+  // The worker blocks the task within a poll or two of the submit, often before the project page has mounted. A slow
+  // CPU during the submit makes that the rule: the page must still show the block (live-event replay, R2), not stay
+  // "Queued" because the update arrived between its server render and its subscription.
+  await page.goto('/projects/new');
+  await page.getByLabel(/^Name/).fill('Blocked by limit');
+  await page.getByLabel(/^Brief/).fill('This one is over the limit.');
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 20 });
+  await page.getByRole('button', { name: 'Submit brief' }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Blocked by limit' })).toBeVisible({ timeout: 30_000 });
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+  await cdp.detach();
   const root = page.getByRole('article', { name: 'Blocked by limit' });
   await expect(root).toContainText('The organization reached its daily cost limit before this task could run, so no model call was made.', {
     timeout: 20_000,
