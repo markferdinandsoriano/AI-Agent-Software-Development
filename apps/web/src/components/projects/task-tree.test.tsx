@@ -352,7 +352,7 @@ describe('TaskTree: Phase 3 planning', () => {
     const list = screen.getByRole('list', { name: 'Engineering tasks from Eli Lead' });
     expect(within(list).getAllByRole('article')).toHaveLength(2);
     const leadItem = list.closest('li')!;
-    expect(within(leadItem).getByText(/^2 engineering tasks proposed in the technical plan\. None runs yet: 1 runs in Phase 4 and 1 in Phase 5\./)).toBeInTheDocument();
+    expect(within(leadItem).getByText(/^2 engineering tasks proposed in the technical plan\. None runs yet: 1 task runs in Phase 4 and 1 in Phase 5\./)).toBeInTheDocument();
     expect(within(leadItem).getByRole('link', { name: 'Read the technical plan' })).toHaveAttribute('href', `/artifacts/${plan!.artifacts[0]!.id}`);
 
     const qa = within(list).getByRole('article', { name: 'Test the release' });

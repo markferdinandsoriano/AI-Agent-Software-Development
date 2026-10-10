@@ -10,6 +10,7 @@ import { LiveRegion } from '@/components/live/live-region';
 import { ApiErrorState } from '@/components/states/api-error-state';
 import { EmptyState } from '@/components/states/empty-state';
 import { PageHeader } from '@/components/states/page-header';
+import { pageCountSentence } from '@/lib/artifacts/format';
 import { loadArtifacts } from '@/lib/data/artifacts';
 import { getProjectOptions } from '@/lib/data/live-pages';
 import { canManage, getActiveRole } from '@/lib/permissions';
@@ -54,7 +55,8 @@ export default async function ArtifactsPage({ searchParams }: Props) {
   // A filter change replaces the rows on purpose: announce the result, not "new artifacts".
   const reset = {
     resetKey: `${filters.projectId ?? ''}|${filters.kind ?? ''}`,
-    resetMessage: items.length === 0 ? 'No artifacts match these filters.' : `${items.length} ${items.length === 1 ? 'artifact' : 'artifacts'}.`,
+    resetMessage:
+      items.length === 0 ? 'No artifacts match these filters.' : pageCountSentence(items.length, page.data.nextCursor !== null, 'artifact', 'artifacts'),
   };
 
   if (items.length === 0 && !filtered && !filters.cursor) {

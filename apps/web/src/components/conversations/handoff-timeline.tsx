@@ -50,10 +50,9 @@ function ViewTask({ projectId, handoff }: { projectId: string; handoff: Handoff 
   return (
     <Link
       href={`/projects/${projectId}#${taskAnchorId(handoff.task.id)}`}
-      aria-label={`View “${handoff.task.title}” on the project page`}
-      className="inline-block w-fit py-0.5 text-sm underline underline-offset-4"
+      className="inline-block w-fit py-0.5 text-sm underline underline-offset-4 [overflow-wrap:anywhere]"
     >
-      View task
+      View task<span className="sr-only">: “{handoff.task.title}”</span>
     </Link>
   );
 }

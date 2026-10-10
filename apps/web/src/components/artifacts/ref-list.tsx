@@ -9,8 +9,8 @@ export interface RefContext {
   inputs: readonly { id: string; kind: string; version: number }[];
 }
 
-/** Narrow ids get padding and a minimum width so each target is at least 24×24 px (ux spec §8). */
-export const ID_LINK = 'inline-block min-w-6 px-0.5 py-0.5 text-center font-mono text-xs underline underline-offset-4';
+/** Narrow ids get a minimum width and height so each target is at least 24×24 px (ux spec §8, SC 2.5.8). */
+export const ID_LINK = 'inline-flex min-h-6 min-w-6 items-center justify-center px-0.5 font-mono text-xs underline underline-offset-4';
 
 /** One cross-reference: a link only when the app built it from a validated id and a known artifact (ux spec §0.2). */
 export function RefLink({ id, context }: { id: string; context: RefContext }) {

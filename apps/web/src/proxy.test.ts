@@ -36,6 +36,16 @@ describe('proxy', () => {
     expect(call('/api/events', 'aico_session=tok').status).toBe(200);
   });
 
+  it('sends a Markdown download without a session to sign in, back to the artifact afterwards', () => {
+    const id = '0190a000-0000-7000-8000-0000000000aa';
+    const response = call(`/api/artifacts/${id}/markdown`);
+    expect(response.status).toBe(307);
+    const url = new URL(response.headers.get('location')!);
+    expect(url.pathname).toBe('/login');
+    expect(url.searchParams.get('next')).toBe(`/artifacts/${id}`);
+    expect(call('/api/artifacts/not-a-uuid/markdown').status).toBe(401);
+  });
+
   it('still redirects look-alike /api prefixes as pages', () => {
     expect(call('/apis').status).toBe(307);
   });

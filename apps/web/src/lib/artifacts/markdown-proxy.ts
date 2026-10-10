@@ -6,6 +6,20 @@ import { readSessionToken } from '../live/proxy-stream';
 /** The only Content-Disposition the API sends: a server-generated `<kind>-v<version>.md` (A-9). */
 const DISPOSITION = new RegExp(`^attachment; filename="(${ARTIFACT_KINDS.join('|')})-v[1-9][0-9]*\\.md"$`);
 const TIMEOUT_MS = 30_000;
+/** Far above any export of a 256 KB document; anything larger is refused rather than relayed (defence in depth). */
+export const MAX_MARKDOWN_BYTES = 512 * 1024;
+
+/** Passes bytes through and errors the stream once more than `max` have gone by. */
+function byteLimit(max: number): TransformStream<Uint8Array, Uint8Array> {
+  let seen = 0;
+  return new TransformStream({
+    transform(chunk, controller) {
+      seen += chunk.byteLength;
+      if (seen > max) controller.error(new Error('The Markdown file is larger than allowed.'));
+      else controller.enqueue(chunk);
+    },
+  });
+}
 
 function redirect(location: string): Response {
   return new Response(null, { status: 303, headers: { location, 'cache-control': 'no-store' } });
@@ -52,7 +66,9 @@ export async function proxyArtifactMarkdown(input: {
   if (upstream.status === 401) return redirect(signIn);
   if (upstream.status === 404) return redirect(page);
   const disposition = upstream.headers.get('content-disposition') ?? '';
+  const declared = Number(upstream.headers.get('content-length') ?? '0');
   if (
+    declared > MAX_MARKDOWN_BYTES ||
     upstream.status !== 200 ||
     !upstream.body ||
     upstream.headers.get('content-type') !== ARTIFACT_MARKDOWN_CONTENT_TYPE ||
@@ -61,7 +77,7 @@ export async function proxyArtifactMarkdown(input: {
     await upstream.body?.cancel().catch(() => undefined);
     return redirect(failed);
   }
-  return new Response(upstream.body, {
+  return new Response(upstream.body.pipeThrough(byteLimit(MAX_MARKDOWN_BYTES)), {
     status: 200,
     headers: {
       'content-type': ARTIFACT_MARKDOWN_CONTENT_TYPE,

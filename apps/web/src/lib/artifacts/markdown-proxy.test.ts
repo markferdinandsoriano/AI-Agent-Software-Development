@@ -43,6 +43,38 @@ describe('proxyArtifactMarkdown', () => {
     expect(init?.headers).toEqual({ cookie: 'aico_session=tok_123', [CLIENT_HEADER_NAME]: CLIENT_HEADER_VALUE, accept: 'text/markdown' });
   });
 
+  it('refuses a file declared larger than 512 KiB', async () => {
+    const big = upstream(200, markdown, {
+      'content-type': 'text/markdown; charset=utf-8',
+      'content-disposition': 'attachment; filename="requirements-v1.md"',
+      'content-length': String(512 * 1024 + 1),
+    });
+    const response = await run(big);
+    expect(response.status).toBe(303);
+    expect(response.headers.get('location')).toBe(`/artifacts/${id}?notice=download-failed`);
+  });
+
+  it('stops a stream that grows past 512 KiB without a declared length', async () => {
+    const chunk = new Uint8Array(200 * 1024).fill(97);
+    let sent = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sent >= 4) controller.close();
+        else {
+          sent += 1;
+          controller.enqueue(chunk);
+        }
+      },
+    });
+    const response = await run(
+      upstream(200, body, { 'content-type': 'text/markdown; charset=utf-8', 'content-disposition': 'attachment; filename="requirements-v1.md"' }),
+    );
+    expect(response.status).toBe(200);
+    await expect(response.text()).rejects.toThrow();
+    const small = await run(ok());
+    expect(await small.text()).toBe(markdown);
+  });
+
   it('forwards the client IP only behind a trusted proxy', async () => {
     const fetchImpl = ok();
     await proxyArtifactMarkdown({ request: request(), id, apiUrl: 'http://127.0.0.1:4100', cookieName: 'aico_session', fetchImpl, trustProxy: true });

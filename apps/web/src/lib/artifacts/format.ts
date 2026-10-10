@@ -101,8 +101,14 @@ export function engineeringTasksIntro(tasks: readonly { role: string }[]): strin
 export function projectEngineeringIntro(tasks: readonly { role: string }[]): string {
   const head = `${plural(tasks.length, 'engineering task', 'engineering tasks')} proposed in the technical plan.`;
   const { phase4, phase5 } = phaseCounts(tasks);
-  if (phase4 > 0 && phase5 > 0) return `${head} None runs yet: ${phase4} ${runVerb(phase4)} in Phase 4 and ${phase5} in Phase 5.`;
-  if (phase4 > 0) return `${head} None runs yet: ${phase4} ${runVerb(phase4)} in Phase 4.`;
-  if (phase5 > 0) return `${head} None runs yet: ${phase5} ${runVerb(phase5)} in Phase 5.`;
+  const tasksRun = (n: number) => `${plural(n, 'task', 'tasks')} ${runVerb(n)}`;
+  if (phase4 > 0 && phase5 > 0) return `${head} None runs yet: ${tasksRun(phase4)} in Phase 4 and ${phase5} in Phase 5.`;
+  if (phase4 > 0) return `${head} None runs yet: ${tasksRun(phase4)} in Phase 4.`;
+  if (phase5 > 0) return `${head} None runs yet: ${tasksRun(phase5)} in Phase 5.`;
   return head;
+}
+
+/** A filter result for a paged list: "N artifacts." or, when a next page exists, "25 artifacts shown, more on the next page." */
+export function pageCountSentence(count: number, more: boolean, one: string, many: string): string {
+  return more ? `${plural(count, one, many)} shown, more on the next page.` : `${plural(count, one, many)}.`;
 }

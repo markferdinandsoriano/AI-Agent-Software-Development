@@ -7,6 +7,7 @@ import {
   joinWords,
   kindLabel,
   kindLower,
+  pageCountSentence,
   phaseForRole,
   projectEngineeringIntro,
   referenceHref,
@@ -84,6 +85,14 @@ describe('backlogCountSentence', () => {
   });
 });
 
+describe('pageCountSentence', () => {
+  it('counts the rows shown and says when more are on the next page', () => {
+    expect(pageCountSentence(3, false, 'artifact', 'artifacts')).toBe('3 artifacts.');
+    expect(pageCountSentence(1, false, 'artifact', 'artifacts')).toBe('1 artifact.');
+    expect(pageCountSentence(25, true, 'artifact', 'artifacts')).toBe('25 artifacts shown, more on the next page.');
+  });
+});
+
 describe('engineering intros', () => {
   const t = (role: string) => ({ role });
   it('words the technical plan intro and omits zero parts', () => {
@@ -96,8 +105,8 @@ describe('engineering intros', () => {
   });
   it('words the project page intro and omits zero parts', () => {
     expect(projectEngineeringIntro([t('UI_UX'), t('BACKEND'), t('QA')])).toBe(
-      '3 engineering tasks proposed in the technical plan. None runs yet: 2 run in Phase 4 and 1 in Phase 5.',
+      '3 engineering tasks proposed in the technical plan. None runs yet: 2 tasks run in Phase 4 and 1 in Phase 5.',
     );
-    expect(projectEngineeringIntro([t('QA')])).toBe('1 engineering task proposed in the technical plan. None runs yet: 1 runs in Phase 5.');
+    expect(projectEngineeringIntro([t('QA')])).toBe('1 engineering task proposed in the technical plan. None runs yet: 1 task runs in Phase 5.');
   });
 });

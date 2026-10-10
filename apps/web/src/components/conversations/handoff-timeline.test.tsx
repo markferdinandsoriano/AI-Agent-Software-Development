@@ -75,7 +75,7 @@ describe('HandoffTimeline', () => {
     expect(within(elEntry!).getByText('Latest run:')).toBeInTheDocument();
     expect(fe).toHaveTextContent('Frontend Developer (no agent yet)');
     expect(within(fe!).getByText('Runs in Phase 4')).toBeInTheDocument();
-    expect(within(baEntry!).getByRole('link', { name: 'View “Specify requirements” on the project page' })).toHaveAttribute(
+    expect(within(baEntry!).getByRole('link', { name: 'View task: “Specify requirements”' })).toHaveAttribute(
       'href',
       `/projects/${projectId}#task-${items[1]!.task.id}`,
     );
@@ -92,6 +92,7 @@ describe('HandoffTimeline', () => {
     expect(within(rows).getAllByRole('listitem')).toHaveLength(2);
     expect(within(rows).getByText('Build the API')).toBeInTheDocument();
     expect(within(rows).getByText('Runs in Phase 5')).toBeInTheDocument();
+    expect(within(rows).getByRole('link', { name: 'View task: “Build the API”' })).toHaveTextContent(/^View task/);
     expect(document.getElementById(`handoff-${items[5]!.task.id}`)).toBeInTheDocument();
     const order = Array.from(document.querySelectorAll('[id^="handoff-"]')).map((el) => el.id).filter((id) => !id.endsWith('-title'));
     expect(order.indexOf(`handoff-${items[4]!.task.id}`)).toBe(order.indexOf(`handoff-${items[2]!.task.id}`) + 1);
