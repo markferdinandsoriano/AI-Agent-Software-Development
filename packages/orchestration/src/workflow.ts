@@ -161,16 +161,16 @@ export async function createDelegatedTasks(
 ): Promise<{ approvalId: string | null }> {
   if (input.output.delegations.length === 0) return { approvalId: null };
   const roles = [...new Set(input.output.delegations.map((d) => d.role))].filter((role) => RUNNABLE_AGENT_ROLES.includes(role));
-  const [agents, organization] = await Promise.all([
+  // Sequential: one transaction client runs one query at a time (pg@9 removes the queueing).
+  const agents =
     roles.length === 0
-      ? Promise.resolve([])
-      : tx.agent.findMany({
+      ? []
+      : await tx.agent.findMany({
           where: { organizationId: input.organizationId, role: { in: roles }, enabled: true, archivedAt: null, suspendedAt: null },
           orderBy: { id: 'asc' },
           select: { id: true, role: true },
-        }),
-    tx.organization.findUniqueOrThrow({ where: { id: input.organizationId }, select: { requirePlanApproval: true } }),
-  ]);
+        });
+  const organization = await tx.organization.findUniqueOrThrow({ where: { id: input.organizationId }, select: { requirePlanApproval: true } });
   const eligible: Partial<Record<AgentRole, string>> = {};
   for (const agent of agents) eligible[agent.role] ??= agent.id;
   const plan = planDelegations(input.output.delegations, eligible);
@@ -264,17 +264,17 @@ export async function createEngineeringTasks(
   const tasks = input.output.engineeringTasks;
   if (tasks.length === 0) return { taskIds: [], approvalId: null };
   const roles = [...new Set(tasks.map((t) => t.role))].filter(isEngineeringRunnableRole);
-  const [agents, organization, lead] = await Promise.all([
+  // Sequential: one transaction client runs one query at a time (pg@9 removes the queueing).
+  const agents =
     roles.length === 0
-      ? Promise.resolve([])
-      : tx.agent.findMany({
+      ? []
+      : await tx.agent.findMany({
           where: { organizationId: input.organizationId, role: { in: roles }, enabled: true, archivedAt: null, suspendedAt: null },
           orderBy: { id: 'asc' },
           select: { id: true, role: true, name: true },
-        }),
-    tx.organization.findUniqueOrThrow({ where: { id: input.organizationId }, select: { requirePlanApproval: true } }),
-    tx.agent.findUniqueOrThrow({ where: { id: input.engineeringLeadAgentId }, select: { id: true, name: true } }),
-  ]);
+        });
+  const organization = await tx.organization.findUniqueOrThrow({ where: { id: input.organizationId }, select: { requirePlanApproval: true } });
+  const lead = await tx.agent.findUniqueOrThrow({ where: { id: input.engineeringLeadAgentId }, select: { id: true, name: true } });
   const eligible = new Map<AgentRole, { id: string; name: string }>();
   for (const agent of agents) if (!eligible.has(agent.role)) eligible.set(agent.role, { id: agent.id, name: agent.name });
   const planned = tasks.map((task) => {

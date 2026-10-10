@@ -4,6 +4,7 @@ import { type ApprovalKind, AUDIT_ACTIONS, type BoardTask, TASK_STATUSES, type T
 import { recordAudit } from '../../lib/audit.ts';
 import { runControl } from '../../lib/control.ts';
 import { toPage } from '../../lib/pagination.ts';
+import { readAll } from '../../lib/queries.ts';
 import type { OrgContext } from '../../plugins/auth.ts';
 import { agentRefSelect, toAgentRef } from '../projects/mappers.ts';
 import { pendingApprovalKinds, taskPullRequests } from '../repositories/pull-requests.ts';
@@ -32,7 +33,10 @@ type Db = PrismaClient | Prisma.TransactionClient;
 async function boardExtras(db: Db, organizationId: string, rows: BoardRow[]) {
   const coding = rows.filter((r) => r.assigneeRole === 'FRONTEND' || r.assigneeRole === 'BACKEND').map((r) => r.id);
   const awaiting = [...new Set(rows.filter((r) => r.status === 'awaiting_approval').map((r) => r.projectId))];
-  const [pullRequests, approvalKinds] = await Promise.all([taskPullRequests(db, organizationId, coding), pendingApprovalKinds(db, organizationId, awaiting)]);
+  const [pullRequests, approvalKinds] = await readAll(db, [
+    () => taskPullRequests(db, organizationId, coding),
+    () => pendingApprovalKinds(db, organizationId, awaiting),
+  ] as const);
   return { pullRequests, approvalKinds };
 }
 

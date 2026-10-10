@@ -30,6 +30,14 @@ export default defineConfig(
       '@typescript-eslint/no-non-null-assertion': 'error',
       '@typescript-eslint/consistent-type-imports': 'error',
       '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }],
+      // An interactive transaction owns one connection: its queries run one after another (pg@9 drops queueing).
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: "CallExpression[callee.object.name='Promise'][callee.property.name=/^(all|allSettled|any|race)$/] MemberExpression[object.name='tx']",
+          message: 'Run transaction (tx) queries sequentially, not concurrently: one transaction owns one connection.',
+        },
+      ],
     },
   },
   {

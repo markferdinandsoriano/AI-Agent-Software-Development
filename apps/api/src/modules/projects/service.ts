@@ -23,6 +23,7 @@ import { runControl } from '../../lib/control.ts';
 import { AppError, notFound } from '../../lib/errors.ts';
 import { lockOrganization } from '../../lib/locks.ts';
 import { toPage } from '../../lib/pagination.ts';
+import { readAll } from '../../lib/queries.ts';
 import type { OrgContext } from '../../plugins/auth.ts';
 import { pendingApprovalKinds, taskPullRequests } from '../repositories/pull-requests.ts';
 import {
@@ -46,25 +47,26 @@ async function loadDetail(db: Prisma.TransactionClient, ctx: OrgContext, id: str
   const project = await db.project.findFirst({ where: { id, organizationId: ctx.organizationId }, include: projectInclude });
   if (!project) throw notFound('Project');
   const where = { projectId: id, organizationId: ctx.organizationId };
-  const [tasks, runs, usage, pendingApproval, repository, pullRequests, approvalKinds] = await Promise.all([
-    db.task.findMany({ where, include: taskInclude, omit: taskOmit, orderBy: { id: 'asc' } }),
-    db.agentRun.findMany({ where, include: runInclude, orderBy: { id: 'asc' } }),
-    db.costRecord.groupBy({
+  // Run in order inside a transaction (one connection), concurrently otherwise.
+  const [tasks, runs, usage, pendingApproval, repository, pullRequests, approvalKinds] = await readAll(db, [
+    () => db.task.findMany({ where, include: taskInclude, omit: taskOmit, orderBy: { id: 'asc' } }),
+    () => db.agentRun.findMany({ where, include: runInclude, orderBy: { id: 'asc' } }),
+    () => db.costRecord.groupBy({
       by: ['runId'],
       where,
       _sum: { inputTokens: true, outputTokens: true, cacheReadTokens: true, cacheWriteTokens: true, costUsd: true },
     }),
-    db.approval.findFirst({
+    () => db.approval.findFirst({
       where: { organizationId: ctx.organizationId, subjectType: 'project', subjectId: id, status: 'pending' },
       select: { id: true, kind: true, payload: true, createdAt: true },
       orderBy: { id: 'asc' },
     }),
-    db.repository.findFirst({ where: { organizationId: ctx.organizationId, projectId: id }, select: { id: true, name: true, provider: true, status: true } }),
-    db.task.findMany({ where: { ...where, assigneeRole: { in: ['FRONTEND', 'BACKEND'] } }, select: { id: true } }).then((rows) =>
+    () => db.repository.findFirst({ where: { organizationId: ctx.organizationId, projectId: id }, select: { id: true, name: true, provider: true, status: true } }),
+    () => db.task.findMany({ where: { ...where, assigneeRole: { in: ['FRONTEND', 'BACKEND'] } }, select: { id: true } }).then((rows) =>
       taskPullRequests(db, ctx.organizationId, rows.map((row) => row.id)),
     ),
-    pendingApprovalKinds(db, ctx.organizationId, [id]),
-  ]);
+    () => pendingApprovalKinds(db, ctx.organizationId, [id]),
+  ] as const);
   const usageByRun = new Map<string, RunUsage>(
     usage.map((row) => [
       row.runId,

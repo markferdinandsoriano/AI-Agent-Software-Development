@@ -2,7 +2,7 @@
   "name": "@aico/test-support",
   "private": true,
   "type": "module",
-  "exports": { "./temp-root": "./src/temp-root.ts" },
+  "exports": { "./temp-root": "./src/temp-root.ts", "./no-concurrent-pg-queries": "./src/no-concurrent-pg-queries.ts" },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
     "lint": "eslint .",
