@@ -300,7 +300,8 @@ export function mergeStateFor(pr: {
 
 /**
  * Why an engineering run failed, more precisely than its category (Phase 4 UX §9). Null for every other run.
- * `provider_refused`, `provider_not_found` and `branch_protection_unavailable` are not retryable.
+ * `provider_refused`, `provider_not_found`, `branch_protection_unavailable` and `repository_not_adopted` are not
+ * retryable.
  */
 export const RUN_FAILURE_DETAILS = [
   'guardrail_rejected',
@@ -312,6 +313,8 @@ export const RUN_FAILURE_DETAILS = [
   'provider_not_found',
   'branch_protection_unavailable',
   'sandbox_unavailable',
+  /** A same-named repository exists that AI Company did not create (no template marker); it is never used. Not retryable. */
+  'repository_not_adopted',
 ] as const;
 export type RunFailureDetail = (typeof RUN_FAILURE_DETAILS)[number];
 

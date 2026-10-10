@@ -5,7 +5,13 @@ import type { GitWorkspace } from './workspace.ts';
  * Why a provider call failed, for the run's `failureDetail` (mirrors RUN_FAILURE_DETAILS in @aico/shared). Messages
  * are user-safe: no token, no response body, no local path.
  */
-export type GitProviderFailure = 'provider_unavailable' | 'provider_refused' | 'provider_not_found' | 'branch_protection_unavailable';
+export type GitProviderFailure =
+  | 'provider_unavailable'
+  | 'provider_refused'
+  | 'provider_not_found'
+  | 'branch_protection_unavailable'
+  /** A same-named repository exists without the template marker (S-L5): never adopted. */
+  | 'repository_not_adopted';
 
 export class GitProviderError extends Error {
   constructor(

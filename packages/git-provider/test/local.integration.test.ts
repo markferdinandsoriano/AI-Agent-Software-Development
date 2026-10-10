@@ -127,7 +127,7 @@ describe('local git provider end to end (AC-10)', () => {
     plainGit(['add', '.'], clone);
     plainGit(['-c', 'user.name=x', '-c', 'user.email=x@x', 'commit', '-qm', 'foreign'], clone);
     expect(plainGit(['push', '--quiet', 'origin', 'HEAD:main'], clone).status).toBe(0);
-    await expect(provider.ensureRepository({ projectId })).rejects.toMatchObject({ failure: 'provider_not_found', retryable: false });
+    await expect(provider.ensureRepository({ projectId })).rejects.toMatchObject({ failure: 'repository_not_adopted', retryable: false });
   });
 
   it('reports oversized files and nested repositories as guardrail changes instead of failing (S-M1, S-Sug2)', async () => {

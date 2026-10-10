@@ -86,6 +86,10 @@ describe('Phase 4 schema', () => {
       prisma.agentRun.update({ where: { id: g.run.id }, data: { failureDetail: 'checks_failed', guardrailReasons: [{ code: 'empty_diff' }], runTimeoutSeconds: 3600 } }),
     ).resolves.toBeDefined();
     await expect(prisma.agentRun.update({ where: { id: g.run.id }, data: { failureDetail: 'nope' } })).rejects.toThrow(/AgentRun_phase4_check/);
+    await expect(prisma.agentRun.update({ where: { id: g.run.id }, data: { failureDetail: 'repository_not_adopted' } })).resolves.toBeDefined();
+    await expect(
+      prisma.repository.update({ where: { id: g.repository.id }, data: { status: 'failed', failureDetail: 'repository_not_adopted' } }),
+    ).resolves.toBeDefined();
   });
 
   it('allows one repository per project and well-formed pull requests only', async () => {

@@ -257,6 +257,9 @@ importers:
       '@aico/observability':
         specifier: workspace:*
         version: link:../../packages/observability
+      '@aico/test-support':
+        specifier: workspace:*
+        version: link:../../packages/test-support
       '@types/node':
         specifier: 24.19.1
         version: 24.19.1
@@ -397,6 +400,9 @@ importers:
       '@aico/config':
         specifier: workspace:*
         version: link:../../packages/config
+      '@aico/test-support':
+        specifier: workspace:*
+        version: link:../../packages/test-support
       '@types/node':
         specifier: 24.19.1
         version: 24.19.1
@@ -425,6 +431,9 @@ importers:
       '@aico/config':
         specifier: workspace:*
         version: link:../config
+      '@aico/test-support':
+        specifier: workspace:*
+        version: link:../test-support
       '@types/node':
         specifier: 24.19.1
         version: 24.19.1
@@ -437,6 +446,9 @@ importers:
       '@aico/config':
         specifier: workspace:*
         version: link:../config
+      '@aico/test-support':
+        specifier: workspace:*
+        version: link:../test-support
       '@types/node':
         specifier: 24.19.1
         version: 24.19.1
@@ -461,6 +473,9 @@ importers:
       '@aico/config':
         specifier: workspace:*
         version: link:../config
+      '@aico/test-support':
+        specifier: workspace:*
+        version: link:../test-support
       '@types/node':
         specifier: 24.19.1
         version: 24.19.1
@@ -489,6 +504,9 @@ importers:
       '@aico/config':
         specifier: workspace:*
         version: link:../config
+      '@aico/test-support':
+        specifier: workspace:*
+        version: link:../test-support
       '@types/node':
         specifier: 24.19.1
         version: 24.19.1
@@ -504,6 +522,9 @@ importers:
       '@aico/execution-sandbox':
         specifier: workspace:*
         version: link:../execution-sandbox
+      '@aico/test-support':
+        specifier: workspace:*
+        version: link:../test-support
       '@types/node':
         specifier: 24.19.1
         version: 24.19.1
@@ -520,6 +541,9 @@ importers:
       '@aico/config':
         specifier: workspace:*
         version: link:../config
+      '@aico/test-support':
+        specifier: workspace:*
+        version: link:../test-support
       '@types/node':
         specifier: 24.19.1
         version: 24.19.1
@@ -557,6 +581,9 @@ importers:
       '@aico/config':
         specifier: workspace:*
         version: link:../config
+      '@aico/test-support':
+        specifier: workspace:*
+        version: link:../test-support
       '@types/node':
         specifier: 24.19.1
         version: 24.19.1
@@ -569,6 +596,21 @@ importers:
       zod:
         specifier: 4.6.5
         version: 4.6.5
+    devDependencies:
+      '@aico/config':
+        specifier: workspace:*
+        version: link:../config
+      '@aico/test-support':
+        specifier: workspace:*
+        version: link:../test-support
+      '@types/node':
+        specifier: 24.19.1
+        version: 24.19.1
+      vitest:
+        specifier: 5.0.3
+        version: 5.0.3(@types/node@24.19.1)(jsdom@30.1.2)(vite@8.3.3(@types/node@24.19.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
+
+  packages/test-support:
     devDependencies:
       '@aico/config':
         specifier: workspace:*

@@ -488,6 +488,54 @@ describe('merge lease fairness and loss (P2, P6)', () => {
   }, 120_000);
 });
 
+describe('provisioning lease renewal (P5)', () => {
+  it('keeps renewing the lease while a slow provider creates the repository, so nobody else can take it', async () => {
+    let releaseProvider: () => void = () => undefined;
+    const providerStarted = new Promise<void>((resolve) => {
+      releaseProvider = resolve;
+    });
+    let finishProvider: () => void = () => undefined;
+    const providerMayFinish = new Promise<void>((resolve) => {
+      finishProvider = resolve;
+    });
+    const s = await setup({
+      plan: { ...FAKE_OUTPUTS['engineering_lead.technical_plan'], engineeringTasks: [{ ...FAKE_OUTPUTS['engineering_lead.technical_plan'].engineeringTasks[1]!, dependsOn: [] }] },
+      mergeLeaseMs: 1_500,
+      gitProvider: (local) =>
+        Object.assign(Object.create(local) as LocalGitProvider, {
+          ensureRepository: async (input: Parameters<LocalGitProvider['ensureRepository']>[0]) => {
+            releaseProvider();
+            await providerMayFinish;
+            return local.ensureRepository(input);
+          },
+        }),
+    });
+    for (let i = 0; i < 4; i++) {
+      const [job] = await s.orch.claim(1);
+      await s.orch.process(job!);
+    }
+    const [job] = await s.orch.claim(1);
+    const running = s.orch.process(job!);
+    await providerStarted;
+    const first = await prisma.repository.findUniqueOrThrow({ where: { projectId: s.project.id } });
+    expect(first.mergeLeaseToken).not.toBeNull();
+    // Wait well past the 1.5 s lease: renewals (every second) keep it ours.
+    await new Promise((resolve) => setTimeout(resolve, 4_000));
+    const later = await prisma.repository.findUniqueOrThrow({ where: { projectId: s.project.id } });
+    expect(later.mergeLeaseToken).toBe(first.mergeLeaseToken);
+    expect(later.mergeLeaseExpiresAt!.getTime()).toBeGreaterThan(first.mergeLeaseExpiresAt!.getTime());
+    expect(later.mergeLeaseExpiresAt!.getTime()).toBeGreaterThan(Date.now());
+    // A second contender cannot take it.
+    const { count } = await prisma.$executeRaw`
+      UPDATE "Repository" SET "mergeLeaseToken" = gen_random_uuid(), "mergeLeaseExpiresAt" = now() + interval '1 minute'
+      WHERE "projectId" = ${s.project.id}::uuid AND ("mergeLeaseToken" IS NULL OR "mergeLeaseExpiresAt" < now())`.then((n) => ({ count: n }));
+    expect(count).toBe(0);
+    finishProvider();
+    expect(await running).toBe('succeeded');
+    expect(await prisma.repository.findUniqueOrThrow({ where: { projectId: s.project.id } })).toMatchObject({ status: 'ready', mergeLeaseToken: null });
+  }, 60_000);
+});
+
 describe('cancel during a sandbox step (AC-14, REQ-24)', () => {
   it('aborts the step, closes the pull request, deletes the workspace and ends the project cancelled', async () => {
     const s = await setup({

@@ -6,6 +6,7 @@ import {
   isCodingRole,
   LATER_PHASE_BLOCKED_REASONS,
   mergeStateFor,
+  RUN_FAILURE_DETAILS,
   TASK_BLOCKED_REASONS,
 } from '../orchestration.ts';
 import {
@@ -50,6 +51,7 @@ describe('Phase 4 vocabulary', () => {
       expect.arrayContaining(['workspace.prepared', 'diff.rejected', 'commit.created', 'check.finished', 'pr.opened', 'merge.finished', 'merge.conflict']),
     );
     expect(isCodingRole('FRONTEND')).toBe(true);
+    expect(RUN_FAILURE_DETAILS).toContain('repository_not_adopted');
     expect(isCodingRole('UI_UX')).toBe(false);
   });
 

@@ -60,7 +60,7 @@ export class LocalGitProvider implements GitProvider {
         () => true,
         () => false,
       );
-      if (!marked) throw new GitProviderError('provider_not_found', 'The existing repository was not created by AI Company (no template marker); it is not used.', false);
+      if (!marked) throw new GitProviderError('repository_not_adopted', 'A repository with this name already exists and was not created by AI Company (no template marker); it is not used.', false);
       await this.installHook(bare);
       return info(existing, false);
     }

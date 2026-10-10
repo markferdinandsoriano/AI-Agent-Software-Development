@@ -22,6 +22,7 @@
   },
   "devDependencies": {
     "@aico/config": "workspace:*",
+    "@aico/test-support": "workspace:*",
     "@types/node": "24.19.1",
     "@types/pg": "8.23.1",
     "embedded-postgres": "17.10.0-beta.17",

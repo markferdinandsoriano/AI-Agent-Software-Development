@@ -147,7 +147,7 @@ export class GitHubGitProvider implements GitProvider {
       // Adopt only a repository created from the template (S-L5).
       const marker = await this.call('GET', `/repos/${owner}/${name}/contents/${TEMPLATE_MARKER_PATH}?ref=main`, 'checking the template marker', undefined, [404]);
       if (marker.status === 404) {
-        throw new GitProviderError('provider_not_found', 'The existing GitHub repository was not created by AI Company (no template marker); it is not used.', false);
+        throw new GitProviderError('repository_not_adopted', 'A GitHub repository with this name already exists and was not created by AI Company (no template marker); it is not used.', false);
       }
     }
     if (!mainSha) {

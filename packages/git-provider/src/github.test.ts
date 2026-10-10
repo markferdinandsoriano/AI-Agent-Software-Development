@@ -109,7 +109,7 @@ describe('GitHub driver request shapes (AC-15)', () => {
       return { status: 200 };
     });
     await expect(provider(fetch).ensureRepository({ projectId: '01920000-0000-7000-8000-000000000001', projectName: 'Todo' })).rejects.toMatchObject({
-      failure: 'provider_not_found',
+      failure: 'repository_not_adopted',
       retryable: false,
     });
     expect(calls.some((c) => c.url.endsWith('/protection'))).toBe(false);
