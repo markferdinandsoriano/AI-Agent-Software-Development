@@ -17,6 +17,8 @@ export default defineConfig(
       '**/playwright-report/**',
       '**/test-results/**',
       '**/next-env.d.ts',
+      // The project template agents start from: its own tooling, never linted or built with the monorepo's.
+      'packages/git-provider/template/**',
     ],
   },
   js.configs.recommended,

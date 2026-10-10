@@ -1,0 +1,244 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { git, SHA_PATTERN } from './git.ts';
+import { CHECKS_STATUS_CONTEXT, type CommitStatusState, type GitProvider, GitProviderError, type RepositoryInfo } from './provider.ts';
+import { createTemplateCommit, templateDir as defaultTemplateDir } from './template.ts';
+import type { GitWorkspace } from './workspace.ts';
+
+export type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal }) => Promise<{
+  status: number;
+  headers: { get(name: string): string | null };
+  json(): Promise<unknown>;
+}>;
+
+export interface GitHubProviderOptions {
+  /** Fine-grained token (GITHUB_TOKEN), read from the worker's environment only. Never logged or stored. */
+  token: string;
+  /** User or organization that owns the project repositories (GITHUB_OWNER). */
+  owner: string;
+  apiUrl?: string;
+  /** https host for git (default github.com). */
+  gitHost?: string;
+  fetch?: FetchLike;
+  templateDir?: string;
+  /** Repository visibility (a private repository needs a plan with branch protection). Default true. */
+  privateRepositories?: boolean;
+}
+
+const OWNER_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+const NAME_PATTERN = /^[A-Za-z0-9._-]{1,100}$/;
+
+/** `aico-<slug of the project name>-<first 8 of the project id>`: unique per project, safe in URLs and refs. */
+export function githubRepositoryName(projectName: string, projectId: string): string {
+  const slug = projectName
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40);
+  return `aico-${slug || 'project'}-${projectId.slice(0, 8)}`;
+}
+
+/**
+ * The `github` driver (ADR 0011): a repository per project under the owner, created from the template, `main`
+ * protected (pull request required, status `aico/checks` required), commit statuses published by the orchestrator and
+ * merges through the REST API. Provisioning fails closed when protection cannot be applied (A-13).
+ */
+export class GitHubGitProvider implements GitProvider {
+  readonly kind = 'github' as const;
+  readonly protocol = 'https' as const;
+  private readonly apiUrl: string;
+  private readonly gitHost: string;
+  private readonly fetch: FetchLike;
+  private readonly templateDir: string;
+  /** A true private field: the token never appears when the provider is logged or serialized. */
+  readonly #token: string;
+  private readonly options: Omit<GitHubProviderOptions, 'token'>;
+
+  constructor(options: GitHubProviderOptions) {
+    if (!options.token) throw new Error('The github provider needs GITHUB_TOKEN.');
+    const { token, ...rest } = options;
+    this.#token = token;
+    this.options = rest;
+    if (!OWNER_PATTERN.test(options.owner)) throw new Error('GITHUB_OWNER is not a valid GitHub user or organization name.');
+    this.apiUrl = (options.apiUrl ?? 'https://api.github.com').replace(/\/$/, '');
+    this.gitHost = options.gitHost ?? 'github.com';
+    this.fetch = options.fetch ?? (globalThis.fetch as unknown as FetchLike);
+    this.templateDir = options.templateDir ?? defaultTemplateDir();
+  }
+
+  remoteUrl(name: string): string {
+    if (!NAME_PATTERN.test(name)) throw new Error('Invalid repository name.');
+    // No credentials in the URL: they travel in an http.extraHeader set through the environment.
+    return `https://${this.gitHost}/${this.options.owner}/${name}.git`;
+  }
+
+  /** `http.<url>.extraHeader` through GIT_CONFIG_COUNT/KEY/VALUE: never in argv, the remote URL or .git/config (REQ-17). */
+  gitAuthEnv(): Record<string, string> {
+    const basic = Buffer.from(`x-access-token:${this.#token}`, 'utf8').toString('base64');
+    return {
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: `http.https://${this.gitHost}/.extraheader`,
+      GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${basic}`,
+    };
+  }
+
+  /**
+   * Maps a failed status to a user-safe, categorized error (REQ-25). The response body is never read into the error:
+   * it could echo request data.
+   */
+  private fail(status: number, headers: { get(name: string): string | null } | null, what: string): never {
+    const retryAfter = Number(headers?.get('retry-after') ?? '') || null;
+    const rateLimited = status === 429 || (status === 403 && (retryAfter !== null || headers?.get('x-ratelimit-remaining') === '0'));
+    if (rateLimited) throw new GitProviderError('provider_unavailable', `GitHub asked to slow down while ${what}.`, true, retryAfter);
+    if (status >= 500) throw new GitProviderError('provider_unavailable', `GitHub failed while ${what} (status ${status}).`, true);
+    if (status === 401 || status === 403) throw new GitProviderError('provider_refused', `GitHub refused the worker's token while ${what}.`, false);
+    if (status === 404) throw new GitProviderError('provider_not_found', `GitHub could not find the repository or owner while ${what}.`, false);
+    throw new GitProviderError('provider_unavailable', `GitHub rejected the request while ${what} (status ${status}).`, false);
+  }
+
+  private async call<T>(method: string, route: string, what: string, body?: unknown, ok: number[] = []): Promise<{ status: number; data: T }> {
+    let response;
+    try {
+      response = await this.fetch(`${this.apiUrl}${route}`, {
+        method,
+        headers: {
+          accept: 'application/vnd.github+json',
+          authorization: `Bearer ${this.#token}`,
+          'x-github-api-version': '2022-11-28',
+          'user-agent': 'ai-company-worker',
+          ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+    } catch {
+      throw new GitProviderError('provider_unavailable', `GitHub did not respond while ${what}.`, true);
+    }
+    if ((response.status >= 200 && response.status < 300) || ok.includes(response.status)) {
+      const data = (response.status === 204 ? null : await response.json().catch(() => null)) as T;
+      return { status: response.status, data };
+    }
+    return this.fail(response.status, response.headers, what);
+  }
+
+  async ensureRepository(input: { projectId: string; projectName: string }): Promise<RepositoryInfo> {
+    const name = githubRepositoryName(input.projectName, input.projectId);
+    const owner = this.options.owner;
+    const existing = await this.call<{ html_url?: string; default_branch?: string }>('GET', `/repos/${owner}/${name}`, 'looking up the repository', undefined, [404]);
+    let created = false;
+    let htmlUrl = existing.data?.html_url ?? `https://${this.gitHost}/${owner}/${name}`;
+    if (existing.status === 404) {
+      const account = await this.call<{ type?: string }>('GET', `/users/${owner}`, 'looking up the owner');
+      const route = account.data?.type === 'Organization' ? `/orgs/${owner}/repos` : '/user/repos';
+      const made = await this.call<{ html_url?: string }>('POST', route, 'creating the repository', {
+        name,
+        private: this.options.privateRepositories ?? true,
+        auto_init: false,
+        has_wiki: false,
+        description: `AI Company project ${input.projectId}`,
+      });
+      htmlUrl = made.data?.html_url ?? htmlUrl;
+      created = true;
+    }
+    let mainSha = await this.branchSha(name, 'main');
+    if (!mainSha) {
+      // Push the template as main (protection is not applied yet, so this is the only direct push to main).
+      const scratch = await mkdtemp(path.join(tmpdir(), 'aico-github-template-'));
+      try {
+        await git(['init', '--quiet', '--bare'], { gitDir: scratch });
+        const commit = await createTemplateCommit({ gitDir: scratch, templateDir: this.templateDir });
+        await git(['push', '--quiet', '--no-verify', this.remoteUrl(name), `${commit}:refs/heads/main`], {
+          gitDir: scratch,
+          protocol: 'https',
+          env: this.gitAuthEnv(),
+          timeoutMs: 120_000,
+        }).catch(() => {
+          throw new GitProviderError('provider_unavailable', 'Pushing the project template to GitHub failed.', true);
+        });
+        mainSha = commit;
+      } finally {
+        await rm(scratch, { recursive: true, force: true });
+      }
+    }
+    await this.protectMain(name);
+    return { name, defaultBranch: 'main', externalUrl: htmlUrl, mainSha, created };
+  }
+
+  private async branchSha(name: string, branch: string): Promise<string | null> {
+    const result = await this.call<{ commit?: { sha?: string } }>('GET', `/repos/${this.options.owner}/${name}/branches/${branch}`, 'reading the default branch', undefined, [404]);
+    const sha = result.status === 404 ? null : (result.data?.commit?.sha ?? null);
+    return sha && SHA_PATTERN.test(sha) ? sha : null;
+  }
+
+  /** Pull request required, `aico/checks` required and up to date. Fails closed (A-13). */
+  private async protectMain(name: string): Promise<void> {
+    try {
+      await this.call('PUT', `/repos/${this.options.owner}/${name}/branches/main/protection`, 'protecting main', {
+        required_status_checks: { strict: true, contexts: [CHECKS_STATUS_CONTEXT] },
+        enforce_admins: false,
+        required_pull_request_reviews: { required_approving_review_count: 0 },
+        restrictions: null,
+        allow_force_pushes: false,
+        allow_deletions: false,
+      });
+    } catch (error) {
+      if (error instanceof GitProviderError && !error.retryable) {
+        throw new GitProviderError(
+          'branch_protection_unavailable',
+          'GitHub would not apply branch protection to main, so the repository is not used (A-13).',
+          false,
+        );
+      }
+      throw error;
+    }
+  }
+
+  async openPullRequest(input: { name: string; branch: string; title: string; body: string; defaultBranch: string }): Promise<{ number: number; externalUrl: string | null }> {
+    const result = await this.call<{ number?: number; html_url?: string }>('POST', `/repos/${this.options.owner}/${input.name}/pulls`, 'opening the pull request', {
+      title: input.title.slice(0, 250),
+      head: input.branch,
+      base: input.defaultBranch,
+      body: input.body,
+      maintainer_can_modify: false,
+    });
+    const number = result.data?.number;
+    if (!Number.isInteger(number) || (number as number) < 1) throw new GitProviderError('provider_unavailable', 'GitHub returned no pull request number.', true);
+    return { number: number as number, externalUrl: result.data?.html_url ?? null };
+  }
+
+  async publishStatus(input: { name: string; sha: string; state: CommitStatusState; description: string }): Promise<void> {
+    if (!SHA_PATTERN.test(input.sha)) throw new Error('Invalid commit.');
+    await this.call('POST', `/repos/${this.options.owner}/${input.name}/statuses/${input.sha}`, 'publishing the check status', {
+      state: input.state,
+      context: CHECKS_STATUS_CONTEXT,
+      description: input.description.slice(0, 140),
+    });
+  }
+
+  /** Squash-merges through the API, only if the head is still `headSha` (409 otherwise). */
+  async merge(input: { name: string; number: number; headSha: string; title: string; message: string; workspace: GitWorkspace }): Promise<{ mergedSha: string }> {
+    const result = await this.call<{ sha?: string; merged?: boolean }>(
+      'PUT',
+      `/repos/${this.options.owner}/${input.name}/pulls/${input.number}/merge`,
+      'merging the pull request',
+      { merge_method: 'squash', sha: input.headSha, commit_title: input.title.slice(0, 250), commit_message: input.message },
+      [405, 409],
+    );
+    if (result.status === 405 || result.status === 409 || !result.data?.merged || !result.data.sha || !SHA_PATTERN.test(result.data.sha)) {
+      throw new GitProviderError('provider_unavailable', 'GitHub did not merge the pull request (its head or main changed); it will be retried.', true);
+    }
+    return { mergedSha: result.data.sha };
+  }
+
+  async mergedState(input: { name: string; number: number }): Promise<{ merged: boolean; mergedSha: string | null }> {
+    const result = await this.call<{ merged?: boolean; merge_commit_sha?: string | null }>('GET', `/repos/${this.options.owner}/${input.name}/pulls/${input.number}`, 'reading the pull request');
+    const merged = result.data?.merged === true;
+    const sha = result.data?.merge_commit_sha ?? null;
+    return { merged, mergedSha: merged && sha && SHA_PATTERN.test(sha) ? sha : null };
+  }
+
+  async closePullRequest(input: { name: string; number: number }): Promise<void> {
+    await this.call('PATCH', `/repos/${this.options.owner}/${input.name}/pulls/${input.number}`, 'closing the pull request', { state: 'closed' });
+  }
+}

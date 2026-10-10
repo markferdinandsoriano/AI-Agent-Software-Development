@@ -1,0 +1,17 @@
+{
+  "name": "@aico/git-provider",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "eslint .",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@aico/config": "workspace:*",
+    "@aico/execution-sandbox": "workspace:*",
+    "@types/node": "24.19.1",
+    "vitest": "5.0.3"
+  }
+}
