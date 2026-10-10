@@ -8,7 +8,6 @@ import {
   collectOrphans,
   createArtifactStore,
   FilesystemArtifactStore,
-  isArtifactStorageKey,
   MAX_ARTIFACT_OBJECT_BYTES,
   readOnlyArtifactStore,
   resolveArtifactStoreDir,
@@ -46,11 +45,12 @@ describe('uuidv7 and storage keys', () => {
     expect(a.slice(0, 13) <= b.slice(0, 13)).toBe(true);
   });
 
-  it('builds keys from validated ids only', () => {
+  it('builds keys from validated ids only', async () => {
     const value = ids();
     const key = artifactStorageKey(value);
     expect(key).toBe(`org/${value.organizationId}/project/${value.projectId}/artifact/${value.artifactId}.json`);
-    expect(isArtifactStorageKey(key)).toBe(true);
+    // The built key is accepted by the store's own key validation (exists() validates before touching the disk).
+    await expect(new FilesystemArtifactStore({ root: tempRoot() }).exists(key)).resolves.toBe(false);
     expect(() => artifactStorageKey({ ...value, projectId: '../../etc' })).toThrow(ArtifactStoreError);
     expect(() => artifactStorageKey({ ...value, artifactId: value.artifactId.toUpperCase() })).toThrow(ArtifactStoreError);
   });

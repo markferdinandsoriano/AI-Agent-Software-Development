@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { AGENT_ROLES, type AgentRole } from '../agents.ts';
-import { type ArtifactKind, ROLE_ARTIFACT_KINDS } from '../orchestration.ts';
+import { type ArtifactKind, PLANNING_ROLES, ROLE_ARTIFACT_KINDS } from '../orchestration.ts';
 import { hasNoNullCharacters, NULL_CHARACTER_MESSAGE } from './common.ts';
 
 /**
@@ -358,8 +358,8 @@ export function parseAgentOutput(schemaId: string, output: unknown): ParsedAgent
   }
 }
 
-/** The planning order: a role later in the list depends on every delegation of the roles before it. */
-const PRECEDENCE: readonly AgentRole[] = ['BUSINESS_ANALYST', 'PRODUCT_MANAGER', 'ENGINEERING_LEAD'];
+/** The planning order (PLANNING_ROLES): a role later in the list depends on every delegation of the roles before it. */
+const PRECEDENCE: readonly AgentRole[] = PLANNING_ROLES;
 
 /**
  * Merges the orchestrator's precedence edges BA → PM → ENGINEERING_LEAD into the CEO's `dependsOn` (REQ-6): a PM
