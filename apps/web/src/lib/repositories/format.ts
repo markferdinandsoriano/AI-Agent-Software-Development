@@ -111,7 +111,7 @@ export function checkExplanation(run: { status: string; exitCode: number | null;
 }
 
 /** Checks a merged or closed pull request never finished (`not_run`): neutral words, never a failure. */
-const CHECKS_NOT_RUN = { label: 'Not run', description: 'Checks did not finish before this pull request was closed.' } as const;
+const CHECKS_NOT_RUN = { label: 'Not run', description: 'Checks did not finish before this pull request was merged or closed.' } as const;
 
 /**
  * The check summary of one head commit (§1.5): short phrases with a status word, first match wins. `not_run` comes

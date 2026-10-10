@@ -43,7 +43,7 @@ describe('Engineering tasks on the project page (Phase 4 ux §7.2)', () => {
     );
     render(<TaskTree project={{ ...base, tasks }} manage />);
     const web = within(screen.getByRole('list', { name: 'Engineering tasks from Eli Lead' })).getByRole('article', { name: 'Build the web pages' });
-    expect(web).toHaveTextContent('Not run Checks did not finish before this pull request was closed.');
+    expect(web).toHaveTextContent('Not run. Checks did not finish before this pull request was merged or closed.');
     expect(web).not.toHaveTextContent('Checks incomplete');
     expect(web).toHaveTextContent('Merge: Closed: project cancelled');
   });

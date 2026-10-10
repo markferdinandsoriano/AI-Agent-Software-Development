@@ -65,8 +65,49 @@ describe('PullRequestTable and BranchList (ux §4.2–4.3)', () => {
     });
     render(<PullRequestTable items={[closed]} />);
     const row = within(screen.getByRole('region', { name: 'Pull requests' })).getAllByRole('row')[1]!;
-    expect(row).toHaveTextContent('Not run Checks did not finish before this pull request was closed.');
+    expect(row).toHaveTextContent('Not run. Checks did not finish before this pull request was merged or closed.');
     expect(row).not.toHaveTextContent('Checks running');
+  });
+
+  it('shows “Not run” for a merged pull request whose checks never finished, with the merged-or-closed reason', () => {
+    const merged = pullRequestSummary({
+      status: 'merged',
+      mergeState: 'merged',
+      task: { ...pullRequestSummary().task, status: 'succeeded' },
+      checks: { state: 'not_run', steps: [{ step: 'install', status: 'passed' }, { step: 'build', status: 'passed' }, { step: 'test', status: null }] },
+      mergedAt: '2026-10-10T10:00:00.000Z',
+    });
+    render(<PullRequestTable items={[merged]} />);
+    const row = within(screen.getByRole('region', { name: 'Pull requests' })).getAllByRole('row')[1]!;
+    expect(row).toHaveTextContent('Not run. Checks did not finish before this pull request was merged or closed.');
+    expect(row).not.toHaveTextContent('Checks incomplete');
+    // The pause between label and reason is screen-reader only; the visual stays two lines.
+    expect(within(row).getByText('.', { selector: '.sr-only', normalizer: (t) => t.trim() })).toBeInTheDocument();
+  });
+
+  it('puts the check state on the phone line after status and merge, hidden from tablet up so it never shows twice', () => {
+    const closed = pullRequestSummary({
+      status: 'closed',
+      closedReason: 'cancelled',
+      mergeState: 'closed_cancelled',
+      checks: { state: 'not_run', steps: [{ step: 'install', status: 'passed' }, { step: 'build', status: null }, { step: 'test', status: null }] },
+      closedAt: '2026-10-10T10:00:00.000Z',
+    });
+    const passed = pullRequestSummary({
+      status: 'merged',
+      mergeState: 'merged',
+      task: { ...pullRequestSummary().task, status: 'succeeded' },
+      checks: { state: 'passed', steps: [{ step: 'install', status: 'passed' }, { step: 'build', status: 'passed' }, { step: 'test', status: 'passed' }] },
+      mergedAt: '2026-10-10T10:00:00.000Z',
+    });
+    render(<PullRequestTable items={[closed, passed]} />);
+    const rows = within(screen.getByRole('region', { name: 'Pull requests' })).getAllByRole('row');
+    const phoneLine = (row: HTMLElement) => within(row).getByRole('rowheader').querySelector('.sm\\:hidden');
+    expect(phoneLine(rows[1]!)).toHaveTextContent(/^Closed · Closed: project cancelled · Not run$/);
+    expect(phoneLine(rows[2]!)).toHaveTextContent(/^Merged · Merged · Checks passed$/);
+    // The Checks column is the tablet-and-up copy.
+    const checksCell = within(rows[1]!).getAllByRole('cell')[2]!;
+    expect(checksCell).toHaveClass('hidden', 'sm:table-cell');
   });
 
   it('lists main first, then one branch per pull request with its link and status word', () => {

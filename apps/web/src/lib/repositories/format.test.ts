@@ -132,7 +132,7 @@ describe('checkSummaryText (ux §1.5, first match wins)', () => {
     const notRun = (statuses: (CheckRun['status'] | null)[]): CheckSummary => ({ ...summary(statuses), state: 'not_run' });
     expect(checkSummaryText(notRun(['passed', null, null]), true)).toBe('Not run');
     expect(checkSummaryText(notRun([null, null, null]), false)).toBe('Not run');
-    expect(checkSummaryDescription(notRun(['passed', null, null]))).toBe('Checks did not finish before this pull request was closed.');
+    expect(checkSummaryDescription(notRun(['passed', null, null]))).toBe('Checks did not finish before this pull request was merged or closed.');
     // Failures still win, and other states carry no description.
     expect(checkSummaryText({ ...summary(['passed', 'failed', null]), state: 'failed' }, false)).toBe('Checks failed: Build');
     expect(checkSummaryDescription(summary(['passed', null, null]))).toBeNull();

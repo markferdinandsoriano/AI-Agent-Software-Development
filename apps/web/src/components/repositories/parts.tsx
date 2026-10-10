@@ -35,7 +35,8 @@ export const CheckStatusBadge = ({ status }: { status: string }) => {
 
 /**
  * The check summary phrase (§1.5) as plain text, never tinted. `not_run` adds its reason as a muted line below, so a
- * closed pull request's unfinished checks read as neutral, not as a failure.
+ * merged or closed pull request's unfinished checks read as neutral, not as a failure. A screen-reader-only ". "
+ * separates the label from the reason so they aren't read as one phrase.
  */
 export function CheckSummaryText({ summary, running }: { summary: CheckSummary; running: boolean }) {
   const description = checkSummaryDescription(summary);
@@ -44,7 +45,8 @@ export function CheckSummaryText({ summary, running }: { summary: CheckSummary; 
       {checkSummaryText(summary, running)}
       {description ? (
         <>
-          {' '}
+          {/* A spoken pause between label and reason (W-3); visually the reason is its own line. */}
+          <span className="sr-only">. </span>
           <span className="block text-xs text-muted-foreground">{description}</span>
         </>
       ) : null}

@@ -2,7 +2,7 @@ import Link from 'next/link';
 import type { PullRequestSummary, RepositoryBranch } from '@aico/shared';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableRowHeader } from '@aico/ui';
 import { formatDateTime } from '@/lib/format';
-import { mergeShort, pullRequestStatusBadge, pullRequestStatusWord } from '@/lib/repositories/format';
+import { checkSummaryText, mergeShort, pullRequestStatusBadge, pullRequestStatusWord } from '@/lib/repositories/format';
 import { CheckSummaryText, LINK, MONO, PullRequestStatusBadge } from './parts';
 
 const TABLET_UP = 'hidden sm:table-cell';
@@ -12,7 +12,8 @@ const updatedAt = (pr: PullRequestSummary) => pr.mergedAt ?? pr.closedAt ?? pr.c
 
 /**
  * A repository's pull requests, newest first (Phase 4 ux §4.2). The title is the row's only link. Phones keep the row
- * header (status and merge line, then the branch); tablets add the state columns; desktops show all seven.
+ * header (a status, merge and checks line, then the branch); tablets add the state columns, which take over the checks
+ * so they never show twice; desktops show all seven.
  */
 export function PullRequestTable({ items }: { items: readonly PullRequestSummary[] }) {
   return (
@@ -38,7 +39,7 @@ export function PullRequestTable({ items }: { items: readonly PullRequestSummary
                   <span className="tabular-nums">#{pr.number}</span> {pr.title}
                 </Link>
                 <span className="block text-xs text-muted-foreground sm:hidden">
-                  {pullRequestStatusBadge(pr.status).label} · {mergeShort(pr.mergeState)}
+                  {pullRequestStatusBadge(pr.status).label} · {mergeShort(pr.mergeState)} · {checkSummaryText(pr.checks, pr.task.status === 'running')}
                 </span>
                 <span className="hidden text-xs text-muted-foreground [overflow-wrap:anywhere] sm:block lg:hidden">
                   {pr.task.title} · Updated <time dateTime={at}>{formatDateTime(at)}</time>
