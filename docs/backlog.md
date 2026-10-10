@@ -84,5 +84,13 @@ Isolated execution sandboxes; GitHub App integration (repositories, branches, pu
 ## Phase 5: Security and Quality Assurance
 Security and QA agents; dependency, secret and static scanning; test plan generation and execution; defect creation and remediation loops with retry limits; PR quality gates.
 
+Spec: [`docs/superpowers/specs/2026-10-11-phase5-security-quality-design.md`](superpowers/specs/2026-10-11-phase5-security-quality-design.md); ADRs 0012 (quality gates and scanning), 0013 (review agents and the remediation loop), 0014 (SECURITY and QA tasks through the coding pipeline). In short:
+1. Quality gate per pull request: install, build, test and secrets always; lint, audit, security review and QA review by organization policy (on by default, high and critical block). One required GitHub status, `aico/checks`.
+2. In-house secret scanner before push; ESLint in the sandbox from project template v2 (`--no-inline-config`, protected config); `npm audit` in a manifest-only container with registry network, cached per lockfile.
+3. Security and QA reviews as nested read-only agent runs (`Read`, `Glob`, `Grep`) with validated findings; the orchestrator decides the verdict.
+4. Defects, remediation by the coding agent (at most 2 rounds by default), then a `quality_gate` approval (accept the risk and merge, or reject).
+5. QA test plan before coding; planned SECURITY tasks are hardening changes and QA tasks write tests; retry runs tasks blocked for Phase 5 or for a missing agent (closes the Phase 4 `no_eligible_agent` follow-up).
+6. Pull request gate panel, Defects page, quality-gate approval card, test plan artifact, Quality settings. UX spec next (`2026-10-11-phase5-ux.md`).
+
 ## Phase 6: Autonomous Delivery
 Release orchestration, staging deployment and verification, approval policies, production deployment controls, release reports, multi-project execution.
