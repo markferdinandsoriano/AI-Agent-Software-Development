@@ -1,5 +1,5 @@
 import { Prisma } from '@aico/database';
-import type { ProjectAgentRef, ProjectDetail, ProjectRun, ProjectSummary, ProjectTask } from '@aico/shared';
+import type { ProjectAgentRef, ProjectDetail, ProjectRun, ProjectSummary, ProjectTask, StorageFailure } from '@aico/shared';
 
 export const ZERO_USD = '0.000000';
 
@@ -21,11 +21,18 @@ type AgentRefRow = Prisma.AgentGetPayload<{ select: typeof agentRefSelect }>;
 const userRef = { select: { id: true, name: true } } as const;
 export const projectInclude = { createdBy: userRef, pausedBy: userRef, cancelledBy: userRef } as const;
 /** Outputs are never loaded for the detail (REQ-21): they are served by GET /projects/:id/tasks/:taskId/output. */
-export const taskOmit = { output: true } as const;
+export const taskOmit = { output: true, artifactInputIds: true } as const;
 export const taskInclude = {
   assignee: { select: agentRefSelect },
   dependencies: { select: { dependsOnTaskId: true }, orderBy: { dependsOnTaskId: 'asc' } },
+  artifacts: { select: { id: true, kind: true, version: true, title: true }, orderBy: { version: 'asc' } },
 } as const;
+
+/** Which storage failure a `storage_error` run had: an unreadable input is final, a failed write is retried. */
+export function storageFailureOf(row: { failureCategory: string | null; retryable: boolean | null }): StorageFailure {
+  if (row.failureCategory !== 'storage_error') return null;
+  return row.retryable ? 'write_failed' : 'input_integrity';
+}
 export const runInclude = {
   agent: { select: agentRefSelect },
   agentConfigVersion: { select: { version: true } },
@@ -93,6 +100,9 @@ function toTask(row: TaskRow): ProjectTask {
     outputSchemaId: row.outputSchemaId as ProjectTask['outputSchemaId'],
     // A succeeded task always carries its accepted (validated) output; nothing else ever exposes one.
     hasOutput: row.status === 'succeeded' && row.outputSchemaId !== null,
+    artifacts: row.artifacts,
+    traceIds: row.traceIds,
+    estimate: row.estimate as ProjectTask['estimate'],
     attempts: row.attempts,
     maxAttempts: row.maxAttempts,
     createdAt: row.createdAt.toISOString(),
@@ -121,6 +131,7 @@ function toRun(row: RunRow, usage: RunUsage): ProjectRun {
     costUsd: formatUsd(usage.costUsd),
     failureCategory: row.failureCategory,
     failureMessage: row.failureMessage,
+    storageFailure: storageFailureOf(row),
     retryable: row.retryable,
     costUnknown: row.costUnknown,
     createdAt: row.createdAt.toISOString(),

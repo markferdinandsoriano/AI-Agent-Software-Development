@@ -1,4 +1,6 @@
+import path from 'node:path';
 import { z } from 'zod';
+import { ARTIFACT_STORE_DRIVERS } from '@aico/artifact-store';
 import { DEFAULT_DAILY_LIMIT_USD } from '@aico/shared';
 
 /** Mirrors what Fastify's `trustProxy` accepts: boolean, hop count, or a list of addresses/CIDRs/keywords. */
@@ -54,8 +56,22 @@ export const envSchema = z
       .string()
       .regex(/^\d{1,6}(\.\d{1,2})?$/, 'Expected a USD amount such as 5.00')
       .default(DEFAULT_DAILY_LIMIT_USD),
+    /** Artifact store driver (ADR 0009): `filesystem`; `s3` is reserved and refused at startup. */
+    ARTIFACT_STORE_DRIVER: z.enum(ARTIFACT_STORE_DRIVERS).default('filesystem'),
+    /**
+     * Absolute root of the filesystem store; default `<repo>/.data/artifacts` (A-8). Must be the worker's root: the
+     * API only reads (it never creates the directory).
+     */
+    ARTIFACT_STORE_DIR: z
+      .string()
+      .min(1)
+      .refine((value) => path.isAbsolute(value), 'Must be an absolute path')
+      .optional(),
   })
   .superRefine((env, ctx) => {
+    if (env.ARTIFACT_STORE_DRIVER === 's3') {
+      ctx.addIssue({ code: 'custom', path: ['ARTIFACT_STORE_DRIVER'], message: 's3 is not implemented yet (ADR 0009); use filesystem' });
+    }
     if (
       env.NODE_ENV === 'production' &&
       URL.canParse(env.WEB_ORIGIN) &&

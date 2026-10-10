@@ -31,4 +31,10 @@ describe('apps/api dependency rule (docs/architecture/overview.md)', () => {
   it('allows @aico/orchestration/control', async () => {
     expect(await restrictedImports("import { retryTask } from '@aico/orchestration/control';\nexport const used = retryTask;\n")).toEqual([]);
   });
+
+  it('allows @aico/artifact-store (read-only artifact access, Phase 3 C-6)', async () => {
+    expect(
+      await restrictedImports("import { createArtifactStore } from '@aico/artifact-store';\nexport const used = createArtifactStore;\n"),
+    ).toEqual([]);
+  });
 });

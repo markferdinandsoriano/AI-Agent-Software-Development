@@ -26,6 +26,8 @@ async function company() {
   await setOrganization(owner.organizationId, { requirePlanApproval: false });
   const ceo = await createAgentViaApi(app, owner, 'CEO');
   const ba = await createAgentViaApi(app, owner, 'BUSINESS_ANALYST');
+  await createAgentViaApi(app, owner, 'PRODUCT_MANAGER');
+  await createAgentViaApi(app, owner, 'ENGINEERING_LEAD');
   return { owner, ceo, ba };
 }
 
@@ -47,15 +49,28 @@ describe('GET /tasks', () => {
     const second = await startProject(app, owner, 'Second');
     const viewer = await createMemberSession(app, owner.organizationId, 'VIEWER');
 
-    const all = await list(viewer);
-    expect(all.items.map((t) => t.projectName)).toEqual(['Second', 'First', 'First', 'First']);
-    expect(all.counts).toMatchObject({ queued: 1, succeeded: 2, blocked: 1, pending: 0, awaiting_approval: 0 });
+    // First: CEO, EL, PM, BA succeeded; the CEO's FRONTEND delegation and 5 engineering tasks blocked.
+    const all = await list(viewer, '?limit=100');
+    expect(all.items.map((t) => t.projectName)).toEqual(['Second', ...Array.from({ length: 10 }, () => 'First')]);
+    expect(all.counts).toMatchObject({ queued: 1, succeeded: 4, blocked: 6, pending: 0, awaiting_approval: 0 });
     expect(JSON.stringify(all)).not.toContain('functionalRequirements');
     expect(all.items[0]).toMatchObject({ id: second.rootTaskId, status: 'queued', assigneeRole: 'CEO' });
 
-    const byProject = await list(viewer, `?projectId=${first.id}&status=succeeded&status=blocked`);
-    expect(byProject.items.map((t) => t.status).sort()).toEqual(['blocked', 'succeeded', 'succeeded']);
-    expect(byProject.counts.queued).toBe(0);
+    const byProject = await list(viewer, `?projectId=${first.id}&status=succeeded`);
+    expect(byProject.items.map((t) => t.status)).toEqual(['succeeded', 'succeeded', 'succeeded', 'succeeded']);
+    expect(byProject.counts).toMatchObject({ queued: 0, succeeded: 4, blocked: 6 });
+
+    // REQ-25, AC-18: the role filter narrows items and counts alike.
+    const frontend = await list(viewer, `?projectId=${first.id}&assigneeRole=FRONTEND`);
+    expect(frontend.items.map((t) => [t.assigneeRole, t.blockedReason])).toEqual([
+      ['FRONTEND', 'role_not_runnable_until_phase_4'],
+      ['FRONTEND', 'role_not_runnable_until_phase_4'],
+    ]);
+    expect(frontend.counts).toMatchObject({ blocked: 2, succeeded: 0, queued: 0 });
+    const laterPhase = await list(viewer, '?assigneeRole=SECURITY&assigneeRole=QA');
+    expect(laterPhase.items.map((t) => t.blockedReason)).toEqual(['role_not_runnable_until_phase_5', 'role_not_runnable_until_phase_5']);
+    expect(laterPhase.counts.blocked).toBe(2);
+    expect((await app.inject({ method: 'GET', url: '/api/v1/tasks?assigneeRole=JANITOR', headers: authed(viewer.cookie) })).statusCode).toBe(400);
 
     const byAgent = await list(viewer, `?assigneeAgentId=${ba.id}`);
     expect(byAgent.items).toHaveLength(1);

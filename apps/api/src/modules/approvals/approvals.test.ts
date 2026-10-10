@@ -6,6 +6,7 @@ import {
   createAgentViaApi,
   createMemberSession,
   createTestApp,
+  registerPlanningTeam,
   signUp,
   startProject,
   testPrisma,
@@ -22,8 +23,7 @@ afterAll(() => app.close());
 /** A new organization (plan approval on by default) whose CEO has proposed a plan. */
 async function proposedPlan() {
   const owner = await signUp(app);
-  await createAgentViaApi(app, owner, 'CEO');
-  await createAgentViaApi(app, owner, 'BUSINESS_ANALYST');
+  await registerPlanningTeam(app, owner);
   const project = await startProject(app, owner);
   await runProjectWork(project.id);
   const approval = await testPrisma.approval.findFirstOrThrow({ where: { subjectId: project.id } });
@@ -47,7 +47,15 @@ describe('GET /approvals', () => {
       status: 'pending',
       project: { id: project.id, name: 'Todo app', status: 'active' },
       decidedBy: null,
-      payload: { summary: expect.any(String), tasks: [{ role: 'BUSINESS_ANALYST', runnable: true }, { role: 'PRODUCT_MANAGER', runnable: false }] },
+      payload: {
+        summary: expect.any(String),
+        tasks: [
+          { role: 'ENGINEERING_LEAD', runnable: true, dependsOn: ['requirements', 'backlog'] },
+          { role: 'PRODUCT_MANAGER', runnable: true, dependsOn: ['requirements'] },
+          { role: 'BUSINESS_ANALYST', runnable: true, dependsOn: [] },
+          { role: 'FRONTEND', runnable: false, dependsOn: ['technical-plan'] },
+        ],
+      },
     });
     const badge = approvalListResponseSchema.parse(
       (await app.inject({ method: 'GET', url: '/api/v1/approvals?limit=1&status=pending', headers: authed(viewer.cookie) })).json(),

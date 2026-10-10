@@ -3,9 +3,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { errorResponseSchema, MAX_ACTIVE_PROJECTS_PER_ORGANIZATION, projectDetailSchema, taskOutputResponseSchema } from '@aico/shared';
 import {
   authed,
-  createAgentViaApi,
   createMemberSession,
   createTestApp,
+  registerPlanningTeam,
   setOrganization,
   signUp,
   startProject,
@@ -23,8 +23,7 @@ afterAll(() => app.close());
 async function company(options: { requirePlanApproval?: boolean } = {}) {
   const owner = await signUp(app);
   await setOrganization(owner.organizationId, { requirePlanApproval: options.requirePlanApproval ?? false });
-  await createAgentViaApi(app, owner, 'CEO');
-  await createAgentViaApi(app, owner, 'BUSINESS_ANALYST');
+  await registerPlanningTeam(app, owner);
   return owner;
 }
 
@@ -155,7 +154,7 @@ describe('GET /projects/:id and task outputs', () => {
     expect(detail.status).toBe('completed');
     for (const task of detail.tasks) expect(task).not.toHaveProperty('output');
     const root = detail.tasks[0]!;
-    const pm = detail.tasks.find((t) => t.assigneeRole === 'PRODUCT_MANAGER')!;
+    const pm = detail.tasks.find((t) => t.assigneeRole === 'FRONTEND')!;
     expect(root.hasOutput).toBe(true);
     expect(pm.hasOutput).toBe(false);
     expect(detail.runs.every((run) => run.costUnknown === false)).toBe(true);

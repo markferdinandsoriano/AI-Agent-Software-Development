@@ -9,7 +9,17 @@ import {
   memberListResponseSchema,
   projectDetailSchema,
 } from '@aico/shared';
-import { authed, createAgentViaApi, createMemberSession, createTestApp, signUp, startProject, testPrisma, uniqueEmail } from '../test/helpers.ts';
+import {
+  authed,
+  createAgentViaApi,
+  createMemberSession,
+  createTestApp,
+  setOrganization,
+  signUp,
+  startProject,
+  testPrisma,
+  uniqueEmail,
+} from '../test/helpers.ts';
 import { runProjectWork } from '../test/orchestration.ts';
 
 let app: FastifyInstance;
@@ -88,6 +98,15 @@ describe('organization isolation', () => {
     const aApproval = await testPrisma.approval.findFirstOrThrow({ where: { subjectId: aProject.id } });
     const aFailed = await testPrisma.task.findFirstOrThrow({ where: { projectId: aProject.id, assigneeRole: 'BUSINESS_ANALYST' } });
     await testPrisma.task.update({ where: { id: aFailed.id }, data: { status: 'failed', finishedAt: new Date() } });
+    // A second project of A runs the whole planning chain (no approval), so A has artifacts and handoffs.
+    await setOrganization(a.organizationId, { requirePlanApproval: false });
+    await createAgentViaApi(app, a, 'PRODUCT_MANAGER');
+    await createAgentViaApi(app, a, 'ENGINEERING_LEAD');
+    const aPlanned = await startProject(app, a, 'A planned');
+    await runProjectWork(aPlanned.id);
+    const aArtifacts = await testPrisma.artifact.findMany({ where: { projectId: aPlanned.id } });
+    expect(aArtifacts).toHaveLength(3);
+    const aArtifact = aArtifacts[0]!;
 
     const headers = authed(b.cookie);
     const attempts = [
@@ -111,6 +130,9 @@ describe('organization isolation', () => {
       { method: 'DELETE', url: `/api/v1/members/${aMembership.id}` },
       { method: 'DELETE', url: `/api/v1/invitations/${aInvitation.id}` },
       { method: 'GET', url: `/api/v1/projects/${aProject.id}` },
+      { method: 'GET', url: `/api/v1/projects/${aPlanned.id}/handoffs` },
+      { method: 'GET', url: `/api/v1/artifacts/${aArtifact.id}` },
+      { method: 'GET', url: `/api/v1/artifacts/${aArtifact.id}/markdown` },
     ] as const;
     for (const attempt of attempts) {
       const response = await app.inject({ ...attempt, headers });
@@ -134,6 +156,11 @@ describe('organization isolation', () => {
         `/api/v1/approvals?cursor=${aApproval.id}`,
         '/api/v1/usage?range=30d',
         '/api/v1/organization/settings',
+        '/api/v1/artifacts',
+        '/api/v1/artifacts?allVersions=true',
+        `/api/v1/artifacts?projectId=${aPlanned.id}`,
+        `/api/v1/artifacts?cursor=${aArtifact.id}`,
+        `/api/v1/tasks?projectId=${aPlanned.id}&assigneeRole=FRONTEND`,
       ].map(
         async (url) => (await app.inject({ method: 'GET', url, headers })).body,
       ),
@@ -150,6 +177,8 @@ describe('organization isolation', () => {
       aRun.id,
       aApproval.id,
       aFailed.id,
+      aPlanned.id,
+      ...aArtifacts.map((artifact) => artifact.id),
     ];
     for (const body of listings) {
       for (const id of [...aIds, aInviteeEmail, 'Secret A brief']) expect(body).not.toContain(id);
@@ -286,6 +315,29 @@ describe('organization isolation', () => {
     }
     expect((await testPrisma.project.findUniqueOrThrow({ where: { id: project.id } })).status).toBe('active');
     expect((await testPrisma.approval.findUniqueOrThrow({ where: { id: approval.id } })).status).toBe('pending');
+  });
+
+  it('lets viewers read every Phase 3 resource (no new mutations exist)', async () => {
+    const owner = await signUp(app);
+    await setOrganization(owner.organizationId, { requirePlanApproval: false });
+    for (const role of ['CEO', 'BUSINESS_ANALYST', 'PRODUCT_MANAGER', 'ENGINEERING_LEAD'] as const) await createAgentViaApi(app, owner, role);
+    const project = await startProject(app, owner);
+    await runProjectWork(project.id);
+    const artifact = await testPrisma.artifact.findFirstOrThrow({ where: { projectId: project.id } });
+    const viewer = await createMemberSession(app, owner.organizationId, 'VIEWER');
+    for (const url of [
+      '/api/v1/artifacts',
+      `/api/v1/artifacts?projectId=${project.id}&kind=requirements&allVersions=true`,
+      `/api/v1/artifacts/${artifact.id}`,
+      `/api/v1/artifacts/${artifact.id}/markdown`,
+      `/api/v1/projects/${project.id}/handoffs`,
+      `/api/v1/tasks?assigneeRole=QA`,
+    ]) {
+      expect((await app.inject({ method: 'GET', url, headers: authed(viewer.cookie) })).statusCode, url).toBe(200);
+    }
+    for (const method of ['POST', 'PATCH', 'PUT', 'DELETE'] as const) {
+      expect((await app.inject({ method, url: `/api/v1/artifacts/${artifact.id}`, headers: authed(owner.cookie) })).statusCode).toBe(404);
+    }
   });
 
   it('forbids organization settings changes for admins (owner only)', async () => {

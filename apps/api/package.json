@@ -12,6 +12,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@aico/artifact-store": "workspace:*",
     "@aico/database": "workspace:*",
     "@aico/orchestration": "workspace:*",
     "@aico/shared": "workspace:*",

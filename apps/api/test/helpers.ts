@@ -1,4 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { FilesystemArtifactStore } from '@aico/artifact-store';
 import type { Writable } from 'node:stream';
 import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 import { createPrismaClient, type PrismaClient } from '@aico/database';
@@ -10,6 +14,10 @@ import { type Env, loadEnv } from '../src/env.ts';
 import { hashPassword } from '../src/modules/auth/password.ts';
 
 export const testPrisma = createPrismaClient(TEST_DATABASE_URL);
+/** One store per test process, shared by the app under test and the test orchestrator (A-8: same root). */
+export const testArtifactStore = new FilesystemArtifactStore({
+  root: path.join(mkdtempSync(path.join(tmpdir(), 'aico-api-artifacts-')), 'artifacts-test'),
+});
 export const WEB_ORIGIN = 'http://localhost:4000';
 export const TEST_PASSWORD = 'correct horse battery staple';
 export const CLIENT_HEADERS = { [CLIENT_HEADER_NAME]: CLIENT_HEADER_VALUE };
@@ -45,6 +53,7 @@ export async function createTestApp(
     {
       prisma,
       env: testEnv(overrides),
+      artifactStore: testArtifactStore,
       ...(options.events ? { events: options.events(prisma) } : {}),
     },
     { logStream: options.logStream },
@@ -148,13 +157,19 @@ const agentConfig = {
 export async function createAgentViaApi(
   app: FastifyInstance,
   session: TestSession,
-  role: 'CEO' | 'BUSINESS_ANALYST' | 'QA',
+  role: 'CEO' | 'BUSINESS_ANALYST' | 'PRODUCT_MANAGER' | 'ENGINEERING_LEAD' | 'QA',
   overrides: { name?: string; dailyCostLimitUsd?: string | null; maxTokensPerRun?: number | null } = {},
 ): Promise<{ id: string; departmentId: string }> {
   const departments = (await app.inject({ method: 'GET', url: '/api/v1/departments', headers: authed(session.cookie) })).json() as {
     items: { id: string; name: string }[];
   };
-  const departmentName = role === 'CEO' ? 'Executive Office' : role === 'BUSINESS_ANALYST' ? 'Business Analysis' : 'Quality Assurance';
+  const departmentName = {
+    CEO: 'Executive Office',
+    BUSINESS_ANALYST: 'Business Analysis',
+    PRODUCT_MANAGER: 'Product Management',
+    ENGINEERING_LEAD: 'Engineering',
+    QA: 'Quality Assurance',
+  }[role];
   const department = departments.items.find((d) => d.name === departmentName) ?? departments.items[0]!;
   const { name, ...config } = overrides;
   const response = await app.inject({
@@ -165,6 +180,11 @@ export async function createAgentViaApi(
   });
   if (response.statusCode !== 201) throw new Error(`Agent creation failed (${response.statusCode}): ${response.body}`);
   return response.json() as { id: string; departmentId: string };
+}
+
+/** The Phase 3 planning team: CEO, Business Analyst, Product Manager and Engineering Lead (C-9). */
+export async function registerPlanningTeam(app: FastifyInstance, session: TestSession): Promise<void> {
+  for (const role of ['CEO', 'BUSINESS_ANALYST', 'PRODUCT_MANAGER', 'ENGINEERING_LEAD'] as const) await createAgentViaApi(app, session, role);
 }
 
 /** Sets organization settings directly (tests that predate or bypass PATCH /organization/settings). */

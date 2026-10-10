@@ -4,6 +4,7 @@ import root from '../../eslint.config.js';
 /**
  * Dependency rule (docs/architecture/overview.md): the API may use only the control subpath of the orchestration
  * package. The orchestration root and the agent runtime would pull model-transport code into the API process.
+ * `@aico/artifact-store` is allowed (Phase 3, C-6): the API reads artifacts through its `ArtifactReader` interface.
  */
 export default defineConfig(root, {
   files: ['**/*.ts'],
