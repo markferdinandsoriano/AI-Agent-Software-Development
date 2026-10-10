@@ -179,7 +179,9 @@ describe('GET /artifacts/:id/markdown (REQ-23, AC-15)', () => {
 });
 
 describe('GET /projects/:id/handoffs (REQ-24, AC-16)', () => {
-  it('returns the root, the delegations and the engineering tasks in order with artifacts in and out', async () => {
+  it('returns the root, the delegations and the engineering tasks in execution order with artifacts in and out (Q-1)', async () => {
+    // Given the fake CEO plan, which lists the technical plan first, then the backlog, then the requirements,
+    // when the chain has run, then the timeline follows the dependency order: BA, then PM, then Eng Lead.
     const { owner, project, requirements, backlog, plan } = await plannedProject();
     const viewer = await createMemberSession(app, owner.organizationId, 'VIEWER');
     const response = await get(viewer, `/projects/${project.id}/handoffs`);
@@ -188,19 +190,22 @@ describe('GET /projects/:id/handoffs (REQ-24, AC-16)', () => {
     expect(timeline).toMatchObject({ projectId: project.id, truncated: false });
     expect(timeline.items.map((h) => [h.from.kind, h.from.role, h.to.role, h.task.status])).toEqual([
       ['owner', null, 'CEO', 'succeeded'],
-      ['agent', 'CEO', 'ENGINEERING_LEAD', 'succeeded'],
-      ['agent', 'CEO', 'PRODUCT_MANAGER', 'succeeded'],
       ['agent', 'CEO', 'BUSINESS_ANALYST', 'succeeded'],
+      ['agent', 'CEO', 'PRODUCT_MANAGER', 'succeeded'],
+      ['agent', 'CEO', 'ENGINEERING_LEAD', 'succeeded'],
       ['agent', 'CEO', 'FRONTEND', 'blocked'],
       ...['UI_UX', 'BACKEND', 'FRONTEND', 'SECURITY', 'QA'].map((role) => ['agent', 'ENGINEERING_LEAD', role, 'blocked']),
     ]);
-    const [root, el, pm, ba, fe] = timeline.items;
+    const [root, ba, pm, el, fe] = timeline.items;
     expect(root).toMatchObject({ from: { user: { id: owner.userId } }, objective: 'Build a todo app.', latestRun: { attempt: 1, status: 'succeeded' } });
     const ref = (a: typeof requirements) => ({ id: a.id, kind: a.kind, version: a.version, title: a.title });
     expect(ba).toMatchObject({ artifactsIn: [], artifactsOut: [ref(requirements)] });
     expect(pm).toMatchObject({ artifactsIn: [ref(requirements)], artifactsOut: [ref(backlog)] });
     expect(el).toMatchObject({ artifactsIn: [ref(requirements), ref(backlog)], artifactsOut: [ref(plan)] });
     expect(fe).toMatchObject({ to: { role: 'FRONTEND', agent: null }, latestRun: null, task: { blockedReason: 'role_not_runnable_until_phase_4' } });
+    // Engineering tasks follow the Eng Lead entry, each after the tasks it depends on.
+    const keys = timeline.items.slice(5).map((h) => h.task.delegationKey);
+    expect(keys).toEqual(['design-ui', 'api', 'web', 'security-review', 'qa']);
   });
 });
 

@@ -4,8 +4,51 @@ import { notFound } from '../../lib/errors.ts';
 import type { OrgContext } from '../../plugins/auth.ts';
 import { agentRefSelect, toAgentRef } from './mappers.ts';
 
+/** At most this many tasks are read to order a project's timeline (REQ-6 bounds a project to 51). */
+const HANDOFF_TASKS_READ_LIMIT = 1000;
+
+interface OrderableTask {
+  id: string;
+  parentTaskId: string | null;
+  createdAt: Date;
+  dependencies: { dependsOnTaskId: string }[];
+}
+
 /**
- * GET /projects/:id/handoffs (REQ-24): every task as one handoff from → to, in creation order (root first), with the
+ * Execution order (Q-1): a task comes after its parent (root first; engineering tasks after the Eng Lead) and after
+ * every task it depends on; ties by creation time, then id. Kahn's algorithm; anything left by a cycle (the
+ * orchestrator rejects cyclic plans) is appended in creation order.
+ */
+export function orderHandoffTasks<T extends OrderableTask>(tasks: readonly T[]): T[] {
+  const byId = new Map(tasks.map((task) => [task.id, task]));
+  const blockers = new Map<string, Set<string>>();
+  const dependents = new Map<string, string[]>();
+  for (const task of tasks) {
+    const before = new Set<string>();
+    if (task.parentTaskId && byId.has(task.parentTaskId)) before.add(task.parentTaskId);
+    for (const dependency of task.dependencies) if (byId.has(dependency.dependsOnTaskId)) before.add(dependency.dependsOnTaskId);
+    blockers.set(task.id, before);
+    for (const id of before) dependents.set(id, [...(dependents.get(id) ?? []), task.id]);
+  }
+  const compare = (a: T, b: T) => a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  const ready = tasks.filter((task) => blockers.get(task.id)?.size === 0);
+  const ordered: T[] = [];
+  while (ready.length > 0) {
+    ready.sort(compare);
+    const next = ready.shift() as T;
+    ordered.push(next);
+    for (const id of dependents.get(next.id) ?? []) {
+      const remaining = blockers.get(id);
+      remaining?.delete(next.id);
+      if (remaining?.size === 0) ready.push(byId.get(id) as T);
+    }
+  }
+  const placed = new Set(ordered.map((task) => task.id));
+  return [...ordered, ...tasks.filter((task) => !placed.has(task.id)).sort(compare)];
+}
+
+/**
+ * GET /projects/:id/handoffs (REQ-24): every task as one handoff from → to, in execution order (root first), with the
  * artifacts it was given and produced and its latest run. Bounded: the project lookup plus three queries.
  */
 export async function listHandoffs(prisma: PrismaClient, ctx: OrgContext, projectId: string): Promise<HandoffListResponse> {
@@ -19,8 +62,9 @@ export async function listHandoffs(prisma: PrismaClient, ctx: OrgContext, projec
     prisma.task.findMany({
       where,
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-      take: HANDOFFS_LIMIT + 1,
+      take: HANDOFF_TASKS_READ_LIMIT,
       select: {
+        dependencies: { select: { dependsOnTaskId: true } },
         id: true,
         parentTaskId: true,
         title: true,
@@ -48,7 +92,7 @@ export async function listHandoffs(prisma: PrismaClient, ctx: OrgContext, projec
   return {
     projectId,
     truncated,
-    items: tasks.slice(0, HANDOFFS_LIMIT).map((task) => {
+    items: orderHandoffTasks(tasks).slice(0, HANDOFFS_LIMIT).map((task) => {
       const run = runByTask.get(task.id);
       return {
         task: {
