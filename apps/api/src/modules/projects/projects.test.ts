@@ -80,7 +80,7 @@ describe('POST /projects', () => {
       status: 'queued',
       blockedReason: null,
       outputSchemaId: 'ceo.delegation',
-      output: null,
+      hasOutput: false,
       attempts: 0,
       maxAttempts: 3,
     });
@@ -390,10 +390,12 @@ describe('GET /projects/:id with runs', () => {
     const detail = projectDetailSchema.parse(response.json());
 
     expect(detail.tasks.map((t) => t.id)).toEqual([root.id, child.id, blocked.id]);
-    expect(detail.tasks[0]).toMatchObject({ status: 'succeeded', output: ceoOutput, attempts: 2 });
+    expect(detail.tasks[0]).toMatchObject({ status: 'succeeded', hasOutput: true, attempts: 2 });
+    // Outputs are served on demand (REQ-21); a running task's stray output is never exposed.
+    expect(JSON.stringify(detail)).not.toContain('leaked');
     expect(detail.tasks[1]).toMatchObject({
       status: 'running',
-      output: null,
+      hasOutput: false,
       delegationKey: 'requirements',
       createdByAgentId: ceo.id,
       assignee: { id: ba.id, archived: true },

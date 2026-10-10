@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@aico/database": "workspace:*",
+    "@aico/orchestration": "workspace:*",
     "@aico/shared": "workspace:*",
     "@fastify/cookie": "11.1.2",
     "@fastify/cors": "11.3.0",
@@ -27,7 +28,9 @@
     "zod": "4.6.5"
   },
   "devDependencies": {
+    "@aico/agent-runtime": "workspace:*",
     "@aico/config": "workspace:*",
+    "@aico/observability": "workspace:*",
     "@types/node": "24.19.1",
     "tsup": "8.5.1",
     "tsx": "4.23.15",

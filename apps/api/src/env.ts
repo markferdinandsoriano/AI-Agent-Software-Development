@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DEFAULT_DAILY_LIMIT_USD } from '@aico/shared';
 
 /** Mirrors what Fastify's `trustProxy` accepts: boolean, hop count, or a list of addresses/CIDRs/keywords. */
 const trustProxySchema = z.string().transform((raw, ctx): boolean | number | string[] => {
@@ -45,6 +46,14 @@ export const envSchema = z
     TRUST_PROXY: trustProxySchema.default(false),
     AUTH_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(10),
     LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+    /**
+     * Must match the worker's value (A-7): the daily limit the worker enforces for agents without their own. The API
+     * uses it to report effective limits (GET /usage) and to refuse retries for agents over it.
+     */
+    WORKER_DEFAULT_DAILY_LIMIT_USD: z
+      .string()
+      .regex(/^\d{1,6}(\.\d{1,2})?$/, 'Expected a USD amount such as 5.00')
+      .default(DEFAULT_DAILY_LIMIT_USD),
   })
   .superRefine((env, ctx) => {
     if (

@@ -1,0 +1,148 @@
+import type { FastifyInstance } from 'fastify';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { approvalListResponseSchema, approvalSchema, auditLogListResponseSchema, errorResponseSchema } from '@aico/shared';
+import {
+  authed,
+  createAgentViaApi,
+  createMemberSession,
+  createTestApp,
+  signUp,
+  startProject,
+  testPrisma,
+  type TestSession,
+} from '../../../test/helpers.ts';
+import { runProjectWork } from '../../../test/orchestration.ts';
+
+let app: FastifyInstance;
+beforeAll(async () => {
+  app = await createTestApp();
+});
+afterAll(() => app.close());
+
+/** A new organization (plan approval on by default) whose CEO has proposed a plan. */
+async function proposedPlan() {
+  const owner = await signUp(app);
+  await createAgentViaApi(app, owner, 'CEO');
+  await createAgentViaApi(app, owner, 'BUSINESS_ANALYST');
+  const project = await startProject(app, owner);
+  await runProjectWork(project.id);
+  const approval = await testPrisma.approval.findFirstOrThrow({ where: { subjectId: project.id } });
+  return { owner, project, approvalId: approval.id };
+}
+
+const decide = (session: TestSession, id: string, decision: 'approve' | 'reject', payload?: unknown) =>
+  app.inject({ method: 'POST', url: `/api/v1/approvals/${id}/${decision}`, headers: authed(session.cookie), ...(payload ? { payload } : {}) });
+
+describe('GET /approvals', () => {
+  it('lists pending first with the plan snapshot and the pending count', async () => {
+    const { owner, project, approvalId } = await proposedPlan();
+    const viewer = await createMemberSession(app, owner.organizationId, 'VIEWER');
+    const response = await app.inject({ method: 'GET', url: '/api/v1/approvals', headers: authed(viewer.cookie) });
+    expect(response.statusCode).toBe(200);
+    const page = approvalListResponseSchema.parse(response.json());
+    expect(page.pendingCount).toBe(1);
+    expect(page.items[0]).toMatchObject({
+      id: approvalId,
+      kind: 'project_plan',
+      status: 'pending',
+      project: { id: project.id, name: 'Todo app', status: 'active' },
+      decidedBy: null,
+      payload: { summary: expect.any(String), tasks: [{ role: 'BUSINESS_ANALYST', runnable: true }, { role: 'PRODUCT_MANAGER', runnable: false }] },
+    });
+    const badge = approvalListResponseSchema.parse(
+      (await app.inject({ method: 'GET', url: '/api/v1/approvals?limit=1&status=pending', headers: authed(viewer.cookie) })).json(),
+    );
+    expect(badge).toMatchObject({ pendingCount: 1, items: [{ id: approvalId }] });
+  });
+
+  it('orders pending (oldest first) before decided (newest first) across pages', async () => {
+    const owner = await signUp(app);
+    await createAgentViaApi(app, owner, 'CEO');
+    await createAgentViaApi(app, owner, 'BUSINESS_ANALYST');
+    const ids: string[] = [];
+    for (const name of ['A', 'B', 'C']) {
+      const project = await startProject(app, owner, name);
+      await runProjectWork(project.id);
+      ids.push((await testPrisma.approval.findFirstOrThrow({ where: { subjectId: project.id } })).id);
+    }
+    await decide(owner, ids[0]!, 'approve');
+    const seen: string[] = [];
+    let cursor: string | null = null;
+    do {
+      const query: string = cursor ? `?limit=1&cursor=${cursor}` : '?limit=1';
+      const page = approvalListResponseSchema.parse((await app.inject({ method: 'GET', url: `/api/v1/approvals${query}`, headers: authed(owner.cookie) })).json());
+      seen.push(...page.items.map((a) => a.id));
+      cursor = page.nextCursor;
+    } while (cursor);
+    expect(seen).toEqual([ids[1], ids[2], ids[0]]);
+  });
+});
+
+describe('POST /approvals/:id/approve and /reject', () => {
+  it('approves once (idempotent), records the decider, queues the work (AC-7, AC-9)', async () => {
+    const { owner, project, approvalId } = await proposedPlan();
+    const admin = await createMemberSession(app, owner.organizationId, 'ADMIN');
+    const response = await decide(admin, approvalId, 'approve');
+    expect(response.statusCode, response.body).toBe(200);
+    expect(approvalSchema.parse(response.json())).toMatchObject({
+      status: 'approved',
+      decidedBy: { id: admin.userId },
+      decidedAt: expect.any(String),
+      reason: null,
+    });
+    expect((await decide(admin, approvalId, 'approve')).statusCode).toBe(200);
+    expect(await testPrisma.auditLog.count({ where: { organizationId: owner.organizationId, action: 'approval.approved' } })).toBe(1);
+    const ba = await testPrisma.task.findFirstOrThrow({ where: { projectId: project.id, assigneeRole: 'BUSINESS_ANALYST' } });
+    expect(ba.status).toBe('queued');
+
+    const opposite = await decide(admin, approvalId, 'reject', { reason: 'Changed my mind' });
+    expect(opposite.statusCode).toBe(409);
+    expect(errorResponseSchema.parse(opposite.json()).error).toMatchObject({ code: 'APPROVAL_ALREADY_DECIDED', details: { status: 'approved' } });
+
+    await runProjectWork(project.id);
+    expect((await testPrisma.project.findUniqueOrThrow({ where: { id: project.id } })).status).toBe('completed');
+  });
+
+  it('rejects with a reason, cancelling the plan and completing the project (AC-8)', async () => {
+    const { owner, project, approvalId } = await proposedPlan();
+    for (const payload of [{}, { reason: '   ' }, { reason: 'x'.repeat(1001) }]) {
+      expect((await decide(owner, approvalId, 'reject', payload)).statusCode).toBe(400);
+    }
+    const response = await decide(owner, approvalId, 'reject', { reason: '  Too broad for a first release  ' });
+    expect(response.statusCode).toBe(200);
+    expect(approvalSchema.parse(response.json())).toMatchObject({ status: 'rejected', reason: 'Too broad for a first release' });
+    expect(await testPrisma.task.findFirstOrThrow({ where: { projectId: project.id, assigneeRole: 'BUSINESS_ANALYST' } })).toMatchObject({
+      status: 'cancelled',
+      blockedReason: 'plan_rejected',
+    });
+    expect((await testPrisma.project.findUniqueOrThrow({ where: { id: project.id } })).status).toBe('completed');
+
+    // The rejection text is work content on /approvals (A-22) but never reaches viewers through the audit log.
+    const viewer = await createMemberSession(app, owner.organizationId, 'VIEWER');
+    const audit = auditLogListResponseSchema.parse(
+      (await app.inject({ method: 'GET', url: '/api/v1/audit-logs?limit=100', headers: authed(viewer.cookie) })).json(),
+    );
+    const entry = audit.items.find((e) => e.action === 'approval.rejected')!;
+    expect(entry).toMatchObject({ targetType: 'approval', targetId: approvalId });
+    expect(JSON.stringify(entry)).not.toContain('Too broad');
+    const ownerAudit = auditLogListResponseSchema.parse(
+      (await app.inject({ method: 'GET', url: '/api/v1/audit-logs?limit=100', headers: authed(owner.cookie) })).json(),
+    );
+    expect(JSON.stringify(ownerAudit.items.find((e) => e.action === 'approval.rejected'))).toContain('Too broad');
+  });
+
+  it('forbids viewers (403), hides other organizations’ approvals (404), refuses a cancelled approval (AC-10)', async () => {
+    const { owner, project, approvalId } = await proposedPlan();
+    const viewer = await createMemberSession(app, owner.organizationId, 'VIEWER');
+    const stranger = await signUp(app);
+    expect((await decide(viewer, approvalId, 'approve')).statusCode).toBe(403);
+    expect((await decide(viewer, approvalId, 'reject', { reason: 'no' })).statusCode).toBe(403);
+    expect((await decide(stranger, approvalId, 'approve')).statusCode).toBe(404);
+    expect((await decide(stranger, approvalId, 'reject', { reason: 'no' })).statusCode).toBe(404);
+
+    await app.inject({ method: 'POST', url: `/api/v1/projects/${project.id}/cancel`, headers: authed(owner.cookie) });
+    const response = await decide(owner, approvalId, 'approve');
+    expect(response.statusCode).toBe(409);
+    expect(errorResponseSchema.parse(response.json()).error.code).toBe('APPROVAL_ALREADY_DECIDED');
+  });
+});

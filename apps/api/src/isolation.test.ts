@@ -9,7 +9,8 @@ import {
   memberListResponseSchema,
   projectDetailSchema,
 } from '@aico/shared';
-import { authed, createMemberSession, createTestApp, signUp, testPrisma, uniqueEmail } from '../test/helpers.ts';
+import { authed, createAgentViaApi, createMemberSession, createTestApp, signUp, startProject, testPrisma, uniqueEmail } from '../test/helpers.ts';
+import { runProjectWork } from '../test/orchestration.ts';
 
 let app: FastifyInstance;
 beforeAll(async () => {
@@ -79,8 +80,25 @@ describe('organization isolation', () => {
       ).json(),
     );
 
+    // Run A's project so it has runs, outputs and a pending plan approval (A's default requires approval).
+    await createAgentViaApi(app, a, 'BUSINESS_ANALYST');
+    await runProjectWork(aProject.id);
+    const aRootTask = aProject.tasks[0]!;
+    const aRun = await testPrisma.agentRun.findFirstOrThrow({ where: { projectId: aProject.id } });
+    const aApproval = await testPrisma.approval.findFirstOrThrow({ where: { subjectId: aProject.id } });
+    const aFailed = await testPrisma.task.findFirstOrThrow({ where: { projectId: aProject.id, assigneeRole: 'BUSINESS_ANALYST' } });
+    await testPrisma.task.update({ where: { id: aFailed.id }, data: { status: 'failed', finishedAt: new Date() } });
+
     const headers = authed(b.cookie);
     const attempts = [
+      { method: 'POST', url: `/api/v1/projects/${aProject.id}/pause` },
+      { method: 'POST', url: `/api/v1/projects/${aProject.id}/resume` },
+      { method: 'POST', url: `/api/v1/projects/${aProject.id}/cancel` },
+      { method: 'GET', url: `/api/v1/projects/${aProject.id}/tasks/${aRootTask.id}/output` },
+      { method: 'POST', url: `/api/v1/tasks/${aFailed.id}/retry` },
+      { method: 'GET', url: `/api/v1/runs/${aRun.id}/events` },
+      { method: 'POST', url: `/api/v1/approvals/${aApproval.id}/approve` },
+      { method: 'POST', url: `/api/v1/approvals/${aApproval.id}/reject`, payload: { reason: 'No' } },
       { method: 'GET', url: `/api/v1/departments/${aDepartment.id}` },
       { method: 'PATCH', url: `/api/v1/departments/${aDepartment.id}`, payload: { name: 'X' } },
       { method: 'DELETE', url: `/api/v1/departments/${aDepartment.id}` },
@@ -108,6 +126,14 @@ describe('organization isolation', () => {
         '/api/v1/invitations',
         '/api/v1/projects',
         '/api/v1/overview',
+        '/api/v1/tasks',
+        `/api/v1/tasks?projectId=${aProject.id}`,
+        '/api/v1/runs',
+        `/api/v1/runs?projectId=${aProject.id}&agentId=${aRun.agentId}`,
+        '/api/v1/approvals',
+        `/api/v1/approvals?cursor=${aApproval.id}`,
+        '/api/v1/usage?range=30d',
+        '/api/v1/organization/settings',
       ].map(
         async (url) => (await app.inject({ method: 'GET', url, headers })).body,
       ),
@@ -121,12 +147,18 @@ describe('organization isolation', () => {
       a.organizationId,
       aProject.id,
       aProject.tasks[0]!.id,
+      aRun.id,
+      aApproval.id,
+      aFailed.id,
     ];
     for (const body of listings) {
       for (const id of [...aIds, aInviteeEmail, 'Secret A brief']) expect(body).not.toContain(id);
     }
 
     // Nothing in A changed.
+    expect((await testPrisma.project.findUniqueOrThrow({ where: { id: aProject.id } })).status).toBe('active');
+    expect((await testPrisma.approval.findUniqueOrThrow({ where: { id: aApproval.id } })).status).toBe('pending');
+    expect((await testPrisma.task.findUniqueOrThrow({ where: { id: aFailed.id } })).status).toBe('failed');
     expect(departmentListResponseSchema.parse(
       (await app.inject({ method: 'GET', url: '/api/v1/departments', headers: authed(a.cookie) })).json(),
     ).items).toHaveLength(aDepartments.length);
@@ -219,8 +251,21 @@ describe('organization isolation', () => {
         })
       ).json(),
     ).invitation;
+    await createAgentViaApi(app, owner, 'CEO');
+    await createAgentViaApi(app, owner, 'BUSINESS_ANALYST');
+    const project = await startProject(app, owner);
+    await runProjectWork(project.id);
+    const approval = await testPrisma.approval.findFirstOrThrow({ where: { subjectId: project.id } });
+    const baTask = await testPrisma.task.findFirstOrThrow({ where: { projectId: project.id, assigneeRole: 'BUSINESS_ANALYST' } });
     const headers = authed(viewer.cookie);
     const mutations = [
+      { method: 'POST', url: `/api/v1/projects/${project.id}/pause` },
+      { method: 'POST', url: `/api/v1/projects/${project.id}/resume` },
+      { method: 'POST', url: `/api/v1/projects/${project.id}/cancel` },
+      { method: 'POST', url: `/api/v1/tasks/${baTask.id}/retry` },
+      { method: 'POST', url: `/api/v1/approvals/${approval.id}/approve` },
+      { method: 'POST', url: `/api/v1/approvals/${approval.id}/reject`, payload: { reason: 'No' } },
+      { method: 'PATCH', url: '/api/v1/organization/settings', payload: { requirePlanApproval: false } },
       { method: 'POST', url: '/api/v1/departments', payload: { name: 'X' } },
       { method: 'PATCH', url: `/api/v1/departments/${department.id}`, payload: { name: 'X' } },
       { method: 'DELETE', url: `/api/v1/departments/${department.id}` },
@@ -239,5 +284,19 @@ describe('organization isolation', () => {
       const response = await app.inject({ ...mutation, headers });
       expect(response.statusCode, `${mutation.method} ${mutation.url}`).toBe(403);
     }
+    expect((await testPrisma.project.findUniqueOrThrow({ where: { id: project.id } })).status).toBe('active');
+    expect((await testPrisma.approval.findUniqueOrThrow({ where: { id: approval.id } })).status).toBe('pending');
+  });
+
+  it('forbids organization settings changes for admins (owner only)', async () => {
+    const owner = await signUp(app);
+    const admin = await createMemberSession(app, owner.organizationId, 'ADMIN');
+    const response = await app.inject({
+      method: 'PATCH',
+      url: '/api/v1/organization/settings',
+      headers: authed(admin.cookie),
+      payload: { dailyCostLimitUsd: '1.00' },
+    });
+    expect(response.statusCode).toBe(403);
   });
 });

@@ -15,7 +15,13 @@ describe('loadEnv', () => {
       SESSION_COOKIE_NAME: 'aico_session',
       TRUST_PROXY: false,
       AUTH_RATE_LIMIT_MAX: 10,
+      WORKER_DEFAULT_DAILY_LIMIT_USD: '5.00',
     });
+  });
+
+  it('reads the worker default daily limit it reports (A-7) and validates it', () => {
+    expect(loadEnv({ ...minimal, WORKER_DEFAULT_DAILY_LIMIT_USD: '2.50' }).WORKER_DEFAULT_DAILY_LIMIT_USD).toBe('2.50');
+    expect(() => loadEnv({ ...minimal, WORKER_DEFAULT_DAILY_LIMIT_USD: 'lots' })).toThrow(/WORKER_DEFAULT_DAILY_LIMIT_USD/);
   });
 
   it('parses booleans and numbers from strings', () => {

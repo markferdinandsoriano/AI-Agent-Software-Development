@@ -5,6 +5,7 @@ import { createPrismaClient, type PrismaClient } from '@aico/database';
 import { TEST_DATABASE_URL } from '@aico/database/testing';
 import { CLIENT_HEADER_NAME, CLIENT_HEADER_VALUE, meResponseSchema, type MemberRole } from '@aico/shared';
 import { buildApp } from '../src/app.ts';
+import type { EventHub } from '../src/modules/events/hub.ts';
 import { type Env, loadEnv } from '../src/env.ts';
 import { hashPassword } from '../src/modules/auth/password.ts';
 
@@ -31,16 +32,20 @@ export interface TestAppOptions {
   configure?: (app: FastifyInstance) => void;
   /** Capture structured log output. */
   logStream?: Writable;
+  /** Live updates hub (SSE tests); built with the app's database client. */
+  events?: (prisma: PrismaClient) => EventHub;
 }
 
 export async function createTestApp(
   overrides: Record<string, string> = {},
   options: TestAppOptions = {},
 ): Promise<FastifyInstance> {
+  const prisma = options.prisma ?? testPrisma;
   const app = await buildApp(
     {
-      prisma: options.prisma ?? testPrisma,
+      prisma,
       env: testEnv(overrides),
+      ...(options.events ? { events: options.events(prisma) } : {}),
     },
     { logStream: options.logStream },
   );
@@ -116,4 +121,57 @@ export async function createMemberSession(
   });
   if (response.statusCode !== 200) throw new Error(`Login failed (${response.statusCode}): ${response.body}`);
   return { cookie: sessionCookie(response), userId: user.id, organizationId, email };
+}
+
+const agentConfig = {
+  provider: 'anthropic',
+  model: 'claude-haiku-5-5',
+  systemInstructions: 'Do the work.',
+  capabilities: [],
+  maxTokensPerRun: null,
+  dailyCostLimitUsd: '1.00',
+};
+
+/** Creates an agent through the API in the default department for its role. */
+export async function createAgentViaApi(
+  app: FastifyInstance,
+  session: TestSession,
+  role: 'CEO' | 'BUSINESS_ANALYST' | 'QA',
+  overrides: { name?: string; dailyCostLimitUsd?: string | null; maxTokensPerRun?: number | null } = {},
+): Promise<{ id: string; departmentId: string }> {
+  const departments = (await app.inject({ method: 'GET', url: '/api/v1/departments', headers: authed(session.cookie) })).json() as {
+    items: { id: string; name: string }[];
+  };
+  const departmentName = role === 'CEO' ? 'Executive Office' : role === 'BUSINESS_ANALYST' ? 'Business Analysis' : 'Quality Assurance';
+  const department = departments.items.find((d) => d.name === departmentName) ?? departments.items[0]!;
+  const { name, ...config } = overrides;
+  const response = await app.inject({
+    method: 'POST',
+    url: '/api/v1/agents',
+    headers: authed(session.cookie),
+    payload: { name: name ?? role, role, departmentId: department.id, config: { ...agentConfig, ...config } },
+  });
+  if (response.statusCode !== 201) throw new Error(`Agent creation failed (${response.statusCode}): ${response.body}`);
+  return response.json() as { id: string; departmentId: string };
+}
+
+/** Sets organization settings directly (tests that predate or bypass PATCH /organization/settings). */
+export async function setOrganization(
+  organizationId: string,
+  data: { requirePlanApproval?: boolean; dailyCostLimitUsd?: string | null },
+): Promise<void> {
+  await testPrisma.organization.update({ where: { id: organizationId }, data });
+}
+
+/** POST /projects as the session; returns the project id and its root task id. */
+export async function startProject(app: FastifyInstance, session: TestSession, name = 'Todo app'): Promise<{ id: string; rootTaskId: string }> {
+  const response = await app.inject({
+    method: 'POST',
+    url: '/api/v1/projects',
+    headers: authed(session.cookie),
+    payload: { name, brief: 'Build a todo app.' },
+  });
+  if (response.statusCode !== 201) throw new Error(`Project creation failed (${response.statusCode}): ${response.body}`);
+  const project = response.json() as { id: string; tasks: { id: string }[] };
+  return { id: project.id, rootTaskId: project.tasks[0]!.id };
 }
