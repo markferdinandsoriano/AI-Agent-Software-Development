@@ -230,3 +230,21 @@ describe('collectOrphans (REQ-18, AC-13)', () => {
     expect(await collectOrphans({ store, isReferenced: async () => new Set(), graceMs: 1, dryRun: false })).toEqual({ scanned: 0, scannedObjects: 0, deleted: [], deletedObjects: 0 });
   });
 });
+
+describe('check-log key family (Phase 4, A-14)', () => {
+  it('stores and verifies a check log, lists it for gc, and refuses other suffixes', async () => {
+    const { checkLogStorageKey } = await import('./index.ts');
+    const value = { organizationId: uuidv7(), projectId: uuidv7(), checkRunId: uuidv7() };
+    const key = checkLogStorageKey(value);
+    expect(key).toBe(`org/${value.organizationId}/project/${value.projectId}/check-log/${value.checkRunId}.log`);
+    const store = new FilesystemArtifactStore({ root: tempRoot() });
+    const { sha256 } = await store.put(key, bytes('npm test\nok\n'));
+    expect((await store.get(key, sha256)).toString()).toBe('npm test\nok\n');
+    const listed = [];
+    for await (const entry of store.list()) listed.push(entry.key);
+    expect(listed).toEqual([key]);
+    expect(await errorCode(store.put(key.replace('.log', '.json'), bytes('x')))).toBe('invalid_key');
+    expect(await errorCode(store.put(key.replace('check-log', 'logs'), bytes('x')))).toBe('invalid_key');
+    expect(() => checkLogStorageKey({ ...value, checkRunId: '../x' })).toThrow(ArtifactStoreError);
+  });
+});
