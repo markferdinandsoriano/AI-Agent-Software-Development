@@ -112,9 +112,9 @@ describe('Phase 3 prompts and fixtures', () => {
     }
   });
 
-  it('delegates EL, PM and BA out of order plus one FRONTEND task, with mutually consistent references (REQ-33)', () => {
+  it('delegates EL, PM and BA out of order plus one SECURITY task, with mutually consistent references (REQ-33)', () => {
     const ceo = FAKE_OUTPUTS['ceo.delegation'];
-    expect(ceo.delegations.map((d) => d.role)).toEqual(['ENGINEERING_LEAD', 'PRODUCT_MANAGER', 'BUSINESS_ANALYST', 'FRONTEND']);
+    expect(ceo.delegations.map((d) => d.role)).toEqual(['ENGINEERING_LEAD', 'PRODUCT_MANAGER', 'BUSINESS_ANALYST', 'SECURITY']);
     expect(findOutputAcceptanceIssues('ceo.delegation', ceo, {})).toEqual([]);
     const requirementIds = artifactStableIds('business_analyst.requirements', FAKE_OUTPUTS['business_analyst.requirements']);
     const backlogIds = artifactStableIds('product_manager.backlog', FAKE_OUTPUTS['product_manager.backlog']);
@@ -134,6 +134,9 @@ describe('Phase 3 prompts and fixtures', () => {
     const roles = new Set(FAKE_OUTPUTS['engineering_lead.technical_plan'].engineeringTasks.map((t) => t.role));
     expect([...roles].sort()).toEqual(['BACKEND', 'FRONTEND', 'QA', 'SECURITY', 'UI_UX']);
     expect(FAKE_OUTPUTS['engineering_lead.technical_plan'].engineeringTasks.some((t) => t.dependsOn.length > 0)).toBe(true);
+    expect(
+      findOutputAcceptanceIssues('ui_ux.design_spec', FAKE_OUTPUTS['ui_ux.design_spec'], { referenceIds: allowedReferenceIds('UI_UX', [{ kind: 'backlog', ids: backlogIds }]) }),
+    ).toEqual([]);
   });
 });
 
