@@ -16,7 +16,8 @@ describe('SidebarNav', () => {
     expect(screen.getByRole('link', { name: /^Approvals$/ })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /^Artifacts$/ })).toHaveAttribute('href', '/artifacts');
     expect(screen.queryByText('Phase 3')).not.toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /^Repositories, available in Phase 4$/ })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /^Repositories$/ })).toHaveAttribute('href', '/repositories');
+    expect(screen.queryByText('Phase 4')).not.toBeInTheDocument();
   });
 
   it('shows the pending approvals count with a spoken name, and nothing at zero or when unknown', () => {

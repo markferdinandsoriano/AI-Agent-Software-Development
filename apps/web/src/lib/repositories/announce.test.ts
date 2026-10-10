@@ -1,0 +1,87 @@
+import { describe, expect, it } from 'vitest';
+import {
+  describePullRequestChanges,
+  describeRepositoryChanges,
+  describeRepositoryListChanges,
+  type PullRequestSnapshot,
+  type RepositoryListSnapshot,
+  type RepositorySnapshot,
+} from './announce';
+
+const list = (newest: boolean, items: [string, string, string][]): RepositoryListSnapshot => ({
+  newest,
+  items: items.map(([id, project, status]) => ({ id, project, status })),
+});
+
+describe('describeRepositoryListChanges (ux §3.4)', () => {
+  it('announces new repositories and ready or failed setups; counts change silently', () => {
+    const before = list(true, [['a', 'Spring', 'provisioning'], ['b', 'Autumn', 'provisioning']]);
+    const after = list(true, [['c', 'Winter', 'provisioning'], ['a', 'Spring', 'ready'], ['b', 'Autumn', 'failed']]);
+    expect(describeRepositoryListChanges(before, after)).toBe(
+      'New repository for “Winter”. Repository for “Spring” is ready. Repository for “Autumn” couldn’t be set up.',
+    );
+    expect(describeRepositoryListChanges(after, after)).toBe('');
+  });
+  it('caps at three sentences, then counts', () => {
+    const after = list(true, ['1', '2', '3', '4', '5'].map((id) => [id, `P${id}`, 'provisioning'] as [string, string, string]));
+    expect(describeRepositoryListChanges(list(true, []), after)).toBe(
+      'New repository for “P1”. New repository for “P2”. New repository for “P3”. 2 more repositories changed.',
+    );
+  });
+  it('says nothing on an older page', () => {
+    expect(describeRepositoryListChanges(list(false, [['a', 'Spring', 'provisioning']]), list(false, [['a', 'Spring', 'ready']]))).toBe('');
+  });
+});
+
+const repo = (status: string, prs: [string, number, string, string][]): RepositorySnapshot => ({
+  status,
+  pullRequests: prs.map(([id, number, title, prStatus]) => ({ id, number, title, status: prStatus })),
+});
+
+describe('describeRepositoryChanges (ux §4.5)', () => {
+  it('announces opened PRs, then merges and closes, then the repository status; never checks or merge steps', () => {
+    const before = repo('provisioning', [['a', 1, 'Build the API', 'open'], ['b', 2, 'Build the web', 'open']]);
+    const after = repo('ready', [['c', 3, 'Retry the web', 'open'], ['a', 1, 'Build the API', 'merged'], ['b', 2, 'Build the web', 'closed']]);
+    expect(describeRepositoryChanges(before, after)).toBe(
+      'Pull request #3 opened: “Retry the web”. Pull request #1 merged. Pull request #2 closed. The repository is ready.',
+    );
+    expect(describeRepositoryChanges(repo('provisioning', []), repo('failed', []))).toBe('The repository couldn’t be set up.');
+    expect(describeRepositoryChanges(after, after)).toBe('');
+  });
+  it('caps each kind at three sentences', () => {
+    const ids = [1, 2, 3, 4, 5];
+    const before = repo('ready', ids.map((n) => [`p${n}`, n, `T${n}`, 'open'] as [string, number, string, string]));
+    const after = repo('ready', ids.map((n) => [`p${n}`, n, `T${n}`, 'merged'] as [string, number, string, string]));
+    expect(describeRepositoryChanges(before, after)).toBe('Pull request #1 merged. Pull request #2 merged. Pull request #3 merged. 2 more pull requests changed.');
+  });
+});
+
+const sha = (c: string) => c.repeat(40);
+const pr = (overrides: Partial<PullRequestSnapshot> = {}): PullRequestSnapshot => ({ mergeState: 'checks_running', checks: [], newestAttempt: null, ...overrides });
+const chk = (id: string, step: string, status: string, headSha = sha('a')) => ({ id, step, status, headSha });
+
+describe('describePullRequestChanges (ux §5.8)', () => {
+  it('speaks new check rows as one sentence per commit', () => {
+    const before = pr({ checks: [chk('1', 'install', 'passed')] });
+    const after = pr({ checks: [chk('1', 'install', 'passed'), chk('2', 'build', 'passed'), chk('3', 'test', 'failed')] });
+    expect(describePullRequestChanges(before, after)).toBe('Checks on commit aaaaaaa: build passed, test failed.');
+  });
+  it('speaks the merge-state change, except checks running and fixing', () => {
+    expect(describePullRequestChanges(pr(), pr({ mergeState: 'waiting_for_dependencies' }))).toBe('Waiting for dependencies.');
+    expect(describePullRequestChanges(pr({ mergeState: 'waiting_for_merge' }), pr({ mergeState: 'rebasing' }))).toBe('Updating with main.');
+    expect(describePullRequestChanges(pr({ mergeState: 'rebasing' }), pr({ mergeState: 'rerunning_checks' }))).toBe('Re-running checks.');
+    expect(describePullRequestChanges(pr({ mergeState: 'rerunning_checks' }), pr({ mergeState: 'merged' }))).toBe('Pull request merged.');
+    expect(describePullRequestChanges(pr(), pr({ mergeState: 'closed_conflict' }))).toBe('Pull request closed: conflicted with main.');
+    expect(describePullRequestChanges(pr(), pr({ mergeState: 'closed_cancelled' }))).toBe('Pull request closed: project cancelled.');
+    expect(describePullRequestChanges(pr(), pr({ mergeState: 'closed' }))).toBe('Pull request closed.');
+    expect(describePullRequestChanges(pr({ mergeState: 'checks_running' }), pr({ mergeState: 'fixing' }))).toBe('');
+  });
+  it('announces a newer attempt, and caps one message at two sentences', () => {
+    expect(describePullRequestChanges(pr({ mergeState: 'closed_conflict' }), pr({ mergeState: 'closed_conflict', newestAttempt: 7 }))).toBe(
+      'The task opened a new pull request, #7.',
+    );
+    const before = pr({ checks: [] });
+    const after = pr({ checks: [chk('1', 'install', 'error', sha('b'))], mergeState: 'closed_failed', newestAttempt: 8 });
+    expect(describePullRequestChanges(before, after)).toBe('Checks on commit bbbbbbb: install couldn’t run. Pull request closed: run failed.');
+  });
+});

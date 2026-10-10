@@ -52,6 +52,32 @@ describe('describeActivityChanges', () => {
   });
 });
 
+describe('describeApprovalChanges: technical plans (Phase 4 ux §6.7)', () => {
+  it('names the technical plan in each sentence', () => {
+    const before = {
+      items: [
+        { id: 'a', project: 'Launch', status: 'pending', kind: 'technical_plan' },
+        { id: 'b', project: 'Spring', status: 'pending', kind: 'technical_plan' },
+        { id: 'd', project: 'Winter', status: 'pending', kind: 'technical_plan' },
+      ],
+    };
+    const after = {
+      items: [
+        { id: 'a', project: 'Launch', status: 'approved', kind: 'technical_plan' },
+        { id: 'b', project: 'Spring', status: 'rejected', kind: 'technical_plan' },
+        { id: 'd', project: 'Winter', status: 'cancelled', kind: 'technical_plan' },
+        { id: 'c', project: 'Autumn', status: 'pending', kind: 'technical_plan' },
+      ],
+    };
+    expect(describeApprovalChanges(before, after)).toBe(
+      'Technical plan for “Launch” approved. Technical plan for “Spring” rejected. Technical plan for “Winter” was withdrawn because the project was cancelled. 1 more approval changed.',
+    );
+    expect(describeApprovalChanges({ items: [] }, { items: [{ id: 'c', project: 'Autumn', status: 'pending', kind: 'technical_plan' }] })).toBe(
+      'New technical plan waiting for approval: “Autumn”.',
+    );
+  });
+});
+
 describe('describeApprovalChanges', () => {
   it('announces new, decided and withdrawn plans', () => {
     const before = { items: [{ id: 'a', project: 'Launch', status: 'pending' }, { id: 'b', project: 'Spring', status: 'pending' }] };
@@ -77,6 +103,39 @@ describe('describeBudgetChanges', () => {
     expect(describeBudgetChanges(before, after)).toBe('The organization reached its daily cost limit. Bea is near its daily limit. Chief was suspended by a budget limit.');
     expect(describeBudgetChanges(after, after)).toBe('');
     expect(describeBudgetChanges(before, { ...before, agents: [{ id: '1', name: 'Bea', state: 'over' }] })).toBe('Bea reached its daily limit.');
+  });
+});
+
+describe('liveFilter: Phase 4 pages (ux §2.1)', () => {
+  const ev = (type: LiveEvent['type'], ids: Partial<LiveEvent> = {}): LiveEvent => ({
+    v: 1,
+    organizationId: '0190a000-0000-7000-8000-000000000001',
+    type,
+    at: '2026-10-10T09:00:00.000Z',
+    ...ids,
+  });
+  it('follows one repository: its status, its pull requests and their checks', () => {
+    const matches = liveFilter('repository', { repositoryId: 'r1' });
+    expect(matches(ev('repository.status', { repositoryId: 'r1' }))).toBe(true);
+    expect(matches(ev('pull_request.status', { repositoryId: 'r1' }))).toBe(true);
+    expect(matches(ev('check_run.created', { repositoryId: 'r1' }))).toBe(true);
+    expect(matches(ev('pull_request.status', { repositoryId: 'r2' }))).toBe(false);
+    expect(matches(ev('task.status', { repositoryId: 'r1' }))).toBe(false);
+    // Fallback: an event without the id refreshes the page.
+    expect(matches(ev('pull_request.status'))).toBe(true);
+  });
+  it('follows one pull request: it and its task’s other attempts, its checks, and its task and dependency tasks', () => {
+    const matches = liveFilter('pullRequest', { pullRequestId: 'pr1', taskIds: ['t1', 'dep1'] });
+    expect(matches(ev('pull_request.status', { pullRequestId: 'pr1', taskId: 't1' }))).toBe(true);
+    expect(matches(ev('pull_request.status', { pullRequestId: 'pr2', taskId: 't1' }))).toBe(true);
+    expect(matches(ev('pull_request.status', { pullRequestId: 'pr3', taskId: 'dep1' }))).toBe(false);
+    expect(matches(ev('check_run.created', { pullRequestId: 'pr1' }))).toBe(true);
+    expect(matches(ev('check_run.created', { pullRequestId: 'pr2' }))).toBe(false);
+    expect(matches(ev('task.status', { taskId: 'dep1' }))).toBe(true);
+    expect(matches(ev('run.status', { taskId: 't1' }))).toBe(true);
+    expect(matches(ev('run.status', { taskId: 'other' }))).toBe(false);
+    expect(matches(ev('repository.status', { repositoryId: 'r1' }))).toBe(false);
+    expect(liveFilter('pullRequest')(ev('check_run.created', { pullRequestId: 'pr1' }))).toBe(false);
   });
 });
 
@@ -109,6 +168,11 @@ describe('liveFilter', () => {
     }
     expect(liveFilter('conversations', 'p1')(e('run.cost', 'p1'))).toBe(false);
     expect(liveFilter('conversations')(e('task.status', 'p1'))).toBe(false);
+    expect(liveFilter('tasks')(e('pull_request.status'))).toBe(true);
+    expect(liveFilter('repositories')(e('repository.status'))).toBe(true);
+    expect(liveFilter('repositories')(e('pull_request.status'))).toBe(true);
+    expect(liveFilter('repositories')(e('check_run.created'))).toBe(false);
+    expect(liveFilter('repositories')(e('task.status'))).toBe(false);
   });
 });
 

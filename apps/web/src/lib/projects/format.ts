@@ -1,4 +1,6 @@
-import { LATER_PHASE_BLOCKED_REASONS, type ProjectStatus, type RunFailureCategory, type RunStatus, type TaskStatus } from '@aico/shared';
+import { isCodingRole, LATER_PHASE_BLOCKED_REASONS, type AgentRole, type ProjectStatus, type RunFailureCategory, type RunStatus, type TaskStatus } from '@aico/shared';
+import { formatLimit } from '../repositories/format';
+import { failedStepFromMessage, guardrailReasonText } from '../runs/engineering';
 
 export type StatusVariant = 'neutral' | 'outline' | 'success' | 'warning' | 'destructive';
 export interface StatusBadge {
@@ -99,26 +101,108 @@ const STOPPED_BY_CANCEL = 'Why it stopped: the project was cancelled, so the run
 export const STOPPED_CALL_COST =
   'The cost shown covers completed model calls only. One call was stopped mid-way; its cost isn’t known and isn’t included.';
 
+/** Where the run's task stands now, for the retry tail of an engineering failure (Phase 4 ux §9.2). */
+export interface FailureContext {
+  role?: AgentRole | undefined;
+  /** Only the task's latest run says what happens next. */
+  latest?: boolean;
+  taskStatus?: string;
+  /** Attempts the task has made so far, and its limit. */
+  attempts?: number;
+  maxAttempts?: number;
+  manage?: boolean;
+}
+
+/** "The task runs again automatically (attempt n of max)." / "No attempts are left. …"; empty when not the latest run. */
+function retryTail(context: FailureContext | undefined, conflict = false): string {
+  if (!context?.latest) return '';
+  if (context.taskStatus === 'queued' || context.taskStatus === 'pending') {
+    if (conflict) return ' It runs again from the latest main as a new attempt.';
+    const next = (context.attempts ?? 0) + 1;
+    const max = context.maxAttempts;
+    return ` The task runs again automatically (attempt ${next}${max !== undefined && next <= max ? ` of ${max}` : ''}).`;
+  }
+  if (context.taskStatus === 'failed') {
+    if (conflict) return ' No attempts are left, so the task failed.';
+    return context.manage ? ' No attempts are left. An owner or admin can retry the task.' : ' No attempts are left.';
+  }
+  return '';
+}
+
+/** Engineering failures told apart by `failureDetail` (Phase 4 ux §9.1–9.2); null for other details. */
+function engineeringFailureText(
+  run: { failureDetail?: string | null; failureMessage: string | null; guardrailReasons?: readonly { code: string; path?: string | undefined }[] },
+  context: FailureContext | undefined,
+): string | null {
+  const step = failedStepFromMessage(run.failureMessage);
+  switch (run.failureDetail) {
+    case 'guardrail_rejected':
+      return `The agent’s change was rejected before it was committed, even after one correction: ${guardrailReasonText(run.guardrailReasons ?? [])}. Nothing was pushed, so main is unchanged. Retrying runs the task again from the latest main.`;
+    case 'checks_failed': {
+      const lead = step ? `${step.step} ${step.verb === 'timed out' ? 'timed out' : 'failed'}` : 'A check failed';
+      return `${lead} on the agent’s change, and failed again after one correction. Nothing was merged.${retryTail(context)}`;
+    }
+    case 'check_infrastructure':
+      return `${step ? step.step : 'A check'} couldn’t run (the package registry or container runtime was unavailable). Nothing was merged.${retryTail(context)}`;
+    case 'merge_conflict':
+      return `The change conflicted with work merged into main while this task ran, so its pull request was closed.${retryTail(context, true)}`;
+    case 'provider_unavailable':
+      return `The Git provider didn’t respond or asked to slow down. Nothing was merged.${retryTail(context)}`;
+    case 'provider_refused':
+      return 'GitHub refused the worker’s access: the token is missing, expired, or lacks permission for this repository. An operator must fix the worker’s GitHub token; retrying before then fails the same way.';
+    case 'provider_not_found':
+      return 'GitHub couldn’t find the repository or the owner set for the worker. An operator must check the worker’s GitHub settings.';
+    case 'branch_protection_unavailable':
+      return 'GitHub wouldn’t apply branch protection to the new repository, so it wasn’t used: without protection, main could be changed without passing checks. Use a public repository or a plan that supports protected branches, then start a new project.';
+    case 'sandbox_unavailable':
+      return `The isolated container for checks couldn’t start on the worker. Nothing was merged.${retryTail(context)}`;
+    default:
+      return null;
+  }
+}
+
+/** Category fallbacks for engineering runs without a `failureDetail` (Phase 4 ux §9.4). */
+function engineeringCategoryText(category: string | null, run: { runTimeoutSeconds?: number | null }, role: AgentRole | undefined): string | null {
+  if (category === 'tool_error') return 'A step outside the model failed: preparing the workspace, running checks, or talking to the Git provider.';
+  if (!role || !isCodingRole(role)) return null;
+  if (category === 'validation_error') return 'The agent’s change didn’t pass the change rules or the required format, even after one correction.';
+  if (category === 'timeout') {
+    const limit = run.runTimeoutSeconds ? ` (${formatLimit(run.runTimeoutSeconds)})` : '';
+    return `The coding run took longer than its time limit${limit} and was stopped. Its container was stopped and its workspace removed.`;
+  }
+  return null;
+}
+
 /** The explanation row under a failed, timed-out or budget-stopped run; null for other runs. */
-export function failureExplanation(run: {
-  status: string;
-  failureCategory: string | null;
-  failureMessage: string | null;
-  costUnknown?: boolean;
-  storageFailure?: string | null;
-}): string | null {
+export function failureExplanation(
+  run: {
+    status: string;
+    failureCategory: string | null;
+    failureMessage: string | null;
+    costUnknown?: boolean;
+    storageFailure?: string | null;
+    failureDetail?: string | null;
+    guardrailReasons?: readonly { code: string; path?: string | undefined }[];
+    runTimeoutSeconds?: number | null;
+  },
+  context?: FailureContext,
+): string | null {
   if (run.failureCategory === 'cancelled_by_owner') return run.costUnknown ? `${STOPPED_BY_CANCEL} ${STOPPED_CALL_COST}` : STOPPED_BY_CANCEL;
   if (run.status === 'budget_exceeded') return 'Stopped by a budget limit. The output was not used.';
   if (run.status !== 'failed' && run.status !== 'timed_out') return null;
   const category = run.failureCategory;
   const storage = category === 'storage_error' && run.storageFailure && Object.hasOwn(STORAGE_FAILURE_TEXT, run.storageFailure) ? STORAGE_FAILURE_TEXT[run.storageFailure] : undefined;
   const text =
-    storage ?? (category !== null && Object.hasOwn(FAILURE_TEXT, category) ? FAILURE_TEXT[category as RunFailureCategory] : 'The run failed.');
+    engineeringFailureText(run, context) ??
+    storage ??
+    engineeringCategoryText(category, run, context?.role) ??
+    (category !== null && Object.hasOwn(FAILURE_TEXT, category) ? FAILURE_TEXT[category as RunFailureCategory] : 'The run failed.');
   return `Why it failed: ${text}${run.failureMessage ? ` Details: ${run.failureMessage}` : ''}`;
 }
 
 const LATER_PHASE = new Set<string>(LATER_PHASE_BLOCKED_REASONS);
 const LEGACY_PHASE_3 = 'role_not_runnable_until_phase_3';
+const LEGACY_PHASE_4 = 'role_not_runnable_until_phase_4';
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
@@ -127,28 +211,55 @@ export interface OutcomeNote {
   text: string;
   /** Show "View this project’s artifacts" (the project produced at least one document). */
   artifactsLink: boolean;
+  /** Show "Open the repository" (pull requests merged into main). */
+  repositoryLink?: boolean;
+}
+
+interface OutcomeTask {
+  status: string;
+  blockedReason: string | null;
+  artifacts?: readonly unknown[];
+  id?: string;
+  parentTaskId?: string | null;
+  assigneeRole?: string;
+  latestPullRequest?: { status: string } | null;
 }
 
 /** The static note shown once a project is completed or failed; null otherwise (the status banner covers the rest). */
-export function outcomeNote(
-  status: string,
-  tasks: readonly { status: string; blockedReason: string | null; artifacts?: readonly unknown[] }[],
-  manage: boolean,
-): OutcomeNote | null {
+export function outcomeNote(status: string, tasks: readonly OutcomeTask[], manage: boolean): OutcomeNote | null {
   const artifactsLink = tasks.some((t) => (t.artifacts?.length ?? 0) > 0);
   if (status === 'completed') {
-    const rejected = tasks.filter((t) => t.status === 'cancelled' && t.blockedReason === 'plan_rejected').length;
-    if (rejected > 0) {
+    const roleOf = new Map(tasks.filter((t) => t.id !== undefined).map((t) => [t.id, t.assigneeRole]));
+    const rejected = tasks.filter((t) => t.status === 'cancelled' && t.blockedReason === 'plan_rejected');
+    const technical = rejected.filter((t) => t.parentTaskId !== undefined && t.parentTaskId !== null && roleOf.get(t.parentTaskId) === 'ENGINEERING_LEAD');
+    if (technical.length > 0) {
       return {
         tone: 'info',
-        text: `Completed. The CEO’s plan was rejected, so its ${plural(rejected, 'delegated task', 'delegated tasks')} didn’t run.`,
+        text: `Completed. The technical plan was rejected, so its ${plural(technical.length, 'engineering task', 'engineering tasks')} didn’t run. The planning documents are saved.`,
+        artifactsLink,
+      };
+    }
+    if (rejected.length > 0) {
+      return {
+        tone: 'info',
+        text: `Completed. The CEO’s plan was rejected, so its ${plural(rejected.length, 'delegated task', 'delegated tasks')} didn’t run.`,
         artifactsLink,
       };
     }
     const waiting = tasks.filter((t) => t.status === 'blocked' && t.blockedReason !== null && LATER_PHASE.has(t.blockedReason));
-    if (waiting.length === 0) return { tone: 'info', text: 'Completed. Every task finished and its output was accepted.', artifactsLink };
     const n = waiting.length;
     const listed = n === 1 ? 'it’s' : 'they’re';
+    const merged = tasks.filter((t) => t.latestPullRequest?.status === 'merged').length;
+    if (merged > 0) {
+      const phase5 = n > 0 ? ` ${plural(n, 'task is', 'tasks are')} waiting for roles that run in Phase 5; ${listed} listed below as blocked.` : '';
+      return {
+        tone: 'info',
+        text: `Completed. ${plural(merged, 'pull request', 'pull requests')} merged into main.${phase5}`,
+        artifactsLink,
+        repositoryLink: true,
+      };
+    }
+    if (n === 0) return { tone: 'info', text: 'Completed. Every task finished and its output was accepted.', artifactsLink };
     if (waiting.every((t) => t.blockedReason === LEGACY_PHASE_3)) {
       return {
         tone: 'info',
@@ -157,9 +268,16 @@ export function outcomeNote(
       };
     }
     const saved = artifactsLink ? 'The planning documents are saved, and ' : '';
+    if (waiting.some((t) => t.blockedReason === LEGACY_PHASE_3 || t.blockedReason === LEGACY_PHASE_4)) {
+      return {
+        tone: 'info',
+        text: `Completed. ${saved}${plural(n, 'task is', 'tasks are')} kept as a record: recorded before ${n === 1 ? 'its role' : 'their roles'} could run, or waiting for roles that run in Phase 5; ${listed} listed below as blocked.`,
+        artifactsLink,
+      };
+    }
     return {
       tone: 'info',
-      text: `Completed. ${saved}${plural(n, 'task is', 'tasks are')} waiting for roles that run in Phase 4 or 5; ${listed} listed below as blocked.`,
+      text: `Completed. ${saved}${plural(n, 'task is', 'tasks are')} waiting for roles that run in Phase 5; ${listed} listed below as blocked.`,
       artifactsLink,
     };
   }

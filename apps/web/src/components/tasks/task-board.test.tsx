@@ -23,6 +23,8 @@ const card = (overrides: Partial<BoardTask> = {}): BoardTask => ({
   createdAt: '2026-10-10T09:00:00.000Z',
   updatedAt: '2026-10-10T09:05:00.000Z',
   finishedAt: null,
+  latestPullRequest: null,
+  approvalKind: null,
   ...overrides,
 });
 const zero: TaskStatusCounts = { pending: 0, awaiting_approval: 0, queued: 0, running: 0, succeeded: 0, failed: 0, blocked: 0, cancelled: 0 };

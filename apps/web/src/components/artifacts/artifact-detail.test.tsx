@@ -21,6 +21,7 @@ const detail = (overrides: Partial<ArtifactDetail> = {}): ArtifactDetail => ({
   content: { summary: 'S', userStories: [], functionalRequirements: [], nonFunctionalRequirements: [], assumptions: [], openQuestions: [] },
   versions: [{ id, version: 1, createdAt: at }],
   inputArtifacts: [],
+  pullRequest: null,
   ...overrides,
 });
 
