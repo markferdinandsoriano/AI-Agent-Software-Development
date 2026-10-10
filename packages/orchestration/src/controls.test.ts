@@ -19,11 +19,48 @@ const prisma = createPrismaClient(TEST_DATABASE_URL);
 const logger = createLogger({ name: 'test', level: 'silent' });
 let listener: NotificationListener;
 const notifications: Record<string, unknown>[] = [];
+/** The listener must keep its connection: notifications written while it reconnects are lost. */
+let disconnects = 0;
 beforeAll(async () => {
-  listener = createNotificationListener(TEST_DATABASE_URL);
+  listener = createNotificationListener(TEST_DATABASE_URL, { minBackoffMs: 50, maxBackoffMs: 200 });
   listener.on('notification', (raw) => notifications.push(JSON.parse(raw) as Record<string, unknown>));
+  listener.on('disconnect', () => disconnects++);
+  // start() resolves even when the first connect fails (it retries in the background): wait for a confirmed LISTEN
+  // before any write, so no notification of this file can be missed.
+  const listening = new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('LISTEN was not established within 15 s')), 15_000);
+    listener.once('connect', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
   await listener.start();
+  await listening;
 });
+
+/**
+ * A gate on the first notification matching `match` (already received or still to come). Notifications arrive
+ * asynchronously after commit, so the test awaits the event itself rather than polling for a fixed time; the timeout
+ * only turns a lost notification into a failure instead of a hang.
+ */
+function notification(match: (n: Record<string, unknown>) => boolean, timeoutMs = 15_000): Promise<Record<string, unknown>> {
+  const seen = notifications.find(match);
+  if (seen) return Promise.resolve(seen);
+  return new Promise((resolve, reject) => {
+    const onNotification = (raw: string) => {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (!match(parsed)) return;
+      clearTimeout(timer);
+      listener.off('notification', onNotification);
+      resolve(parsed);
+    };
+    const timer = setTimeout(() => {
+      listener.off('notification', onNotification);
+      reject(new Error(`No matching notification within ${timeoutMs} ms (listener disconnects: ${disconnects})`));
+    }, timeoutMs);
+    listener.on('notification', onNotification);
+  });
+}
 afterAll(async () => {
   await listener.close();
   await prisma.$disconnect();
@@ -643,6 +680,9 @@ describe('organization daily limit', () => {
       orchestrator(transport),
     );
     const second = await createProject(prisma, { organizationId, userId, ceoId: ceo.id, queue: uniqueQueue() });
+    // Armed before the run, so the event cannot slip past between the commit and the check.
+    const limitEvent = notification((n) => n.type === 'budget.org_limit' && n.organizationId === organizationId);
+    limitEvent.catch(() => undefined); // Reported where it is awaited; never an unhandled rejection if the test fails earlier.
     const [job] = await orch.claim(1);
     await orch.process(job!);
     expect(await task(t.id)).toMatchObject({ status: 'succeeded' });
@@ -653,11 +693,8 @@ describe('organization daily limit', () => {
     expect(audits.every((a) => a.actorUserId === null && (a.metadata as { reason?: string }).reason === 'org_daily_limit')).toBe(true);
     expect(await prisma.agent.findUniqueOrThrow({ where: { id: ceo.id } })).toMatchObject({ enabled: true });
     expect(['paused', 'failed']).toContain((await project(p.id)).status);
-    const limitEvent = await waitFor(
-      () => notifications.find((n) => n.type === 'budget.org_limit' && n.organizationId === organizationId),
-      (n) => n !== undefined,
-    );
-    expect(limitEvent).toMatchObject({ v: 1, status: 'reached' });
+    expect(await limitEvent).toMatchObject({ v: 1, status: 'reached' });
+    expect(disconnects).toBe(0);
   });
 });
 
