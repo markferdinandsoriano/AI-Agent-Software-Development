@@ -1,11 +1,13 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useTransition } from 'react';
 import { describeStatusChanges, type StatusSnapshot } from '@/lib/projects/announce';
 
 export const POLL_INTERVAL_MS = 3000;
 const STOPPED_MESSAGE = 'Updates stopped: the page couldn’t refresh.';
+/** Cleared afterwards so a screen reader user moving through the page doesn't find a stale message. */
+export const MESSAGE_CLEAR_MS = 5000;
 
 function signatureOf(snapshot: StatusSnapshot | null): string {
   return snapshot ? `${snapshot.project}|${snapshot.tasks.map((task) => `${task.id}:${task.status}`).join(',')}` : 'error';
@@ -32,33 +34,37 @@ export function ProjectLiveUpdates({ snapshot }: { snapshot: StatusSnapshot | nu
     }
   }
 
+  useEffect(() => {
+    if (!message) return;
+    const timer = setTimeout(() => setMessage(''), MESSAGE_CLEAR_MS);
+    return () => clearTimeout(timer);
+  }, [message]);
+
+  // Each refresh runs in a transition; the next one is scheduled only once it has finished, so a slow response never
+  // stacks refreshes (the 3 s count starts when the previous refresh completes).
+  const [refreshing, startRefresh] = useTransition();
   const active = snapshot?.project === 'active';
   useEffect(() => {
-    if (!active) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const schedule = () => {
-      clearTimeout(timer);
-      timer = setTimeout(tick, POLL_INTERVAL_MS);
-    };
-    // While the tab is hidden nothing is scheduled; becoming visible refreshes at once and restarts the cycle.
-    function tick() {
-      if (document.hidden) return;
-      router.refresh();
-      schedule();
-    }
+    if (!active || refreshing) return;
+    const refresh = () =>
+      startRefresh(async () => {
+        await router.refresh();
+      });
+    // While the tab is hidden nothing is refreshed; becoming visible refreshes at once.
+    const timer = setTimeout(() => {
+      if (!document.hidden) refresh();
+    }, POLL_INTERVAL_MS);
     const onVisibilityChange = () => {
-      clearTimeout(timer);
       if (document.hidden) return;
-      router.refresh();
-      schedule();
+      clearTimeout(timer);
+      refresh();
     };
-    schedule();
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [active, router]);
+  }, [active, refreshing, router]);
 
   return (
     <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
