@@ -26,7 +26,7 @@ function createErrorState(error: ApiError, values: Record<string, string>): Acti
       };
     case 'TOO_MANY_ACTIVE_PROJECTS':
       return formErrorState(
-        `You already have ${activeLimit(error.details)} projects in progress. Wait for one to finish before starting another.`,
+        `You already have ${activeLimit(error.details)} open projects (in progress, paused or cancelling). Finish or cancel one before starting another.`,
         values,
       );
     case 'FORBIDDEN':

@@ -5,6 +5,8 @@ import {
   formatTokens,
   formatUsd,
   outcomeNote,
+  compareUsd,
+  usdPercent,
   projectStatusBadge,
   runStatusBadge,
   sumUsd,
@@ -48,6 +50,9 @@ describe('status badges', () => {
     expect(projectStatusBadge('active')).toEqual({ label: 'In progress', variant: 'outline' });
     expect(projectStatusBadge('completed')).toEqual({ label: 'Completed', variant: 'success' });
     expect(projectStatusBadge('failed')).toEqual({ label: 'Failed', variant: 'destructive' });
+    expect(projectStatusBadge('paused')).toEqual({ label: 'Paused', variant: 'warning' });
+    expect(projectStatusBadge('cancelling')).toEqual({ label: 'Cancelling', variant: 'warning' });
+    expect(projectStatusBadge('cancelled')).toEqual({ label: 'Cancelled', variant: 'neutral' });
   });
   it('maps task statuses', () => {
     expect(taskStatusBadge('pending')).toEqual({ label: 'Waiting', variant: 'neutral' });
@@ -57,6 +62,7 @@ describe('status badges', () => {
     expect(taskStatusBadge('failed')).toEqual({ label: 'Failed', variant: 'destructive' });
     expect(taskStatusBadge('blocked')).toEqual({ label: 'Blocked', variant: 'warning' });
     expect(taskStatusBadge('cancelled')).toEqual({ label: 'Cancelled', variant: 'neutral' });
+    expect(taskStatusBadge('awaiting_approval')).toEqual({ label: 'Awaiting approval', variant: 'warning' });
   });
   it('maps run statuses', () => {
     expect(runStatusBadge('timed_out')).toEqual({ label: 'Timed out', variant: 'destructive' });
@@ -64,6 +70,7 @@ describe('status badges', () => {
   });
   it('shows unknown values as neutral raw text', () => {
     expect(taskStatusBadge('paused')).toEqual({ label: 'paused', variant: 'neutral' });
+    expect(projectStatusBadge('archived')).toEqual({ label: 'archived', variant: 'neutral' });
     expect(runStatusBadge('weird')).toEqual({ label: 'weird', variant: 'neutral' });
   });
 });
@@ -90,35 +97,69 @@ describe('failureExplanation', () => {
     );
     expect(failureExplanation({ status: 'succeeded', failureCategory: null, failureMessage: null })).toBeNull();
   });
+  it('explains a run stopped by an owner cancel, with the unknown cost only when a call was stopped mid-way', () => {
+    const stopped = 'Why it stopped: the project was cancelled, so the run was stopped and its output wasn’t used.';
+    expect(failureExplanation({ status: 'cancelled', failureCategory: 'cancelled_by_owner', failureMessage: null, costUnknown: true })).toBe(
+      `${stopped} The cost shown covers completed model calls only. One call was stopped mid-way; its cost isn’t known and isn’t included.`,
+    );
+    expect(failureExplanation({ status: 'cancelled', failureCategory: 'cancelled_by_owner', failureMessage: null, costUnknown: false })).toBe(stopped);
+    expect(failureExplanation({ status: 'cancelled', failureCategory: null, failureMessage: null })).toBeNull();
+  });
 });
 
 describe('outcomeNote', () => {
   const t = (status: string, blockedReason: string | null = null) => ({ status, blockedReason, parentTaskId: 'root' });
-  it('is null while the project is active', () => {
-    expect(outcomeNote('active', [t('running')])).toBeNull();
+  it('is null while the project is active, paused, cancelling or cancelled', () => {
+    for (const status of ['active', 'paused', 'cancelling', 'cancelled']) expect(outcomeNote(status, [t('running')], true)).toBeNull();
   });
   it('describes a fully successful project', () => {
-    expect(outcomeNote('completed', [t('succeeded'), t('succeeded')])).toEqual({
+    expect(outcomeNote('completed', [t('succeeded'), t('succeeded')], true)).toEqual({
       tone: 'info',
       text: 'Completed. Every task finished and its output was accepted.',
     });
   });
   it('counts delegated tasks waiting for Phase 3 roles', () => {
-    expect(outcomeNote('completed', [t('succeeded'), t('blocked', 'role_not_runnable_until_phase_3')])?.text).toBe(
+    expect(outcomeNote('completed', [t('succeeded'), t('blocked', 'role_not_runnable_until_phase_3')], true)?.text).toBe(
       'Completed. 1 delegated task is waiting for roles that run in Phase 3; they’re listed below as blocked.',
     );
     expect(
-      outcomeNote('completed', [t('blocked', 'role_not_runnable_until_phase_3'), t('blocked', 'role_not_runnable_until_phase_3')])?.text,
+      outcomeNote('completed', [t('blocked', 'role_not_runnable_until_phase_3'), t('blocked', 'role_not_runnable_until_phase_3')], false)?.text,
     ).toBe('Completed. 2 delegated tasks are waiting for roles that run in Phase 3; they’re listed below as blocked.');
   });
-  it('counts failed and blocked tasks of a failed project, omitting zero parts', () => {
-    const tail = ' Nothing else will run for this project in this version; retrying and resuming arrive in Phase 2B.';
-    expect(outcomeNote('failed', [t('failed'), t('blocked', 'dependency_not_satisfiable'), t('blocked', 'no_eligible_agent')])).toEqual({
+  it('explains a completed project whose plan was rejected', () => {
+    expect(outcomeNote('completed', [t('succeeded'), t('cancelled', 'plan_rejected')], true)?.text).toBe(
+      'Completed. The CEO’s plan was rejected, so its 1 delegated task didn’t run.',
+    );
+    expect(outcomeNote('completed', [t('succeeded'), t('cancelled', 'plan_rejected'), t('cancelled', 'plan_rejected')], false)?.text).toBe(
+      'Completed. The CEO’s plan was rejected, so its 2 delegated tasks didn’t run.',
+    );
+  });
+  it('counts failed and blocked tasks of a failed project, with the next step for each role', () => {
+    const manage = ' Retry a task to continue this project.';
+    const viewer = ' An owner or admin can retry failed tasks.';
+    expect(outcomeNote('failed', [t('failed'), t('blocked', 'dependency_not_satisfiable'), t('blocked', 'no_eligible_agent')], true)).toEqual({
       tone: 'destructive',
-      text: `Failed. 1 task failed and 2 are blocked.${tail}`,
+      text: `Failed. 1 task failed and 2 are blocked.${manage}`,
     });
-    expect(outcomeNote('failed', [t('failed'), t('failed')])?.text).toBe(`Failed. 2 tasks failed.${tail}`);
-    expect(outcomeNote('failed', [t('blocked', 'agent_unavailable')])?.text).toBe(`Failed. 1 task is blocked.${tail}`);
-    expect(outcomeNote('failed', [t('blocked', 'role_not_runnable_until_phase_3'), t('failed')])?.text).toBe(`Failed. 1 task failed.${tail}`);
+    expect(outcomeNote('failed', [t('failed'), t('failed')], false)?.text).toBe(`Failed. 2 tasks failed.${viewer}`);
+    expect(outcomeNote('failed', [t('blocked', 'agent_unavailable')], true)?.text).toBe(`Failed. 1 task is blocked.${manage}`);
+    expect(outcomeNote('failed', [t('blocked', 'role_not_runnable_until_phase_3'), t('failed')], true)?.text).toBe(`Failed. 1 task failed.${manage}`);
+  });
+});
+
+describe('usdPercent and compareUsd', () => {
+  it('computes the share exactly and rounds down', () => {
+    expect(usdPercent('3.120000', '10.00')).toBe(31);
+    expect(usdPercent('7.999999', '10.00')).toBe(79);
+    expect(usdPercent('8.000000', '10.00')).toBe(80);
+    expect(usdPercent('10.400000', '10.00')).toBe(104);
+    expect(usdPercent('0.000000', '10.00')).toBe(0);
+    expect(usdPercent('1.000000', '0.00')).toBe(100);
+    expect(usdPercent('0.000000', '0.00')).toBe(0);
+  });
+  it('compares decimal amounts exactly', () => {
+    expect(compareUsd('10', '10.000000')).toBe(0);
+    expect(compareUsd('9.99', '10.000000')).toBe(-1);
+    expect(compareUsd('10.000001', '10.00')).toBe(1);
   });
 });

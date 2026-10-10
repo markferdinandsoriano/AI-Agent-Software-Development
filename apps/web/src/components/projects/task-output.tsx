@@ -11,7 +11,7 @@ import { Badge } from '@aico/ui';
 import { TaskLink } from './task-link';
 
 const PROSE = 'max-w-prose whitespace-pre-wrap text-sm [overflow-wrap:anywhere]';
-const SUMMARY_ROW =
+export const SUMMARY_ROW =
   'cursor-pointer rounded-sm py-2 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring';
 
 function OutputHeading({ children }: { children: ReactNode }) {
@@ -146,13 +146,21 @@ function RawOutput({ output }: { output: unknown }) {
 }
 
 /** A succeeded task's validated output as readable sections. Everything renders as text (no HTML, no markdown). */
-export function TaskOutput({ task, delegatedTasks }: { task: ProjectTask; delegatedTasks: readonly ProjectTask[] }) {
-  if (task.outputSchemaId === 'ceo.delegation') {
-    const parsed = AGENT_OUTPUT_SCHEMAS['ceo.delegation'].schema.safeParse(task.output);
+export function TaskOutput({
+  outputSchemaId,
+  output,
+  delegatedTasks,
+}: {
+  outputSchemaId: string | null;
+  output: unknown;
+  delegatedTasks: readonly ProjectTask[];
+}) {
+  if (outputSchemaId === 'ceo.delegation') {
+    const parsed = AGENT_OUTPUT_SCHEMAS['ceo.delegation'].schema.safeParse(output);
     if (parsed.success) return <CeoOutput output={parsed.data} delegatedTasks={delegatedTasks} />;
-  } else if (task.outputSchemaId === 'business_analyst.requirements') {
-    const parsed = AGENT_OUTPUT_SCHEMAS['business_analyst.requirements'].schema.safeParse(task.output);
+  } else if (outputSchemaId === 'business_analyst.requirements') {
+    const parsed = AGENT_OUTPUT_SCHEMAS['business_analyst.requirements'].schema.safeParse(output);
     if (parsed.success) return <BusinessAnalystOutput output={parsed.data} />;
   }
-  return <RawOutput output={task.output} />;
+  return <RawOutput output={output} />;
 }

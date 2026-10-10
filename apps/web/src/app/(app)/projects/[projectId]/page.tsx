@@ -3,8 +3,11 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { z } from 'zod';
 import { Alert, Card, CardContent, CardHeader, CardTitle } from '@aico/ui';
-import { ProjectLiveUpdates } from '@/components/projects/project-live-updates';
+import { LiveLine } from '@/components/live/live-line';
+import { LiveRegion } from '@/components/live/live-region';
+import { ProjectControls } from '@/components/projects/project-controls';
 import { ProjectTotals } from '@/components/projects/project-totals';
+import { StatusBanner } from '@/components/projects/status-banner';
 import { ProjectStatusBadge } from '@/components/projects/status-badges';
 import { TaskTree } from '@/components/projects/task-tree';
 import { ApiErrorState } from '@/components/states/api-error-state';
@@ -26,8 +29,8 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 const characters = new Intl.NumberFormat('en-US');
 
 /**
- * The live view of one project. `ProjectLiveUpdates` is the first child in every branch so a polling refresh never
- * remounts it (its live region and its memory of the previous statuses survive, also into the error state).
+ * The live view of one project. `LiveRegion` is the first child in every branch so a live refresh never remounts it
+ * (its live region and its memory of the previous statuses survive, also into the error state).
  */
 export default async function ProjectPage({ params }: Props) {
   const id = z.uuid().safeParse((await params).projectId);
@@ -37,7 +40,7 @@ export default async function ProjectPage({ params }: Props) {
     if (result.error.code === 'NOT_FOUND') notFound();
     return (
       <>
-        <ProjectLiveUpdates snapshot={null} />
+        <LiveRegion scope="project" projectId={id.data} snapshot={null} />
         <ApiErrorState as="h1" error={result.error} />
       </>
     );
@@ -45,17 +48,21 @@ export default async function ProjectPage({ params }: Props) {
   const project = result.data;
   const role = getActiveRole(me);
   const manage = role !== undefined && canManage(role);
-  const active = project.status === 'active';
-  const outcome = outcomeNote(project.status, project.tasks);
-  const checkedAt = new Date().toISOString();
+  const outcome = outcomeNote(project.status, project.tasks, manage);
   const snapshot = {
     project: project.status,
-    tasks: project.tasks.map((task) => ({ id: task.id, title: task.title, status: task.status, parentTaskId: task.parentTaskId })),
+    tasks: project.tasks.map((task) => ({
+      id: task.id,
+      title: task.title,
+      status: task.status,
+      parentTaskId: task.parentTaskId,
+      blockedReason: task.blockedReason,
+    })),
   };
 
   return (
     <>
-      <ProjectLiveUpdates snapshot={snapshot} />
+      <LiveRegion scope="project" projectId={project.id} snapshot={snapshot} />
       <PageHeader
         wrapTitle
         title={project.name}
@@ -68,17 +75,21 @@ export default async function ProjectPage({ params }: Props) {
             </span>
           </span>
         }
+        actions={
+          manage && (project.status === 'active' || project.status === 'paused') ? (
+            <ProjectControls
+              projectId={project.id}
+              projectName={project.name}
+              status={project.status}
+              running={project.tasks.some((task) => task.status === 'running')}
+              awaiting={project.tasks.some((task) => task.status === 'awaiting_approval')}
+            />
+          ) : null
+        }
       />
       <div className="grid gap-6">
-        <p className="-mt-4 text-xs text-muted-foreground">
-          {active ? (
-            <>
-              Updates automatically every 3 seconds. Last checked <time dateTime={checkedAt}>{checkedAt.slice(11, 19)}</time> UTC.
-            </>
-          ) : (
-            'This project has finished. The page no longer updates.'
-          )}
-        </p>
+        <LiveLine className="-mt-4" />
+        <StatusBanner project={project} manage={manage} />
         {outcome ? (
           <Alert variant={outcome.tone} role="note">
             {outcome.text}
