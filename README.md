@@ -43,7 +43,7 @@ Open http://localhost:4000.
 | `pnpm typecheck` / `pnpm lint` | Strict TypeScript and ESLint (including jsx-a11y) across the monorepo |
 | `pnpm test` | Unit and integration tests. Integration tests use the real `ai_company_test` database, so `pnpm db:start` must be running |
 | `pnpm build` | Production builds (API bundle with tsup, web with Next.js) |
-| `pnpm --filter @aico/worker artifacts:gc [--dry-run]` | Delete artifact store objects that no Artifact row references (and temp files of interrupted writes) older than 24 h. `--dry-run` lists them only |
+| `pnpm artifacts:gc [--dry-run]` | Delete artifact store objects that no Artifact row references (and temp files of interrupted writes) older than 24 h. `--dry-run` lists them only |
 | `pnpm e2e` | Build the API and web, reset `ai_company_e2e`, start the API (:4100) and web (:3100), and run Playwright with axe accessibility scans |
 
 The first `pnpm e2e` on a machine needs a Chromium for Playwright: `pnpm --filter @aico/web exec playwright install chromium`.
