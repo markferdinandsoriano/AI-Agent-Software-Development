@@ -70,4 +70,6 @@ export interface GitProvider {
   mergedState(input: { name: string; number: number }): Promise<{ merged: boolean; mergedSha: string | null } | null>;
   /** Best effort; local: nothing (the row is the pull request). */
   closePullRequest(input: { name: string; number: number }): Promise<void>;
+  /** Deletes a merged task branch (best effort; P7). Local: a ref delete push; GitHub: the refs API. */
+  deleteBranch(input: { name: string; branch: string; workspace: GitWorkspace }): Promise<void>;
 }

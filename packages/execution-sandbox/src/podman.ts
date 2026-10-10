@@ -1,5 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { CappedLog, DEFAULT_LOG_CAP_BYTES } from './log.ts';
@@ -10,6 +11,8 @@ const execFileAsync = promisify(execFile);
 /** The label every container this package starts carries; the startup sweep removes leftovers by it. */
 export const MANAGED_LABEL = 'aico.managed';
 export const RUN_LABEL = 'aico.run';
+/** Which worker installation started a container (S-L2): sweeps only ever touch containers with their own instance id. */
+export const INSTANCE_LABEL = 'aico.instance';
 /** The unprivileged user the steps run as (the node image's `node` user); the host user maps to it (keep-id). */
 export const CONTAINER_UID = 1000;
 
@@ -18,9 +21,31 @@ export interface PodmanLimits {
   cpus: string;
   pidsLimit: number;
   tmpfsSize: string;
+  /** RLIMIT_FSIZE: the largest file a step may write (S-M1). */
+  maxFileBytes: number;
+  /** RLIMIT_NOFILE (soft and hard). */
+  openFiles: number;
 }
 
-export const DEFAULT_PODMAN_LIMITS: PodmanLimits = { memory: '1g', cpus: '2', pidsLimit: 512, tmpfsSize: '512m' };
+export const DEFAULT_MAX_FILE_BYTES = 512 * 1024 * 1024;
+export const DEFAULT_MAX_WORKSPACE_BYTES = 2 * 1024 * 1024 * 1024;
+
+export const DEFAULT_PODMAN_LIMITS: PodmanLimits = {
+  memory: '1g',
+  cpus: '2',
+  pidsLimit: 512,
+  tmpfsSize: '512m',
+  maxFileBytes: DEFAULT_MAX_FILE_BYTES,
+  openFiles: 4096,
+};
+
+/** Where the container's npm cache comes from (P1): a host directory, read-only once it is warm. */
+export interface NpmCacheMount {
+  hostDir: string;
+  readOnly: boolean;
+}
+
+const INSTANCE_ID_PATTERN = /^[0-9a-f]{8,64}$/;
 
 /** The runId is a uuid (it names the container); anything else is refused before podman sees it. */
 const RUN_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -37,12 +62,29 @@ export function buildPodmanArgs(input: {
   image: string;
   timeoutSeconds: number;
   limits?: PodmanLimits;
+  /** Labels the container with this worker installation's id (S-L2). */
+  instanceId?: string;
+  npmCache?: NpmCacheMount;
 }): string[] {
   if (!RUN_ID_PATTERN.test(input.runId)) throw new SandboxError('The run id must be a lowercase uuid.');
-  if (!path.isAbsolute(input.workspaceDir) || input.workspaceDir.includes(':') || input.workspaceDir.includes(',')) {
-    throw new SandboxError('The workspace must be an absolute path without ":" or ",".');
+  for (const dir of [input.workspaceDir, input.npmCache?.hostDir]) {
+    if (dir !== undefined && (!path.isAbsolute(dir) || dir.includes(':') || dir.includes(','))) {
+      throw new SandboxError('The workspace must be an absolute path without ":" or ",".');
+    }
   }
+  if (input.instanceId !== undefined && !INSTANCE_ID_PATTERN.test(input.instanceId)) throw new SandboxError('The instance id must be hex.');
   const limits = input.limits ?? DEFAULT_PODMAN_LIMITS;
+  const cache = input.npmCache
+    ? [
+        '-v',
+        `${input.npmCache.hostDir}:/npm-cache:${input.npmCache.readOnly ? 'ro' : 'rw'},nosuid,nodev,noexec`,
+        '-e',
+        'npm_config_cache=/npm-cache',
+        '-e',
+        'npm_config_logs_dir=/tmp/npm-logs',
+        ...(input.npmCache.readOnly ? ['-e', 'npm_config_prefer_offline=true'] : []),
+      ]
+    : ['-e', 'npm_config_cache=/tmp/.npm'];
   return [
     'run',
     '--rm',
@@ -52,6 +94,7 @@ export function buildPodmanArgs(input: {
     `${MANAGED_LABEL}=1`,
     '--label',
     `${RUN_LABEL}=${input.runId}`,
+    ...(input.instanceId ? ['--label', `${INSTANCE_LABEL}=${input.instanceId}`] : []),
     '--read-only',
     '--tmpfs',
     `/tmp:rw,nosuid,nodev,size=${limits.tmpfsSize}`,
@@ -67,18 +110,21 @@ export function buildPodmanArgs(input: {
     `--memory-swap=${limits.memory}`,
     `--cpus=${limits.cpus}`,
     `--pids-limit=${limits.pidsLimit}`,
+    '--ulimit',
+    `fsize=${limits.maxFileBytes}:${limits.maxFileBytes}`,
+    '--ulimit',
+    `nofile=${limits.openFiles}:${limits.openFiles}`,
     ...(input.step === 'install' ? [] : ['--network=none']),
     '--timeout',
     String(input.timeoutSeconds),
     '--pull=never',
     '-v',
-    `${input.workspaceDir}:/workspace:rw`,
+    `${input.workspaceDir}:/workspace:rw,nosuid,nodev`,
     '-w',
     '/workspace',
     '-e',
     'HOME=/tmp',
-    '-e',
-    'npm_config_cache=/tmp/.npm',
+    ...cache,
     '-e',
     'npm_config_update_notifier=false',
     '-e',
@@ -96,7 +142,31 @@ export interface PodmanSandboxOptions {
   logCapBytes?: number;
   /** Extra seconds podman's own `--timeout` allows beyond the step deadline (backstop for the node-side kill). */
   timeoutBackstopSeconds?: number;
+  /** Labels containers and scopes sweeps (S-L2). */
+  instanceId?: string;
+  /** A step is stopped (`error`) when the workspace grows past this (S-M1). Default 2 GiB. */
+  maxWorkspaceBytes?: number;
+  /** How often the workspace size is checked during a step. Default 5 s. */
+  watchdogIntervalMs?: number;
+  /**
+   * Root of the shared npm caches, one directory per lockfile sha256 (P1). The first install of a lockfile warms its
+   * cache (writable, serialized per lockfile); later installs mount it read-only with `prefer-offline`.
+   */
+  npmCacheRoot?: string;
 }
+
+/** Bytes used by a directory tree (`du -sb`); null when it cannot be measured. */
+export async function directoryBytes(dir: string): Promise<number | null> {
+  try {
+    const { stdout } = await execFileAsync('du', ['-sb', dir], { timeout: 60_000, env: { PATH: process.env.PATH ?? '/usr/bin:/bin', LC_ALL: 'C' } });
+    const bytes = Number(stdout.split(/\s/)[0]);
+    return Number.isFinite(bytes) ? bytes : null;
+  } catch {
+    return null;
+  }
+}
+
+const warming = new Map<string, Promise<unknown>>();
 
 /** npm's network failures in the install step mean the registry was unreachable, not that the code is wrong. */
 const NETWORK_FAILURE = /\b(ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|network request .* failed)\b/i;
@@ -123,6 +193,49 @@ export class PodmanSandboxRunner implements SandboxRunner {
       aborted,
     });
     if (request.signal.aborted) return result('error', null, 'The step was stopped before it started.', true);
+    const cacheDir = request.step === 'install' ? await this.npmCacheDir(request.workspaceDir) : null;
+    if (cacheDir && !(await isWarm(cacheDir))) {
+      // Warm once per lockfile (P1): this install writes the cache; concurrent installs of the same lockfile wait.
+      const pending = warming.get(cacheDir);
+      if (pending) {
+        await pending.catch(() => undefined);
+      } else {
+        const warm = this.runContainer(request, started, log, { hostDir: cacheDir, readOnly: false }).then(async (result) => {
+          if (result.status === 'passed') await writeFile(path.join(cacheDir, WARM_MARKER), new Date().toISOString());
+          return result;
+        });
+        warming.set(cacheDir, warm);
+        try {
+          return await warm;
+        } finally {
+          warming.delete(cacheDir);
+        }
+      }
+    }
+    const npmCache = cacheDir && (await isWarm(cacheDir)) ? { hostDir: cacheDir, readOnly: true } : undefined;
+    return this.runContainer(request, started, log, npmCache);
+  }
+
+  /** `<npmCacheRoot>/<sha256 of package-lock.json>`, created (0700); null without a cache root or a lockfile. */
+  private async npmCacheDir(workspaceDir: string): Promise<string | null> {
+    if (!this.options.npmCacheRoot) return null;
+    const lock = await readFile(path.join(workspaceDir, 'package-lock.json')).catch(() => null);
+    if (!lock) return null;
+    const dir = path.join(this.options.npmCacheRoot, createHash('sha256').update(lock).digest('hex'));
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    return dir;
+  }
+
+  private runContainer(request: SandboxRunRequest, started: number, log: CappedLog, npmCache: NpmCacheMount | undefined): Promise<SandboxRunResult> {
+    const result = (status: SandboxRunResult['status'], exitCode: number | null, summary: string, aborted = false): SandboxRunResult => ({
+      status,
+      exitCode,
+      durationMs: Date.now() - started,
+      log: log.toBuffer(),
+      logTruncated: log.truncated,
+      summary,
+      aborted,
+    });
     const containerName = `aico-${request.runId}-${request.step}-${randomBytes(4).toString('hex')}`;
     const args = buildPodmanArgs({
       step: request.step,
@@ -132,13 +245,28 @@ export class PodmanSandboxRunner implements SandboxRunner {
       image: this.options.image,
       timeoutSeconds: Math.ceil(request.timeoutMs / 1000) + (this.options.timeoutBackstopSeconds ?? 5),
       limits: this.options.limits,
+      instanceId: this.options.instanceId,
+      npmCache,
     });
     const command = STEP_COMMANDS[request.step].join(' ');
+    const maxWorkspaceBytes = this.options.maxWorkspaceBytes ?? DEFAULT_MAX_WORKSPACE_BYTES;
 
     return new Promise<SandboxRunResult>((resolve) => {
       const child = spawn(this.podman, args, { shell: false, stdio: ['ignore', 'pipe', 'pipe'], env: podmanEnvironment() });
-      let stopped: 'timeout' | 'aborted' | null = null;
-      const stop = (reason: 'timeout' | 'aborted') => {
+      let stopped: 'timeout' | 'aborted' | 'disk' | null = null;
+      let measuring = false;
+      const watchdog = setInterval(() => {
+        if (measuring || stopped) return;
+        measuring = true;
+        void directoryBytes(request.workspaceDir)
+          .then((bytes) => {
+            if (bytes !== null && bytes > maxWorkspaceBytes) stop('disk');
+          })
+          .finally(() => {
+            measuring = false;
+          });
+      }, this.options.watchdogIntervalMs ?? 5_000);
+      const stop = (reason: 'timeout' | 'aborted' | 'disk') => {
         if (stopped) return;
         stopped = reason;
         void this.killContainer(containerName);
@@ -153,6 +281,7 @@ export class PodmanSandboxRunner implements SandboxRunner {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        clearInterval(watchdog);
         request.signal.removeEventListener('abort', onAbort);
         resolve(value);
       };
@@ -164,6 +293,9 @@ export class PodmanSandboxRunner implements SandboxRunner {
         if (stopped) void this.killContainer(containerName);
         if (stopped === 'aborted') return finish(result('error', null, `${command} was stopped (the run was cancelled or the worker stopped).`, true));
         if (stopped === 'timeout') return finish(result('timed_out', null, `${command} ran longer than ${Math.round(request.timeoutMs / 1000)} s and was stopped.`));
+        if (stopped === 'disk') {
+          return finish(result('error', null, `disk_limit: the workspace grew past ${maxWorkspaceBytes} bytes during ${command}; the step was stopped.`));
+        }
         // podman's own exit codes: 125 (podman error), 126 (cannot invoke), 127 (command not found in the image).
         if (code === 125 || code === 126 || code === 127 || code === null) {
           return finish(result('error', code, `The sandbox could not run ${command} (podman exit ${code ?? 'signal'}).`));
@@ -241,8 +373,9 @@ export interface ManagedContainer {
 }
 
 /** Every container (running or not) carrying the managed label. */
-export async function listManagedContainers(podmanPath = 'podman'): Promise<ManagedContainer[]> {
-  const { stdout } = await execFileAsync(podmanPath, ['ps', '-a', '--filter', `label=${MANAGED_LABEL}=1`, '--format', 'json'], {
+export async function listManagedContainers(podmanPath = 'podman', instanceId?: string): Promise<ManagedContainer[]> {
+  const filters = ['--filter', `label=${MANAGED_LABEL}=1`, ...(instanceId ? ['--filter', `label=${INSTANCE_LABEL}=${instanceId}`] : [])];
+  const { stdout } = await execFileAsync(podmanPath, ['ps', '-a', ...filters, '--format', 'json'], {
     env: podmanEnvironment(),
     timeout: 60_000,
   });
@@ -256,10 +389,13 @@ export async function listManagedContainers(podmanPath = 'podman'): Promise<Mana
  */
 export async function sweepManagedContainers(input: {
   podmanPath?: string;
+  /** Only containers labelled with this worker installation's id are considered (S-L2); never those without it. */
+  instanceId: string;
   isRunning: (runIds: string[]) => Promise<Set<string>>;
 }): Promise<string[]> {
   const podman = input.podmanPath ?? 'podman';
-  const containers = await listManagedContainers(podman);
+  if (!INSTANCE_ID_PATTERN.test(input.instanceId)) throw new SandboxError('The instance id must be hex.');
+  const containers = await listManagedContainers(podman, input.instanceId);
   if (containers.length === 0) return [];
   const running = await input.isRunning(containers.flatMap((c) => (c.runId && RUN_ID_PATTERN.test(c.runId) ? [c.runId] : [])));
   const runner = new PodmanSandboxRunner({ image: 'unused', podmanPath: podman });
@@ -273,11 +409,30 @@ export async function sweepManagedContainers(input: {
 }
 
 /** Kills every managed container of these runs (worker shutdown). */
-export async function killRunContainers(runIds: readonly string[], podmanPath = 'podman'): Promise<void> {
+export async function killRunContainers(runIds: readonly string[], instanceId: string, podmanPath = 'podman'): Promise<void> {
   if (runIds.length === 0) return;
   const wanted = new Set(runIds);
   const runner = new PodmanSandboxRunner({ image: 'unused', podmanPath });
-  for (const container of await listManagedContainers(podmanPath)) {
+  for (const container of await listManagedContainers(podmanPath, instanceId)) {
     if (container.runId && wanted.has(container.runId)) await runner.killContainer(container.id);
   }
+}
+
+const WARM_MARKER = '.aico-warm';
+
+async function isWarm(cacheDir: string): Promise<boolean> {
+  return stat(path.join(cacheDir, WARM_MARKER)).then(
+    () => true,
+    () => false,
+  );
+}
+
+/** Removes a cache directory (tests and maintenance). */
+export async function removeNpmCache(cacheDir: string): Promise<void> {
+  await rm(cacheDir, { recursive: true, force: true });
+}
+
+/** A stable id for one worker installation (S-L2): a hash of its database and workspace root. */
+export function sandboxInstanceId(parts: readonly string[]): string {
+  return createHash('sha256').update(parts.join('\u0000')).digest('hex').slice(0, 16);
 }

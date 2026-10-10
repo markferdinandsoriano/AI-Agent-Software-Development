@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { listManagedContainers, PodmanSandboxRunner, preparePodman, sweepManagedContainers } from '../src/podman.ts';
+import { DEFAULT_PODMAN_LIMITS, listManagedContainers, PodmanSandboxRunner, preparePodman, sweepManagedContainers } from '../src/podman.ts';
 
 /**
  * The real podman driver (AC-9, AC-20) against a tiny fixture repository with no dependencies, so `npm ci` needs no
@@ -104,13 +104,40 @@ describe.skipIf(!podmanAvailable)('podman sandbox (integration)', () => {
     expect(await listManagedContainers()).toEqual([]);
   });
 
-  it('sweeps leftover managed containers whose run is not running (AC-20)', async () => {
+  it('sweeps leftover containers of this instance only, never another instance’s or unlabelled ones (AC-20, S-L2)', async () => {
+    const instance = 'feedfacecafe0001';
+    const start = (name: string, labels: string[]) =>
+      execFileSync('podman', ['run', '-d', '--name', name, '--label', 'aico.managed=1', ...labels.flatMap((l) => ['--label', l]), IMAGE, 'sleep', '300'], { stdio: 'pipe' });
     const stale = randomUUID();
-    execFileSync('podman', ['run', '-d', '--name', `aico-${stale}-test-stale`, '--label', 'aico.managed=1', '--label', `aico.run=${stale}`, IMAGE, 'sleep', '300'], {
-      stdio: 'pipe',
-    });
-    const removed = await sweepManagedContainers({ isRunning: async () => new Set() });
-    expect(removed).toContain(`aico-${stale}-test-stale`);
+    start(`aico-${stale}-test-stale`, [`aico.run=${stale}`, `aico.instance=${instance}`]);
+    start(`aico-${stale}-test-other`, [`aico.run=${stale}`, 'aico.instance=0000000000000000']);
+    start(`aico-${stale}-test-unlabelled`, [`aico.run=${stale}`]);
+    try {
+      const removed = await sweepManagedContainers({ instanceId: instance, isRunning: async () => new Set() });
+      expect(removed).toEqual([`aico-${stale}-test-stale`]);
+      expect((await listManagedContainers()).map((c) => c.name).sort()).toEqual([`aico-${stale}-test-other`, `aico-${stale}-test-unlabelled`]);
+    } finally {
+      execFileSync('podman', ['rm', '-f', `aico-${stale}-test-other`, `aico-${stale}-test-unlabelled`], { stdio: 'pipe' });
+    }
     expect(await listManagedContainers()).toEqual([]);
+  });
+
+  it('stops a step whose workspace grows past the limit (S-M1 watchdog)', async () => {
+    const dir = fixture({ build: 'node fill.js' }, {
+      'fill.js': "const fs=require('fs');let i=0;const t=setInterval(()=>{fs.writeFileSync('blob'+(i++)+'.bin',Buffer.alloc(4*1024*1024));if(i>40)clearInterval(t)},50);setTimeout(()=>{},60000)",
+    });
+    const guarded = new PodmanSandboxRunner({ image: (await preparePodman({ image: IMAGE })).image, maxWorkspaceBytes: 20 * 1024 * 1024, watchdogIntervalMs: 200 });
+    const result = await guarded.run({ step: 'build', workspaceDir: dir, runId: randomUUID(), signal: new AbortController().signal, timeoutMs: 30_000 });
+    expect(result.status).toBe('error');
+    expect(result.summary).toMatch(/^disk_limit/);
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    expect(await listManagedContainers()).toEqual([]);
+  });
+
+  it('refuses to write a file over the size limit (S-M1 ulimit)', async () => {
+    const dir = fixture({ build: "node -e \"require('fs').writeFileSync('big.bin', Buffer.alloc(8*1024*1024))\"" });
+    const small = new PodmanSandboxRunner({ image: (await preparePodman({ image: IMAGE })).image, limits: { ...DEFAULT_PODMAN_LIMITS, maxFileBytes: 1024 * 1024 } });
+    const result = await small.run({ step: 'build', workspaceDir: dir, runId: randomUUID(), signal: new AbortController().signal, timeoutMs: 30_000 });
+    expect(result.status).toBe('failed');
   });
 });

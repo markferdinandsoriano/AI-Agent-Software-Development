@@ -44,16 +44,16 @@ const PROTECTED_BASENAMES = new Set([
   '.npmrc',
   '.gitmodules',
   '.gitattributes',
-  'claude.md',
   '.mcp.json',
+  'agents.md',
 ]);
 const PROTECTED_DIRECTORIES = new Set(['.git', '.github', '.claude']);
 
 /**
  * Paths agents may not change in Phase 4 (REQ-19): CI (`.github/**`), git metadata (`.git`, `.gitmodules`,
  * `.gitattributes`), every dependency manifest and lockfile (`**\/package.json`, `package-lock.json`,
- * `npm-shrinkwrap.json`, `.npmrc`, `.yarnrc*`, `pnpm-*`), and agent configuration (`CLAUDE.md`, `.claude/**`,
- * `.mcp.json`). Compared case-insensitively: a case-insensitive file system would treat them alike.
+ * `npm-shrinkwrap.json`, `.npmrc`, `.yarnrc*`, `pnpm-*`), and agent configuration (`claude*.md` such as `CLAUDE.md` and
+ * `CLAUDE.local.md`, `AGENTS.md`, `.claude/**`, `.mcp.json`). Compared case-insensitively: a case-insensitive file system would treat them alike.
  */
 export function isProtectedPath(path: string): boolean {
   const parts = path.toLowerCase().split('/');
@@ -61,15 +61,25 @@ export function isProtectedPath(path: string): boolean {
   if (parts.slice(0, -1).some((part) => PROTECTED_DIRECTORIES.has(part))) return true;
   if (PROTECTED_DIRECTORIES.has(base)) return true;
   if (PROTECTED_BASENAMES.has(base)) return true;
+  // Agent memory files of any variant (CLAUDE.md, CLAUDE.local.md, claude-notes.md, ...).
+  if (base.startsWith('claude') && base.endsWith('.md')) return true;
   return base.startsWith('.yarnrc') || base.startsWith('pnpm-');
 }
 
-/** A repository-relative path that cannot escape the repository: no absolute path, no empty, `.` or `..` segment. */
+/**
+ * A repository-relative path that cannot escape the repository or disguise itself: no absolute path, no empty, `.` or
+ * `..` segment, NFC only, and no control, format (zero-width, bidi), line or paragraph separator characters.
+ */
 export function isSafeRelativePath(path: string): boolean {
-  if (path.length === 0 || path.length > 500 || path.startsWith('/') || path.includes('\\') || path.includes('\u0000')) return false;
-  // eslint-disable-next-line no-control-regex
-  if (/[\u0001-\u001f\u007f]/.test(path)) return false;
+  if (path.length === 0 || path.length > 500 || path.startsWith('/') || path.includes('\\')) return false;
+  if (path.normalize('NFC') !== path) return false;
+  if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(path)) return false;
   return path.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
+}
+
+/** A path made safe to show: invisible and control characters become `\u{…}` escapes; capped at 200 characters. */
+export function visiblePath(path: string): string {
+  return path.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (c) => `\\u{${(c.codePointAt(0) ?? 0).toString(16)}}`).slice(0, 200);
 }
 
 /**
@@ -83,7 +93,7 @@ export function checkGuardrails(files: readonly ChangedFile[], input: { testsAdd
   let total = 0;
   for (const file of files) {
     if (file.path === null || !isSafeRelativePath(file.path)) {
-      reasons.push({ code: 'invalid_path', path: file.rawPath.slice(0, 200) });
+      reasons.push({ code: 'invalid_path', path: visiblePath(file.rawPath) });
       continue;
     }
     if (isProtectedPath(file.path)) reasons.push({ code: 'protected_path', path: file.path });

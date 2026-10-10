@@ -2,7 +2,7 @@ import { chmod, mkdir, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { git, gitText, SHA_PATTERN } from './git.ts';
 import { type CommitStatusState, type GitProvider, GitProviderError, type RepositoryInfo } from './provider.ts';
-import { createTemplateCommit, templateDir as defaultTemplateDir } from './template.ts';
+import { createTemplateCommit, TEMPLATE_MARKER_PATH, templateDir as defaultTemplateDir } from './template.ts';
 import type { GitWorkspace } from './workspace.ts';
 
 const PROJECT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -55,6 +55,12 @@ export class LocalGitProvider implements GitProvider {
     const info = (mainSha: string, created: boolean): RepositoryInfo => ({ name: input.projectId, defaultBranch: 'main', externalUrl: null, mainSha, created });
     const existing = await this.mainSha(input.projectId).catch(() => null);
     if (existing) {
+      // Adopt only a repository created from the template (S-L5).
+      const marked = await git(['cat-file', '-e', `${existing}:${TEMPLATE_MARKER_PATH}`], { gitDir: bare }).then(
+        () => true,
+        () => false,
+      );
+      if (!marked) throw new GitProviderError('provider_not_found', 'The existing repository was not created by AI Company (no template marker); it is not used.', false);
       await this.installHook(bare);
       return info(existing, false);
     }
@@ -113,4 +119,8 @@ export class LocalGitProvider implements GitProvider {
   }
 
   async closePullRequest(): Promise<void> {}
+
+  async deleteBranch(input: { name: string; branch: string; workspace: GitWorkspace }): Promise<void> {
+    await input.workspace.deleteRemoteBranch(input.branch);
+  }
 }

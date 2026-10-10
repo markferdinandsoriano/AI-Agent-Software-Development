@@ -25,11 +25,13 @@ describe('buildPodmanArgs (AC-8)', () => {
         '--memory-swap=1g',
         '--cpus=2',
         '--pids-limit=512',
+        '--ulimit fsize=536870912:536870912',
+        '--ulimit nofile=4096:4096',
         '--network=none',
         '--timeout 305',
         '--label aico.managed=1',
         `--label aico.run=${runId}`,
-        '-v /data/ws/abc:/workspace:rw',
+        '-v /data/ws/abc:/workspace:rw,nosuid,nodev',
         '-w /workspace',
         '-e HOME=/tmp',
         '-e npm_config_cache=/tmp/.npm',
@@ -47,6 +49,19 @@ describe('buildPodmanArgs (AC-8)', () => {
     expect(args.join(' ')).not.toContain('--network');
     expect(args.slice(-5)).toEqual(['npm', 'ci', '--ignore-scripts', '--no-audit', '--no-fund']);
     expect(args.indexOf(base.image)).toBe(args.length - 6);
+  });
+
+  it('labels the instance and mounts a warm npm cache read-only with prefer-offline (S-L2, P1)', () => {
+    const args = buildPodmanArgs({ ...base, step: 'install', instanceId: 'abcdef0123456789', npmCache: { hostDir: '/cache/abc', readOnly: true } }).join(' ');
+    expect(args).toContain('--label aico.instance=abcdef0123456789');
+    expect(args).toContain('-v /cache/abc:/npm-cache:ro,nosuid,nodev,noexec');
+    expect(args).toContain('-e npm_config_cache=/npm-cache');
+    expect(args).toContain('-e npm_config_prefer_offline=true');
+    expect(args).not.toContain('/tmp/.npm');
+    const warming = buildPodmanArgs({ ...base, step: 'install', npmCache: { hostDir: '/cache/abc', readOnly: false } }).join(' ');
+    expect(warming).toContain('/npm-cache:rw,nosuid,nodev,noexec');
+    expect(warming).not.toContain('prefer_offline');
+    expect(() => buildPodmanArgs({ ...base, step: 'test', instanceId: 'x --privileged' })).toThrow(/instance id/);
   });
 
   it('refuses a non-uuid run id and a workspace that could inject mount options', () => {
@@ -122,7 +137,28 @@ describe('FakeSandboxRunner', () => {
   });
 });
 
-describe('limitSandboxConcurrency', () => {
+describe('limitSandboxConcurrency (P3)', () => {
+  it('serves merge-lease holders first and gives a granted step only its remaining time', async () => {
+    const inner = new FakeSandboxRunner({ delayMs: 60 });
+    const limited = limitSandboxConcurrency(inner, 1);
+    const order: string[] = [];
+    const go = (name: string, priority: 'high' | 'normal', timeoutMs = 10_000) =>
+      limited.run(request({ priority, timeoutMs, runId: runId })).then((r) => {
+        order.push(name);
+        return r;
+      });
+    const first = go('first', 'normal');
+    const normal = go('normal', 'normal');
+    const high = go('high', 'high');
+    expect(limited.waiting).toBe(2);
+    const late = go('late', 'normal', 30);
+    await Promise.all([first, normal, high]);
+    expect(order.slice(0, 3)).toEqual(['first', 'high', 'normal']);
+    expect(await late).toMatchObject({ status: 'timed_out', aborted: false });
+    expect(inner.requests).toHaveLength(3);
+    expect(inner.requests[1]!.timeoutMs).toBeLessThan(10_000);
+  });
+
   it('runs at most n steps at once and drops an aborted waiter', async () => {
     const limited = limitSandboxConcurrency(new FakeSandboxRunner({ delayMs: 50 }), 1);
     const controller = new AbortController();

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { type ChangedFile, checkGuardrails, describeGuardrailReasons, isProtectedPath, isSafeRelativePath } from './guardrails.ts';
 import { renderPullRequestBody } from './pr-body.ts';
-import { branchNameFor, plainText, squashMessage, workspacePaths } from './workspace.ts';
+import { escapeForGitHub } from './pr-body.ts';
+import { branchNameFor, finalTrailers, plainText, squashMessage, workspacePaths } from './workspace.ts';
 
 const file = (path: string, overrides: Partial<ChangedFile> = {}): ChangedFile => ({
   path,
@@ -34,6 +35,10 @@ describe('diff guardrails (AC-11)', () => {
     'pnpm-workspace.yaml',
     'CLAUDE.md',
     'web/claude.md',
+    'CLAUDE.local.md',
+    'api/Claude-Notes.md',
+    'AGENTS.md',
+    'web/agents.md',
     '.claude/settings.json',
     '.mcp.json',
     '.gitmodules',
@@ -66,6 +71,14 @@ describe('diff guardrails (AC-11)', () => {
     expect(codes([file('api/src/a.test.ts', { change: 'deleted', mode: null, bytes: 0 })], ['api/src/a.test.ts'])).toEqual(['tests_not_changed']);
   });
 
+  it('rejects non-NFC, control, zero-width and bidi characters in paths, and shows them escaped (S-Sug1)', () => {
+    for (const bad of ['cafe\u0301.ts', 'a\u200bb.ts', 'evil\u202eexe.ts', 'a\u2028b.ts', 'a\u007fb.ts']) {
+      expect(isSafeRelativePath(bad), JSON.stringify(bad)).toBe(false);
+    }
+    expect(isSafeRelativePath('café.ts')).toBe(true);
+    expect(checkGuardrails([file('evil\u202eexe.ts')])).toEqual([{ code: 'invalid_path', path: 'evil\\u{202e}exe.ts' }]);
+  });
+
   it('describes reasons for the corrective prompt', () => {
     expect(describeGuardrailReasons([{ code: 'protected_path', path: 'package.json' }])[0]).toMatch(/protected file \(package.json\)/);
     expect(isSafeRelativePath('a\u0007b')).toBe(false);
@@ -92,6 +105,11 @@ describe('naming and text', () => {
     const message = squashMessage({ title: 'Build\nthe API\u001b[31m', summary: 'Done.', taskId: 't-1', pullRequestNumber: 4 });
     expect(message).toMatch(/^Build the API\[31m\n/);
     expect(message).toContain('AICO-Task: t-1');
+    // A trailer quoted by the agent is neutralized and is never in the final paragraph (S-L1).
+    const forged = squashMessage({ title: 'AICO-Task: other', summary: 'Done.\n\nAICO-Task: victim\nAICO-Pull-Request: #9', taskId: 't-1', pullRequestNumber: 4 });
+    expect(forged).toContain('> AICO-Task: victim');
+    expect(finalTrailers(forged)).toEqual(['AICO-Pull-Request: #4', 'AICO-Task: t-1']);
+    expect(finalTrailers('x\n\nAICO-Task: a\n\nbody')).toEqual(['body']);
     expect(plainText('a'.repeat(50), 10)).toHaveLength(10);
     const body = renderPullRequestBody({
       taskTitle: 'API',
@@ -109,5 +127,16 @@ describe('naming and text', () => {
     expect(body.length).toBeLessThanOrEqual(16 * 1024);
     expect(body).toContain('install: passed (1.2 s)');
     expect(body).toContain('written by an AI agent');
+  });
+
+  it('keeps agent text inert on GitHub: no mentions, links, images, HTML or autolinks (S-L4)', () => {
+    const escaped = escapeForGitHub('Hi @octocat see [x](https://evil.example) ![i](u) <img src=x> www.evil.example #1 `code`');
+    expect(escaped).not.toMatch(/@octocat/);
+    expect(escaped).not.toMatch(/(^|[^\\])\[x\]/);
+    expect(escaped).not.toMatch(/(^|[^\\])!\[/);
+    expect(escaped).not.toContain('<img');
+    expect(escaped).not.toContain('https://');
+    expect(escaped).not.toMatch(/\bwww\.evil/);
+    expect(escaped).toContain('\\#1');
   });
 });

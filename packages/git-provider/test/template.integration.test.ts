@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { cpSync, mkdtempSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -35,5 +35,27 @@ describe.skipIf(skip)('project template in the sandbox (AC-21)', () => {
       const result = await runner.run({ step, workspaceDir: dir, runId: randomUUID(), signal: new AbortController().signal, timeoutMs: 300_000 });
       expect(result.status, `${step}:\n${result.log.toString().slice(-4000)}`).toBe('passed');
     }
+  }, 900_000);
+
+  it('warms the npm cache once per lockfile, then installs from it read-only (P1)', async () => {
+    const { image } = await preparePodman({ image: process.env.WORKER_SANDBOX_IMAGE ?? 'docker.io/library/node:24-alpine' });
+    const npmCacheRoot = path.join(scratch, 'npm-cache');
+    const runner = new PodmanSandboxRunner({ image, npmCacheRoot });
+    const install = async (name: string) => {
+      const dir = path.join(scratch, name);
+      cpSync(templateDir(), dir, { recursive: true });
+      const result = await runner.run({ step: 'install', workspaceDir: dir, runId: randomUUID(), signal: new AbortController().signal, timeoutMs: 300_000 });
+      expect(result.status, result.log.toString().slice(-3000)).toBe('passed');
+      return { dir, ms: result.durationMs };
+    };
+    const cold = await install('cold');
+    const [hash] = readdirSync(npmCacheRoot);
+    expect(existsSync(path.join(npmCacheRoot, hash!, '.aico-warm'))).toBe(true);
+    const warm = await install('warm');
+    for (const step of ['build', 'test'] as const) {
+      const result = await runner.run({ step, workspaceDir: warm.dir, runId: randomUUID(), signal: new AbortController().signal, timeoutMs: 300_000 });
+      expect(result.status, `${step}: ${result.log.toString().slice(-3000)}`).toBe('passed');
+    }
+    console.info(`[P1] template npm ci: cold ${cold.ms} ms (warming the cache), warm ${warm.ms} ms (read-only cache, prefer-offline)`);
   }, 900_000);
 });

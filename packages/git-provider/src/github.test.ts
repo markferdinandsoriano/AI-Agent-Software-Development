@@ -41,6 +41,7 @@ describe('GitHub driver request shapes (AC-15)', () => {
       'PUT https://api.github.com/repos/aico-sandbox/r/pulls/7/merge',
     ]);
     expect(calls[0]?.body).toMatchObject({ head: 'task/api-1', base: 'main' });
+    expect(calls[0]?.body).toMatchObject({ title: 'API', body: 'B' });
     expect(calls[1]?.body).toEqual({ state: 'success', context: 'aico/checks', description: 'install, build and test passed' });
     expect(calls[2]?.body).toMatchObject({ merge_method: 'squash', sha });
     for (const call of calls) {
@@ -77,6 +78,7 @@ describe('GitHub driver request shapes (AC-15)', () => {
     const { fetch } = mockFetch((call) => {
       if (call.method === 'GET' && call.url.endsWith('/repos/aico-sandbox/aico-todo-01920000')) return { status: 200, body: { html_url: 'https://github.com/aico-sandbox/aico-todo-01920000' } };
       if (call.url.endsWith('/branches/main')) return { status: 200, body: { commit: { sha } } };
+      if (call.url.includes('/contents/.aico-template')) return { status: 200, body: {} };
       if (call.url.endsWith('/protection')) return { status: 403, body: { message: `token ${TOKEN}` } };
       return { status: 500 };
     });
@@ -90,12 +92,38 @@ describe('GitHub driver request shapes (AC-15)', () => {
     const { fetch, calls } = mockFetch((call) => {
       if (call.method === 'GET' && call.url.includes('/repos/aico-sandbox/aico-todo-01920000') && !call.url.includes('branches')) return { status: 200, body: { html_url: 'https://github.com/aico-sandbox/aico-todo-01920000' } };
       if (call.url.endsWith('/branches/main')) return { status: 200, body: { commit: { sha } } };
+      if (call.url.includes('/contents/.aico-template')) return { status: 200, body: {} };
       if (call.url.endsWith('/protection')) return { status: 200 };
       return { status: 500 };
     });
     const info = await provider(fetch).ensureRepository({ projectId: '01920000-0000-7000-8000-000000000001', projectName: 'Todo' });
     expect(info).toMatchObject({ name: 'aico-todo-01920000', mainSha: sha, created: false, externalUrl: 'https://github.com/aico-sandbox/aico-todo-01920000' });
     expect(calls.at(-1)?.body).toMatchObject({ required_status_checks: { strict: true, contexts: ['aico/checks'] }, required_pull_request_reviews: { required_approving_review_count: 0 } });
+  });
+
+  it('refuses to adopt an existing repository without the template marker (S-L5)', async () => {
+    const { fetch, calls } = mockFetch((call) => {
+      if (call.method === 'GET' && call.url.endsWith('/repos/aico-sandbox/aico-todo-01920000')) return { status: 200, body: {} };
+      if (call.url.endsWith('/branches/main')) return { status: 200, body: { commit: { sha } } };
+      if (call.url.includes('/contents/.aico-template')) return { status: 404 };
+      return { status: 200 };
+    });
+    await expect(provider(fetch).ensureRepository({ projectId: '01920000-0000-7000-8000-000000000001', projectName: 'Todo' })).rejects.toMatchObject({
+      failure: 'provider_not_found',
+      retryable: false,
+    });
+    expect(calls.some((c) => c.url.endsWith('/protection'))).toBe(false);
+  });
+
+  it('escapes agent text in pull request titles and bodies, and deletes merged branches (S-L4, P7)', async () => {
+    const { fetch, calls } = mockFetch((call) => (call.method === 'POST' ? { status: 201, body: { number: 3, html_url: null } } : { status: 204 }));
+    const github = provider(fetch);
+    await github.openPullRequest({ name: 'r', branch: 'task/api-1', title: 'Ping @admin', body: 'See ![x](https://evil)', defaultBranch: 'main' });
+    expect(JSON.stringify(calls[0]?.body)).not.toContain('@admin');
+    expect(JSON.stringify(calls[0]?.body)).not.toContain('https://evil');
+    await github.deleteBranch({ name: 'r', branch: 'task/api-1' });
+    expect(calls[1]).toMatchObject({ method: 'DELETE', url: 'https://api.github.com/repos/aico-sandbox/r/git/refs/heads/task/api-1' });
+    await expect(github.deleteBranch({ name: 'r', branch: 'main' })).rejects.toThrow();
   });
 
   it('keeps the token out of the remote URL; git gets it through GIT_CONFIG_* env only', () => {

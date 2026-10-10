@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { git, SHA_PATTERN } from './git.ts';
 import { CHECKS_STATUS_CONTEXT, type CommitStatusState, type GitProvider, GitProviderError, type RepositoryInfo } from './provider.ts';
-import { createTemplateCommit, templateDir as defaultTemplateDir } from './template.ts';
+import { escapeForGitHub } from './pr-body.ts';
+import { createTemplateCommit, TEMPLATE_MARKER_PATH, templateDir as defaultTemplateDir } from './template.ts';
 import type { GitWorkspace } from './workspace.ts';
 
 export type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal }) => Promise<{
@@ -142,6 +143,13 @@ export class GitHubGitProvider implements GitProvider {
       created = true;
     }
     let mainSha = await this.branchSha(name, 'main');
+    if (mainSha && !created) {
+      // Adopt only a repository created from the template (S-L5).
+      const marker = await this.call('GET', `/repos/${owner}/${name}/contents/${TEMPLATE_MARKER_PATH}?ref=main`, 'checking the template marker', undefined, [404]);
+      if (marker.status === 404) {
+        throw new GitProviderError('provider_not_found', 'The existing GitHub repository was not created by AI Company (no template marker); it is not used.', false);
+      }
+    }
     if (!mainSha) {
       // Push the template as main (protection is not applied yet, so this is the only direct push to main).
       const scratch = await mkdtemp(path.join(tmpdir(), 'aico-github-template-'));
@@ -196,10 +204,10 @@ export class GitHubGitProvider implements GitProvider {
 
   async openPullRequest(input: { name: string; branch: string; title: string; body: string; defaultBranch: string }): Promise<{ number: number; externalUrl: string | null }> {
     const result = await this.call<{ number?: number; html_url?: string }>('POST', `/repos/${this.options.owner}/${input.name}/pulls`, 'opening the pull request', {
-      title: input.title.slice(0, 250),
+      title: escapeForGitHub(input.title).slice(0, 250),
       head: input.branch,
       base: input.defaultBranch,
-      body: input.body,
+      body: escapeForGitHub(input.body),
       maintainer_can_modify: false,
     });
     const number = result.data?.number;
@@ -236,6 +244,11 @@ export class GitHubGitProvider implements GitProvider {
     const merged = result.data?.merged === true;
     const sha = result.data?.merge_commit_sha ?? null;
     return { merged, mergedSha: merged && sha && SHA_PATTERN.test(sha) ? sha : null };
+  }
+
+  async deleteBranch(input: { name: string; branch: string }): Promise<void> {
+    if (!/^task\/[a-z0-9][a-z0-9_-]{0,39}-[1-9][0-9]{0,3}$/.test(input.branch)) throw new Error('Invalid branch.');
+    await this.call('DELETE', `/repos/${this.options.owner}/${input.name}/git/refs/heads/${input.branch}`, 'deleting the branch', undefined, [404, 422]);
   }
 
   async closePullRequest(input: { name: string; number: number }): Promise<void> {

@@ -1,46 +1,74 @@
 import type { SandboxRunner, SandboxRunRequest, SandboxRunResult } from './types.ts';
 
+interface Waiter {
+  priority: 'high' | 'normal';
+  grant: () => void;
+}
+
 /**
  * Caps concurrent steps across the worker (WORKER_SANDBOX_CONCURRENCY, REQ-31): each container takes up to 1 GB and
- * 2 CPUs. A waiting step whose signal aborts leaves the queue without running.
+ * 2 CPUs. Waiting steps of a run that holds its repository's merge lease (`priority: 'high'`) go first, so the lease
+ * is not held while other runs' checks occupy every slot (P3). A waiting step whose signal aborts leaves the queue; a
+ * step granted a slot gets only what is left of its time limit, and none at all if waiting used it up.
  */
-export function limitSandboxConcurrency(runner: SandboxRunner, concurrency: number): SandboxRunner & { readonly active: number } {
+export function limitSandboxConcurrency(runner: SandboxRunner, concurrency: number): SandboxRunner & { readonly active: number; readonly waiting: number } {
   let active = 0;
-  const waiting: (() => void)[] = [];
-  const acquire = (signal: AbortSignal) =>
+  const queue: Waiter[] = [];
+  const acquire = (signal: AbortSignal, priority: 'high' | 'normal') =>
     new Promise<boolean>((resolve) => {
-      if (active < concurrency) {
+      if (active < concurrency && queue.length === 0) {
         active++;
         return resolve(true);
       }
-      const grant = () => {
-        signal.removeEventListener('abort', onAbort);
-        active++;
-        resolve(true);
+      const waiter: Waiter = {
+        priority,
+        grant: () => {
+          signal.removeEventListener('abort', onAbort);
+          active++;
+          resolve(true);
+        },
       };
       const onAbort = () => {
-        const i = waiting.indexOf(grant);
-        if (i >= 0) waiting.splice(i, 1);
+        const i = queue.indexOf(waiter);
+        if (i >= 0) queue.splice(i, 1);
         resolve(false);
       };
-      waiting.push(grant);
+      // High priority waiters go before every normal one; FIFO within a priority.
+      const firstNormal = queue.findIndex((w) => w.priority === 'normal');
+      if (priority === 'high' && firstNormal >= 0) queue.splice(firstNormal, 0, waiter);
+      else queue.push(waiter);
       signal.addEventListener('abort', onAbort, { once: true });
     });
   const release = () => {
     active--;
-    waiting.shift()?.();
+    queue.shift()?.grant();
   };
+  const empty = (status: SandboxRunResult['status'], summary: string, aborted: boolean, durationMs: number): SandboxRunResult => ({
+    status,
+    exitCode: null,
+    durationMs,
+    log: Buffer.alloc(0),
+    logTruncated: false,
+    summary,
+    aborted,
+  });
   return {
     name: runner.name,
     get active() {
       return active;
     },
+    get waiting() {
+      return queue.length;
+    },
     async run(request: SandboxRunRequest): Promise<SandboxRunResult> {
-      if (!(await acquire(request.signal))) {
-        return { status: 'error', exitCode: null, durationMs: 0, log: Buffer.alloc(0), logTruncated: false, summary: 'The step was stopped while waiting for a sandbox.', aborted: true };
+      const queuedAt = Date.now();
+      if (!(await acquire(request.signal, request.priority ?? 'normal'))) {
+        return empty('error', 'The step was stopped while waiting for a sandbox.', true, Date.now() - queuedAt);
       }
       try {
-        return await runner.run(request);
+        const remaining = request.timeoutMs - (Date.now() - queuedAt);
+        if (remaining <= 0) return empty('timed_out', 'The step waited for a free sandbox longer than its time limit and did not run.', false, Date.now() - queuedAt);
+        return await runner.run({ ...request, timeoutMs: remaining });
       } finally {
         release();
       }

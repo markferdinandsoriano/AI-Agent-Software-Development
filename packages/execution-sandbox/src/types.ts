@@ -14,6 +14,8 @@ export interface SandboxRunRequest {
   /** Aborting stops the step at once (the container is killed and removed). */
   signal: AbortSignal;
   timeoutMs: number;
+  /** Steps of a run holding its repository's merge lease go first when sandboxes are scarce (P3). */
+  priority?: 'high' | 'normal';
 }
 
 export interface SandboxRunResult {

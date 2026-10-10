@@ -8,14 +8,20 @@ export const BOT_EMAIL = 'bot@ai-company.invalid';
 export type GitProtocol = 'file' | 'https';
 
 export class GitError extends Error {
+  /**
+   * git's stderr, capped. Never shown to users; may name local paths or quote repository content. Not enumerable, so
+   * structured loggers that copy an error's own properties never write it (S-Sug3).
+   */
+  declare readonly stderr: string;
+
   constructor(
     message: string,
     readonly exitCode: number | null,
-    /** git's stderr, capped. Never shown to users; may name local paths. Never contains the token (it is in env only). */
-    readonly stderr: string,
+    stderr: string,
   ) {
     super(message);
     this.name = 'GitError';
+    Object.defineProperty(this, 'stderr', { value: stderr, enumerable: false });
   }
 }
 

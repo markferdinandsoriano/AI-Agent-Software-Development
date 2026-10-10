@@ -5,6 +5,12 @@ import { fileURLToPath } from 'node:url';
 /** Bump when the template changes; recorded on Repository.templateVersion (REQ-18). */
 export const TEMPLATE_VERSION = 1;
 
+/**
+ * The file every repository created from the template carries (S-L5). Provisioning adopts an existing repository only
+ * when it has this file on its default branch; anything else (someone else's repository with the same name) is refused.
+ */
+export const TEMPLATE_MARKER_PATH = '.aico-template';
+
 /** The template directory (npm workspaces api/ and web/, TypeScript, Vitest, lockfile, CI workflow). */
 export function templateDir(): string {
   // From src/ (development and tests). A bundled worker passes the directory explicitly (providers take `templateDir`).

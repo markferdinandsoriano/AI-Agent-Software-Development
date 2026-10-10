@@ -1,4 +1,5 @@
 import { lstat, mkdir, rm } from 'node:fs/promises';
+import { GUARDRAIL_LIMITS } from './guardrails.ts';
 import path from 'node:path';
 import { git, GitError, type GitOptions, type GitProtocol, gitText, SHA_PATTERN } from './git.ts';
 import type { ChangedFile } from './guardrails.ts';
@@ -33,11 +34,19 @@ export function plainText(text: string, maxChars: number): string {
   return cleaned.length <= maxChars ? cleaned : `${cleaned.slice(0, maxChars - 1)}…`;
 }
 
+/**
+ * Agent text never forges a trailer (S-L1): a line that starts like an `AICO-` trailer is prefixed so it cannot be read
+ * as one. (findTaskCommit also reads only the final paragraph, which the orchestrator writes.)
+ */
+export function neutralizeTrailers(text: string): string {
+  return text.replace(/^(\s*)(aico-)/gim, '$1> $2');
+}
+
 export function squashMessage(input: { title: string; summary: string; taskId: string; pullRequestNumber: number }): string {
   return [
-    plainText(input.title, 200).replace(/\n/g, ' '),
+    neutralizeTrailers(plainText(input.title, 200).replace(/\n/g, ' ')),
     '',
-    plainText(input.summary, 4000),
+    neutralizeTrailers(plainText(input.summary, 4000)),
     '',
     `AICO-Pull-Request: #${input.pullRequestNumber}`,
     taskTrailer(input.taskId),
@@ -137,10 +146,20 @@ export class GitWorkspace {
    * straight from git. A `.git` entry at the top of the workspace is invisible to git, so it is reported as a changed
    * protected path here.
    */
-  async collectChanges(base: string): Promise<ChangedFile[]> {
+  async collectChanges(base: string, limits: { maxWorkspaceBytes?: number } = {}): Promise<ChangedFile[]> {
     if (!SHA_PATTERN.test(base)) throw new Error('Invalid base.');
     const dotGit = await lstat(path.join(this.dir, '.git')).catch(() => null);
-    await this.run(['add', '--all', '--', '.']);
+    // Before `git add` hashes anything (S-M1): oversized candidates are reported from their size on disk, and nothing
+    // is staged. Candidates are modified tracked files and untracked, not ignored, files.
+    const precheck = await this.precheckSizes(limits.maxWorkspaceBytes);
+    if (precheck) return precheck;
+    const added = await this.run(['add', '--all', '--', '.'], { okCodes: [128] });
+    if (added.exitCode === 128) {
+      // A nested repository without a commit (S-Sug2): reported as a protected (submodule) path for the corrective call.
+      const nested = /'([^']+)' does not have a commit checked out/.exec(added.stderr)?.[1];
+      if (!nested) throw new GitError('git add failed (exit 128).', 128, added.stderr);
+      return [{ path: nested.replace(/\/$/, ''), rawPath: nested, change: 'added', mode: '160000', additions: 0, deletions: 0, binary: false, bytes: 0 }];
+    }
     const raw = (await this.run(['diff', '--cached', '--no-renames', '--raw', '-z', '--no-abbrev', base])).stdout;
     const numstat = (await this.run(['diff', '--cached', '--no-renames', '--numstat', '-z', base])).stdout;
     const files = parseRaw(raw);
@@ -171,6 +190,32 @@ export class GitWorkspace {
     return result;
   }
 
+  /** Size checks on the working tree before anything is staged; null when staging may go ahead. */
+  private async precheckSizes(maxWorkspaceBytes?: number): Promise<ChangedFile[] | null> {
+    const listed = (await this.run(['ls-files', '--modified', '--others', '--exclude-standard', '-z'])).stdout.toString('utf8').split('\0').filter(Boolean);
+    const unique = [...new Set(listed)];
+    if (unique.length > 5_000) {
+      return unique.slice(0, GUARDRAIL_LIMITS.maxFiles + 1).map((p) => ({ path: p, rawPath: p, change: 'added' as const, mode: '100644', additions: 0, deletions: 0, binary: false, bytes: 0 }));
+    }
+    const oversized: ChangedFile[] = [];
+    let total = 0;
+    for (const relative of unique) {
+      const stat = await lstat(path.join(this.dir, relative)).catch(() => null);
+      if (!stat || !stat.isFile()) continue;
+      total += stat.size;
+      if (stat.size > GUARDRAIL_LIMITS.maxFileBytes) {
+        oversized.push({ path: relative, rawPath: relative, change: 'added', mode: '100644', additions: 0, deletions: 0, binary: true, bytes: stat.size });
+      }
+    }
+    if (oversized.length > 0) return oversized;
+    if (maxWorkspaceBytes !== undefined && total > maxWorkspaceBytes) {
+      // Reported as one change over the total limit (diff_too_large).
+      const bytes = Math.max(total, GUARDRAIL_LIMITS.maxTotalBytes + 1);
+      return [{ path: unique[0] ?? 'workspace', rawPath: unique[0] ?? 'workspace', change: 'added', mode: '100644', additions: 0, deletions: 0, binary: true, bytes: Math.min(bytes, GUARDRAIL_LIMITS.maxFileBytes) }];
+    }
+    return null;
+  }
+
   /** Whether the index (after collectChanges) differs from HEAD. */
   async hasStagedChanges(): Promise<boolean> {
     const result = await this.run(['diff', '--cached', '--quiet', 'HEAD'], { okCodes: [1] });
@@ -199,6 +244,12 @@ export class GitWorkspace {
   async pushBranch(branch: string, sha: string, options: { force?: boolean } = {}): Promise<void> {
     if (!BRANCH_PATTERN.test(branch) || !SHA_PATTERN.test(sha)) throw new Error('Invalid branch or commit.');
     await this.run(['push', '--quiet', '--no-verify', 'origin', `${options.force ? '+' : ''}${sha}:refs/heads/${branch}`], { remoteHooks: true });
+  }
+
+  /** Deletes a task branch on the remote after its merge (best effort; never main). */
+  async deleteRemoteBranch(branch: string): Promise<void> {
+    if (!BRANCH_PATTERN.test(branch)) throw new Error('Invalid branch.');
+    await this.run(['push', '--quiet', '--no-verify', 'origin', `:refs/heads/${branch}`], { remoteHooks: true });
   }
 
   /** Pushes an object to a non-branch ref (the local provider's merge staging ref). */
@@ -238,15 +289,16 @@ export class GitWorkspace {
   }
 
   /**
-   * The commit on `ref` (newest 500) whose message carries this task's trailer, if any: the task was already merged
-   * (a crash after the merge, REQ-21).
+   * The commit on `ref` (newest 500) whose message carries this task's trailer in its final paragraph (the trailer
+   * block the orchestrator writes), if any: the task was already merged (a crash after the merge, REQ-21). A trailer
+   * quoted anywhere else in a message is ignored (S-L1).
    */
   async findTaskCommit(ref: string, taskId: string): Promise<string | null> {
     const log = (await this.run(['log', '-n', '500', '--format=%H%x00%B%x1e', ref])).stdout.toString('utf8');
     const trailer = taskTrailer(taskId);
     for (const entry of log.split('\x1e')) {
       const [sha, body] = entry.trim().split('\0');
-      if (sha && body && body.split('\n').some((line) => line.trim() === trailer)) return sha.trim();
+      if (sha && body && finalTrailers(body).includes(trailer)) return sha.trim();
     }
     return null;
   }
@@ -255,6 +307,12 @@ export class GitWorkspace {
   async remove(): Promise<void> {
     await removeWorkspace(this.init.root, this.init.runId);
   }
+}
+
+/** The lines of a commit message's last paragraph (git's trailer block). */
+export function finalTrailers(message: string): string[] {
+  const paragraphs = message.replace(/\r\n?/g, '\n').trim().split(/\n[ \t]*\n/);
+  return (paragraphs.at(-1) ?? '').split('\n').map((line) => line.trim());
 }
 
 export async function removeWorkspace(root: string, runId: string): Promise<void> {

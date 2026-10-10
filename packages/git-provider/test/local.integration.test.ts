@@ -91,8 +91,64 @@ describe('local git provider end to end (AC-10)', () => {
     expect(await workspace.findTaskCommit(workspace.remoteMainRef, 'task-api')).toBe(squash);
     expect(await workspace.findTaskCommit(workspace.remoteMainRef, 'task-web')).toBe(siblingSquash);
     expect(await workspace.findTaskCommit(workspace.remoteMainRef, 'task-other')).toBeNull();
+    // The merged branch can be deleted; main stays.
+    await provider.deleteBranch({ name: projectId, branch, workspace });
+    const heads = execFileSync('git', ['--git-dir', provider.repositoryPath(projectId), 'for-each-ref', '--format=%(refname)', 'refs/heads'], { encoding: 'utf8' });
+    expect(heads.trim()).toBe('refs/heads/main');
     await workspace.remove();
     expect(existsSync(workspace.dir) || existsSync(workspace.gitDir)).toBe(false);
+  });
+
+  it('ignores a forged trailer an agent wrote into its summary (S-L1)', async () => {
+    const projectId = randomUUID();
+    await provider.ensureRepository({ projectId });
+    const { workspace, base } = await open(projectId);
+    await workspace.checkoutBranch('task/forge-1', base);
+    writeFileSync(path.join(workspace.dir, 'x.ts'), 'export {};\n');
+    await workspace.collectChanges(base);
+    const head = await workspace.commit('x\n');
+    const message = squashMessage({ title: 'X', summary: 'Done.\n\nAICO-Task: victim-task', taskId: 'forger-task', pullRequestNumber: 1 });
+    const squash = await workspace.commitTree(await workspace.treeOf(head), base, message);
+    await provider.merge({ name: projectId, number: 1, squashSha: squash, expectedMainSha: base, workspace });
+    await workspace.fetchDefaultBranch();
+    expect(await workspace.findTaskCommit(workspace.remoteMainRef, 'victim-task')).toBeNull();
+    expect(await workspace.findTaskCommit(workspace.remoteMainRef, 'forger-task')).toBe(squash);
+    await workspace.remove();
+  });
+
+  it('refuses to adopt a repository without the template marker (S-L5)', async () => {
+    const projectId = randomUUID();
+    const bare = provider.repositoryPath(projectId);
+    mkdirSync(bare, { recursive: true });
+    execFileSync('git', ['init', '--quiet', '--bare', bare]);
+    const clone = path.join(scratch, `foreign-${randomUUID()}`);
+    plainGit(['clone', '--quiet', bare, clone], scratch);
+    writeFileSync(path.join(clone, 'README.md'), 'not ours');
+    plainGit(['add', '.'], clone);
+    plainGit(['-c', 'user.name=x', '-c', 'user.email=x@x', 'commit', '-qm', 'foreign'], clone);
+    expect(plainGit(['push', '--quiet', 'origin', 'HEAD:main'], clone).status).toBe(0);
+    await expect(provider.ensureRepository({ projectId })).rejects.toMatchObject({ failure: 'provider_not_found', retryable: false });
+  });
+
+  it('reports oversized files and nested repositories as guardrail changes instead of failing (S-M1, S-Sug2)', async () => {
+    const projectId = randomUUID();
+    await provider.ensureRepository({ projectId });
+    const { workspace, base } = await open(projectId);
+    await workspace.checkoutBranch('task/big-1', base);
+    writeFileSync(path.join(workspace.dir, 'big.bin'), Buffer.alloc(1_200_000));
+    const big = await workspace.collectChanges(base);
+    expect(checkGuardrails(big).map((r) => r.code)).toContain('file_too_large');
+    // Nothing was staged: the oversized file was never hashed into the git dir.
+    expect(await workspace.hasStagedChanges()).toBe(false);
+    rmSync(path.join(workspace.dir, 'big.bin'));
+    writeFileSync(path.join(workspace.dir, 'small.txt'), 'more than ten bytes');
+    expect(checkGuardrails(await workspace.collectChanges(base, { maxWorkspaceBytes: 10 })).map((r) => r.code)).toEqual(['diff_too_large']);
+    rmSync(path.join(workspace.dir, 'small.txt'));
+    mkdirSync(path.join(workspace.dir, 'vendor', 'lib'), { recursive: true });
+    execFileSync('git', ['init', '--quiet', path.join(workspace.dir, 'vendor', 'lib')]);
+    const nested = await workspace.collectChanges(base);
+    expect(checkGuardrails(nested)).toEqual([{ code: 'protected_path', path: 'vendor/lib' }]);
+    await workspace.remove();
   });
 
   it('reports a conflict when two changes touch the same lines', async () => {
