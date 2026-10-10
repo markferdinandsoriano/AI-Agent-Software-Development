@@ -7,7 +7,7 @@ import { createPrismaClient } from '@aico/database';
 import { TEST_DATABASE_URL } from '@aico/database/testing';
 import { createLogger } from '@aico/observability';
 import { MAX_PLANNING_OUTPUT_BYTES } from '@aico/shared';
-import { createCompany, createProject, testArtifactStore, uniqueQueue } from '../test/fixtures.ts';
+import { createCompany, createProject, planningOnly, testArtifactStore, uniqueQueue } from '../test/fixtures.ts';
 import { cancelProject, decideApproval } from './control.ts';
 import { Orchestrator } from './orchestrator.ts';
 
@@ -18,10 +18,11 @@ const logger = createLogger({ name: 'test', level: 'silent' });
 type Role = 'BUSINESS_ANALYST' | 'PRODUCT_MANAGER' | 'ENGINEERING_LEAD' | 'CEO';
 
 async function setup(
-  options: { respond?: FakeResponder; store?: ArtifactStore; company?: Parameters<typeof createCompany>[1] } = {},
+  options: { respond?: FakeResponder; store?: ArtifactStore; company?: Parameters<typeof createCompany>[1]; fullPlan?: boolean } = {},
 ) {
   const store = testArtifactStore();
-  const transport = new FakeTransport(options.respond ? { respond: options.respond } : {});
+  // Planning tests complete without engineers: the Eng Lead plans only SECURITY and QA work, unless `fullPlan`.
+  const transport = new FakeTransport({ respond: options.fullPlan ? options.respond : planningOnly(options.respond) });
   const orch = new Orchestrator({ prisma, transport, artifactStore: options.store ?? store, logger, queue: uniqueQueue(), workerId: 'w1' });
   const company = await createCompany(prisma, options.company);
   const created = await createProject(prisma, { organizationId: company.organizationId, userId: company.userId, ceoId: company.ceo.id, queue: orch.queue });
@@ -44,10 +45,11 @@ function handoffData(prompt: string): { inputs: { artifacts?: { artifactId: stri
 }
 
 describe('planning chain artifacts (AC-8, AC-11)', () => {
-  it('stores one verified artifact per planning task and creates the engineering tasks blocked until phase 4 or 5', async () => {
-    const { orch, project, store, taskFor, el, objectCount } = await setup();
+  it('stores one verified artifact per planning task and creates the engineering tasks (Phase 4: no engineers, no_eligible_agent)', async () => {
+    const { orch, project, store, taskFor, el, objectCount } = await setup({ fullPlan: true });
     await orch.drain();
-    expect((await prisma.project.findUniqueOrThrow({ where: { id: project.id } })).status).toBe('completed');
+    // Without UI/UX, frontend and backend agents those tasks are blocked no_eligible_agent, which fails the project.
+    expect((await prisma.project.findUniqueOrThrow({ where: { id: project.id } })).status).toBe('failed');
 
     const artifacts = await prisma.artifact.findMany({ where: { projectId: project.id }, orderBy: { id: 'asc' } });
     expect(artifacts.map((a) => [a.kind, a.version, a.schemaId, a.schemaVersion])).toEqual([
@@ -72,9 +74,9 @@ describe('planning chain artifacts (AC-8, AC-11)', () => {
     const engineering = await prisma.task.findMany({ where: { parentTaskId: elTask.id }, orderBy: { id: 'asc' }, include: { dependencies: { include: { dependsOn: true } } } });
     const plan = FAKE_OUTPUTS['engineering_lead.technical_plan'];
     expect(engineering.map((t) => [t.delegationKey, t.assigneeRole, t.status, t.blockedReason])).toEqual([
-      ['design-ui', 'UI_UX', 'blocked', 'role_not_runnable_until_phase_4'],
-      ['api', 'BACKEND', 'blocked', 'role_not_runnable_until_phase_4'],
-      ['web', 'FRONTEND', 'blocked', 'role_not_runnable_until_phase_4'],
+      ['design-ui', 'UI_UX', 'blocked', 'no_eligible_agent'],
+      ['api', 'BACKEND', 'blocked', 'no_eligible_agent'],
+      ['web', 'FRONTEND', 'blocked', 'no_eligible_agent'],
       ['security-review', 'SECURITY', 'blocked', 'role_not_runnable_until_phase_5'],
       ['qa', 'QA', 'blocked', 'role_not_runnable_until_phase_5'],
     ]);
@@ -83,7 +85,7 @@ describe('planning chain artifacts (AC-8, AC-11)', () => {
       expect(task).toMatchObject({
         createdByAgentId: el!.id,
         assigneeAgentId: null,
-        outputSchemaId: null,
+        outputSchemaId: { UI_UX: 'ui_ux.design_spec', BACKEND: 'engineer.code_change', FRONTEND: 'engineer.code_change' }[source.role as string] ?? null,
         traceIds: source.traceIds,
         estimate: source.estimate,
         objective: source.objective,
@@ -95,7 +97,7 @@ describe('planning chain artifacts (AC-8, AC-11)', () => {
     expect(await prisma.approval.count({ where: { subjectId: project.id } })).toBe(0);
   });
 
-  it('creates no approval for engineering tasks when the plan itself was approved', async () => {
+  it('creates no technical_plan approval when no engineering task can run (A-2)', async () => {
     const { orch, project, organizationId, userId } = await setup({ company: { org: { requirePlanApproval: true } } });
     await orch.drain();
     const approval = await prisma.approval.findFirstOrThrow({ where: { subjectId: project.id } });

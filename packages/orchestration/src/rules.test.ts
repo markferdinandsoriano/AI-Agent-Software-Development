@@ -94,9 +94,10 @@ describe('planDelegations', () => {
       expect.objectContaining({ key: 'plan', assigneeAgentId: 'el-1', status: 'pending', outputSchemaId: 'engineering_lead.technical_plan', dependsOn: ['req', 'backlog'] }),
       expect.objectContaining({ key: 'backlog', assigneeAgentId: 'pm-1', status: 'pending', outputSchemaId: 'product_manager.backlog', dependsOn: ['req'] }),
       expect.objectContaining({ key: 'req', assigneeAgentId: 'ba-1', status: 'pending', blockedReason: null, outputSchemaId: 'business_analyst.requirements', dependsOn: [] }),
-      expect.objectContaining({ key: 'ui', assigneeAgentId: null, status: 'blocked', blockedReason: 'role_not_runnable_until_phase_4', outputSchemaId: null, dependsOn: ['plan'] }),
+      // Phase 4: engineering roles are runnable (here without an eligible agent); the CEO plan rule refuses them anyway.
+      expect.objectContaining({ key: 'ui', assigneeAgentId: null, status: 'blocked', blockedReason: 'no_eligible_agent', outputSchemaId: 'engineer.code_change', dependsOn: ['plan'] }),
       expect.objectContaining({ key: 'qa', status: 'blocked', blockedReason: 'role_not_runnable_until_phase_5' }),
-      expect.objectContaining({ key: 'design', status: 'blocked', blockedReason: 'role_not_runnable_until_phase_4' }),
+      expect.objectContaining({ key: 'design', status: 'blocked', blockedReason: 'no_eligible_agent' }),
     ]);
     expect(plan.some((p) => p.blockedReason === 'role_not_runnable_until_phase_3')).toBe(false);
   });

@@ -3,7 +3,7 @@ import { FakeTransport, type FakeReply } from '@aico/agent-runtime';
 import { createNotificationListener, createPrismaClient, type NotificationListener, type Prisma } from '@aico/database';
 import { TEST_DATABASE_URL } from '@aico/database/testing';
 import { createLogger } from '@aico/observability';
-import { createAgent, createCompany, createProject, seedSpend, testArtifactStore, uniqueQueue } from '../test/fixtures.ts';
+import { createAgent, createCompany, createProject, planningOnly, seedSpend, testArtifactStore, uniqueQueue } from '../test/fixtures.ts';
 import {
   cancelProject,
   ControlError,
@@ -38,7 +38,7 @@ const replies =
   (_req: unknown, i: number) =>
     list[i] ?? list.at(-1)!;
 
-async function setup(options: Parameters<typeof createCompany>[1] = {}, orch = orchestrator()) {
+async function setup(options: Parameters<typeof createCompany>[1] = {}, orch = orchestrator(new FakeTransport({ respond: planningOnly() }))) {
   const company = await createCompany(prisma, options);
   const created = await createProject(prisma, {
     organizationId: company.organizationId,
@@ -300,7 +300,7 @@ describe('plan approval', () => {
       ['ENGINEERING_LEAD', 'awaiting_approval', null],
       ['PRODUCT_MANAGER', 'awaiting_approval', null],
       ['BUSINESS_ANALYST', 'awaiting_approval', null],
-      ['FRONTEND', 'blocked', 'role_not_runnable_until_phase_4'],
+      ['SECURITY', 'blocked', 'role_not_runnable_until_phase_5'],
     ]);
     expect(approval).toMatchObject({ kind: 'project_plan', subjectType: 'project', status: 'pending', organizationId: p.organizationId });
     expect(approval.payload).toMatchObject({
@@ -309,7 +309,7 @@ describe('plan approval', () => {
         { key: 'technical-plan', role: 'ENGINEERING_LEAD', runnable: true, dependsOn: ['requirements', 'backlog'] },
         { key: 'backlog', role: 'PRODUCT_MANAGER', runnable: true, dependsOn: ['requirements'] },
         { taskId: ba.id, key: 'requirements', role: 'BUSINESS_ANALYST', runnable: true, dependsOn: [] },
-        { key: 'web-app', role: 'FRONTEND', runnable: false, dependsOn: ['technical-plan'] },
+        { key: 'security-audit', role: 'SECURITY', runnable: false, dependsOn: ['technical-plan'] },
       ],
     });
     expect(await prisma.job.count({ where: { queue: orch.queue } })).toBe(1);

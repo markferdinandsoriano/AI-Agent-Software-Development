@@ -1,0 +1,459 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
+import { FAKE_OUTPUTS, FakeTransport, type FakeResponder, objectiveFromPrompt } from '@aico/agent-runtime';
+import { createPrismaClient, type Prisma } from '@aico/database';
+import { TEST_DATABASE_URL } from '@aico/database/testing';
+import { FakeSandboxRunner, type FakeSandboxResponder } from '@aico/execution-sandbox';
+import { type GitProvider, LocalGitProvider } from '@aico/git-provider';
+import { createLogger } from '@aico/observability';
+import type { EngineeringLeadTechnicalPlanOutput, TechnicalPlanPayload } from '@aico/shared';
+import { createAgent, createCompany, createProject, testArtifactStore, uniqueQueue } from '../test/fixtures.ts';
+import { cancelProject, decideApproval } from './control.ts';
+import { Orchestrator } from './orchestrator.ts';
+
+const prisma = createPrismaClient(TEST_DATABASE_URL);
+const logger = createLogger({ name: 'test', level: 'silent' });
+const scratch = mkdtempSync(path.join(tmpdir(), 'aico-eng-'));
+afterAll(async () => {
+  await prisma.$disconnect();
+  rmSync(scratch, { recursive: true, force: true });
+});
+
+const tx = <T>(fn: (tx: Prisma.TransactionClient) => Promise<T>) => prisma.$transaction(fn);
+
+interface SetupOptions {
+  approval?: boolean;
+  respond?: FakeResponder;
+  sandbox?: FakeSandboxResponder;
+  sandboxDelayMs?: number;
+  plan?: EngineeringLeadTechnicalPlanOutput;
+  gitProvider?: (provider: LocalGitProvider) => GitProvider;
+  heartbeatMs?: number;
+}
+
+async function setup(options: SetupOptions = {}) {
+  const root = mkdtempSync(path.join(scratch, 'run-'));
+  const reposDir = path.join(root, 'repos');
+  const workspaceRoot = path.join(root, 'work');
+  const local = new LocalGitProvider({ reposDir });
+  const sandbox = new FakeSandboxRunner({ respond: options.sandbox, delayMs: options.sandboxDelayMs ?? 0 });
+  const respond: FakeResponder = (request, i) => {
+    if (request.outputSchemaId === 'engineering_lead.technical_plan' && options.plan) return { kind: 'output', output: options.plan };
+    return options.respond?.(request, i) ?? { kind: 'fixture' };
+  };
+  const transport = new FakeTransport({ respond });
+  const store = testArtifactStore();
+  const orch = new Orchestrator({
+    prisma,
+    transport,
+    artifactStore: store,
+    logger,
+    queue: uniqueQueue('eng'),
+    workerId: 'w1',
+    heartbeatMs: options.heartbeatMs ?? 30_000,
+    engineering: {
+      gitProvider: options.gitProvider ? options.gitProvider(local) : local,
+      sandbox,
+      workspaceRoot,
+      stepTimeoutMs: 60_000,
+      mergePollMs: 20,
+    },
+  });
+  const company = await createCompany(prisma, { org: { requirePlanApproval: options.approval ?? false } });
+  const ctx = { organizationId: company.organizationId, userId: company.userId, departmentId: company.departmentId };
+  const ui = await createAgent(prisma, ctx, { role: 'UI_UX', name: 'Uma' });
+  const fe = await createAgent(prisma, ctx, { role: 'FRONTEND', name: 'Fred' });
+  const be = await createAgent(prisma, ctx, { role: 'BACKEND', name: 'Bea' });
+  const { project } = await createProject(prisma, { organizationId: company.organizationId, userId: company.userId, ceoId: company.ceo.id, queue: orch.queue });
+  const byKey = (key: string) => prisma.task.findFirstOrThrow({ where: { projectId: project.id, delegationKey: key } });
+  const bare = () => local.repositoryPath(project.id);
+  const mainLog = () =>
+    execFileSync('git', ['--git-dir', bare(), 'log', '--format=%H %s%n%b%x1e', 'main'], { encoding: 'utf8' })
+      .split('\x1e')
+      .map((e) => e.trim())
+      .filter(Boolean);
+  const makeDue = () => prisma.job.updateMany({ where: { queue: orch.queue, status: 'queued' }, data: { runAfter: new Date() } });
+  return { ...company, ui, fe, be, project, orch, transport, sandbox, store, local, workspaceRoot, byKey, mainLog, makeDue };
+}
+
+const projectStatus = (id: string) => prisma.project.findUniqueOrThrow({ where: { id } }).then((p) => p.status);
+
+/** `<handoff>` JSON of a prompt. */
+function handoffInputs(prompt: string): { artifacts?: { kind: string; ids: string[] }[]; repositoryFiles?: string[] } {
+  const match = /<handoff>\n([\s\S]*?)\n<\/handoff>/.exec(prompt);
+  return (JSON.parse(match![1]!) as { inputs: ReturnType<typeof handoffInputs> }).inputs;
+}
+
+describe('technical-plan approval (AC-4, AC-5, REQ-9, REQ-10)', () => {
+  it('holds the runnable engineering tasks behind one technical_plan approval listing all five tasks', async () => {
+    const s = await setup({ approval: true });
+    await s.orch.drain();
+    const plan = await prisma.approval.findFirstOrThrow({ where: { subjectId: s.project.id, kind: 'project_plan' } });
+    await tx((db) => decideApproval(db, { organizationId: s.organizationId, approvalId: plan.id, userId: s.userId, decision: 'approve', queue: s.orch.queue }));
+    await s.orch.drain();
+    const rows = await Promise.all(['design-ui', 'api', 'web', 'security-review', 'qa'].map(s.byKey));
+    expect(rows.map((t) => [t.delegationKey, t.status, t.blockedReason, t.assigneeAgentId])).toEqual([
+      ['design-ui', 'awaiting_approval', null, s.ui.id],
+      ['api', 'awaiting_approval', null, s.be.id],
+      ['web', 'awaiting_approval', null, s.fe.id],
+      ['security-review', 'blocked', 'role_not_runnable_until_phase_5', null],
+      ['qa', 'blocked', 'role_not_runnable_until_phase_5', null],
+    ]);
+    const technical = await prisma.approval.findFirstOrThrow({ where: { subjectId: s.project.id, kind: 'technical_plan' } });
+    expect(technical.status).toBe('pending');
+    const payload = technical.payload as unknown as TechnicalPlanPayload;
+    const elArtifact = await prisma.artifact.findFirstOrThrow({ where: { projectId: s.project.id, kind: 'technical_plan' } });
+    expect(payload.technicalPlanArtifactId).toBe(elArtifact.id);
+    expect(payload.engineeringLead).toEqual({ id: s.el!.id, name: 'ENGINEERING_LEAD' });
+    expect(payload.tasks.map((t) => [t.key, t.role, t.runnable, t.agentName])).toEqual([
+      ['design-ui', 'UI_UX', true, 'Uma'],
+      ['api', 'BACKEND', true, 'Bea'],
+      ['web', 'FRONTEND', true, 'Fred'],
+      ['security-review', 'SECURITY', false, null],
+      ['qa', 'QA', false, null],
+    ]);
+    expect(payload.tasks[2]).toMatchObject({ dependsOn: ['design-ui', 'api'], estimate: 'm', traceIds: ['ST-1', 'ST-2'] });
+    expect(await projectStatus(s.project.id)).toBe('active');
+
+    // Reject: only this approval's tasks are cancelled (plan_rejected); the project completes.
+    await tx((db) => decideApproval(db, { organizationId: s.organizationId, approvalId: technical.id, userId: s.userId, decision: 'reject', reason: 'Not now', queue: s.orch.queue }));
+    expect((await Promise.all(['design-ui', 'api', 'web'].map(s.byKey))).map((t) => [t.status, t.blockedReason])).toEqual([
+      ['cancelled', 'plan_rejected'],
+      ['cancelled', 'plan_rejected'],
+      ['cancelled', 'plan_rejected'],
+    ]);
+    expect((await prisma.approval.findUniqueOrThrow({ where: { id: plan.id } })).status).toBe('approved');
+    expect(await projectStatus(s.project.id)).toBe('completed');
+  });
+
+  it('approving moves only the payload tasks to pending and enqueues the dependency-free ones', async () => {
+    const s = await setup({ approval: true, plan: { ...FAKE_OUTPUTS['engineering_lead.technical_plan'], engineeringTasks: FAKE_OUTPUTS['engineering_lead.technical_plan'].engineeringTasks.filter((t) => t.key === 'design-ui') } });
+    await s.orch.drain();
+    const plan = await prisma.approval.findFirstOrThrow({ where: { subjectId: s.project.id, kind: 'project_plan' } });
+    await tx((db) => decideApproval(db, { organizationId: s.organizationId, approvalId: plan.id, userId: s.userId, decision: 'approve', queue: s.orch.queue }));
+    await s.orch.drain();
+    // An unrelated awaiting task (not in the payload) must not move.
+    const stray = await prisma.task.create({
+      data: { organizationId: s.organizationId, projectId: s.project.id, title: 'Stray', objective: 'o', assigneeRole: 'UI_UX', status: 'awaiting_approval' },
+    });
+    const technical = await prisma.approval.findFirstOrThrow({ where: { subjectId: s.project.id, kind: 'technical_plan' } });
+    await tx((db) => decideApproval(db, { organizationId: s.organizationId, approvalId: technical.id, userId: s.userId, decision: 'approve', queue: s.orch.queue }));
+    expect((await s.byKey('design-ui')).status).toBe('queued');
+    expect((await prisma.task.findUniqueOrThrow({ where: { id: stray.id } })).status).toBe('awaiting_approval');
+  });
+});
+
+describe('dependencies on later-phase tasks (AC-6, REQ-11)', () => {
+  it('blocks a frontend task that depends on QA as dependency_not_runnable_until_phase_5, and the project completes', async () => {
+    const base = FAKE_OUTPUTS['engineering_lead.technical_plan'];
+    const s = await setup({
+      plan: {
+        ...base,
+        engineeringTasks: [
+          { ...base.engineeringTasks[4]!, key: 'qa', dependsOn: [] },
+          { ...base.engineeringTasks[2]!, key: 'web', dependsOn: ['qa'] },
+        ],
+      },
+    });
+    await s.orch.drain();
+    expect(await s.byKey('web')).toMatchObject({ status: 'blocked', blockedReason: 'dependency_not_runnable_until_phase_5' });
+    expect(await projectStatus(s.project.id)).toBe('completed');
+  });
+});
+
+describe('engineering flow on the fake transport, local provider and fake sandbox (AC-7, AC-12)', () => {
+  it('designs, opens and merges both pull requests in dependency order, and completes the project', async () => {
+    const s = await setup();
+    await s.orch.drain();
+    expect(await projectStatus(s.project.id)).toBe('completed');
+    const [design, api, web] = await Promise.all(['design-ui', 'api', 'web'].map(s.byKey));
+    expect([design!.status, api!.status, web!.status]).toEqual(['succeeded', 'succeeded', 'succeeded']);
+
+    // UI/UX: a design_spec artifact; its handoff carried the backlog and the technical plan (REQ-6).
+    const spec = await prisma.artifact.findFirstOrThrow({ where: { taskId: design!.id } });
+    expect(spec).toMatchObject({ kind: 'design_spec', schemaId: 'ui_ux.design_spec' });
+    const uiRequest = s.transport.requests.find((r) => r.outputSchemaId === 'ui_ux.design_spec')!;
+    expect(handoffInputs(uiRequest.prompt).artifacts!.map((a) => a.kind)).toEqual(['backlog', 'technical_plan']);
+    expect(uiRequest.prompt).toContain('Technical plan: ');
+    expect(uiRequest.prompt).not.toContain('CEO plan');
+    expect(uiRequest.workspace).toBeUndefined();
+
+    // FE handoff: technical plan, design spec and the backend's code change (REQ-7); a capped file list.
+    const feRequest = s.transport.requests.find((r) => r.outputSchemaId === 'engineer.code_change' && r.agentRole === 'FRONTEND')!;
+    const feInputs = handoffInputs(feRequest.prompt);
+    expect(feInputs.artifacts!.map((a) => a.kind)).toEqual(['technical_plan', 'design_spec', 'code_change']);
+    expect(feInputs.repositoryFiles).toEqual(expect.arrayContaining(['package.json', 'api/src/app.ts']));
+    expect(feRequest.workspace?.dir).toMatch(new RegExp(`${s.workspaceRoot}/ws/`));
+
+    const prs = await prisma.pullRequest.findMany({ where: { projectId: s.project.id }, orderBy: { mergedAt: 'asc' }, include: { checkRuns: true } });
+    expect(prs.map((p) => [p.taskId, p.number, p.status, p.branch])).toEqual([
+      [api!.id, 1, 'merged', 'task/api-1'],
+      [web!.id, 2, 'merged', 'task/web-1'],
+    ]);
+    for (const pr of prs) {
+      expect(pr.checkRuns.map((c) => [c.step, c.status, c.trigger])).toEqual([
+        ['install', 'passed', 'initial'],
+        ['build', 'passed', 'initial'],
+        ['test', 'passed', 'initial'],
+      ]);
+      expect(pr.body).toContain('install: passed');
+      expect((pr.diffStats as { path: string }[]).length).toBe(2);
+      for (const check of pr.checkRuns) expect((await s.store.get(check.logKey, check.logSha256)).length).toBe(check.logSizeBytes);
+    }
+    // web started after api merged, so it merged without a rebase (main had not moved since its branch).
+    expect(prs[1]!.baseSha).toBe(prs[0]!.mergedSha);
+
+    // main: template, then the two squash commits with their trailers.
+    const log = s.mainLog();
+    expect(log).toHaveLength(3);
+    expect(log[0]).toContain(`AICO-Task: ${web!.id}`);
+    expect(log[1]).toContain(`AICO-Task: ${api!.id}`);
+    expect(log[2]).toContain('Project template v1');
+    const repo = await prisma.repository.findUniqueOrThrow({ where: { projectId: s.project.id } });
+    expect(repo).toMatchObject({ status: 'ready', provider: 'local', mainSha: prs[1]!.mergedSha, mergeLeaseToken: null, templateVersion: 1 });
+
+    // code_change artifacts carry the delivery record.
+    const change = await prisma.artifact.findFirstOrThrow({ where: { taskId: api!.id } });
+    const content = JSON.parse((await s.store.get(change.storageKey, change.sha256)).toString()) as { delivery: { pullRequestNumber: number; mergedSha: string } };
+    expect(content.delivery).toMatchObject({ pullRequestNumber: 1, mergedSha: prs[0]!.mergedSha });
+
+    // Events of a coding run, in order; and no workspace is left behind.
+    const run = await prisma.agentRun.findFirstOrThrow({ where: { taskId: api!.id } });
+    const types = (await prisma.agentEvent.findMany({ where: { runId: run.id }, orderBy: { id: 'asc' } })).map((e) => e.type);
+    expect(types).toEqual([
+      'run.started',
+      'workspace.prepared',
+      'model.call',
+      'model.result',
+      'output.validated',
+      'commit.created',
+      'pr.opened',
+      'check.finished',
+      'check.finished',
+      'check.finished',
+      'merge.finished',
+      'artifact.created',
+      'run.finished',
+    ]);
+    expect(run).toMatchObject({ status: 'succeeded', runTimeoutSeconds: 3600, failureDetail: null });
+    expect(readdirSync(path.join(s.workspaceRoot, 'ws'))).toEqual([]);
+    expect(readdirSync(path.join(s.workspaceRoot, 'git'))).toEqual([]);
+    expect(s.sandbox.requests.map((r) => r.step)).toEqual(['install', 'build', 'test', 'install', 'build', 'test']);
+  });
+
+  it('feeds a storyId that is not in the backlog back as a corrective call (AC-7)', async () => {
+    const spec = FAKE_OUTPUTS['ui_ux.design_spec'];
+    const bad = { ...spec, screens: [{ ...spec.screens[0]!, storyIds: ['ST-99'] }] };
+    let uiCalls = 0;
+    const s = await setup({
+      respond: (request) => (request.outputSchemaId === 'ui_ux.design_spec' && uiCalls++ === 0 ? { kind: 'output', output: bad } : { kind: 'fixture' }),
+    });
+    await s.orch.drain();
+    const ui = s.transport.requests.filter((r) => r.outputSchemaId === 'ui_ux.design_spec');
+    expect(ui).toHaveLength(2);
+    expect(ui[1]!.prompt).toContain('Unknown story id \\"ST-99\\"');
+    expect((await s.byKey('design-ui')).status).toBe('succeeded');
+  });
+});
+
+describe('corrections and failures of coding runs (AC-3, AC-11, REQ-22)', () => {
+  const onlyApi = () => {
+    const base = FAKE_OUTPUTS['engineering_lead.technical_plan'];
+    return { ...base, engineeringTasks: [{ ...base.engineeringTasks[1]!, dependsOn: [] }] };
+  };
+
+  it('a failing test gets one corrective call with the log tail, then passes and merges', async () => {
+    let tests = 0;
+    const s = await setup({
+      plan: onlyApi(),
+      sandbox: (r) => (r.step === 'test' && tests++ === 0 ? { status: 'failed', exitCode: 1, log: 'FAIL api/src/x.test.ts\nexpected 1 to be 2\n' } : { status: 'passed' }),
+    });
+    await s.orch.drain();
+    const api = await s.byKey('api');
+    expect(api.status).toBe('succeeded');
+    const coding = s.transport.requests.filter((r) => r.outputSchemaId === 'engineer.code_change');
+    expect(coding).toHaveLength(2);
+    expect(coding[1]!.prompt).toContain('expected 1 to be 2');
+    const pr = await prisma.pullRequest.findFirstOrThrow({ where: { taskId: api.id }, include: { checkRuns: { orderBy: { id: 'asc' } } } });
+    expect(pr.checkRuns.map((c) => [c.step, c.status, c.trigger])).toEqual([
+      ['install', 'passed', 'initial'],
+      ['build', 'passed', 'initial'],
+      ['test', 'failed', 'initial'],
+      ['install', 'passed', 'corrected'],
+      ['build', 'passed', 'corrected'],
+      ['test', 'passed', 'corrected'],
+    ]);
+    expect(pr.status).toBe('merged');
+    expect(await prisma.costRecord.count({ where: { taskId: api.id } })).toBe(2);
+  });
+
+  it('checks failing twice fail the attempt as retryable tool_error and close the pull request', async () => {
+    const s = await setup({ plan: onlyApi(), sandbox: (r) => (r.step === 'build' ? { status: 'failed', exitCode: 2 } : { status: 'passed' }) });
+    for (let i = 0; i < 4; i++) {
+      const [job] = await s.orch.claim(1);
+      await s.orch.process(job!);
+    }
+    const [api] = await s.orch.claim(1);
+    expect(await s.orch.process(api!)).toBe('retry');
+    const task = await s.byKey('api');
+    const run = await prisma.agentRun.findFirstOrThrow({ where: { taskId: task.id }, orderBy: { attempt: 'desc' } });
+    expect(run).toMatchObject({ status: 'failed', failureCategory: 'tool_error', retryable: true, failureDetail: 'checks_failed' });
+    expect(await prisma.pullRequest.findFirstOrThrow({ where: { taskId: task.id } })).toMatchObject({ status: 'closed', closedReason: 'checks_failed' });
+    expect(task.status).toBe('queued');
+  });
+
+  it('a protected-path change twice fails validation_error with the reasons and no pull request (AC-11)', async () => {
+    const s = await setup({
+      plan: onlyApi(),
+      respond: (r) => (r.outputSchemaId === 'engineer.code_change' ? { kind: 'files', files: { 'package.json': '{}', 'api/src/a.test.ts': 'x' }, output: { summary: 's', approach: 'a', testsAdded: ['api/src/a.test.ts'], followUps: [] } } : { kind: 'fixture' }),
+    });
+    await s.orch.drain();
+    const task = await s.byKey('api');
+    expect(task.status).toBe('failed');
+    const run = await prisma.agentRun.findFirstOrThrow({ where: { taskId: task.id } });
+    expect(run).toMatchObject({ failureCategory: 'validation_error', retryable: false, failureDetail: 'guardrail_rejected' });
+    expect(run.guardrailReasons).toEqual([{ code: 'protected_path', path: 'package.json' }]);
+    const coding = s.transport.requests.filter((r) => r.outputSchemaId === 'engineer.code_change');
+    expect(coding).toHaveLength(2);
+    expect(coding[1]!.prompt).toContain('protected file (package.json)');
+    expect(await prisma.pullRequest.count({ where: { taskId: task.id } })).toBe(0);
+    const events = await prisma.agentEvent.findMany({ where: { runId: run.id, type: 'diff.rejected' } });
+    expect(events.map((e) => (e.payload as { second: boolean }).second)).toEqual([false, true]);
+    expect(s.mainLog()).toHaveLength(1);
+  });
+
+  it('an empty diff is rejected, then corrected (AC-11)', async () => {
+    let calls = 0;
+    const s = await setup({ plan: onlyApi(), respond: (r) => (r.outputSchemaId === 'engineer.code_change' && calls++ === 0 ? { kind: 'files', files: {} } : { kind: 'fixture' }) });
+    await s.orch.drain();
+    expect((await s.byKey('api')).status).toBe('succeeded');
+  });
+});
+
+describe('merge serialization, conflicts and crash recovery (AC-13)', () => {
+  const twoBackends = () => {
+    const base = FAKE_OUTPUTS['engineering_lead.technical_plan'];
+    const be = base.engineeringTasks[1]!;
+    return { ...base, engineeringTasks: [{ ...be, key: 'one', objective: 'one', dependsOn: [] }, { ...be, key: 'two', objective: 'two', dependsOn: [] }] };
+  };
+  const sameLine = (): FakeResponder => (request) => {
+    if (request.outputSchemaId !== 'engineer.code_change') return { kind: 'fixture' };
+    const tag = objectiveFromPrompt(request.prompt) === 'one' ? 'one' : 'two';
+    return {
+      kind: 'files',
+      files: { 'api/src/app.ts': `export const ${tag} = 1;\n`, [`api/src/${tag}.test.ts`]: "import { it } from 'vitest';\nit('ok', () => {});\n" },
+      output: { summary: tag, approach: tag, testsAdded: [`api/src/${tag}.test.ts`], followUps: [] },
+    };
+  };
+
+  it('two sibling pull requests touching the same line: the second conflicts, closes, and merges on its next attempt', async () => {
+    const s = await setup({ plan: twoBackends(), respond: sameLine(), sandboxDelayMs: 150 });
+    // Planning first (one job at a time), then both coding runs in parallel.
+    for (let i = 0; i < 4; i++) {
+      const [job] = await s.orch.claim(1);
+      await s.orch.process(job!);
+    }
+    const jobs = await s.orch.claim(2);
+    expect(jobs).toHaveLength(2);
+    const outcomes = await Promise.all(jobs.map((job) => s.orch.process(job)));
+    expect(outcomes.sort()).toEqual(['retry', 'succeeded']);
+    const prs = await prisma.pullRequest.findMany({ where: { projectId: s.project.id }, orderBy: { createdAt: 'asc' } });
+    expect(prs.map((p) => p.status).sort()).toEqual(['closed', 'merged']);
+    const conflicted = prs.find((p) => p.status === 'closed')!;
+    expect(conflicted.closedReason).toBe('conflict');
+    const run = await prisma.agentRun.findFirstOrThrow({ where: { taskId: conflicted.taskId } });
+    expect(run).toMatchObject({ failureCategory: 'tool_error', retryable: true, failureDetail: 'merge_conflict' });
+    expect(await prisma.agentEvent.count({ where: { runId: run.id, type: 'merge.conflict' } })).toBe(1);
+    // The next attempt starts from the new main and merges.
+    await s.makeDue();
+    await s.orch.drain();
+    const retried = await prisma.pullRequest.findFirstOrThrow({ where: { taskId: conflicted.taskId, status: 'merged' } });
+    expect(retried).toMatchObject({ attempt: 2, branch: expect.stringMatching(/-2$/) });
+    expect(await projectStatus(s.project.id)).toBe('completed');
+    expect(s.mainLog()).toHaveLength(3);
+  });
+
+  it('a crash right after the compare-and-swap: the retry records the merge without a second commit', async () => {
+    let crashed = false;
+    const s = await setup({
+      plan: { ...FAKE_OUTPUTS['engineering_lead.technical_plan'], engineeringTasks: [{ ...FAKE_OUTPUTS['engineering_lead.technical_plan'].engineeringTasks[1]!, dependsOn: [] }] },
+      gitProvider: (local) =>
+        Object.assign(Object.create(local) as LocalGitProvider, {
+          merge: async (input: Parameters<LocalGitProvider['merge']>[0]) => {
+            const done = await local.merge(input);
+            if (!crashed) {
+              crashed = true;
+              throw new Error('worker died after the update-ref');
+            }
+            return done;
+          },
+        }),
+    });
+    await s.orch.drain();
+    const task = await s.byKey('api');
+    expect(task.status).toBe('queued');
+    const codingCalls = s.transport.requests.filter((r) => r.outputSchemaId === 'engineer.code_change').length;
+    await s.makeDue();
+    await s.orch.drain();
+    expect((await s.byKey('api')).status).toBe('succeeded');
+    // No new model call and no second commit: the trailer on main was found and recorded.
+    expect(s.transport.requests.filter((r) => r.outputSchemaId === 'engineer.code_change')).toHaveLength(codingCalls);
+    expect(s.mainLog()).toHaveLength(2);
+    const pr = await prisma.pullRequest.findFirstOrThrow({ where: { taskId: task.id } });
+    expect(pr.status).toBe('merged');
+    const second = await prisma.agentRun.findFirstOrThrow({ where: { taskId: task.id, attempt: 2 } });
+    const merge = await prisma.agentEvent.findFirstOrThrow({ where: { runId: second.id, type: 'merge.finished' } });
+    expect(merge.payload).toMatchObject({ alreadyMerged: true });
+  });
+});
+
+describe('cancel during a sandbox step (AC-14, REQ-24)', () => {
+  it('aborts the step, closes the pull request, deletes the workspace and ends the project cancelled', async () => {
+    const s = await setup({
+      plan: { ...FAKE_OUTPUTS['engineering_lead.technical_plan'], engineeringTasks: [{ ...FAKE_OUTPUTS['engineering_lead.technical_plan'].engineeringTasks[1]!, dependsOn: [] }] },
+      sandboxDelayMs: 30_000,
+      heartbeatMs: 100,
+    });
+    for (let i = 0; i < 4; i++) {
+      const [job] = await s.orch.claim(1);
+      await s.orch.process(job!);
+    }
+    const [job] = await s.orch.claim(1);
+    const running = s.orch.process(job!);
+    const deadline = Date.now() + 10_000;
+    while (s.sandbox.requests.length === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+    expect(s.sandbox.requests).toHaveLength(1);
+    await tx((db) => cancelProject(db, { organizationId: s.organizationId, projectId: s.project.id, userId: s.userId }));
+    expect(await running).toBe('cancelled');
+    const task = await s.byKey('api');
+    expect(task.status).toBe('cancelled');
+    expect(await prisma.pullRequest.findFirstOrThrow({ where: { taskId: task.id } })).toMatchObject({ status: 'closed', closedReason: 'cancelled' });
+    expect(await projectStatus(s.project.id)).toBe('cancelled');
+    expect(readdirSync(path.join(s.workspaceRoot, 'ws'))).toEqual([]);
+    expect(await prisma.checkRun.count({ where: { runId: (await prisma.agentRun.findFirstOrThrow({ where: { taskId: task.id } })).id } })).toBe(0);
+  });
+});
+
+describe('without engineering configured', () => {
+  it('fails a coding run at once as a non-retryable tool_error', async () => {
+    const company = await createCompany(prisma);
+    const ctx = { organizationId: company.organizationId, userId: company.userId, departmentId: company.departmentId };
+    await createAgent(prisma, ctx, { role: 'BACKEND' });
+    const orch = new Orchestrator({
+      prisma,
+      transport: new FakeTransport({ respond: (r) => (r.outputSchemaId === 'engineering_lead.technical_plan' ? { kind: 'output', output: { ...FAKE_OUTPUTS['engineering_lead.technical_plan'], engineeringTasks: [{ ...FAKE_OUTPUTS['engineering_lead.technical_plan'].engineeringTasks[1]!, dependsOn: [] }] } } : { kind: 'fixture' }) }),
+      artifactStore: testArtifactStore(),
+      logger,
+      queue: uniqueQueue('noeng'),
+      workerId: 'w',
+    });
+    const { project } = await createProject(prisma, { organizationId: company.organizationId, userId: company.userId, ceoId: company.ceo.id, queue: orch.queue });
+    await orch.drain();
+    const task = await prisma.task.findFirstOrThrow({ where: { projectId: project.id, delegationKey: 'api' } });
+    expect(task.status).toBe('failed');
+    expect(await prisma.agentRun.findFirstOrThrow({ where: { taskId: task.id } })).toMatchObject({ failureCategory: 'tool_error', retryable: false });
+  });
+});

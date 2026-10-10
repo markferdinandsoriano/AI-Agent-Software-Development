@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { FAKE_OUTPUTS, type FakeResponder } from '@aico/agent-runtime';
 import { FilesystemArtifactStore } from '@aico/artifact-store';
 import type { AgentRole, Prisma, PrismaClient } from '@aico/database';
 import { ROLE_OUTPUT_SCHEMA_IDS, TASK_MAX_ATTEMPTS, taskIdempotencyKey } from '@aico/shared';
@@ -186,4 +187,26 @@ export async function seedSpend(
       costSource: 'transport_reported',
     },
   });
+}
+
+/**
+ * The fake Eng Lead plan without the Phase 4 engineering roles: only its SECURITY and QA tasks (Phase 5, blocked), so a
+ * planning-only project completes. For tests whose subject is planning, not engineering.
+ */
+export const PLANNING_ONLY_TECHNICAL_PLAN = (() => {
+  const plan = FAKE_OUTPUTS['engineering_lead.technical_plan'];
+  const kept = plan.engineeringTasks.filter((t) => t.role === 'SECURITY' || t.role === 'QA');
+  const keys = new Set(kept.map((t) => t.key));
+  return { ...plan, engineeringTasks: kept.map((t) => ({ ...t, dependsOn: t.dependsOn.filter((k) => keys.has(k)) })) };
+})();
+
+/** Wraps a responder: the Eng Lead's fixture reply becomes PLANNING_ONLY_TECHNICAL_PLAN. */
+export function planningOnly(respond: FakeResponder = () => ({ kind: 'fixture' })): FakeResponder {
+  return (request, callIndex) => {
+    const reply = respond(request, callIndex);
+    if (request.outputSchemaId === 'engineering_lead.technical_plan' && reply.kind === 'fixture') {
+      return { ...reply, kind: 'output', output: PLANNING_ONLY_TECHNICAL_PLAN };
+    }
+    return reply;
+  };
 }

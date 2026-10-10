@@ -4,7 +4,7 @@ import { createPrismaClient } from '@aico/database';
 import { TEST_DATABASE_URL } from '@aico/database/testing';
 import { createLogger } from '@aico/observability';
 import { EVENT_PAYLOAD_MAX_BYTES } from '@aico/observability';
-import { createAgent, createCompany, createProject, seedSpend, testArtifactStore, uniqueQueue } from '../test/fixtures.ts';
+import { createAgent, createCompany, createProject, planningOnly, seedSpend, testArtifactStore, uniqueQueue } from '../test/fixtures.ts';
 import { backoffMs } from './backoff.ts';
 import { Orchestrator } from './orchestrator.ts';
 import { createDelegatedTasks } from './workflow.ts';
@@ -68,7 +68,7 @@ describe('job queue', () => {
 
 describe('project kickoff workflow', () => {
   it('runs CEO, BA, PM and Eng Lead in dependency order and completes the project (fake transport, AC-4)', async () => {
-    const transport = new FakeTransport();
+    const transport = new FakeTransport({ respond: planningOnly() });
     const { orch, project, task, organizationId } = await setup({}, orchestrator(transport));
     await orch.drain();
 
@@ -78,7 +78,7 @@ describe('project kickoff workflow', () => {
       ['ENGINEERING_LEAD', 'succeeded', null],
       ['PRODUCT_MANAGER', 'succeeded', null],
       ['BUSINESS_ANALYST', 'succeeded', null],
-      ['FRONTEND', 'blocked', 'role_not_runnable_until_phase_4'],
+      ['SECURITY', 'blocked', 'role_not_runnable_until_phase_5'],
     ]);
     const [elTask, pmTask, baTask] = delegated;
     expect(baTask).toMatchObject({ parentTaskId: task.id, delegationKey: 'requirements' });

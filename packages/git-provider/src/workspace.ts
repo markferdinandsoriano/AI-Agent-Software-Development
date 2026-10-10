@@ -171,6 +171,12 @@ export class GitWorkspace {
     return result;
   }
 
+  /** Whether the index (after collectChanges) differs from HEAD. */
+  async hasStagedChanges(): Promise<boolean> {
+    const result = await this.run(['diff', '--cached', '--quiet', 'HEAD'], { okCodes: [1] });
+    return result.exitCode === 1;
+  }
+
   /** Commits the staged changes (no hooks; `--no-verify`). Returns the new commit. */
   async commit(message: string): Promise<string> {
     await this.run(['commit', '--quiet', '--no-verify', '--no-gpg-sign', '--file=-'], { input: message });

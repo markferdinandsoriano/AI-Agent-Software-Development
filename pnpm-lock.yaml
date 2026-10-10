@@ -526,6 +526,12 @@ importers:
       '@aico/database':
         specifier: workspace:*
         version: link:../database
+      '@aico/execution-sandbox':
+        specifier: workspace:*
+        version: link:../execution-sandbox
+      '@aico/git-provider':
+        specifier: workspace:*
+        version: link:../git-provider
       '@aico/observability':
         specifier: workspace:*
         version: link:../observability

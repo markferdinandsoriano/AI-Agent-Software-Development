@@ -9,12 +9,16 @@ import {
   blockedReasonForRole,
   type CeoDelegationOutput,
   type EngineeringLeadTechnicalPlanOutput,
+  isEngineeringRunnableRole,
+  LATER_PHASE_BLOCKED_REASONS,
   type LiveEventType,
   type ProjectPlanPayload,
+  ROLE_OUTPUT_SCHEMA_IDS,
   RUNNABLE_AGENT_ROLES,
   TASK_MAX_ATTEMPTS,
   type TaskBlockedReason,
   taskIdempotencyKey,
+  type TechnicalPlanPayload,
 } from '@aico/shared';
 import { planDelegations } from './delegation.ts';
 import { deriveProjectStatus } from './project-status.ts';
@@ -239,19 +243,50 @@ export async function createDelegatedTasks(
 }
 
 /**
- * Creates the Eng Lead's engineering tasks (REQ-11) as children of its task, in one statement, with their
- * dependency edges in a second. They are blocked until the phase that runs their role (no agent, no output schema,
- * no approval in Phase 3), carry the trace ids and estimate, and keep the Eng Lead's key in `delegationKey`.
+ * Creates the Eng Lead's engineering tasks (Phase 4 REQ-9) as children of its task, in one statement, with their
+ * dependency edges in a second. UI_UX, FRONTEND and BACKEND tasks get the oldest eligible agent of their role and their
+ * output schema; without one they are blocked `no_eligible_agent`. SECURITY and QA wait for Phase 5. When the
+ * organization requires plan approval and at least one task can run, the runnable tasks wait as `awaiting_approval`
+ * behind one pending `technical_plan` approval whose payload lists every task (A-2); otherwise they are `pending`.
  */
 export async function createEngineeringTasks(
   tx: Tx,
-  input: { organizationId: string; projectId: string; parentTaskId: string; engineeringLeadAgentId: string; output: EngineeringLeadTechnicalPlanOutput },
-): Promise<string[]> {
+  input: {
+    organizationId: string;
+    projectId: string;
+    parentTaskId: string;
+    engineeringLeadAgentId: string;
+    output: EngineeringLeadTechnicalPlanOutput;
+    /** The technical_plan artifact just stored for this output. */
+    technicalPlanArtifactId: string;
+  },
+): Promise<{ taskIds: string[]; approvalId: string | null }> {
   const tasks = input.output.engineeringTasks;
-  if (tasks.length === 0) return [];
+  if (tasks.length === 0) return { taskIds: [], approvalId: null };
+  const roles = [...new Set(tasks.map((t) => t.role))].filter(isEngineeringRunnableRole);
+  const [agents, organization, lead] = await Promise.all([
+    roles.length === 0
+      ? Promise.resolve([])
+      : tx.agent.findMany({
+          where: { organizationId: input.organizationId, role: { in: roles }, enabled: true, archivedAt: null, suspendedAt: null },
+          orderBy: { id: 'asc' },
+          select: { id: true, role: true, name: true },
+        }),
+    tx.organization.findUniqueOrThrow({ where: { id: input.organizationId }, select: { requirePlanApproval: true } }),
+    tx.agent.findUniqueOrThrow({ where: { id: input.engineeringLeadAgentId }, select: { id: true, name: true } }),
+  ]);
+  const eligible = new Map<AgentRole, { id: string; name: string }>();
+  for (const agent of agents) if (!eligible.has(agent.role)) eligible.set(agent.role, { id: agent.id, name: agent.name });
+  const planned = tasks.map((task) => {
+    const later = blockedReasonForRole(task.role);
+    const agent = isEngineeringRunnableRole(task.role) ? (eligible.get(task.role) ?? null) : null;
+    const runnable = later === null && agent !== null;
+    return { task, agent, runnable, blockedReason: later ?? (agent ? null : ('no_eligible_agent' as const)) };
+  });
+  const holdForApproval = organization.requirePlanApproval && planned.some((p) => p.runnable);
   const now = new Date();
   const rows = await tx.task.createManyAndReturn({
-    data: tasks.map((task) => ({
+    data: planned.map(({ task, agent, runnable, blockedReason }) => ({
       organizationId: input.organizationId,
       projectId: input.projectId,
       parentTaskId: input.parentTaskId,
@@ -259,16 +294,16 @@ export async function createEngineeringTasks(
       objective: task.objective,
       acceptanceCriteria: task.acceptanceCriteria,
       assigneeRole: task.role,
-      assigneeAgentId: null,
+      assigneeAgentId: agent?.id ?? null,
       createdByAgentId: input.engineeringLeadAgentId,
       delegationKey: task.key,
-      status: 'blocked' as const,
-      blockedReason: blockedReasonForRole(task.role) ?? 'no_eligible_agent',
-      outputSchemaId: null,
+      status: runnable ? (holdForApproval ? ('awaiting_approval' as const) : ('pending' as const)) : ('blocked' as const),
+      blockedReason: runnable ? null : blockedReason,
+      outputSchemaId: isEngineeringRunnableRole(task.role) ? ROLE_OUTPUT_SCHEMA_IDS[task.role] : null,
       traceIds: task.traceIds,
       estimate: task.estimate,
       maxAttempts: TASK_MAX_ATTEMPTS,
-      finishedAt: now,
+      ...(runnable ? {} : { finishedAt: now }),
     })),
     select: { id: true, delegationKey: true },
   });
@@ -283,7 +318,38 @@ export async function createEngineeringTasks(
     [...new Set(task.dependsOn)].map((key) => ({ organizationId: input.organizationId, taskId: idFor(task.key), dependsOnTaskId: idFor(key) })),
   );
   if (dependencies.length > 0) await tx.taskDependency.createMany({ data: dependencies });
-  return rows.map((row) => row.id);
+  const taskIds = rows.map((row) => row.id);
+  if (!holdForApproval) return { taskIds, approvalId: null };
+
+  const payload: TechnicalPlanPayload = {
+    summary: input.output.summary,
+    technicalPlanArtifactId: input.technicalPlanArtifactId,
+    engineeringLead: { id: lead.id, name: lead.name },
+    tasks: planned.map(({ task, agent, runnable }) => ({
+      taskId: idFor(task.key),
+      key: task.key,
+      title: task.title,
+      role: task.role,
+      objective: task.objective,
+      acceptanceCriteria: task.acceptanceCriteria,
+      dependsOn: task.dependsOn,
+      estimate: task.estimate,
+      traceIds: task.traceIds,
+      runnable,
+      agentName: agent?.name ?? null,
+    })),
+  };
+  const approval = await tx.approval.create({
+    data: {
+      organizationId: input.organizationId,
+      kind: 'technical_plan',
+      subjectType: 'project',
+      subjectId: input.projectId,
+      payload: payload as unknown as Prisma.InputJsonObject,
+    },
+    select: { id: true },
+  });
+  return { taskIds, approvalId: approval.id };
 }
 
 const UNSATISFIABLE: readonly TaskStatus[] = ['failed', 'blocked', 'cancelled'];
@@ -316,12 +382,20 @@ export async function resolveProject(tx: Tx, input: { projectId: string; queue: 
   for (let round = 0; round < 50; round++) {
     const pending = await tx.task.findMany({
       where: { projectId: input.projectId, status: 'pending' },
-      select: { id: true, organizationId: true, dependencies: { select: { dependsOn: { select: { status: true } } } } },
+      select: { id: true, organizationId: true, dependencies: { select: { dependsOn: { select: { status: true, blockedReason: true } } } } },
     });
     let changed = false;
     for (const task of pending) {
       const statuses = task.dependencies.map((d) => d.dependsOn.status);
-      if (statuses.some((s) => UNSATISFIABLE.includes(s))) {
+      // REQ-11 (A-4): a dependency that waits for a later phase makes this task wait too; that counts as complete for
+      // the project, unlike a failed or otherwise blocked dependency.
+      const laterPhase = task.dependencies.some(
+        (d) => d.dependsOn.status === 'blocked' && d.dependsOn.blockedReason !== null && LATER_PHASE_BLOCKED_REASONS.includes(d.dependsOn.blockedReason),
+      );
+      if (laterPhase) {
+        await blockTask(tx, task.id, 'pending', 'dependency_not_runnable_until_phase_5');
+        changed = true;
+      } else if (statuses.some((s) => UNSATISFIABLE.includes(s))) {
         await blockTask(tx, task.id, 'pending', 'dependency_not_satisfiable');
         changed = true;
       } else if (statuses.every((s) => s === 'succeeded')) {
