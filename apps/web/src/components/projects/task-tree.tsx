@@ -38,12 +38,17 @@ function StatusLine({ task, ctx }: { task: ProjectTask; ctx: TreeContext }) {
     }
     case 'queued':
       return <p className="text-sm">Queued. It starts when the worker picks it up.</p>;
-    case 'running':
+    case 'running': {
+      // A shutdown requeue refunds the job attempt but the task's attempt number keeps counting, so it can exceed the
+      // maximum; then "of {max}" would be false and is dropped.
+      const attempt = Math.max(task.attempts, 1);
       return (
         <p className="text-sm">
-          Running — attempt {Math.max(task.attempts, 1)} of {task.maxAttempts}.
+          Running — attempt {attempt}
+          {attempt <= task.maxAttempts ? ` of ${task.maxAttempts}` : ''}.
         </p>
       );
+    }
     case 'failed':
       return (
         <p className="text-sm">

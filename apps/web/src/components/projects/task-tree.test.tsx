@@ -101,6 +101,13 @@ describe('TaskTree', () => {
     expect(screen.getByText('Runs (2)').closest('details')).toHaveAttribute('open');
   });
 
+  it('never shows an attempt above the maximum (a shutdown requeue keeps counting attempts)', () => {
+    const root = task({ status: 'running', attempts: 4, maxAttempts: 3 });
+    render(<TaskTree project={project({ tasks: [root] })} manage />);
+    expect(screen.getByText('Running — attempt 4.')).toBeInTheDocument();
+    expect(screen.queryByText(/attempt 4 of 3/)).not.toBeInTheDocument();
+  });
+
   it('renders agent text as text, never as markup', () => {
     const root = task({ status: 'succeeded', output: { summary: '<script>alert(1)</script><b>bold</b>', delegations: [] } });
     const { container } = render(<TaskTree project={project({ tasks: [root] })} manage />);
