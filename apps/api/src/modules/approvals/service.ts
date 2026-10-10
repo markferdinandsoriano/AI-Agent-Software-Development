@@ -53,7 +53,8 @@ async function toApprovals(db: Db, ctx: OrgContext, rows: ApprovalRow[]): Promis
       createdAt: row.createdAt.toISOString(),
       decidedBy: row.decidedBy,
       decidedAt: row.decidedAt?.toISOString() ?? null,
-      reason: row.reason,
+      // S5-9: decision reasons are hidden from viewers (every kind), as in the audit log (decisionReason).
+      reason: ctx.role === 'VIEWER' ? null : row.reason,
     };
     if (row.kind === 'quality_gate') {
       const payload = gatePayloads.get(row.id) ?? qualityGatePayloadSchema.parse(row.payload);

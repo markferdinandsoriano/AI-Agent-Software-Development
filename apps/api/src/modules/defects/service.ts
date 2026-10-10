@@ -74,25 +74,25 @@ export async function listDefects(prisma: PrismaClient, ctx: OrgContext, query: 
   };
   const status = query.status ? { status: { in: query.status } } : {};
   const severity = query.severity ? { severity: { in: query.severity } } : {};
-  const [rows, byStatus, bySeverity] = await Promise.all([
+  // P-6: one GROUP BY status, severity under the scope; both facets are sums over its cells.
+  const [rows, cells] = await Promise.all([
     prisma.defect.findMany({
       where: { ...scope, ...status, ...severity, ...(query.cursor ? { id: { lt: query.cursor } } : {}) },
       include: defectInclude,
       orderBy: { id: 'desc' },
       take: query.limit + 1,
     }),
-    prisma.defect.groupBy({ by: ['status'], where: { ...scope, ...severity }, _count: { _all: true } }),
-    prisma.defect.groupBy({ by: ['severity'], where: { ...scope, ...status }, _count: { _all: true } }),
+    prisma.defect.groupBy({ by: ['status', 'severity'], where: scope, _count: { _all: true } }),
   ]);
+  const byStatus = Object.fromEntries(DEFECT_STATUSES.map((s) => [s, 0])) as DefectListResponse['counts']['byStatus'];
+  const bySeverity = Object.fromEntries(SEVERITIES.map((s) => [s, 0])) as DefectListResponse['counts']['bySeverity'];
+  for (const cell of cells) {
+    // By status ignoring the status filter; by severity ignoring the severity filter.
+    if (!query.severity || query.severity.includes(cell.severity)) byStatus[cell.status] += cell._count._all;
+    if (!query.status || query.status.includes(cell.status)) bySeverity[cell.severity] += cell._count._all;
+  }
   const page = toPage(rows, query.limit);
-  return {
-    items: page.items.map(toDefect),
-    nextCursor: page.nextCursor,
-    counts: {
-      byStatus: Object.fromEntries(DEFECT_STATUSES.map((s) => [s, byStatus.find((g) => g.status === s)?._count._all ?? 0])) as DefectListResponse['counts']['byStatus'],
-      bySeverity: Object.fromEntries(SEVERITIES.map((s) => [s, bySeverity.find((g) => g.severity === s)?._count._all ?? 0])) as DefectListResponse['counts']['bySeverity'],
-    },
-  };
+  return { items: page.items.map(toDefect), nextCursor: page.nextCursor, counts: { byStatus, bySeverity } };
 }
 
 async function loadDetail(db: Db, ctx: OrgContext, id: string): Promise<DefectDetail> {
@@ -125,7 +125,8 @@ async function loadDetail(db: Db, ctx: OrgContext, id: string): Promise<DefectDe
     review: row.review,
     fixedByReview,
     resolvedBy: row.resolvedBy,
-    resolutionReason: row.resolutionReason,
+    // S5-9: decision reasons are hidden from viewers, as in the audit log (decisionReason).
+    resolutionReason: ctx.role === 'VIEWER' ? null : row.resolutionReason,
     advisoryUrl: row.source === 'audit' && row.advisoryUrl?.startsWith('https://') ? row.advisoryUrl : null,
     secretRuleId,
     secretPreview: row.source === 'secrets' ? row.preview : null,

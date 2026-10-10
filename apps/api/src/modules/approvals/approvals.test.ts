@@ -129,8 +129,14 @@ describe('POST /approvals/:id/approve and /reject', () => {
     });
     expect((await testPrisma.project.findUniqueOrThrow({ where: { id: project.id } })).status).toBe('completed');
 
-    // The rejection text is work content on /approvals (A-22) but never reaches viewers through the audit log.
+    // The rejection text never reaches viewers: not through the audit log, nor on /approvals (S5-9, every kind).
     const viewer = await createMemberSession(app, owner.organizationId, 'VIEWER');
+    const admin = await createMemberSession(app, owner.organizationId, 'ADMIN');
+    const listFor = async (session: TestSession) =>
+      approvalListResponseSchema.parse((await app.inject({ method: 'GET', url: '/api/v1/approvals', headers: authed(session.cookie) })).json()).items.find((a) => a.id === approvalId)!;
+    expect(await listFor(viewer)).toMatchObject({ status: 'rejected', reason: null });
+    expect(await listFor(admin)).toMatchObject({ reason: 'Too broad for a first release' });
+    expect(await listFor(owner)).toMatchObject({ reason: 'Too broad for a first release' });
     const audit = auditLogListResponseSchema.parse(
       (await app.inject({ method: 'GET', url: '/api/v1/audit-logs?limit=100', headers: authed(viewer.cookie) })).json(),
     );
@@ -201,6 +207,16 @@ describe('quality_gate approvals (REQ-47, REQ-62, AC-37)', () => {
 
     const viewerLog = auditLogListResponseSchema.parse((await app.inject({ method: 'GET', url: '/api/v1/audit-logs?limit=100', headers: authed(viewer.cookie) })).json());
     expect(JSON.stringify(viewerLog.items.find((e) => e.action === 'approval.approved'))).not.toContain('Accepted risk');
+    // S5-9: the approval's reason and the accepted defects' resolution reason are hidden from viewers, shown to admins.
+    const list = (session: TestSession) => app.inject({ method: 'GET', url: '/api/v1/approvals?status=approved', headers: authed(session.cookie) });
+    const viewerList = approvalListResponseSchema.parse((await list(viewer)).json());
+    expect(viewerList.items.find((a) => a.id === approval.id)).toMatchObject({ status: 'approved', reason: null });
+    expect(JSON.stringify(viewerList)).not.toContain('Accepted risk');
+    expect(approvalListResponseSchema.parse((await list(admin)).json()).items.find((a) => a.id === approval.id)).toMatchObject({ reason: 'Accepted risk for the demo' });
+    const defect = await app.inject({ method: 'GET', url: `/api/v1/defects/${blocking[0]!.id}`, headers: authed(viewer.cookie) });
+    expect(defect.json()).toMatchObject({ status: 'accepted', resolutionReason: null });
+    const adminDefect = await app.inject({ method: 'GET', url: `/api/v1/defects/${blocking[0]!.id}`, headers: authed(admin.cookie) });
+    expect(adminDefect.json()).toMatchObject({ resolutionReason: 'Accepted risk for the demo' });
   });
 
   it('rejecting closes the pull request and fails the task', async () => {

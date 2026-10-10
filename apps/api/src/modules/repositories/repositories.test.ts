@@ -90,6 +90,9 @@ describe('GET /repositories and /repositories/:id (REQ-27)', () => {
     // The redundant per-status counts are gone (CR-9): pullRequestCounts is the one source.
     expect(list.items[0]).not.toHaveProperty('openPullRequestCount');
     expect(list.items[0]).not.toHaveProperty('mergedPullRequestCount');
+    // S5-6: the secret fingerprint salt never leaves the worker's side of the database.
+    const salt = (await testPrisma.repository.findUniqueOrThrow({ where: { id: repository.id } })).secretSalt;
+    for (const url of ['/repositories', `/repositories/${repository.id}`]) expect((await get(owner, url)).body).not.toContain(salt);
 
     const detail = repositoryDetailSchema.parse((await get(viewer, `/repositories/${repository.id}`)).json());
     expect(detail).not.toHaveProperty('openPullRequestCount');

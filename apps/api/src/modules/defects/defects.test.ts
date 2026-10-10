@@ -130,5 +130,51 @@ describe('POST /defects/:id/resolution (REQ-59, AC-47)', () => {
     const log = auditLogListResponseSchema.parse((await get(viewer, '/audit-logs?limit=100')).json());
     const row = log.items.find((entry) => entry.action === 'defect.resolved')!;
     expect(row.metadata).not.toHaveProperty('decisionReason');
+    // S5-9: nor in the defect itself; admins and owners read it.
+    expect(defectDetailSchema.parse((await get(viewer, `/defects/${low.id}`)).json()).resolutionReason).toBeNull();
+    expect(defectDetailSchema.parse((await get(admin, `/defects/${low.id}`)).json()).resolutionReason).toBe('Known test fixture');
+    expect(defectDetailSchema.parse((await get(owner, `/defects/${low.id}`)).json()).resolutionReason).toBe('Known test fixture');
+  });
+});
+
+describe('defect facets from one grouped query (P-6)', () => {
+  it('counts by status ignoring the status filter and by severity ignoring the severity filter, under every other filter', async () => {
+    const { owner, blocking, pullRequestId } = await defectsProject();
+    const base = await testPrisma.defect.findUniqueOrThrow({ where: { id: blocking.id } });
+    const statuses = ['open', 'fixed', 'accepted', 'wont_fix', 'obsolete'] as const;
+    const severities = ['critical', 'high', 'medium', 'low'] as const;
+    // A spread of rows on the same pull request (direct writes: the shapes, not the workflow, are under test here).
+    for (let i = 0; i < 14; i++) {
+      const status = statuses[i % statuses.length]!;
+      await testPrisma.defect.create({
+        data: {
+          organizationId: base.organizationId, projectId: base.projectId, repositoryId: base.repositoryId, taskId: base.taskId, pullRequestId: base.pullRequestId,
+          runId: base.runId, source: i % 3 === 0 ? 'qa_review' : 'security_review', severity: severities[(i * 3) % severities.length]!, category: 'other',
+          title: `f${i}`, description: 'd', recommendation: 'r', fingerprint: `${i.toString(16).padStart(2, '0')}`.repeat(32), blocking: false, remediable: true,
+          status, ...(status === 'open' ? {} : { resolvedAt: new Date() }),
+        },
+      });
+    }
+    const viewer = await createMemberSession(app, owner.organizationId, 'VIEWER');
+    const rows = await testPrisma.defect.findMany({ where: { organizationId: owner.organizationId }, select: { status: true, severity: true, source: true, pullRequestId: true } });
+    const expected = (filter: { status?: string[]; severity?: string[]; source?: string[] }) => {
+      const scoped = rows.filter((r) => !filter.source || filter.source.includes(r.source));
+      return {
+        byStatus: Object.fromEntries(statuses.map((s) => [s, scoped.filter((r) => r.status === s && (!filter.severity || filter.severity.includes(r.severity))).length])),
+        bySeverity: Object.fromEntries(severities.map((v) => [v, scoped.filter((r) => r.severity === v && (!filter.status || filter.status.includes(r.status))).length])),
+      };
+    };
+    const cases: { query: string; filter: { status?: string[]; severity?: string[]; source?: string[] } }[] = [
+      { query: '', filter: {} },
+      { query: 'status=open', filter: { status: ['open'] } },
+      { query: 'severity=high&severity=low', filter: { severity: ['high', 'low'] } },
+      { query: 'status=fixed&status=accepted&severity=critical', filter: { status: ['fixed', 'accepted'], severity: ['critical'] } },
+      { query: 'source=qa_review&status=open&severity=medium', filter: { source: ['qa_review'], status: ['open'], severity: ['medium'] } },
+      { query: `pullRequestId=${pullRequestId}&status=obsolete`, filter: { status: ['obsolete'] } },
+    ];
+    for (const { query, filter } of cases) {
+      const page = defectListResponseSchema.parse((await get(viewer, `/defects?${query}`)).json());
+      expect(page.counts, query).toEqual(expected(filter));
+    }
   });
 });
