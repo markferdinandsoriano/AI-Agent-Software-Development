@@ -1,6 +1,14 @@
 import { z } from 'zod';
 import { AGENT_ROLES, type AgentRole } from '../agents.ts';
-import { type ArtifactKind, PLANNING_ROLES, ROLE_ARTIFACT_KINDS } from '../orchestration.ts';
+import {
+  type ArtifactKind,
+  GATE_STATUSES,
+  PLANNING_ROLES,
+  QUALITY_GATES,
+  ROLE_ARTIFACT_KINDS,
+  SEVERITIES,
+  TEST_PLAN_TASK_KEY,
+} from '../orchestration.ts';
 import { hasNoNullCharacters, NULL_CHARACTER_MESSAGE } from './common.ts';
 import { diffStatsSchema } from './diff-stats.ts';
 
@@ -321,18 +329,190 @@ const repoPathSchema = text(500).refine(
   { message: 'Must be a repository-relative path (no leading slash, no "." or ".." segments)' },
 );
 
-/**
- * What a frontend or backend agent returns after editing its workspace (Phase 4, `engineer.code_change` v1). The
- * files changed are taken from the workspace diff by the orchestrator, never from this claim; every `testsAdded` path
- * must be among them.
- */
-export const engineerCodeChangeOutputSchema = z.strictObject({
+/** `noChangeRationale` length bounds (ADR 0014): a reason of at least 40 characters. */
+export const NO_CHANGE_RATIONALE_MIN_LENGTH = 40;
+export const NO_CHANGE_RATIONALE_MAX_LENGTH = 2000;
+
+/** Roles that may answer a coding task with a recorded reason instead of a change (ADR 0014, A-22). */
+export const NO_CHANGE_ROLES: readonly AgentRole[] = ['SECURITY', 'QA'];
+
+const codeChangeFields = {
   summary: text(4000),
   approach: text(4000),
   testsAdded: z.array(repoPathSchema).max(60),
   followUps: z.array(text(2000)).max(20),
+};
+
+/**
+ * What a coding agent returns after editing its workspace (`engineer.code_change` v1). The files changed are taken from
+ * the workspace diff by the orchestrator, never from this claim; every `testsAdded` path must be among them.
+ * `noChangeRationale` (Phase 5, ADR 0014): SECURITY and QA only (the JSON Schema sent to other roles omits it, and an
+ * acceptance check rejects it for them); with it and an empty diff the task succeeds with no pull request.
+ */
+export const engineerCodeChangeOutputSchema = z.strictObject({
+  ...codeChangeFields,
+  noChangeRationale: z
+    .string()
+    .min(NO_CHANGE_RATIONALE_MIN_LENGTH)
+    .max(NO_CHANGE_RATIONALE_MAX_LENGTH)
+    .refine(hasNoNullCharacters, { message: NULL_CHARACTER_MESSAGE })
+    .optional(),
 });
 export type EngineerCodeChangeOutput = z.infer<typeof engineerCodeChangeOutputSchema>;
+
+/** The schema sent to FRONTEND and BACKEND (and used for their JSON Schema): no `noChangeRationale` (A-22). */
+const engineerCodeChangeWithoutRationaleSchema = z.strictObject(codeChangeFields);
+
+/**
+ * A remediation round's output (Phase 5, `engineer.remediation` v1): the code change fields plus one `addressed` entry
+ * per open defect sent, `fixed` (changed) or `disputed` (the note says why; the next review decides).
+ */
+export const engineerRemediationOutputSchema = z.strictObject({
+  ...codeChangeFields,
+  addressed: z
+    .array(z.strictObject({ defectId: z.uuid(), resolution: z.enum(['fixed', 'disputed']), note: text(1000) }))
+    .min(1)
+    .max(100),
+});
+export type EngineerRemediationOutput = z.infer<typeof engineerRemediationOutputSchema>;
+
+/** Test case ids of a test plan (`TC-n`). */
+export const TEST_CASE_ID_PATTERN = /^TC-[1-9][0-9]{0,3}$/;
+export const MAX_TEST_CASES = 200;
+export const TEST_CASE_TYPES = ['unit', 'integration', 'manual'] as const;
+
+const testCaseSchema = z.strictObject({
+  id: z.string().regex(TEST_CASE_ID_PATTERN),
+  title: text(200),
+  type: z.enum(TEST_CASE_TYPES),
+  /** Requirement and story ids (US, FR, NFR, ST) of the input requirements and backlog. */
+  traceIds: z.array(z.string().regex(/^(US|FR|NFR|ST)-[1-9][0-9]{0,3}$/)).min(1).max(20),
+  /** Keys of the engineering tasks of the input technical plan this case belongs to. */
+  taskKeys: z.array(z.string().regex(DELEGATION_KEY_PATTERN)).min(1).max(40),
+  preconditions: z.array(text(1000)).max(10),
+  steps: z.array(text(1000)).min(1).max(20),
+  expected: text(2000),
+});
+export type TestCase = z.infer<typeof testCaseSchema>;
+
+/** The QA test plan (Phase 5, `qa.test_plan` v1, artifact kind `test_plan`; REQ-11). */
+export const qaTestPlanOutputSchema = z
+  .strictObject({
+    summary: text(4000),
+    strategy: text(4000),
+    testCases: z.array(testCaseSchema).min(1).max(MAX_TEST_CASES),
+    risks: z.array(text(2000)).max(20),
+    outOfScope: z.array(text(2000)).max(20),
+  })
+  .superRefine((value, ctx) => {
+    reportDuplicateIds(
+      ctx,
+      value.testCases.map((c, i) => ({ id: c.id, path: ['testCases', i, 'id'] })),
+    );
+  });
+export type QaTestPlanOutput = z.infer<typeof qaTestPlanOutputSchema>;
+
+/** Security finding categories (ADR 0013). `prompt_injection`: instructions aimed at reviewers inside the change. */
+export const SECURITY_FINDING_CATEGORIES = [
+  'injection',
+  'xss',
+  'authentication',
+  'authorization',
+  'secrets',
+  'cryptography',
+  'ssrf',
+  'path_traversal',
+  'deserialization',
+  'denial_of_service',
+  'logging',
+  'configuration',
+  'dependency',
+  'prompt_injection',
+  'other',
+] as const;
+export const QA_FINDING_CATEGORIES = ['missing_test', 'failing_behaviour', 'weak_assertion', 'flaky_test', 'test_plan_gap', 'regression_risk', 'other'] as const;
+export const QA_CRITERION_STATUSES = ['covered', 'partially_covered', 'not_covered', 'not_testable'] as const;
+export const MAX_REVIEW_FINDINGS = 30;
+/** Review outputs are capped at 64 KB (REQ-39). */
+export const MAX_REVIEW_OUTPUT_BYTES = 64 * 1024;
+export const CWE_PATTERN = /^CWE-[0-9]{1,5}$/;
+
+const previousDefectsSchema = z
+  .array(z.strictObject({ defectId: z.uuid(), status: z.enum(['fixed', 'still_present']), note: text(1000) }))
+  .max(240);
+
+/**
+ * A security review (Phase 5, `security.review` v1). No verdict field: the orchestrator computes it (REQ-40). Model-
+ * authored text: render as text only, never publish to GitHub (A-21).
+ */
+export const securityReviewOutputSchema = z
+  .strictObject({
+    summary: text(500),
+    scope: z.array(text(500)).max(20),
+    findings: z
+      .array(
+        z.strictObject({
+          id: z.string().regex(/^SF-[1-9][0-9]{0,2}$/),
+          severity: z.enum(SEVERITIES),
+          category: z.enum(SECURITY_FINDING_CATEGORIES),
+          cwe: z.string().regex(CWE_PATTERN).optional(),
+          path: repoPathSchema,
+          line: z.number().int().min(1).optional(),
+          endLine: z.number().int().min(1).optional(),
+          title: text(200),
+          description: text(2000),
+          recommendation: text(2000),
+        }),
+      )
+      .max(MAX_REVIEW_FINDINGS),
+    previousDefects: previousDefectsSchema,
+  })
+  .superRefine((value, ctx) => {
+    reportDuplicateIds(
+      ctx,
+      value.findings.map((f, i) => ({ id: f.id, path: ['findings', i, 'id'] })),
+    );
+  });
+export type SecurityReviewOutput = z.infer<typeof securityReviewOutputSchema>;
+
+/** A QA review (Phase 5, `qa.review` v1): coverage of every acceptance criterion (1-based, A-18), findings, defects. */
+export const qaReviewOutputSchema = z
+  .strictObject({
+    summary: text(500),
+    criteria: z
+      .array(
+        z.strictObject({
+          index: z.number().int().min(1).max(100),
+          status: z.enum(QA_CRITERION_STATUSES),
+          tests: z.array(z.strictObject({ path: repoPathSchema, name: text(200).optional() })).max(20),
+          testCaseIds: z.array(z.string().regex(TEST_CASE_ID_PATTERN)).max(50),
+          notes: z.string().max(2000).refine(hasNoNullCharacters, { message: NULL_CHARACTER_MESSAGE }),
+        }),
+      )
+      .max(20),
+    findings: z
+      .array(
+        z.strictObject({
+          id: z.string().regex(/^QF-[1-9][0-9]{0,2}$/),
+          severity: z.enum(SEVERITIES),
+          category: z.enum(QA_FINDING_CATEGORIES),
+          path: repoPathSchema.optional(),
+          line: z.number().int().min(1).optional(),
+          title: text(200),
+          description: text(2000),
+          recommendation: text(2000),
+        }),
+      )
+      .max(MAX_REVIEW_FINDINGS),
+    previousDefects: previousDefectsSchema,
+  })
+  .superRefine((value, ctx) => {
+    reportDuplicateIds(
+      ctx,
+      value.findings.map((f, i) => ({ id: f.id, path: ['findings', i, 'id'] })),
+    );
+  });
+export type QaReviewOutput = z.infer<typeof qaReviewOutputSchema>;
 
 /** What the orchestrator adds to an accepted code change when it stores it as a `code_change` artifact. */
 export const codeChangeDeliverySchema = z.strictObject({
@@ -343,8 +523,31 @@ export const codeChangeDeliverySchema = z.strictObject({
 });
 export type CodeChangeDelivery = z.infer<typeof codeChangeDeliverySchema>;
 
-/** The stored `code_change` artifact: the agent's output plus the orchestrator's delivery record. */
-export const codeChangeArtifactSchema = engineerCodeChangeOutputSchema.extend({ delivery: codeChangeDeliverySchema });
+/** The quality record of a merged change (Phase 5, REQ-50): rounds, gate statuses, reviews and defect counts. */
+export const codeChangeQualitySchema = z.strictObject({
+  rounds: z.number().int().min(0),
+  gates: z.array(z.strictObject({ gate: z.enum(QUALITY_GATES), status: z.enum(GATE_STATUSES) })).max(QUALITY_GATES.length),
+  reviewIds: z.array(z.uuid()).max(16),
+  defectCounts: z.strictObject({ open: z.number().int().min(0), fixed: z.number().int().min(0), accepted: z.number().int().min(0) }),
+});
+export type CodeChangeQuality = z.infer<typeof codeChangeQualitySchema>;
+
+/**
+ * The stored `code_change` artifact: the agent's output plus the orchestrator's delivery record (merged pull request),
+ * and from Phase 5 its quality record. A SECURITY or QA result with no change (ADR 0014) has `delivery: null` and
+ * `noChange: { rationale }` instead (S-5).
+ */
+export const codeChangeArtifactSchema = engineerCodeChangeOutputSchema
+  .extend({
+    delivery: codeChangeDeliverySchema.nullable(),
+    noChange: z.strictObject({ rationale: text(NO_CHANGE_RATIONALE_MAX_LENGTH) }).optional(),
+    quality: codeChangeQualitySchema.optional(),
+  })
+  .superRefine((value, ctx) => {
+    if ((value.delivery === null) !== (value.noChange !== undefined)) {
+      ctx.addIssue({ code: 'custom', message: 'A code change has either a delivery record or a no-change rationale.', path: ['delivery'] });
+    }
+  });
 export type CodeChangeArtifact = z.infer<typeof codeChangeArtifactSchema>;
 
 /** Serialized CEO outputs larger than this are rejected (bounds the project detail and approval payloads). */
@@ -359,6 +562,11 @@ export const AGENT_OUTPUT_SCHEMAS = {
   'engineering_lead.technical_plan': { version: 1, schema: engineeringLeadTechnicalPlanOutputSchema, maxBytes: MAX_PLANNING_OUTPUT_BYTES },
   'ui_ux.design_spec': { version: 1, schema: uiUxDesignSpecOutputSchema, maxBytes: MAX_PLANNING_OUTPUT_BYTES },
   'engineer.code_change': { version: 1, schema: engineerCodeChangeOutputSchema, maxBytes: MAX_AGENT_OUTPUT_BYTES },
+  /** Phase 5. */
+  'qa.test_plan': { version: 1, schema: qaTestPlanOutputSchema, maxBytes: MAX_PLANNING_OUTPUT_BYTES },
+  'security.review': { version: 1, schema: securityReviewOutputSchema, maxBytes: MAX_REVIEW_OUTPUT_BYTES },
+  'qa.review': { version: 1, schema: qaReviewOutputSchema, maxBytes: MAX_REVIEW_OUTPUT_BYTES },
+  'engineer.remediation': { version: 1, schema: engineerRemediationOutputSchema, maxBytes: MAX_AGENT_OUTPUT_BYTES },
 } as const;
 export type AgentOutputSchemaId = keyof typeof AGENT_OUTPUT_SCHEMAS;
 export const AGENT_OUTPUT_SCHEMA_IDS = Object.keys(AGENT_OUTPUT_SCHEMAS) as [AgentOutputSchemaId, ...AgentOutputSchemaId[]];
@@ -377,7 +585,9 @@ export const ROLE_OUTPUT_SCHEMA_IDS = {
   UI_UX: 'ui_ux.design_spec',
   FRONTEND: 'engineer.code_change',
   BACKEND: 'engineer.code_change',
-} as const satisfies Partial<Record<AgentRole, AgentOutputSchemaId>>;
+  SECURITY: 'engineer.code_change',
+  QA: 'engineer.code_change',
+} as const satisfies Record<AgentRole, AgentOutputSchemaId>;
 
 /** The artifact kind a schema's accepted output is stored as; null for outputs that are not documents (CEO). */
 export function artifactKindForSchema(id: AgentOutputSchemaId): ArtifactKind | null {
@@ -392,7 +602,12 @@ export function artifactKindForSchema(id: AgentOutputSchemaId): ArtifactKind | n
       return ROLE_ARTIFACT_KINDS.UI_UX;
     case 'engineer.code_change':
       return ROLE_ARTIFACT_KINDS.FRONTEND;
+    case 'qa.test_plan':
+      return 'test_plan';
     case 'ceo.delegation':
+    case 'security.review':
+    case 'qa.review':
+    case 'engineer.remediation':
       return null;
   }
 }
@@ -405,8 +620,22 @@ export type ParsedAgentOutput =
   | { schemaId: 'product_manager.backlog'; version: 1; data: ProductManagerBacklogOutput }
   | { schemaId: 'engineering_lead.technical_plan'; version: 1; data: EngineeringLeadTechnicalPlanOutput }
   | { schemaId: 'ui_ux.design_spec'; version: 1; data: UiUxDesignSpecOutput }
-  /** `delivery` is present on a stored `code_change` artifact (pull request, merge commit, diff stats); null on a bare output. */
-  | { schemaId: 'engineer.code_change'; version: 1; data: EngineerCodeChangeOutput; delivery: CodeChangeDelivery | null };
+  /**
+   * `delivery` is present on a stored `code_change` artifact (pull request, merge commit, diff stats); null on a bare
+   * output and on a no-change result (Phase 5: `noChange.rationale`, ADR 0014). `quality` (Phase 5) on merged changes.
+   */
+  | {
+      schemaId: 'engineer.code_change';
+      version: 1;
+      data: EngineerCodeChangeOutput;
+      delivery: CodeChangeDelivery | null;
+      noChange?: { rationale: string } | null;
+      quality?: CodeChangeQuality | null;
+    }
+  | { schemaId: 'qa.test_plan'; version: 1; data: QaTestPlanOutput }
+  | { schemaId: 'security.review'; version: 1; data: SecurityReviewOutput }
+  | { schemaId: 'qa.review'; version: 1; data: QaReviewOutput }
+  | { schemaId: 'engineer.remediation'; version: 1; data: EngineerRemediationOutput };
 
 /**
  * Parses a stored output: the current version first, then (for requirements) the legacy v1 shape that Phase 2 runs
@@ -439,11 +668,27 @@ export function parseAgentOutput(schemaId: string, output: unknown): ParsedAgent
     case 'engineer.code_change': {
       const stored = codeChangeArtifactSchema.safeParse(output);
       if (stored.success) {
-        const { delivery, ...data } = stored.data;
-        return { schemaId, version: 1, data, delivery };
+        const { delivery, noChange, quality, ...data } = stored.data;
+        return { schemaId, version: 1, data, delivery, noChange: noChange ?? null, quality: quality ?? null };
       }
       const parsed = engineerCodeChangeOutputSchema.safeParse(output);
-      return parsed.success ? { schemaId, version: 1, data: parsed.data, delivery: null } : null;
+      return parsed.success ? { schemaId, version: 1, data: parsed.data, delivery: null, noChange: null, quality: null } : null;
+    }
+    case 'qa.test_plan': {
+      const parsed = qaTestPlanOutputSchema.safeParse(output);
+      return parsed.success ? { schemaId, version: 1, data: parsed.data } : null;
+    }
+    case 'security.review': {
+      const parsed = securityReviewOutputSchema.safeParse(output);
+      return parsed.success ? { schemaId, version: 1, data: parsed.data } : null;
+    }
+    case 'qa.review': {
+      const parsed = qaReviewOutputSchema.safeParse(output);
+      return parsed.success ? { schemaId, version: 1, data: parsed.data } : null;
+    }
+    case 'engineer.remediation': {
+      const parsed = engineerRemediationOutputSchema.safeParse(output);
+      return parsed.success ? { schemaId, version: 1, data: parsed.data } : null;
     }
     default:
       return null;
@@ -482,7 +727,7 @@ function findPlanRuleIssues(output: CeoDelegationOutput): string[] {
     const n = count(role);
     if (n > 1) issues.push(`delegations: Delegate at most one ${role} task per plan (found ${n}).`);
   }
-  for (const role of ['UI_UX', 'FRONTEND', 'BACKEND'] as const) {
+  for (const role of ['UI_UX', 'FRONTEND', 'BACKEND', 'SECURITY', 'QA'] as const) {
     if (count(role) > 0) {
       issues.push(`delegations: Do not delegate ${role} work; the ENGINEERING_LEAD plans engineering tasks in its technical plan.`);
     }
@@ -515,6 +760,26 @@ export interface OutputAcceptanceContext {
    * (`isDocumentationPath`), no test is required. Absent or empty: nothing proves that, so the rule stays strict.
    */
   changedPaths?: readonly string[];
+  /** The role producing the output: `noChangeRationale` is accepted from SECURITY and QA only (A-22). */
+  role?: AgentRole;
+  /** `qa.test_plan`: the keys of the input technical plan's engineering tasks (fail closed when absent). */
+  taskKeys?: readonly string[];
+  /** `engineer.remediation`: the ids of the defects sent; `addressed` lists each exactly once (REQ-44). */
+  remediationDefectIds?: readonly string[];
+  /** `security.review` and `qa.review`: what the references are checked against (fail closed when absent, REQ-39). */
+  review?: ReviewReferenceContext;
+}
+
+/** The facts a review's references are checked against (REQ-39). */
+export interface ReviewReferenceContext {
+  /** Tracked files of the reviewed head: path → line count. */
+  trackedFiles: ReadonlyMap<string, number>;
+  /** QA: the task's acceptance criteria count (indexes 1..n). */
+  criteriaCount: number;
+  /** QA: the test case ids sent for this task. */
+  testCaseIds: readonly string[];
+  /** The open defects of the reviewer's source sent in the prompt: `previousDefects` lists each exactly once (A-17). */
+  openDefectIds: readonly string[];
 }
 
 /**
@@ -579,13 +844,94 @@ export function findOutputAcceptanceIssues(schemaId: AgentOutputSchemaId, output
       return issues;
     }
     case 'engineer.code_change': {
+      const change = output as EngineerCodeChangeOutput;
+      if (change.noChangeRationale !== undefined) {
+        if (context.role !== undefined && !NO_CHANGE_ROLES.includes(context.role)) {
+          return ['noChangeRationale: Only SECURITY and QA tasks may answer with a reason instead of a change; change the files with your file tools.'];
+        }
+        return [];
+      }
       const documentationOnly = (context.changedPaths?.length ?? 0) > 0 && (context.changedPaths ?? []).every(isDocumentationPath);
-      if (context.requireTests && !documentationOnly && (output as EngineerCodeChangeOutput).testsAdded.length === 0) {
+      if (context.requireTests && !documentationOnly && change.testsAdded.length === 0) {
         return ['testsAdded: Name at least one test file you added or changed for the acceptance criteria.'];
       }
       return [];
     }
+    case 'engineer.remediation': {
+      const sent = context.remediationDefectIds;
+      if (!sent) return ['(root): The defects this output must address were not supplied, so it cannot be checked.'];
+      return exactlyOnceIssues('addressed', (output as EngineerRemediationOutput).addressed.map((a) => a.defectId), sent, 'defect');
+    }
+    case 'qa.test_plan': {
+      if (!context.referenceIds || !context.taskKeys) return [MISSING_REFERENCE_CONTEXT];
+      const allowed = new Set(context.referenceIds);
+      const keys = new Set(context.taskKeys.filter((key) => key !== TEST_PLAN_TASK_KEY));
+      const issues: string[] = [];
+      (output as QaTestPlanOutput).testCases.forEach((testCase, i) => {
+        for (const id of testCase.traceIds) {
+          if (!allowed.has(id)) issues.push(`testCases.${i}.traceIds: Unknown trace id "${id}" (not in the input requirements or backlog).`);
+        }
+        for (const key of testCase.taskKeys) {
+          if (!keys.has(key)) issues.push(`testCases.${i}.taskKeys: Unknown task key "${key}" (not an engineering task of the input technical plan).`);
+        }
+      });
+      return issues;
+    }
+    case 'security.review':
+    case 'qa.review': {
+      if (!context.review) return [MISSING_REFERENCE_CONTEXT];
+      return reviewReferenceIssues(schemaId, output as SecurityReviewOutput | QaReviewOutput, context.review);
+    }
   }
+}
+
+/** Issues when `listed` does not name every id of `expected` exactly once, or names another one. */
+function exactlyOnceIssues(path: string, listed: readonly string[], expected: readonly string[], noun: string): string[] {
+  const issues: string[] = [];
+  const wanted = new Set(expected);
+  const seen = new Set<string>();
+  for (const id of listed) {
+    if (!wanted.has(id)) issues.push(`${path}: Unknown ${noun} id "${id}" (not among the ${noun}s sent to you).`);
+    else if (seen.has(id)) issues.push(`${path}: The ${noun} "${id}" is listed more than once.`);
+    seen.add(id);
+  }
+  for (const id of expected) if (!seen.has(id)) issues.push(`${path}: The ${noun} "${id}" is missing; list every ${noun} sent to you exactly once.`);
+  return issues;
+}
+
+/** Fail-closed reference checks of a review output (REQ-39): paths, lines, criteria, test cases and earlier defects. */
+function reviewReferenceIssues(schemaId: 'security.review' | 'qa.review', output: SecurityReviewOutput | QaReviewOutput, ctx: ReviewReferenceContext): string[] {
+  const issues: string[] = [];
+  const checkLocation = (where: string, path: string | undefined, line: number | undefined, endLine?: number) => {
+    if (path === undefined) return;
+    const lines = ctx.trackedFiles.get(path);
+    if (lines === undefined) {
+      issues.push(`${where}.path: "${path}" is not a tracked file of the reviewed commit.`);
+      return;
+    }
+    if (line !== undefined && line > lines) issues.push(`${where}.line: Line ${line} is past the end of "${path}" (${lines} lines).`);
+    if (endLine !== undefined && (line === undefined || endLine < line || endLine > lines)) {
+      issues.push(`${where}.endLine: endLine must be at least line and at most ${lines} for "${path}".`);
+    }
+  };
+  if (schemaId === 'security.review') {
+    (output as SecurityReviewOutput).findings.forEach((finding, i) => checkLocation(`findings.${i}`, finding.path, finding.line, finding.endLine));
+  } else {
+    const qa = output as QaReviewOutput;
+    qa.findings.forEach((finding, i) => checkLocation(`findings.${i}`, finding.path, finding.line));
+    const expected = Array.from({ length: ctx.criteriaCount }, (_, i) => String(i + 1));
+    issues.push(...exactlyOnceIssues('criteria', qa.criteria.map((c) => String(c.index)), expected, 'acceptance criterion'));
+    const cases = new Set(ctx.testCaseIds);
+    qa.criteria.forEach((criterion, i) => {
+      if (criterion.status === 'not_testable' && criterion.notes.trim() === '') issues.push(`criteria.${i}.notes: Explain why the criterion is not testable.`);
+      for (const id of criterion.testCaseIds) if (!cases.has(id)) issues.push(`criteria.${i}.testCaseIds: Unknown test case "${id}" (not among this task's test cases).`);
+      criterion.tests.forEach((test, j) => {
+        if (!ctx.trackedFiles.has(test.path)) issues.push(`criteria.${i}.tests.${j}.path: "${test.path}" is not a tracked file of the reviewed commit.`);
+      });
+    });
+  }
+  issues.push(...exactlyOnceIssues('previousDefects', output.previousDefects.map((d) => d.defectId), ctx.openDefectIds, 'defect'));
+  return issues;
 }
 
 /** The full stable-id index of a stored planning document (never truncated; REQ-9). */
@@ -611,14 +957,14 @@ export function artifactStableIds(schemaId: AgentOutputSchemaId, output: unknown
 }
 
 /**
- * The ids a role may cite, from its input artifacts (A-7): the PM cites requirement ids (US, FR, NFR); the Eng Lead
- * requirement and story ids (US, FR, NFR, ST); the UI/UX agent backlog story ids (ST, Phase 4 REQ-6).
+ * The ids a role may cite, from its input artifacts (A-7): the PM cites requirement ids (US, FR, NFR); the Eng Lead and
+ * the QA test plan requirement and story ids (US, FR, NFR, ST); the UI/UX agent backlog story ids (ST, Phase 4 REQ-6).
  */
 export function allowedReferenceIds(role: AgentRole, inputs: readonly { kind: ArtifactKind; ids: readonly string[] }[]): string[] {
   const pattern =
     role === 'PRODUCT_MANAGER'
       ? STABLE_ID_PATTERNS.requirementRef
-      : role === 'ENGINEERING_LEAD'
+      : role === 'ENGINEERING_LEAD' || role === 'QA'
         ? STABLE_ID_PATTERNS.traceRef
         : role === 'UI_UX'
           ? STABLE_ID_PATTERNS.story
@@ -635,9 +981,14 @@ export interface OutputJsonSchema {
   [key: string]: unknown;
 }
 
-/** Draft-07 JSON Schema for a role's output, inlined (no $ref) so it can be passed to `claude --json-schema`. */
-export function outputJsonSchema(id: AgentOutputSchemaId): OutputJsonSchema {
-  const { $schema: _ignored, ...schema } = z.toJSONSchema(AGENT_OUTPUT_SCHEMAS[id].schema, {
+/**
+ * Draft-07 JSON Schema for a role's output, inlined (no $ref) so it can be passed to `claude --json-schema`. For
+ * `engineer.code_change`, `noChangeRationale` is offered to SECURITY and QA only (A-22); without a role it is included.
+ */
+export function outputJsonSchema(id: AgentOutputSchemaId, role?: AgentRole): OutputJsonSchema {
+  const source =
+    id === 'engineer.code_change' && role !== undefined && !NO_CHANGE_ROLES.includes(role) ? engineerCodeChangeWithoutRationaleSchema : AGENT_OUTPUT_SCHEMAS[id].schema;
+  const { $schema: _ignored, ...schema } = z.toJSONSchema(source, {
     target: 'draft-7',
     reused: 'inline',
     io: 'output',

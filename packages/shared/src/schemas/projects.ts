@@ -10,6 +10,7 @@ import {
   REPOSITORY_PROVIDERS,
   REPOSITORY_STATUSES,
   RUN_FAILURE_CATEGORIES,
+  RUN_PURPOSES,
   RUN_STATUSES,
   TASK_BLOCKED_REASONS,
   TASK_STATUSES,
@@ -97,8 +98,10 @@ export const projectTaskSchema = z.object({
   artifacts: z.array(artifactRefSchema),
   /** Engineering tasks: the requirement and story ids it fulfils ("Traces to"; not a run trace id). Empty otherwise. */
   traceIds: z.array(z.string()),
-  /** Engineering tasks: relative size proposed by the Eng Lead. */
+  /** Engineering tasks: relative size proposed by the Eng Lead (null for the orchestrator-added `qa-test-plan`). */
   estimate: z.enum(ESTIMATES).nullable(),
+  /** Phase 5: the parent task's role (ENGINEERING_LEAD for engineering tasks: the retry extension's rule); null for the root. */
+  parentRole: z.enum(AGENT_ROLES).nullable(),
   /**
    * Coding tasks (FRONTEND, BACKEND; Phase 4): the latest pull request (branch, checks, merge state); null before one
    * is opened and for every other task.
@@ -129,12 +132,25 @@ export type StorageFailure = z.infer<typeof storageFailureSchema>;
 export const engineeringRunFieldsSchema = z.object({
   /** Why an engineering run failed, more precisely than `failureCategory` (Phase 4 UX §9). */
   failureDetail: z.enum(RUN_FAILURE_DETAILS).nullable(),
-  /** Diff guardrail reasons of the final rejection (`failureDetail` guardrail_rejected). Paths are agent-chosen text. */
-  guardrailReasons: z.array(z.object({ code: z.enum(GUARDRAIL_REASON_CODES), path: z.string().optional() })),
+  /**
+   * Diff guardrail reasons of the final rejection (`failureDetail` guardrail_rejected). Paths are agent-chosen text.
+   * Phase 5 `secret_detected` adds `line` and `ruleId` (never a value).
+   */
+  guardrailReasons: z.array(
+    z.object({ code: z.enum(GUARDRAIL_REASON_CODES), path: z.string().optional(), line: z.number().int().positive().optional(), ruleId: z.string().optional() }),
+  ),
   /** The whole-run deadline the run was given. */
   runTimeoutSeconds: z.number().int().positive().nullable(),
   /** The check step whose failure ended the run (`checks_failed`, `check_infrastructure`); null otherwise. */
   failedStep: z.enum(CHECK_STEPS).nullable(),
+  /** Phase 5 (ADR 0013): `task` for a top-level run, `security_review` or `qa_review` for a nested review run. */
+  purpose: z.enum(RUN_PURPOSES),
+  /** The coding run a review run belongs to; null for top-level runs. */
+  parentRunId: z.uuid().nullable(),
+  /** Review runs: 0 for the first review, n after remediation round n. 0 for top-level runs. */
+  round: z.number().int().nonnegative(),
+  /** `needs_input` runs: the `quality_gate` approval waiting for a decision (pending or decided); null otherwise. */
+  qualityGateApprovalId: z.uuid().nullable(),
 });
 export type EngineeringRunFields = z.infer<typeof engineeringRunFieldsSchema>;
 
@@ -164,9 +180,13 @@ export const projectRunSchema = z.object({
   /** True when a model call was stopped mid-flight (cancel or shutdown): its cost is unknown and not included (A-3). */
   costUnknown: z.boolean(),
   createdAt: isoDateTimeSchema,
+  /** Phase 5: the review runs nested in this run and their recorded cost (the project's `runs` are top-level only). */
+  reviewRunCount: z.number().int().nonnegative(),
+  reviewCostUsd: usdCostSchema,
 }).extend(engineeringRunFieldsSchema.shape);
 export type ProjectRun = z.infer<typeof projectRunSchema>;
 
+/** Totals cover every run of the project, review runs included (Phase 5); `runCount` counts top-level runs. */
 export const projectTotalsSchema = z.object({
   runCount: z.number().int().nonnegative(),
   inputTokens: z.number().int().nonnegative(),
@@ -188,7 +208,7 @@ export const projectDetailSchema = projectSummarySchema.extend({
   pausedReason: z.enum(PROJECT_PAUSED_REASONS).nullable(),
   cancelledAt: isoDateTimeSchema.nullable(),
   cancelledBy: z.object({ id: z.uuid(), name: z.string() }).nullable(),
-  /** The pending approval for this project (project plan or technical plan), if any (link to /approvals). */
+  /** The oldest pending approval for this project (project plan, technical plan or quality gate), if any (link to /approvals). */
   pendingApprovalId: z.uuid().nullable(),
   /** The pending approval with its payload (project plan or technical plan), if any. */
   pendingApproval: pendingApprovalSchema.nullable(),
@@ -200,7 +220,7 @@ export const projectDetailSchema = projectSummarySchema.extend({
     .nullable(),
   /** Root task first, then children in creation order. */
   tasks: z.array(projectTaskSchema),
-  /** Oldest first. */
+  /** Top-level runs (one per attempt), oldest first; review runs are counted on their coding run (Phase 5). */
   runs: z.array(projectRunSchema),
   totals: projectTotalsSchema,
 });

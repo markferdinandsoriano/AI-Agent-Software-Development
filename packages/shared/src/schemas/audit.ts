@@ -27,6 +27,10 @@ export const AUDIT_ACTIONS = {
   APPROVAL_APPROVED: 'approval.approved',
   APPROVAL_REJECTED: 'approval.rejected',
   ORGANIZATION_SETTINGS_UPDATED: 'organization.settings_updated',
+  /** Phase 5: the quality policy changed (metadata `from`, `to`). */
+  ORGANIZATION_QUALITY_POLICY_UPDATED: 'organization.quality_policy_updated',
+  /** Phase 5: an Admin resolved a non-blocking defect (metadata `status`, `severity`, `source`, `decisionReason`). */
+  DEFECT_RESOLVED: 'defect.resolved',
   INVITATION_CREATED: 'invitation.created',
   INVITATION_REVOKED: 'invitation.revoked',
   INVITATION_ACCEPTED: 'invitation.accepted',
@@ -47,6 +51,7 @@ export const AUDIT_TARGET_TYPES = [
   'project',
   'task',
   'approval',
+  'defect',
 ] as const;
 export type AuditTargetType = (typeof AUDIT_TARGET_TYPES)[number];
 

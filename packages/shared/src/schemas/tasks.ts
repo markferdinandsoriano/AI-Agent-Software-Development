@@ -56,5 +56,9 @@ export const taskListResponseSchema = z.object({
 });
 export type TaskListResponse = z.infer<typeof taskListResponseSchema>;
 
-/** POST /tasks/:id/retry responds with the task as it is now (queued, or unchanged on an idempotent repeat). */
-export const retryTaskResponseSchema = boardTaskSchema;
+/**
+ * POST /tasks/:id/retry responds with the task as it is now (queued, or unchanged on an idempotent repeat), plus the
+ * dependents the retry reopened (Phase 5; empty on a repeat).
+ */
+export const retryTaskResponseSchema = boardTaskSchema.extend({ reopenedTaskIds: z.array(z.uuid()) });
+export type RetryTaskResponse = z.infer<typeof retryTaskResponseSchema>;

@@ -85,8 +85,8 @@ const delegation = (key: string, role: Delegation['role'], dependsOn: string[] =
 });
 
 describe('Phase 3 vocabulary', () => {
-  it('runs the planning and (Phase 4) engineering roles and blocks security and QA until phase 5', () => {
-    expect(RUNNABLE_AGENT_ROLES).toEqual(['CEO', 'BUSINESS_ANALYST', 'PRODUCT_MANAGER', 'ENGINEERING_LEAD', 'UI_UX', 'FRONTEND', 'BACKEND']);
+  it('runs every role from Phase 5 (security and QA included)', () => {
+    expect(RUNNABLE_AGENT_ROLES).toEqual(['CEO', 'BUSINESS_ANALYST', 'PRODUCT_MANAGER', 'ENGINEERING_LEAD', 'UI_UX', 'FRONTEND', 'BACKEND', 'SECURITY', 'QA']);
     expect(ROLE_OUTPUT_SCHEMA_IDS).toEqual({
       CEO: 'ceo.delegation',
       BUSINESS_ANALYST: 'business_analyst.requirements',
@@ -95,9 +95,10 @@ describe('Phase 3 vocabulary', () => {
       UI_UX: 'ui_ux.design_spec',
       FRONTEND: 'engineer.code_change',
       BACKEND: 'engineer.code_change',
+      SECURITY: 'engineer.code_change',
+      QA: 'engineer.code_change',
     });
-    for (const role of ['UI_UX', 'FRONTEND', 'BACKEND'] as const) expect(blockedReasonForRole(role)).toBeNull();
-    for (const role of ['SECURITY', 'QA'] as const) expect(blockedReasonForRole(role)).toBe('role_not_runnable_until_phase_5');
+    for (const role of ['UI_UX', 'FRONTEND', 'BACKEND', 'SECURITY', 'QA'] as const) expect(blockedReasonForRole(role)).toBeNull();
     expect(blockedReasonForRole('PRODUCT_MANAGER')).toBeNull();
     expect(LATER_PHASE_BLOCKED_REASONS).toContain('role_not_runnable_until_phase_3');
   });

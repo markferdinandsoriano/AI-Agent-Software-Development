@@ -22,6 +22,10 @@ export const LIVE_EVENT_TYPES = [
   'pull_request.status',
   /** Phase 4: a check step finished on a pull request (status is the check's). */
   'check_run.created',
+  /** Phase 5: a defect was recorded or changed status (status is the defect's). Refetch the PR, defects or detail. */
+  'defect.status',
+  /** Phase 5: a review row was recorded (status is its verdict). */
+  'review.created',
 ] as const;
 export type LiveEventType = (typeof LIVE_EVENT_TYPES)[number];
 
@@ -63,8 +67,12 @@ export const liveEventSchema = z.object({
   pullRequestId: z.uuid().optional(),
   /** Phase 4: `check_run.created`. */
   checkRunId: z.uuid().optional(),
+  /** Phase 5: `defect.status`. */
+  defectId: z.uuid().optional(),
+  /** Phase 5: `review.created`. */
+  reviewId: z.uuid().optional(),
   /**
-   * The new status (project, task, run, approval, repository, pull request, check run) or agent state (enabled,
+   * The new status (project, task, run, approval, repository, pull request, check run, defect, review verdict) or agent state (enabled,
    * disabled, suspended, archived).
    */
   status: z.string().optional(),

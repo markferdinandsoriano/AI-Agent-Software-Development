@@ -115,6 +115,26 @@ export const RUN_EVENT_PREVIEW_FIELDS = [
   // model.result of a coding call: how many tool uses the CLI refused (outside the workspace) and which tools.
   'permissionDenials',
   'permissionDeniedTools',
+  // Phase 5: secrets.scanned, audit.finished, review.started, review.finished, defects.recorded, remediation.started,
+  // gate.decided (ids, counts, statuses and codes only; never a secret value or finding text).
+  'round',
+  'purpose',
+  'reviewRunId',
+  'reviewId',
+  'verdict',
+  'counts',
+  'hits',
+  'blockingHits',
+  'cached',
+  'stale',
+  'advisoryCount',
+  'blockingAdvisoryCount',
+  'defectCount',
+  'fixedCount',
+  'approvalId',
+  'stoppedBecause',
+  'mergeReady',
+  'gate',
 ] as const;
 
 /**

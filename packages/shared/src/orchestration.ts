@@ -61,16 +61,44 @@ export const LATER_PHASE_BLOCKED_REASONS: readonly TaskBlockedReason[] = [
   'dependency_not_runnable_until_phase_5',
 ];
 
-/** Blocked reasons an admin may retry (A-12); `failed` tasks are always retryable. */
-export const RETRYABLE_BLOCKED_REASONS: readonly TaskBlockedReason[] = ['budget_exceeded', 'org_budget_exceeded', 'agent_unavailable'];
+/**
+ * Blocked reasons an admin may retry (A-12); `failed` tasks are always retryable. Phase 5 (REQ-17) adds the retry
+ * extension: `no_eligible_agent`, `role_not_runnable_until_phase_5` and `dependency_not_runnable_until_phase_5`, accepted
+ * only for children of an Engineering Lead task (409 TASK_NOT_RETRYABLE `not_engineering_task` otherwise), with an
+ * eligible agent of the role (409 AGENT_UNAVAILABLE) and, for the dependency reason, every dependency succeeded (409
+ * TASK_NOT_RETRYABLE `dependencies_not_done`).
+ */
+export const RETRYABLE_BLOCKED_REASONS: readonly TaskBlockedReason[] = [
+  'budget_exceeded',
+  'org_budget_exceeded',
+  'agent_unavailable',
+  'no_eligible_agent',
+  'role_not_runnable_until_phase_5',
+  'dependency_not_runnable_until_phase_5',
+];
 
-/** Whether POST /tasks/:id/retry accepts a task in this state (REQ-14). */
+/** The retry-extension reasons (Phase 5, REQ-17): retried only under the extra rules above. */
+export const RETRY_EXTENSION_BLOCKED_REASONS: readonly TaskBlockedReason[] = [
+  'no_eligible_agent',
+  'role_not_runnable_until_phase_5',
+  'dependency_not_runnable_until_phase_5',
+];
+
+/** Stable `details.reason` values of a 409 TASK_NOT_RETRYABLE from POST /tasks/:id/retry. */
+export const TASK_NOT_RETRYABLE_REASONS = ['status', 'blocked_reason', 'not_engineering_task', 'dependencies_not_done'] as const;
+export type TaskNotRetryableReason = (typeof TASK_NOT_RETRYABLE_REASONS)[number];
+
+/** Whether POST /tasks/:id/retry may accept a task in this state (REQ-14, REQ-17: the extension's rules still apply). */
 export function isRetryableTask(task: { status: TaskStatus; blockedReason: TaskBlockedReason | null }): boolean {
   if (task.status === 'failed') return true;
   return task.status === 'blocked' && task.blockedReason !== null && RETRYABLE_BLOCKED_REASONS.includes(task.blockedReason);
 }
 
-export const RUN_STATUSES = ['queued', 'running', 'succeeded', 'failed', 'timed_out', 'budget_exceeded', 'cancelled'] as const;
+/**
+ * `needs_input` (Phase 5, ADR 0013): a coding run that ended waiting for an owner decision on its quality gate. It is
+ * terminal for that run; after an approval a **new** run resumes the task (agent execution contract, S-7).
+ */
+export const RUN_STATUSES = ['queued', 'running', 'succeeded', 'failed', 'timed_out', 'budget_exceeded', 'cancelled', 'needs_input'] as const;
 export type RunStatus = (typeof RUN_STATUSES)[number];
 
 export const RUN_FAILURE_CATEGORIES = [
@@ -106,6 +134,14 @@ export const AGENT_EVENT_TYPES = [
   'pr.opened',
   'merge.finished',
   'merge.conflict',
+  /** Phase 5 quality gate (ids, counts, codes and statuses only; never a secret value or finding text). */
+  'secrets.scanned',
+  'audit.finished',
+  'review.started',
+  'review.finished',
+  'defects.recorded',
+  'remediation.started',
+  'gate.decided',
 ] as const;
 export type AgentEventType = (typeof AGENT_EVENT_TYPES)[number];
 
@@ -119,10 +155,14 @@ export type ModelTransportName = (typeof MODEL_TRANSPORTS)[number];
 export const COST_SOURCES = ['price_table', 'transport_reported'] as const;
 export type CostSource = (typeof COST_SOURCES)[number];
 
-/** `technical_plan` (Phase 4): the Engineering Lead's engineering tasks wait for it before running. */
-export const APPROVAL_KINDS = ['project_plan', 'technical_plan'] as const;
+/**
+ * `technical_plan` (Phase 4): the Engineering Lead's engineering tasks wait for it before running. `quality_gate`
+ * (Phase 5, ADR 0013): a pull request still blocked after its last remediation round waits for an Owner or Admin to
+ * accept the remaining blocking defects (merge) or reject (the task fails); its subject is the task.
+ */
+export const APPROVAL_KINDS = ['project_plan', 'technical_plan', 'quality_gate'] as const;
 export type ApprovalKind = (typeof APPROVAL_KINDS)[number];
-export const APPROVAL_SUBJECT_TYPES = ['project'] as const;
+export const APPROVAL_SUBJECT_TYPES = ['project', 'task'] as const;
 export type ApprovalSubjectType = (typeof APPROVAL_SUBJECT_TYPES)[number];
 export const APPROVAL_STATUSES = ['pending', 'approved', 'rejected', 'cancelled'] as const;
 export type ApprovalStatus = (typeof APPROVAL_STATUSES)[number];
@@ -138,9 +178,8 @@ export const DEFAULT_DAILY_LIMIT_USD = '5.00';
 export const BUDGET_NEAR_RATIO = '0.8';
 
 /**
- * Roles the orchestrator can run (Phase 4). Delegations to any other role (SECURITY, QA) are stored as blocked.
- * UI_UX, FRONTEND and BACKEND tasks come only from the Engineering Lead's technical plan (the CEO may not delegate
- * them, a plan rule).
+ * Roles the orchestrator can run: every role from Phase 5. UI_UX, FRONTEND, BACKEND, SECURITY and QA tasks come only
+ * from the Engineering Lead's technical plan (the CEO may not delegate them, a plan rule).
  */
 export const RUNNABLE_AGENT_ROLES: readonly AgentRole[] = [
   'CEO',
@@ -150,14 +189,19 @@ export const RUNNABLE_AGENT_ROLES: readonly AgentRole[] = [
   'UI_UX',
   'FRONTEND',
   'BACKEND',
+  'SECURITY',
+  'QA',
 ];
 
-/** Engineering roles that run in Phase 4: UI_UX writes a design spec; FRONTEND and BACKEND change code. */
-export const ENGINEERING_RUNNABLE_ROLES = ['UI_UX', 'FRONTEND', 'BACKEND'] as const;
+/**
+ * Engineering roles: UI_UX writes a design spec; FRONTEND, BACKEND, SECURITY (hardening) and QA (tests only) change
+ * code (Phase 5, ADR 0014); QA also writes the test plan.
+ */
+export const ENGINEERING_RUNNABLE_ROLES = ['UI_UX', 'FRONTEND', 'BACKEND', 'SECURITY', 'QA'] as const;
 export type EngineeringRunnableRole = (typeof ENGINEERING_RUNNABLE_ROLES)[number];
 
-/** Roles whose runs edit a repository workspace and deliver a pull request (Phase 4 coding runs). */
-export const CODING_ROLES = ['FRONTEND', 'BACKEND'] as const;
+/** Roles whose runs edit a repository workspace and deliver a pull request (coding runs, ADR 0014). */
+export const CODING_ROLES = ['FRONTEND', 'BACKEND', 'SECURITY', 'QA'] as const;
 export type CodingRole = (typeof CODING_ROLES)[number];
 
 export function isCodingRole(role: AgentRole): role is CodingRole {
@@ -177,17 +221,11 @@ export function isPlanningRole(role: AgentRole): role is PlanningRole {
 }
 
 /**
- * Why a delegation to a role that cannot run yet is blocked (REQ-7, A-22): security and QA run in Phase 5. Null for
- * roles that run now (UI/UX, frontend and backend run from Phase 4).
+ * Why a delegation to a role that cannot run yet is blocked. Every role runs from Phase 5, so this is null for every
+ * role; the `role_not_runnable_until_phase_*` reasons stay readable on rows written earlier.
  */
-export function blockedReasonForRole(role: AgentRole): TaskBlockedReason | null {
-  switch (role) {
-    case 'SECURITY':
-    case 'QA':
-      return 'role_not_runnable_until_phase_5';
-    default:
-      return null;
-  }
+export function blockedReasonForRole(_role: AgentRole): TaskBlockedReason | null {
+  return null;
 }
 
 /**
@@ -195,9 +233,10 @@ export function blockedReasonForRole(role: AgentRole): TaskBlockedReason | null 
  * in which input artifacts are given to a run (and capped). `design_spec` (UI/UX) and `code_change` (frontend and
  * backend: the agent's summary plus the orchestrator's diff stats; the code itself lives in Git) are Phase 4.
  */
-export const ARTIFACT_KINDS = ['requirements', 'backlog', 'technical_plan', 'design_spec', 'code_change'] as const;
+export const ARTIFACT_KINDS = ['requirements', 'backlog', 'technical_plan', 'test_plan', 'design_spec', 'code_change'] as const;
 export type ArtifactKind = (typeof ARTIFACT_KINDS)[number];
 
+/** The artifact kind a role's coding or planning output is stored as (`test_plan` is the QA test plan's, by schema). */
 export const ROLE_ARTIFACT_KINDS: Record<PlanningRole | EngineeringRunnableRole, ArtifactKind> = {
   BUSINESS_ANALYST: 'requirements',
   PRODUCT_MANAGER: 'backlog',
@@ -205,6 +244,8 @@ export const ROLE_ARTIFACT_KINDS: Record<PlanningRole | EngineeringRunnableRole,
   UI_UX: 'design_spec',
   FRONTEND: 'code_change',
   BACKEND: 'code_change',
+  SECURITY: 'code_change',
+  QA: 'code_change',
 };
 
 /** Artifact content given to a downstream agent is capped per artifact and in total (REQ-9, A-13). */
@@ -236,22 +277,35 @@ export type PullRequestStatus = (typeof PULL_REQUEST_STATUSES)[number];
 /**
  * Why a pull request was closed without merging: `conflict` (the rebase on main conflicted; the task reruns from fresh
  * main), `checks_failed` (checks still failed after the corrective call), `cancelled` (the project was cancelled),
- * `superseded` (a newer attempt of the task opened another pull request), `run_failed` (the run ended otherwise).
+ * `superseded` (a newer attempt of the task opened another pull request), `run_failed` (the run ended otherwise),
+ * `gate_rejected` (Phase 5: an Owner or Admin rejected its quality gate; closed in the database only, A-32).
  */
-export const PULL_REQUEST_CLOSED_REASONS = ['conflict', 'checks_failed', 'cancelled', 'superseded', 'run_failed'] as const;
+export const PULL_REQUEST_CLOSED_REASONS = ['conflict', 'checks_failed', 'cancelled', 'superseded', 'run_failed', 'gate_rejected'] as const;
 export type PullRequestClosedReason = (typeof PULL_REQUEST_CLOSED_REASONS)[number];
 
-/** Sandbox steps, in order (ADR 0010): install has registry network; build and test never do. */
-export const CHECK_STEPS = ['install', 'build', 'test'] as const;
+/**
+ * Check steps of a pull request, in the gate order (Phase 5, ADR 0012): the sandbox steps (install has registry
+ * network; build, lint and test never do), then the dependency audit and the secret scan (orchestrator-run).
+ */
+export const CHECK_STEPS = ['install', 'build', 'lint', 'test', 'audit', 'secrets'] as const;
 export type CheckStep = (typeof CHECK_STEPS)[number];
-export const CHECK_RUN_STATUSES = ['passed', 'failed', 'timed_out', 'error'] as const;
+/** The steps that run in the sandbox on the workspace, in order (runChecks iterates these, A-2). */
+export const SANDBOX_STEPS = ['install', 'build', 'lint', 'test'] as const;
+export type SandboxCheckStep = (typeof SANDBOX_STEPS)[number];
+/** The steps a pre-Phase-5 pull request was checked with (its check summary uses only these). */
+export const PHASE4_CHECK_STEPS = ['install', 'build', 'test'] as const;
+/** `skipped` (Phase 5): lint on a template v1 repository or off by policy, audit off by policy; no container ran. */
+export const CHECK_RUN_STATUSES = ['passed', 'failed', 'timed_out', 'error', 'skipped'] as const;
 export type CheckRunStatus = (typeof CHECK_RUN_STATUSES)[number];
 
 /** A check log is stored capped at this many bytes (head and tail with a truncation marker in between). */
 export const CHECK_LOG_MAX_BYTES = 256 * 1024;
 
-/** Why a check run was recorded: the first commit, the commit after the corrective call, or the head rebased on main. */
-export const CHECK_RUN_TRIGGERS = ['initial', 'corrected', 'rebased'] as const;
+/**
+ * Why a check run was recorded: the first commit, the commit after the corrective call, the head rebased on main,
+ * a remediation round's commit (Phase 5), or the head rebased by the run that resumes after an accepted quality gate.
+ */
+export const CHECK_RUN_TRIGGERS = ['initial', 'corrected', 'rebased', 'remediation', 'resumed'] as const;
 export type CheckRunTrigger = (typeof CHECK_RUN_TRIGGERS)[number];
 
 /** Where an open pull request is in its run (written by the worker as it goes). */
@@ -262,6 +316,14 @@ export const PULL_REQUEST_PHASES = [
   'waiting_for_merge',
   'rebasing',
   'rerunning_checks',
+  /** Phase 5: the audit and the secrets record run. */
+  'scanning',
+  /** Phase 5: the security and QA reviews run. */
+  'reviewing',
+  /** Phase 5: the coding agent fixes the open blocking defects (a remediation round). */
+  'remediating',
+  /** Phase 5: blocked after the last round; waits for an Owner or Admin decision (`quality_gate` approval). */
+  'awaiting_decision',
 ] as const;
 export type PullRequestPhase = (typeof PULL_REQUEST_PHASES)[number];
 
@@ -272,6 +334,7 @@ export const MERGE_STATES = [
   'closed_conflict',
   'closed_cancelled',
   'closed_failed',
+  'closed_gate_rejected',
   'closed',
 ] as const;
 export type MergeState = (typeof MERGE_STATES)[number];
@@ -291,6 +354,8 @@ export function mergeStateFor(pr: {
       case 'checks_failed':
       case 'run_failed':
         return 'closed_failed';
+      case 'gate_rejected':
+        return 'closed_gate_rejected';
       default:
         return 'closed';
     }
@@ -317,10 +382,24 @@ export const RUN_FAILURE_DETAILS = [
   'repository_not_adopted',
   /** The project's repository was created with another Git provider than the worker now uses. Not retryable. */
   'provider_mismatch',
+  /**
+   * Phase 5: a required reviewer (SECURITY or QA agent) was missing, unavailable or over its budget, or a review call
+   * failed (model, transport or timeout). Retryable once the reviewer is usable.
+   */
+  'review_unavailable',
+  /** Phase 5: a review output was still invalid after its corrective call. Not retried automatically (A-7). */
+  'review_invalid',
+  /** Phase 5: an Owner or Admin rejected the pull request's quality gate. */
+  'gate_rejected',
 ] as const;
 export type RunFailureDetail = (typeof RUN_FAILURE_DETAILS)[number];
 
-/** Why a diff was rejected before commit (REQ-19). `tests_not_changed`: a `testsAdded` path is not in the diff. */
+/**
+ * Why a diff was rejected before commit (REQ-19). `tests_not_changed`: a `testsAdded` path is not in the diff.
+ * `secret_detected` (Phase 5): a blocking secret in an added line or in the agent's text (path, line and rule id only,
+ * never the value; agent text fields use the path `agent:<field>`). `outside_role_scope` (Phase 5): a QA change touched a
+ * file that is not a test or documentation.
+ */
 export const GUARDRAIL_REASON_CODES = [
   'protected_path',
   'symlink',
@@ -330,12 +409,18 @@ export const GUARDRAIL_REASON_CODES = [
   'empty_diff',
   'invalid_path',
   'tests_not_changed',
+  'secret_detected',
+  'outside_role_scope',
 ] as const;
 export type GuardrailReasonCode = (typeof GUARDRAIL_REASON_CODES)[number];
 export interface GuardrailReason {
   code: GuardrailReasonCode;
   /** The repository-relative path (agent-chosen: render as text), when the reason concerns one file. */
   path?: string;
+  /** `secret_detected`: the 1-based line of the hit. */
+  line?: number;
+  /** `secret_detected`: the scanner rule that matched (SECRET_RULE_IDS). Never the value. */
+  ruleId?: string;
 }
 
 /**
@@ -347,3 +432,122 @@ export const GUARDRAIL_LIMITS = {
   maxFileBytes: 1024 * 1024,
   maxTotalBytes: 400 * 1024,
 } as const;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Phase 5: security and quality (ADRs 0012–0014).
+
+/**
+ * The gates of a pull request, in the fixed order the UI shows them (REQ-28): the check steps, then the two agent
+ * reviews.
+ */
+export const QUALITY_GATES = ['install', 'build', 'lint', 'test', 'audit', 'secrets', 'security_review', 'qa_review'] as const;
+export type QualityGate = (typeof QUALITY_GATES)[number];
+
+/**
+ * A gate's status: `pending` (no result yet), the check run's status (`passed`, `failed`, `timed_out`, `error`,
+ * `skipped`), or for reviews `passed`, `changes_requested` (blocking findings), `error` (invalid output) or `skipped`.
+ */
+export const GATE_STATUSES = ['pending', 'passed', 'failed', 'timed_out', 'error', 'skipped', 'changes_requested'] as const;
+export type GateStatus = (typeof GATE_STATUSES)[number];
+
+/**
+ * Why a gate did not run: `policy_off` (the organization's quality policy turned it off), `template_v1` (lint on a
+ * repository created before template v2), `docs_only` (reviews of a documentation-only change), `no_change` (a SECURITY
+ * or QA result with no change).
+ */
+export const GATE_SKIP_REASONS = ['policy_off', 'template_v1', 'docs_only', 'no_change'] as const;
+export type GateSkipReason = (typeof GATE_SKIP_REASONS)[number];
+
+/** Finding and defect severities, most severe first. */
+export const SEVERITIES = ['critical', 'high', 'medium', 'low'] as const;
+export type Severity = (typeof SEVERITIES)[number];
+
+/** True when `severity` is at least as severe as `threshold` (critical > high > medium > low). */
+export function severityAtLeast(severity: Severity, threshold: Severity): boolean {
+  return SEVERITIES.indexOf(severity) <= SEVERITIES.indexOf(threshold);
+}
+
+/** Organization quality policy (REQ-8): owner-editable, snapshotted per pull request at its run's start (REQ-9). */
+export interface QualityPolicy {
+  v: 1;
+  lint: boolean;
+  audit: boolean;
+  securityReview: boolean;
+  qaReview: boolean;
+  /** Findings at or above this severity block the merge (and become blocking defects). */
+  blockSeverity: Severity;
+  /** Remediation rounds per attempt before the owner decides (0–3). */
+  maxRemediationRounds: number;
+}
+
+export const DEFAULT_QUALITY_POLICY: QualityPolicy = {
+  v: 1,
+  lint: true,
+  audit: true,
+  securityReview: true,
+  qaReview: true,
+  blockSeverity: 'high',
+  maxRemediationRounds: 2,
+};
+export const MAX_REMEDIATION_ROUNDS = 3;
+
+/** A nested review run's purpose (ADR 0013); `task` is a top-level run. */
+export const RUN_PURPOSES = ['task', 'security_review', 'qa_review'] as const;
+export type RunPurpose = (typeof RUN_PURPOSES)[number];
+
+export const REVIEW_KINDS = ['security', 'qa'] as const;
+export type ReviewKind = (typeof REVIEW_KINDS)[number];
+/** The verdict is the orchestrator's (REQ-40), never the model's. */
+export const REVIEW_VERDICTS = ['passed', 'changes_requested', 'skipped', 'error'] as const;
+export type ReviewVerdict = (typeof REVIEW_VERDICTS)[number];
+export const REVIEW_SKIP_REASONS = ['docs_only', 'policy_off'] as const;
+export type ReviewSkipReason = (typeof REVIEW_SKIP_REASONS)[number];
+
+export const DEFECT_SOURCES = ['security_review', 'qa_review', 'secrets', 'audit'] as const;
+export type DefectSource = (typeof DEFECT_SOURCES)[number];
+/** `open → fixed | accepted | wont_fix | obsolete`, all terminal (REQ-43). */
+export const DEFECT_STATUSES = ['open', 'fixed', 'accepted', 'wont_fix', 'obsolete'] as const;
+export type DefectStatus = (typeof DEFECT_STATUSES)[number];
+/** What an Admin may set on an open non-blocking defect (POST /defects/:id/resolution). */
+export const DEFECT_RESOLUTION_STATUSES = ['accepted', 'wont_fix'] as const;
+export type DefectResolutionStatus = (typeof DEFECT_RESOLUTION_STATUSES)[number];
+
+/** Why a pull request waits for an owner decision (the `quality_gate` approval payload, REQ-7). */
+export const QUALITY_GATE_STOP_REASONS = ['rounds_exhausted', 'not_remediable', 'agent_budget', 'org_budget'] as const;
+export type QualityGateStopReason = (typeof QUALITY_GATE_STOP_REASONS)[number];
+
+/** Pre-Phase-5 coding tasks and others report `not_applicable` (REQ-61). */
+export const TASK_GATE_STATES = ['pending', 'passed', 'failed', 'awaiting_decision', 'not_applicable'] as const;
+export type TaskGateState = (typeof TASK_GATE_STATES)[number];
+
+/** Secret scanner rules (ADR 0012, REQ-18). Known formats are critical; the rest high (assignment: low in test files). */
+export const SECRET_RULE_IDS = [
+  'aws_access_key_id',
+  'github_token',
+  'github_fine_grained_token',
+  'anthropic_api_key',
+  'openai_api_key',
+  'slack_token',
+  'stripe_live_key',
+  'google_api_key',
+  'npm_token',
+  'private_key',
+  'jwt',
+  'url_credentials',
+  'credential_assignment',
+] as const;
+export type SecretRuleId = (typeof SECRET_RULE_IDS)[number];
+
+/** The key every coding task of a Phase 5 technical plan depends on (REQ-10); `-2`, `-3` on a key collision. */
+export const TEST_PLAN_TASK_KEY = 'qa-test-plan';
+
+/**
+ * A test file for the QA role scope and the secret scanner's test downgrade (REQ-14): `*.test.*` or `*.spec.*`, or any
+ * file under a `__tests__/`, `__fixtures__/`, `__mocks__/` or `test-utils/` directory. Case-insensitive.
+ */
+export function isTestPath(path: string): boolean {
+  const parts = path.toLowerCase().split('/');
+  const base = parts.at(-1) ?? '';
+  if (/\.(test|spec)\.[^/]+$/.test(base)) return true;
+  return parts.slice(0, -1).some((part) => part === '__tests__' || part === '__fixtures__' || part === '__mocks__' || part === 'test-utils');
+}
