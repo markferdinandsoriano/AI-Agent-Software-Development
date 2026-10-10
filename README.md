@@ -75,8 +75,9 @@ The test and e2e helpers drop and recreate the `public` schema before each run. 
 | `LOG_LEVEL` | api, worker | `info` | Pino log level (`fatal` to `trace`, or `silent`) |
 | `WORKER_MODEL_TRANSPORT` | worker | `fake` when `NODE_ENV=test`, otherwise `claude-cli` | How agents reach the model: `claude-cli` (the local `claude` login, ADR 0007) or `fake` (deterministic fixtures for tests and e2e; refused when `NODE_ENV=production`). `anthropic-api` is reserved and refused |
 | `CLAUDE_CLI_PATH` | worker | `claude` | The `claude` executable (resolved through `PATH` when bare) |
-| `WORKER_CONCURRENCY` | worker | `2` | Jobs processed at once |
+| `WORKER_CONCURRENCY` | worker | `2` | Jobs processed at once (1–8). The worker's database pool is sized to this plus 3 |
 | `WORKER_POLL_INTERVAL_MS` | worker | `1000` | Idle delay between queue polls |
+| `WORKER_DEFAULT_DAILY_LIMIT_USD` | worker | `5.00` | Daily cost ceiling for agents whose configuration has no daily cost limit, enforced like an agent's own limit |
 | `WORKER_DEFAULT_RUN_BUDGET_USD` | worker | `0.50` | `--max-budget-usd` for agents without a daily cost limit (with a limit, the remaining daily budget is used) |
 | `WORKER_RUN_TIMEOUT_SECONDS` | worker | `300` | Deadline for one run, including the corrective call |
 | `WORKER_FAKE_DELAY_MS` | worker | `0` | Simulated latency per call for the `fake` transport |
@@ -127,7 +128,9 @@ docs/             Architecture, decisions (ADRs), backlog, specs and plans
 - Email delivery is not configured. Invitations are not emailed: the inviter copies a single-use link that is shown once in the UI and shares it manually.
 - There is no password reset yet (it needs email delivery).
 - **Agent prompts are visible to every member.** Viewers can read agent configurations, including system instructions. Never put secrets in prompts.
-- Agent limits are enforced by the orchestrator on every run: today's (UTC) spend at or over `dailyCostLimitUsd` blocks a run before any model call, and a run that exceeds `maxTokensPerRun` (input, output and cache tokens) or pushes the day over the limit ends `budget_exceeded`. Either way the agent is suspended until an admin re-enables it. Concurrent runs of one agent can overshoot by at most one run each (no reservation).
+- Agent limits are enforced by the orchestrator on every run: today's (UTC) spend at or over `dailyCostLimitUsd` (or `WORKER_DEFAULT_DAILY_LIMIT_USD` when the agent has none) blocks a run before any model call, and a run that pushes the day over the limit ends `budget_exceeded`. Either way the agent is suspended until an admin re-enables it. Concurrent runs of one agent can overshoot by at most one run each (no reservation).
+- `maxTokensPerRun` is enforced **after** the call: the `claude` CLI has no output-token cap flag, so the run that crosses the limit (input, output and cache tokens) completes, is paid for, ends `budget_exceeded` with its output discarded, and suspends the agent.
+- An organization can have at most 5 active projects; `POST /projects` returns 409 `TOO_MANY_ACTIVE_PROJECTS` beyond that.
 - Agent runs bill the owner's local Claude login through the `claude` CLI. The worker passes the CLI only `PATH`, `HOME`, `USER`, `LANG`, `TMPDIR` and `CLAUDE_CONFIG_DIR`; the CLI reads its credentials from `$HOME/.claude`.
 - In Phase 2A only the CEO and Business Analyst run. Delegations to other roles are recorded as blocked tasks until Phase 3.
 - `embedded-postgres` is for development and CI. Production should use a managed or containerized PostgreSQL through `DATABASE_URL`.

@@ -29,6 +29,12 @@ Monorepo, shared contract, PostgreSQL and Prisma with integrity constraints, ses
 - Next.js trailing-slash 308 redirects carry no security headers. The bodies are empty, so this is low priority.
 - The dev database collects test users because the API has no user deletion. Consider an account-deletion flow, with audit implications.
 
+## Phase 2A follow-ups
+- Retention for `Job` (done/dead rows), `AgentEvent` and `CostRecord`. Events and cost records are append-only by trigger, so retention needs an archival/partitioning plan (e.g. monthly partitions dropped by a privileged role) rather than DELETE. The claim and reaper indexes are already partial, so finished jobs do not slow polling.
+- `GET /projects/:id` returns every task output (worst case about 0.7 MB with 11 tasks at the 64 KB cap) and the project page polls it every 3 s while work is active. Phase 2B replaces polling with SSE (LISTEN/NOTIFY) and a status-only payload, loading outputs on demand.
+- Create delegated tasks with `createMany` instead of one insert per delegation (at most 10 today).
+- Re-probe the `claude` CLI on every upgrade to confirm user memory (`~/.claude/CLAUDE.md`) stays out of agent prompts (ADR 0007).
+
 ## Phase 2: Functional Agent Orchestration
 1. Spike and ADR: durable workflow engine (Temporal vs a PostgreSQL job table with an outbox).
 2. Spike and ADR: agent loop (Anthropic SDK tool runner vs a thin in-house loop).

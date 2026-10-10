@@ -13,3 +13,4 @@ The worker selects a transport with `WORKER_MODEL_TRANSPORT`: `claude-cli` (deve
 - Cost comes from the CLI's reported `total_cost_usd` (`costSource: transport_reported`).
 - The CLI's flags are an external interface; the transport has envelope-parsing tests against recorded fixtures and fails clearly if the format changes.
 - A server deployment will need the `anthropic-api` transport; the interface already allows it.
+- `--setting-sources ""` and `--strict-mcp-config` disable settings and MCP servers, but no flag documents that user memory (`~/.claude/CLAUDE.md` and its imports) stays out of the prompt. A probe on 2026-10-10 (CLI 2.1.296, the worker's env allowlist with `HOME` set, an empty `/tmp/aico-probe-*` cwd) found no trace of `~/.claude/CLAUDE.md` or `RTK.md` content in the model's context; total input was about 1,145 tokens, consistent with the system prompt and schema only. **Re-run this probe whenever the CLI is upgraded.**
