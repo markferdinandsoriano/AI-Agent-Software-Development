@@ -302,7 +302,9 @@ model Task {
   blockedReason      TaskBlockedReason?
   outputSchemaId     String?
   output             Json?
+  /// Runs started for this task (each AgentRun has a unique attempt number); never refunded.
   attempts           Int                @default(0)
+  /// Stored for display. Retries are governed by Job.maxAttempts (same value).
   maxAttempts        Int                @default(3)
   createdAt          DateTime           @default(now()) @db.Timestamptz(3)
   updatedAt          DateTime           @updatedAt @db.Timestamptz(3)
@@ -426,7 +428,9 @@ model Job {
   leaseToken     String?      @db.Uuid
   leasedBy       String?
   leaseExpiresAt DateTime?    @db.Timestamptz(3)
+  /// Claims so far; refunded when a worker shutdown interrupts a run.
   attempts       Int          @default(0)
+  /// Governs retries: after this many claims the job is dead and its task failed.
   maxAttempts    Int          @default(3)
   lastError      String?
   idempotencyKey String       @unique

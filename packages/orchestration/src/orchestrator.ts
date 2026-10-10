@@ -63,6 +63,7 @@ export interface OrchestratorOptions {
 export const DEFAULT_LEASE_MS = 120_000;
 export const DEFAULT_HEARTBEAT_MS = 30_000;
 export const DEFAULT_RUN_TIMEOUT_MS = 300_000;
+/** Single source for these defaults: apps/worker's env schema uses them too. */
 export const DEFAULT_RUN_BUDGET_USD = '0.50';
 export const DEFAULT_DAILY_LIMIT_USD = '5.00';
 
@@ -498,6 +499,7 @@ export class Orchestrator {
       }
 
       const failure = result.failure ?? { category: 'model_error' as const, message: 'The run failed.', retryable: true };
+      // Job.maxAttempts governs retries; Task.maxAttempts is the same number, stored for display only.
       const retry = failure.retryable && locked !== null && locked.attempts < locked.maxAttempts;
       await finishRun({
         status: result.status === 'timed_out' ? 'timed_out' : 'failed',

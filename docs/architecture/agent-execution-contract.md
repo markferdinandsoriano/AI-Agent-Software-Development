@@ -98,7 +98,7 @@ needs_input → waiting_for_approval → queued | cancelled
 5. Events `run.started`, `model.call`, `model.result`, `output.validated`, `output.rejected`, `budget.blocked` and `run.finished` carry `organizationId`, `runId` and a W3C trace id; payloads are capped at 16 KB and prompt/output text is truncated with a sha256 of the full text.
 6. Each AgentRun records the configuration version current at its start.
 
-Run statuses used in Phase 2A: `running → succeeded | failed | timed_out | budget_exceeded | cancelled` (`cancelled` when the worker stops mid-run; the task is requeued without spending an attempt). `needs_input` and approvals arrive in Phase 2B.
+Run statuses used in Phase 2A: `running → succeeded | failed | timed_out | budget_exceeded | cancelled` (`cancelled` when the worker stops mid-run: the task is requeued and the job's attempt is refunded, so a shutdown does not count toward the retry limit; the task's attempt number keeps counting, since every run gets a unique `(taskId, attempt)`). `needs_input` and approvals arrive in Phase 2B.
 
 ## Decisions (formerly open)
 

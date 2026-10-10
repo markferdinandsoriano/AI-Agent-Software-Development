@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DEFAULT_DAILY_LIMIT_USD, DEFAULT_RUN_BUDGET_USD } from '@aico/orchestration';
 import { MODEL_TRANSPORTS } from '@aico/shared';
 
 const int = (min: number, max: number) => z.coerce.number().int().min(min).max(max);
@@ -17,12 +18,12 @@ export const workerEnvSchema = z
     WORKER_DEFAULT_RUN_BUDGET_USD: z
       .string()
       .regex(/^\d{1,4}(\.\d{1,6})?$/, 'Expected a USD amount such as 0.50')
-      .default('0.50'),
+      .default(DEFAULT_RUN_BUDGET_USD),
     /** Daily cost ceiling for agents whose configuration sets no dailyCostLimitUsd. */
     WORKER_DEFAULT_DAILY_LIMIT_USD: z
       .string()
       .regex(/^\d{1,6}(\.\d{1,2})?$/, 'Expected a USD amount such as 5.00')
-      .default('5.00'),
+      .default(DEFAULT_DAILY_LIMIT_USD),
     WORKER_RUN_TIMEOUT_SECONDS: int(10, 3600).default(300),
     /** Simulated latency for the fake transport (e2e can observe running tasks). */
     WORKER_FAKE_DELAY_MS: int(0, 600_000).default(0),
