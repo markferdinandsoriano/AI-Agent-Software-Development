@@ -346,15 +346,20 @@ export interface CollectOrphansOptions {
  * Sweeps orphans (ADR 0009): objects with no Artifact row and temp files left by interrupted writes, older than the
  * grace period. Returns the relative paths deleted (or that would be, with `dryRun`).
  */
-export async function collectOrphans(options: CollectOrphansOptions): Promise<{ scanned: number; deleted: string[] }> {
+export async function collectOrphans(
+  options: CollectOrphansOptions,
+): Promise<{ scanned: number; scannedObjects: number; deleted: string[]; deletedObjects: number }> {
   const cutoff = (options.now ?? new Date()).getTime() - options.graceMs;
   const candidates: StoredEntry[] = [];
   let scanned = 0;
+  let scannedObjects = 0;
   for await (const entry of options.store.list()) {
     scanned++;
+    if (entry.key) scannedObjects++;
     if (entry.modifiedAt.getTime() <= cutoff) candidates.push(entry);
   }
   const deleted: string[] = [];
+  let deletedObjects = 0;
   const BATCH = 500;
   for (let i = 0; i < candidates.length; i += BATCH) {
     const batch = candidates.slice(i, i + BATCH);
@@ -364,7 +369,8 @@ export async function collectOrphans(options: CollectOrphansOptions): Promise<{ 
       if (entry.key && referenced.has(entry.key)) continue;
       if (!options.dryRun) await options.store.remove(entry.path);
       deleted.push(entry.path);
+      if (entry.key) deletedObjects++;
     }
   }
-  return { scanned, deleted };
+  return { scanned, scannedObjects, deleted, deletedObjects };
 }

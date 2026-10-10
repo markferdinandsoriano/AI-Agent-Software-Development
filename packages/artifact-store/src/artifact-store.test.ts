@@ -222,11 +222,11 @@ describe('collectOrphans (REQ-18, AC-13)', () => {
     expect(existsSync(tmp)).toBe(false);
     expect(existsSync(path.join(root, referenced))).toBe(true);
     expect(existsSync(path.join(root, newOrphan))).toBe(true);
-    expect(real.scanned).toBe(4);
+    expect(real).toMatchObject({ scanned: 4, scannedObjects: 3, deletedObjects: 1 });
   });
 
   it('handles a root that does not exist yet', async () => {
     const store = new FilesystemArtifactStore({ root: tempRoot() });
-    expect(await collectOrphans({ store, isReferenced: async () => new Set(), graceMs: 1, dryRun: false })).toEqual({ scanned: 0, deleted: [] });
+    expect(await collectOrphans({ store, isReferenced: async () => new Set(), graceMs: 1, dryRun: false })).toEqual({ scanned: 0, scannedObjects: 0, deleted: [], deletedObjects: 0 });
   });
 });
