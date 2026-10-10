@@ -70,6 +70,13 @@ export interface GitWorkspaceInit {
 }
 
 const GIT_TIMEOUT_MS = 120_000;
+/** Review export (P-4): files over this are not exported (the reviewers cannot read them). */
+export const EXPORT_MAX_FILE_BYTES = 1024 * 1024;
+/** Review export (P-4): the cumulative blob bytes of one `cat-file --batch` read. */
+export const EXPORT_BATCH_BYTES = 8 * 1024 * 1024;
+const EXPORT_BATCH_FILES = 500;
+/** The line count recorded for a tracked file not exported (too large): any cited line is accepted. */
+export const UNREADABLE_LINE_COUNT = Number.MAX_SAFE_INTEGER;
 
 /**
  * One run's checkout. The git directory is kept outside the workspace (REQ-15): there is no `.git` in the directory the
@@ -215,14 +222,15 @@ export class GitWorkspace {
       if (!stat || !stat.isFile()) continue;
       total += stat.size;
       if (stat.size > GUARDRAIL_LIMITS.maxFileBytes) {
-        oversized.push({ path: relative, rawPath: relative, change: 'added', mode: '100644', additions: 0, deletions: 0, binary: true, bytes: stat.size });
+        // Synthetic entries (nothing staged): binary is unknown, reported false so only the size reasons apply.
+        oversized.push({ path: relative, rawPath: relative, change: 'added', mode: '100644', additions: 0, deletions: 0, binary: false, bytes: stat.size });
       }
     }
     if (oversized.length > 0) return oversized;
     if (maxWorkspaceBytes !== undefined && total > maxWorkspaceBytes) {
       // Reported as one change over the total limit (diff_too_large).
       const bytes = Math.max(total, GUARDRAIL_LIMITS.maxTotalBytes + 1);
-      return [{ path: unique[0] ?? 'workspace', rawPath: unique[0] ?? 'workspace', change: 'added', mode: '100644', additions: 0, deletions: 0, binary: true, bytes: Math.min(bytes, GUARDRAIL_LIMITS.maxFileBytes) }];
+      return [{ path: unique[0] ?? 'workspace', rawPath: unique[0] ?? 'workspace', change: 'added', mode: '100644', additions: 0, deletions: 0, binary: false, bytes: Math.min(bytes, GUARDRAIL_LIMITS.maxFileBytes) }];
     }
     return null;
   }
@@ -346,18 +354,19 @@ export class GitWorkspace {
     return this.resolve(ref);
   }
 
-  /** Tracked entries of a commit: regular files (100644, 100755) and the rest (symlinks, submodules) flagged. */
-  async treeEntries(sha: string): Promise<{ path: string; mode: string; blob: string }[]> {
+  /** Tracked entries of a commit with blob sizes: regular files (100644, 100755) and the rest (symlinks, submodules) flagged. */
+  async treeEntries(sha: string): Promise<{ path: string; mode: string; blob: string; size: number }[]> {
     if (!SHA_PATTERN.test(sha)) throw new Error('Invalid commit.');
-    const raw = (await this.run(['ls-tree', '-r', '-z', '--full-tree', sha])).stdout.toString('utf8');
+    const raw = (await this.run(['ls-tree', '-r', '-l', '-z', '--full-tree', sha])).stdout.toString('utf8');
     return raw
       .split('\0')
       .filter(Boolean)
       .flatMap((record) => {
         const tab = record.indexOf('\t');
-        const [mode, type, blob] = record.slice(0, tab).split(' ');
+        // `<mode> <type> <object> <size, right-aligned>`: split on runs of spaces.
+        const [mode, type, blob, size] = record.slice(0, tab).split(/ +/);
         const file = record.slice(tab + 1);
-        return type === 'blob' && mode && blob ? [{ path: file, mode, blob }] : [];
+        return type === 'blob' && mode && blob ? [{ path: file, mode, blob, size: Number(size) || 0 }] : [];
       });
   }
 
@@ -370,19 +379,37 @@ export class GitWorkspace {
 
   /**
    * Exports the tracked regular files of `sha` into `dest` (Phase 5 review export, REQ-35): from git objects, never the
-   * working tree, so no `.git`, `node_modules` or build output; symlinks and submodules are skipped. Returns each file's
-   * line count (the reviewers' reference checks).
+   * working tree, so no `.git`, `node_modules` or build output; symlinks and submodules are skipped. Blobs are read in
+   * batches of at most EXPORT_BATCH_BYTES (sizes from `ls-tree -l`, P-4); a file over EXPORT_MAX_FILE_BYTES is not
+   * exported and gets the line count UNREADABLE_LINE_COUNT, so the reviewers' reference checks accept any line of it.
+   * Returns each file's line count.
    */
   async exportTree(sha: string, dest: string): Promise<Map<string, number>> {
     if (!path.isAbsolute(dest)) throw new Error('The export directory must be an absolute path.');
     const entries = (await this.treeEntries(sha)).filter((e) => (e.mode === '100644' || e.mode === '100755') && isSafeRelativePath(e.path));
     await mkdir(dest, { recursive: true, mode: 0o700 });
     const lines = new Map<string, number>();
-    for (let i = 0; i < entries.length; i += 100) {
-      const batch = entries.slice(i, i + 100);
-      const out = (await this.run(['cat-file', '--batch'], { input: `${batch.map((e) => e.blob).join('\n')}\n` })).stdout;
+    const batches: (typeof entries)[] = [];
+    let batch: typeof entries = [];
+    let batchBytes = 0;
+    for (const entry of entries) {
+      if (entry.size > EXPORT_MAX_FILE_BYTES) {
+        lines.set(entry.path, UNREADABLE_LINE_COUNT);
+        continue;
+      }
+      if (batch.length > 0 && (batchBytes + entry.size > EXPORT_BATCH_BYTES || batch.length >= EXPORT_BATCH_FILES)) {
+        batches.push(batch);
+        batch = [];
+        batchBytes = 0;
+      }
+      batch.push(entry);
+      batchBytes += entry.size;
+    }
+    if (batch.length > 0) batches.push(batch);
+    for (const group of batches) {
+      const out = (await this.run(['cat-file', '--batch'], { input: `${group.map((e) => e.blob).join('\n')}\n` })).stdout;
       let offset = 0;
-      for (const entry of batch) {
+      for (const entry of group) {
         const headerEnd = out.indexOf(0x0a, offset);
         const size = Number(out.subarray(offset, headerEnd).toString('latin1').split(' ')[2]);
         const content = out.subarray(headerEnd + 1, headerEnd + 1 + size);
@@ -401,32 +428,109 @@ export class GitWorkspace {
   }
 }
 
-/** `+` lines of a `-U0` unified diff with their path and new line number (`+++ /dev/null` and binary files skipped). */
+/**
+ * `+` lines of a unified diff with their path and new line number (S5-1: parsed by position, never by prefix alone).
+ * Per file: after `diff --git`, a `+++ ` line is a header only directly after the `--- ` line and before the first
+ * `@@`; inside a hunk exactly the `@@ -a,b +c,d @@` counts of lines are consumed as content, so an added line that
+ * reads `++ x` (`+++ x` in the diff) or a removed `-- x` stays content. `+++ /dev/null` (deletion) and binary files
+ * add nothing; `\ No newline at end of file` is skipped. Git-quoted paths (`"b/\303\244.ts"`) are unquoted.
+ */
 export function parseAddedLines(diff: string): ScanLine[] {
   const lines: ScanLine[] = [];
+  let state: 'between' | 'header' | 'hunk' = 'between';
   let file: string | null = null;
+  let previousWasMinus = false;
+  let oldLeft = 0;
+  let newLeft = 0;
   let next = 0;
-  for (const raw of diff.split('\n')) {
-    if (raw.startsWith('+++ ')) {
-      const target = raw.slice(4);
-      file = target.startsWith('b/') ? target.slice(2) : null;
+  const raw = diff.split('\n');
+  // A trailing newline leaves one empty element that is not a diff line.
+  if (raw.at(-1) === '') raw.pop();
+  for (const text of raw) {
+    if (state === 'hunk') {
+      if (text.startsWith('\\')) continue;
+      const kind = text[0];
+      if (kind === '+' && newLeft > 0) {
+        if (file) lines.push({ path: file, line: next, text: text.slice(1) });
+        next++;
+        newLeft--;
+      } else if (kind === '-' && oldLeft > 0) {
+        oldLeft--;
+      } else if ((kind === ' ' || text === '') && oldLeft > 0 && newLeft > 0) {
+        next++;
+        oldLeft--;
+        newLeft--;
+      } else {
+        // Inconsistent with the counts (git never prints this): leave the hunk and read the line as a header line.
+        state = 'between';
+      }
+      if (state === 'hunk') {
+        if (oldLeft === 0 && newLeft === 0) state = 'between';
+        continue;
+      }
+    }
+    if (text.startsWith('diff --git ')) {
+      state = 'header';
+      file = null;
+      previousWasMinus = false;
       continue;
     }
-    if (raw.startsWith('--- ') || raw.startsWith('diff --git ')) {
-      if (raw.startsWith('diff --git ')) file = null;
+    const hunk = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(text);
+    if (hunk && (state === 'header' || state === 'between')) {
+      oldLeft = hunk[1] === undefined ? 1 : Number(hunk[1]);
+      next = Number(hunk[2]);
+      newLeft = hunk[3] === undefined ? 1 : Number(hunk[3]);
+      previousWasMinus = false;
+      state = oldLeft === 0 && newLeft === 0 ? 'between' : 'hunk';
       continue;
     }
-    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(raw);
-    if (hunk) {
-      next = Number(hunk[1]);
+    if (state === 'header') {
+      if (text.startsWith('--- ')) {
+        previousWasMinus = true;
+        continue;
+      }
+      if (text.startsWith('+++ ') && previousWasMinus) {
+        const target = unquoteGitPath(text.slice(4));
+        file = target !== null && target.startsWith('b/') ? target.slice(2) : null;
+      }
+      previousWasMinus = false;
       continue;
     }
-    if (file && raw.startsWith('+')) {
-      lines.push({ path: file, line: next, text: raw.slice(1) });
-      next++;
-    }
+    // Between hunks git prints nothing but headers; a stray `+` line is still scanned (fail closed).
+    if (state === 'between' && file && text.startsWith('+')) lines.push({ path: file, line: next++, text: text.slice(1) });
   }
   return lines;
+}
+
+/** A path as git prints it in a diff header: plain, or C-quoted with octal escapes (UTF-8 bytes). Null if malformed. */
+export function unquoteGitPath(value: string): string | null {
+  if (!value.startsWith('"')) return value.replace(/\t$/, '');
+  if (!value.endsWith('"') || value.length < 2) return null;
+  const bytes: number[] = [];
+  const body = value.slice(1, -1);
+  const escapes: Record<string, number> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, '\\': 92 };
+  for (let i = 0; i < body.length; i++) {
+    const char = body[i] as string;
+    if (char !== '\\') {
+      bytes.push(...Buffer.from(char, 'utf8'));
+      continue;
+    }
+    const octal = /^[0-3][0-7]{2}/.exec(body.slice(i + 1, i + 4));
+    if (octal) {
+      bytes.push(parseInt(octal[0], 8));
+      i += 3;
+      continue;
+    }
+    const escaped = escapes[body[i + 1] ?? ''];
+    if (escaped === undefined) return null;
+    bytes.push(escaped);
+    i++;
+  }
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(bytes));
+  } catch {
+    return null;
+  }
 }
 
 /** The lines of a commit message's last paragraph (git's trailer block). */

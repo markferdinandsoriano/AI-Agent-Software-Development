@@ -56,7 +56,7 @@ describe('diff guardrails (AC-11)', () => {
   });
 
   it('allows ordinary files that merely resemble protected ones', () => {
-    for (const path of ['api/src/package.ts', 'docs/github.md', 'web/src/claude-notes.ts', '.gitignore']) expect(isProtectedPath(path), path).toBe(false);
+    for (const path of ['api/src/package.ts', 'docs/github.md', 'web/src/claude-notes.ts', 'docs/gitignore.md']) expect(isProtectedPath(path), path).toBe(false);
   });
 
   it('rejects a symlink, a submodule, a 1.1 MB file, 61 files, more than 400 KB, an empty diff and traversal', () => {
@@ -212,5 +212,29 @@ describe('pull request body quality section (REQ-31, A-21)', () => {
     expect(body).toContain('Open defects: 0 critical, 1 high, 2 medium, 0 low');
     expect(body).toContain('Remediation round: 1 of 2');
     expect(body).not.toContain('Checks (install');
+  });
+});
+
+describe('Phase 5 fixes: .gitignore and binary files (S5-2, S5-7)', () => {
+  it.each(['.gitignore', 'api/.gitignore', 'web/src/.GITIGNORE'])('protects %s', (path) => {
+    expect(isProtectedPath(path)).toBe(true);
+    expect(codes([file(path)])).toContain('protected_path');
+  });
+
+  it('refuses an added or modified binary file unless it is an image; a deleted binary file is fine', () => {
+    expect(codes([file('api/src/blob.bin', { binary: true })])).toEqual(['binary_file']);
+    expect(codes([file('api/src/data.txt', { binary: true, change: 'modified' })])).toEqual(['binary_file']);
+    expect(codes([file('web/public/font.woff2', { binary: true })])).toEqual(['binary_file']);
+    for (const image of ['web/public/logo.png', 'a.JPG', 'b.jpeg', 'c.gif', 'd.webp', 'favicon.ico']) expect(codes([file(image, { binary: true })])).toEqual([]);
+    expect(codes([file('api/src/old.bin', { binary: true, change: 'deleted', mode: null })])).toEqual([]);
+    expect(describeGuardrailReasons([{ code: 'binary_file', path: 'api/src/blob.bin' }])[0]).toBe(
+      'diff: It added a binary file (api/src/blob.bin). Only images (png, jpg, jpeg, gif, webp, ico) may be binary; write text files.',
+    );
+  });
+
+  it('describes a secret in a file name without a line', () => {
+    expect(describeGuardrailReasons([{ code: 'secret_detected', path: 'api/[redacted]****.txt', ruleId: 'github_token' }])[0]).toMatch(
+      /^secrets: the file path api\/\[redacted\]\*\*\*\*\.txt \(masked here\) contains a secret \(rule github_token\)/,
+    );
   });
 });

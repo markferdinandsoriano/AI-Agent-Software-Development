@@ -8,7 +8,7 @@ import { checkGuardrails } from '../src/guardrails.ts';
 import { LocalGitProvider } from '../src/local.ts';
 import { GitProviderError } from '../src/provider.ts';
 import { templateFiles } from '../src/template.ts';
-import { branchNameFor, GitWorkspace, squashMessage } from '../src/workspace.ts';
+import { branchNameFor, EXPORT_BATCH_BYTES, EXPORT_MAX_FILE_BYTES, GitWorkspace, squashMessage, UNREADABLE_LINE_COUNT } from '../src/workspace.ts';
 
 const scratch = mkdtempSync(path.join(tmpdir(), 'aico-git-it-'));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
@@ -270,6 +270,40 @@ describe('Phase 5 workspace helpers (REQ-18, REQ-26, REQ-35, REQ-48)', () => {
     const other = await open(projectId);
     expect(await other.workspace.fetchBranch(branch)).toBe(head);
     await other.workspace.remove();
+    rmSync(dest, { recursive: true, force: true });
+    await workspace.remove();
+  });
+});
+
+describe('review export batching (P-4)', () => {
+  it('batches by cumulative bytes, skips files over 1 MB as unreadable, and exports the rest exactly', async () => {
+    const projectId = randomUUID();
+    await provider.ensureRepository({ projectId });
+    const { workspace, base } = await open(projectId);
+    const branch = branchNameFor('big', 1);
+    await workspace.checkoutBranch(branch, base);
+    // Generated here, never committed to this repository: ~12 MB of files under 1 MB (more than one batch) and two over.
+    mkdirSync(path.join(workspace.dir, 'data'), { recursive: true });
+    const line = 'x'.repeat(1023) + '\n';
+    const nearLimit = line.repeat(Math.floor(EXPORT_MAX_FILE_BYTES / 1024) - 1);
+    const files = Math.ceil((EXPORT_BATCH_BYTES * 1.5) / nearLimit.length);
+    for (let i = 0; i < files; i++) writeFileSync(path.join(workspace.dir, 'data', `part-${i}.txt`), nearLimit);
+    writeFileSync(path.join(workspace.dir, 'data', 'huge.txt'), line.repeat(1100));
+    writeFileSync(path.join(workspace.dir, 'data', 'huge2.txt'), 'y'.repeat(EXPORT_MAX_FILE_BYTES + 1));
+    // collectChanges refuses files over 1 MB, so stage with plain git (the reviewed head may come from a person's commit).
+    execFileSync('git', ['--git-dir', workspace.gitDir, '--work-tree', workspace.dir, 'add', '--all'], { env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', HOME: scratch } });
+    const head = await workspace.commit('big\n');
+    const dest = path.join(workRoot, 'rv', randomUUID());
+    const lines = await workspace.exportTree(head, dest);
+    expect(lines.get('data/huge.txt')).toBe(UNREADABLE_LINE_COUNT);
+    expect(lines.get('data/huge2.txt')).toBe(UNREADABLE_LINE_COUNT);
+    expect(existsSync(path.join(dest, 'data/huge.txt'))).toBe(false);
+    expect(existsSync(path.join(dest, 'data/huge2.txt'))).toBe(false);
+    for (let i = 0; i < files; i++) {
+      expect(lines.get(`data/part-${i}.txt`)).toBe(nearLimit.length / 1024);
+      expect(readFileSync(path.join(dest, 'data', `part-${i}.txt`), 'utf8')).toBe(nearLimit);
+    }
+    expect(readFileSync(path.join(dest, 'package.json'), 'utf8')).toContain('aico-project');
     rmSync(dest, { recursive: true, force: true });
     await workspace.remove();
   });

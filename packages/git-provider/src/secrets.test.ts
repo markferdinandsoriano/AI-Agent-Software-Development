@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { agentTextLines, describeSecretFindings, isPlaceholder, scanSecrets, secretScanReport, shannonEntropy } from './secrets.ts';
+import { agentTextLines, agentValueLines, describeSecretFindings, isConfigPath, isPlaceholder, pathScanLines, redactSecrets, redactSecretsDeep, scanSecrets, secretScanReport, shannonEntropy } from './secrets.ts';
 
 /** Token-shaped test values are assembled at runtime so no literal secret-looking string sits in the repository. */
 const mix = (n: number, alphabet = 'aB3dE5fG7hJ9kL2mN4pQ6rS8tU0vW1xY') => Array.from({ length: n }, (_, i) => alphabet[(i * 7 + 3) % alphabet.length]).join('');
@@ -130,5 +131,99 @@ describe('scanner performance (REQ-21, AC-17)', () => {
     const started = performance.now();
     scanSecrets(lines);
     expect(performance.now() - started).toBeLessThan(1000);
+  });
+});
+
+describe('Phase 5 fixes: scanner false negatives (S5-2, S5-5, S5-6)', () => {
+  it('finds unquoted KEY=value and key: value assignments in config files, not in code files', () => {
+    const value = mix(24);
+    expect(rules(`DB_PASSWORD=${value}`, '.env')).toEqual(['credential_assignment:high']);
+    expect(rules(`export API_TOKEN=${value} # local`, '.env.production')).toEqual(['credential_assignment:high']);
+    expect(rules(`  client_secret: ${value}`, 'deploy/values.yaml')).toEqual(['credential_assignment:high']);
+    expect(rules(`password = ${value}`, 'config/app.ini')).toEqual(['credential_assignment:high']);
+    expect(rules(`api.token=${value}`, 'conf/app.properties')).toEqual(['credential_assignment:high']);
+    expect(rules(`secret = ${value}`, 'settings.toml')).toEqual(['credential_assignment:high']);
+    expect(rules(`token ${value}`, 'Procfile')).toEqual([]);
+    expect(rules(`TOKEN=${value}`, 'Procfile')).toEqual(['credential_assignment:high']);
+    expect(rules(`TOKEN=${value}`, 'nginx/site.conf')).toEqual(['credential_assignment:high']);
+    // Placeholders and references stay quiet; code files keep the quoted rule only.
+    expect(rules('DB_PASSWORD=${DB_PASSWORD}', '.env')).toEqual([]);
+    expect(rules('DB_PASSWORD=changeme', '.env')).toEqual([]);
+    expect(rules('API_TOKEN=your_api_token_here', '.env.example')).toEqual([]);
+    expect(rules(`const password = ${value};`, 'api/src/x.ts')).toEqual([]);
+    expect(isConfigPath('Dockerfile')).toBe(true);
+    expect(isConfigPath('.netrc')).toBe(true);
+    expect(isConfigPath('api/src/x.ts')).toBe(false);
+    expect(isConfigPath('agent:summary')).toBe(false);
+  });
+
+  it('treats example and the other placeholder words as whole tokens only', () => {
+    expect(isPlaceholder('my-example-key-value')).toBe(true);
+    expect(isPlaceholder('dummy_secret_value')).toBe(true);
+    expect(isPlaceholder('change_me_please')).toBe(true);
+    expect(isPlaceholder('sk-xxxxxxxx-yyyy')).toBe(true);
+    expect(isPlaceholder(`${mix(10)}example${mix(6)}`)).toBe(false);
+    expect(isPlaceholder(`counterexample${mix(8)}`)).toBe(false);
+    expect(rules(`const apiKey = "${mix(10)}Example${mix(8)}";`)).toEqual(['credential_assignment:high']);
+  });
+
+  it('reports known-format tokens with valid structure even when they contain "example"; only documented placeholders are skipped', () => {
+    expect(rules(join('gh', 'p_', mix(26), 'example123'))).toEqual(['github_token:critical']);
+    expect(rules(join('sk-', 'proj-', mix(20), 'EXAMPLE', mix(10)))).toEqual(['openai_api_key:critical']);
+    expect(rules(join('AKIA', 'IOSFODNN7', 'EXAMPLE'))).toEqual([]);
+  });
+
+  it('drops the assignment rule only in code test files (x.test.env stays high)', () => {
+    const value = mix(24);
+    expect(rules(`const token = "${value}";`, 'api/src/x.test.ts')).toEqual(['credential_assignment:low']);
+    expect(rules(`const token = "${value}";`, 'api/src/x.test.mjs')).toEqual(['credential_assignment:low']);
+    expect(rules(`TOKEN=${value}`, 'api/src/x.test.env')).toEqual(['credential_assignment:high']);
+    expect(rules(`token: "${value}"`, 'api/__tests__/fixture.yaml')).toEqual(['credential_assignment:high']);
+  });
+
+  it('scans changed file paths and masks the value in the reported path', () => {
+    const findings = scanSecrets(pathScanLines([`api/fixtures/${GH}.json`, 'api/src/ok.ts']));
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({ ruleId: 'github_token', line: 0 });
+    expect(findings[0]!.path).toMatch(/^api\/fixtures\/\[redacted\]\**\.json$/);
+    expect(findings[0]!.path).not.toContain(GH.slice(4, 12));
+    expect(describeSecretFindings(findings)[0]).toMatch(/^secrets: the file path api\/fixtures\/\[redacted\]/);
+    expect(secretScanReport(findings, 'high')).toContain('path api/fixtures/[redacted]');
+  });
+
+  it('fingerprints are an HMAC keyed by the repository salt: stable per salt, different across salts, 12 hex', () => {
+    const line = [{ path: 'api/src/a.ts', line: 1, text: `const t = "${GH}";` }];
+    const a1 = scanSecrets(line, { salt: 'salt-a' })[0]!.fingerprint12;
+    const a2 = scanSecrets(line, { salt: 'salt-a' })[0]!.fingerprint12;
+    const b = scanSecrets(line, { salt: 'salt-b' })[0]!.fingerprint12;
+    expect(a1).toMatch(/^[0-9a-f]{12}$/);
+    expect(a1).toBe(a2);
+    expect(b).not.toBe(a1);
+    // Never the unkeyed sha256 of the value.
+    expect(a1).not.toBe(createHash('sha256').update(GH).digest('hex').slice(0, 12));
+    // Without a salt a random one is used per call.
+    expect(scanSecrets(line)[0]!.fingerprint12).not.toBe(scanSecrets(line)[0]!.fingerprint12);
+  });
+});
+
+describe('redaction of agent text (S5-4)', () => {
+  it('masks every value the scanner reports and never lengthens the text', () => {
+    const text = `Found ${GH} in config.ts and password: "${mix(20)}" plus postgres://u:${mix(14)}@db/app`;
+    const { text: out, count } = redactSecrets(text);
+    expect(count).toBe(3);
+    expect(out.length).toBeLessThanOrEqual(text.length);
+    for (const secret of [GH, mix(20), mix(14)]) expect(out).not.toContain(secret.slice(4, 12));
+    expect(out).toContain('[redacted]');
+    expect(redactSecrets('nothing to see').count).toBe(0);
+    expect(scanSecrets(agentTextLines([{ field: 'x', text: out }]))).toEqual([]);
+  });
+
+  it('redacts every string of a JSON value and names the field paths when scanning', () => {
+    const value = { summary: 'ok', findings: [{ title: 't', description: `uses ${GH}` }], count: 2 };
+    const { value: out, count } = redactSecretsDeep(value);
+    expect(count).toBe(1);
+    expect(out.count).toBe(2);
+    expect(out.findings[0]!.description).not.toContain(GH.slice(4, 12));
+    expect(scanSecrets(agentValueLines(value)).map((f) => f.path)).toEqual(['agent:findings.0.description']);
   });
 });

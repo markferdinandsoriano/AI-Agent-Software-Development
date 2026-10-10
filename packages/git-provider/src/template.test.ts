@@ -22,6 +22,7 @@ describe('describeTemplate (agent input: what the template provides and protects
     expect(summary.protectedFiles).toEqual([
       '.aico-template',
       '.github/workflows/ci.yml',
+      '.gitignore',
       'api/package.json',
       'eslint.config.js',
       'package-lock.json',

@@ -7,7 +7,8 @@ import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
 export default defineConfig(
-  { ignores: ['**/node_modules/**', '**/dist/**'] },
+  // Only the build outputs: the root's and each workspace's dist (never a dist directory an agent adds elsewhere, S5-7).
+  { ignores: ['**/node_modules/**', 'dist/**', 'api/dist/**', 'web/dist/**'] },
   {
     files: ['**/*.{js,jsx,ts,tsx,mjs,cjs}'],
     extends: [js.configs.recommended, tseslint.configs.recommended, security.configs.recommended],

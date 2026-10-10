@@ -14,7 +14,8 @@ export type GuardrailCode =
   | 'invalid_path'
   | 'tests_not_changed'
   | 'secret_detected'
-  | 'outside_role_scope';
+  | 'outside_role_scope'
+  | 'binary_file';
 
 export interface GuardrailReason {
   code: GuardrailCode;
@@ -48,6 +49,8 @@ const PROTECTED_BASENAMES = new Set([
   '.npmrc',
   '.gitmodules',
   '.gitattributes',
+  // S5-7: an agent must not un-ignore build output or hide files from the lint and the review export.
+  '.gitignore',
   '.mcp.json',
   'agents.md',
   // The adoption marker (S-L5): an agent change must not remove it.
@@ -70,7 +73,8 @@ export const PROTECTED_PATH_PATTERNS: readonly string[] = [
 ];
 
 /**
- * Paths agents may not change (REQ-19): CI (`.github/**`), git metadata (`.git`, `.gitmodules`, `.gitattributes`), every
+ * Paths agents may not change (REQ-19): CI (`.github/**`), git metadata (`.git`, `.gitmodules`, `.gitattributes`,
+ * `.gitignore` at any depth), every
  * dependency manifest and lockfile (`**\/package.json`, `package-lock.json`, `npm-shrinkwrap.json`, `.npmrc`, `.yarnrc*`,
  * `pnpm-*`), agent configuration (`claude*.md` such as `CLAUDE.md` and `CLAUDE.local.md`, `AGENTS.md`, `.claude/**`,
  * `.mcp.json`), and from Phase 5 the lint and test configuration (`eslint.config.*`, `.eslintrc*`, `.eslintignore`,
@@ -124,6 +128,8 @@ export function checkGuardrails(
     if (file.mode === '120000') reasons.push({ code: 'symlink', path: file.path });
     if (file.mode === '160000') reasons.push({ code: 'protected_path', path: file.path });
     if (file.bytes > GUARDRAIL_LIMITS.maxFileBytes) reasons.push({ code: 'file_too_large', path: file.path });
+    // S5-2: the secret scanner reads text only; a binary file (git: NUL bytes) other than an image is refused.
+    if (file.binary && file.change !== 'deleted' && !isImagePath(file.path)) reasons.push({ code: 'binary_file', path: file.path });
     // QA changes only tests and documentation (REQ-14, ADR 0014).
     if (input.role === 'QA' && !isQaScopePath(file.path)) reasons.push({ code: 'outside_role_scope', path: file.path });
     total += file.bytes;
@@ -136,6 +142,15 @@ export function checkGuardrails(
   return reasons.slice(0, 50);
 }
 
+const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'ico']);
+
+/** The binary files an agent may add (S5-2): raster images by extension, case-insensitive. */
+export function isImagePath(path: string): boolean {
+  const base = (path.split('/').at(-1) ?? '').toLowerCase();
+  const dot = base.lastIndexOf('.');
+  return dot > 0 && IMAGE_EXTENSIONS.has(base.slice(dot + 1));
+}
+
 /** What a QA change may touch (REQ-14): test files, test directories and documentation. */
 export function isQaScopePath(path: string): boolean {
   return isTestPath(path) || isDocumentationPath(path);
@@ -143,7 +158,7 @@ export function isQaScopePath(path: string): boolean {
 
 const PHRASES: Record<GuardrailCode, (path?: string) => string> = {
   protected_path: (p) =>
-    `It changed a protected file (${p}). Agents may not change CI, git, dependency, lockfile, lint or test configuration, .aico or agent-configuration files; leave them as they are.`,
+    `It changed a protected file (${p}). Agents may not change CI, git (including .gitignore), dependency, lockfile, lint or test configuration, .aico or agent-configuration files; leave them as they are.`,
   symlink: (p) => `It added a symbolic link (${p}). Write regular files only.`,
   file_too_large: (p) => `A file is over 1 MB (${p}).`,
   too_many_files: () => `It changed more than ${GUARDRAIL_LIMITS.maxFiles} files.`,
@@ -152,6 +167,7 @@ const PHRASES: Record<GuardrailCode, (path?: string) => string> = {
   invalid_path: (p) => `A file path is not a valid repository path (${p}).`,
   tests_not_changed: (p) => `testsAdded names ${p}, which is not among the files you added or changed.`,
   secret_detected: (p) => `A secret was found in ${p}. Remove it; the value is not repeated here.`,
+  binary_file: (p) => `It added a binary file (${p}). Only images (png, jpg, jpeg, gif, webp, ico) may be binary; write text files.`,
   outside_role_scope: (p) =>
     `As QA you may change only tests (*.test.*, *.spec.*, __tests__/, __fixtures__/, __mocks__/, test-utils/) and documentation; ${p} is neither. Revert it.`,
 };
@@ -160,7 +176,7 @@ const PHRASES: Record<GuardrailCode, (path?: string) => string> = {
 export function describeGuardrailReasons(reasons: readonly GuardrailReason[]): string[] {
   return reasons.map((reason) =>
     reason.code === 'secret_detected'
-      ? `secrets: ${reason.path} line ${reason.line ?? '?'} contains a secret (rule ${reason.ruleId ?? 'unknown'}). Remove it: never write secrets into files or your text; read them from configuration at runtime. The value is not repeated here.`
+      ? `secrets: ${reason.line === undefined ? `the file path ${reason.path} (masked here)` : `${reason.path} line ${reason.line}`} contains a secret (rule ${reason.ruleId ?? 'unknown'}). Remove it: never write secrets into files or your text; read them from configuration at runtime. The value is not repeated here.`
       : `diff: ${PHRASES[reason.code](reason.path)}`,
   );
 }
