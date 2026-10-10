@@ -10,7 +10,7 @@ import {
   type TaskHandoff,
 } from '@aico/agent-runtime';
 import { type ArtifactStore, checkLogStorageKey, uuidv7 } from '@aico/artifact-store';
-import type { Prisma, PrismaClient } from '@aico/database';
+import { Prisma, type PrismaClient } from '@aico/database';
 import { logTail, type SandboxRunner, type SandboxStep } from '@aico/execution-sandbox';
 import {
   branchNameFor,
@@ -52,6 +52,13 @@ export interface EngineeringOptions {
   mergeLeaseMs?: number;
   /** How often a waiting run retries the lease. Default 1 s. */
   mergePollMs?: number;
+  /** A change is rejected before `git add` when the workspace's changed files exceed this (S-M1). Default 2 GiB. */
+  maxWorkspaceBytes?: number;
+}
+
+/** Only an error's name and message reach logs: git stderr and response bodies never do (S-Sug3). */
+function describeError(error: unknown): { name: string; message: string } {
+  return error instanceof Error ? { name: error.name, message: error.message.slice(0, 300) } : { name: 'Error', message: String(error).slice(0, 300) };
 }
 
 /** What a coding run delivered, for completion (the code_change artifact and the run's failure detail). */
@@ -165,7 +172,8 @@ export class EngineeringPipeline {
         throw providerFatal(error, 'The repository could not be fetched.');
       });
       const ws = workspace;
-      const base = await ws.fetchDefaultBranch();
+      // GitWorkspace.create fetched the default branch already (P7).
+      const base = await ws.resolve(ws.remoteMainRef);
 
       // Crash recovery (REQ-21): the task's squash commit is already on main, or GitHub reports its PR merged.
       const recovered = await this.recoverMerged(input, ws, repository, base);
@@ -193,7 +201,7 @@ export class EngineeringPipeline {
         try {
           const codeChange = output as EngineerCodeChangeOutput;
           state.codeChange = codeChange;
-          const changes = await ws.collectChanges(base);
+          const changes = await ws.collectChanges(base, { maxWorkspaceBytes: this.options.maxWorkspaceBytes ?? 2 * 1024 * 1024 * 1024 });
           const reasons = checkGuardrails(changes, { testsAdded: codeChange.testsAdded });
           if (reasons.length > 0) {
             outcome.guardrailReasons = reasons;
@@ -254,7 +262,7 @@ export class EngineeringPipeline {
             return { ok: false, fatal: true, failure: error.failure, status: error.status };
           }
           if (signal.aborted) return { ok: false, fatal: true, failure: cancelled().failure, status: 'cancelled' };
-          log.error({ err: error }, 'Engineering step failed');
+          log.error({ error: describeError(error) }, 'Engineering step failed');
           return { ok: false, fatal: true, failure: { category: 'tool_error', message: 'A git or sandbox step failed.', retryable: true } };
         }
       };
@@ -298,12 +306,12 @@ export class EngineeringPipeline {
           : signal.aborted
             ? cancelled()
             : new Fatal({ category: 'tool_error', message: 'A git or sandbox step failed.', retryable: true }, null);
-      if (!(error instanceof Fatal)) log.error({ err: error }, 'Engineering run failed');
+      if (!(error instanceof Fatal)) log.error({ error: describeError(error) }, 'Engineering run failed');
       if (fatal.detail) outcome.failureDetail = fatal.detail;
       return finish({ ...result, status: fatal.status, output: undefined, failure: fatal.failure });
     } finally {
       if (outcome.pullRequestId && !outcome.merged) await this.closeIfOpen(outcome.pullRequestId, this.closedReasonFor(outcome, signal)).catch(() => undefined);
-      if (workspace) await workspace.remove().catch((error: unknown) => log.warn({ err: error }, 'Could not remove the workspace'));
+      if (workspace) await workspace.remove().catch((error: unknown) => log.warn({ error: describeError(error) }, 'Could not remove the workspace'));
       else await removeWorkspace(this.options.workspaceRoot, input.runId).catch(() => undefined);
     }
   }
@@ -335,7 +343,23 @@ export class EngineeringPipeline {
     });
     let row = await this.prisma.repository.findUniqueOrThrow({ where: { projectId: input.projectId } });
     if (row.status === 'ready') return row;
-    const token = await this.acquireLease(row.id, Date.now() + 10 * 60_000, signal);
+    // Wait for the lease, but stop waiting as soon as another run has finished provisioning.
+    const deadline = Date.now() + 10 * 60_000;
+    let token: string | null = null;
+    while (!token) {
+      if (signal.aborted) throw cancelled();
+      const candidate = randomUUID();
+      if (await this.tryLease(row.id, candidate)) {
+        token = candidate;
+        break;
+      }
+      row = await this.prisma.repository.findUniqueOrThrow({ where: { projectId: input.projectId } });
+      if (row.status === 'ready') return row;
+      if (Date.now() >= deadline) throw new Fatal({ category: 'timeout', message: 'The run timed out waiting for the repository to be created.', retryable: true }, null, 'timed_out');
+      await new Promise((resolve) => setTimeout(resolve, this.mergePollMs));
+    }
+    // Renewed like the merge lease while the provider works (P5).
+    const held = this.holdLease(row.id, token);
     try {
       row = await this.prisma.repository.findUniqueOrThrow({ where: { projectId: input.projectId } });
       if (row.status === 'ready') return row;
@@ -362,6 +386,7 @@ export class EngineeringPipeline {
         throw fatal;
       }
     } finally {
+      held.stop();
       await this.releaseLease(row.id, token);
     }
   }
@@ -369,21 +394,46 @@ export class EngineeringPipeline {
   // ---------------------------------------------------------------------------------------------------------------
   // Merge lease (A-10): DB columns on the repository, taken with the database clock, renewed while held.
 
-  private async tryLease(repositoryId: string, token: string): Promise<boolean> {
+  /**
+   * Takes the lease when it is free and, for a merge (`pullRequestId`), only when no older waiter of this repository is
+   * still waiting (FIFO by `mergeQueuedAt`, P2). A waiter counts only while its run is running, so a crashed run never
+   * blocks the queue.
+   */
+  private async tryLease(repositoryId: string, token: string, pullRequestId?: string): Promise<boolean> {
+    const fifo = pullRequestId
+      ? Prisma.sql`AND NOT EXISTS (
+          SELECT 1 FROM "PullRequest" w JOIN "AgentRun" r ON r.id = w."runId"
+          WHERE w."repositoryId" = ${repositoryId}::uuid AND w.status = 'open' AND w."mergeQueuedAt" IS NOT NULL
+            AND r.status = 'running' AND w.id <> ${pullRequestId}::uuid
+            AND (w."mergeQueuedAt", w.id) < ((SELECT "mergeQueuedAt" FROM "PullRequest" WHERE id = ${pullRequestId}::uuid), ${pullRequestId}::uuid))`
+      : Prisma.empty;
     const rows = await this.prisma.$queryRaw<{ id: string }[]>`
       UPDATE "Repository" SET "mergeLeaseToken" = ${token}::uuid,
         "mergeLeaseExpiresAt" = now() + ${this.mergeLeaseMs} * interval '1 millisecond', "updatedAt" = now()
-      WHERE id = ${repositoryId}::uuid AND ("mergeLeaseToken" IS NULL OR "mergeLeaseExpiresAt" < now())
+      WHERE id = ${repositoryId}::uuid AND ("mergeLeaseToken" IS NULL OR "mergeLeaseExpiresAt" < now()) ${fifo}
       RETURNING id`;
     return rows.length === 1;
   }
 
-  private async acquireLease(repositoryId: string, deadline: number, signal: AbortSignal, onWait?: () => Promise<void>): Promise<string> {
+  /** Renews a held lease on an interval; `lost` aborts when a renewal finds it taken (P5, P6). */
+  private holdLease(repositoryId: string, token: string): { lost: AbortSignal; stop: () => void } {
+    const controller = new AbortController();
+    const timer = setInterval(() => {
+      void this.renewLease(repositoryId, token)
+        .then((held) => {
+          if (!held) controller.abort('merge_lease_lost');
+        })
+        .catch(() => undefined);
+    }, Math.max(1_000, Math.floor(this.mergeLeaseMs / 3)));
+    return { lost: controller.signal, stop: () => clearInterval(timer) };
+  }
+
+  private async acquireLease(repositoryId: string, deadline: number, signal: AbortSignal, onWait?: () => Promise<void>, pullRequestId?: string): Promise<string> {
     const token = randomUUID();
     let waited = false;
     for (;;) {
       if (signal.aborted) throw cancelled();
-      if (await this.tryLease(repositoryId, token)) return token;
+      if (await this.tryLease(repositoryId, token, pullRequestId)) return token;
       if (!waited && onWait) await onWait();
       waited = true;
       if (Date.now() >= deadline) {
@@ -519,7 +569,16 @@ export class EngineeringPipeline {
     input: CodingRunInput,
     ws: GitWorkspace,
     repositoryName: string,
-    run: { pullRequestId: string; head: string; trigger: CheckRunTrigger; deadline: number; signal: AbortSignal; emit: (t: RuntimeEvent['type'], p: Record<string, unknown>) => void },
+    run: {
+      pullRequestId: string;
+      head: string;
+      trigger: CheckRunTrigger;
+      deadline: number;
+      signal: AbortSignal;
+      emit: (t: RuntimeEvent['type'], p: Record<string, unknown>) => void;
+      /** Steps run while holding the merge lease go first (P3). */
+      priority?: 'high' | 'normal';
+    },
   ): Promise<{
     results: { step: SandboxStep; status: CheckRunStatus; durationMs: number }[];
     failed: { step: SandboxStep; status: CheckRunStatus; exitCode: number | null; tail: string; command: string } | null;
@@ -537,7 +596,7 @@ export class EngineeringPipeline {
         if (remaining <= 0) throw new Fatal({ category: 'timeout', message: 'The coding run timed out.', retryable: true }, null, 'timed_out');
         const timeoutMs = Math.min(this.stepTimeoutMs, remaining);
         const outcome = await this.options.sandbox
-          .run({ step, workspaceDir: ws.dir, runId: input.runId, signal: run.signal, timeoutMs })
+          .run({ step, workspaceDir: ws.dir, runId: input.runId, signal: run.signal, timeoutMs, priority: run.priority ?? 'normal' })
           .catch(() => null);
         if (!outcome) throw new Fatal({ category: 'tool_error', message: 'The sandbox could not start.', retryable: true }, 'sandbox_unavailable');
         if (outcome.aborted || run.signal.aborted) throw cancelled();
@@ -665,10 +724,13 @@ export class EngineeringPipeline {
     const unmerged = await this.prisma.taskDependency.count({ where: { taskId: input.taskId, dependsOn: { status: { not: 'succeeded' } } } });
     if (unmerged > 0) throw new Fatal({ category: 'tool_error', message: 'A dependency of this task is not merged.', retryable: true }, null);
     const number = (await this.prisma.pullRequest.findUniqueOrThrow({ where: { id: pr.pullRequestId }, select: { number: true } })).number;
-    const token = await this.acquireLease(repository.id, pr.deadline, pr.signal, () => this.setPhase(pr.pullRequestId, 'waiting_for_merge'));
-    const renew = setInterval(() => {
-      void this.renewLease(repository.id, token).catch(() => undefined);
-    }, Math.max(1_000, Math.floor(this.mergeLeaseMs / 3)));
+    await this.prisma.pullRequest.updateMany({ where: { id: pr.pullRequestId, mergeQueuedAt: null }, data: { mergeQueuedAt: new Date() } });
+    const token = await this.acquireLease(repository.id, pr.deadline, pr.signal, () => this.setPhase(pr.pullRequestId, 'waiting_for_merge'), pr.pullRequestId);
+    const held = this.holdLease(repository.id, token);
+    // Losing the lease (a renewal found it expired and taken) stops the merge at once (P6).
+    const signal = AbortSignal.any([pr.signal, held.lost]);
+    const leaseLost = () =>
+      new Fatal({ category: 'tool_error', message: 'The merge lease was lost (renewal failed); the merge was not applied and the task will be retried.', retryable: true }, null);
     try {
       const main = await ws.fetchDefaultBranch();
       const already = await ws.findTaskCommit(ws.remoteMainRef, input.taskId);
@@ -699,7 +761,21 @@ export class EngineeringPipeline {
           throw providerFatal(error, 'Pushing the updated branch failed.');
         });
         await this.prisma.pullRequest.updateMany({ where: { id: pr.pullRequestId, status: 'open' }, data: { headSha: head, baseSha: main, phase: 'rerunning_checks' } });
-        const checks = await this.runChecks(input, ws, repository.name, { pullRequestId: pr.pullRequestId, head, trigger: 'rebased', deadline: pr.deadline, signal: pr.signal, emit: pr.emit });
+        let checks: Awaited<ReturnType<EngineeringPipeline['runChecks']>>;
+        try {
+          checks = await this.runChecks(input, ws, repository.name, {
+            pullRequestId: pr.pullRequestId,
+            head,
+            trigger: 'rebased',
+            deadline: pr.deadline,
+            signal,
+            emit: pr.emit,
+            priority: 'high',
+          });
+        } catch (error) {
+          if (held.lost.aborted && !pr.signal.aborted) throw leaseLost();
+          throw error;
+        }
         if (checks.failed) {
           throw new Fatal(
             { category: 'tool_error', message: `${STEP_WORDS[checks.failed.step]} ${checks.failed.status === 'timed_out' ? 'timed out' : 'failed'} after updating the branch with main.`, retryable: true },
@@ -708,6 +784,8 @@ export class EngineeringPipeline {
         }
       }
       if (pr.signal.aborted) throw cancelled();
+      // The lease must still be ours right before main moves (P6).
+      if (held.lost.aborted || !(await this.renewLease(repository.id, token))) throw leaseLost();
       // From here the merge is the truth (REQ-24): no abort is honoured until it is recorded.
       let mergedSha: string;
       try {
@@ -727,9 +805,11 @@ export class EngineeringPipeline {
       }
       await this.recordMerge(pr.pullRequestId, repository.id, mergedSha, mergedSha);
       pr.emit('merge.finished', { mergedSha, number, alreadyMerged: false });
+      // The merged branch is no longer needed (P7); the pull request row keeps its name.
+      await provider.deleteBranch({ name: repository.name, branch: pr.branch, workspace: ws }).catch(() => undefined);
       return { sha: mergedSha, number, branch: pr.branch, diffStats: pr.diffStats, alreadyMerged: false };
     } finally {
-      clearInterval(renew);
+      held.stop();
       await this.releaseLease(repository.id, token);
     }
   }

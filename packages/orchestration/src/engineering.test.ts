@@ -32,6 +32,7 @@ interface SetupOptions {
   plan?: EngineeringLeadTechnicalPlanOutput;
   gitProvider?: (provider: LocalGitProvider) => GitProvider;
   heartbeatMs?: number;
+  mergeLeaseMs?: number;
 }
 
 async function setup(options: SetupOptions = {}) {
@@ -60,6 +61,7 @@ async function setup(options: SetupOptions = {}) {
       workspaceRoot,
       stepTimeoutMs: 60_000,
       mergePollMs: 20,
+      ...(options.mergeLeaseMs ? { mergeLeaseMs: options.mergeLeaseMs } : {}),
     },
   });
   const company = await createCompany(prisma, { org: { requirePlanApproval: options.approval ?? false } });
@@ -214,6 +216,8 @@ describe('engineering flow on the fake transport, local provider and fake sandbo
     expect(log[2]).toContain('Project template v1');
     const repo = await prisma.repository.findUniqueOrThrow({ where: { projectId: s.project.id } });
     expect(repo).toMatchObject({ status: 'ready', provider: 'local', mainSha: prs[1]!.mergedSha, mergeLeaseToken: null, templateVersion: 1 });
+    // Merged task branches are deleted (P7); only main remains.
+    expect(execFileSync('git', ['--git-dir', s.local.repositoryPath(s.project.id), 'for-each-ref', '--format=%(refname)', 'refs/heads'], { encoding: 'utf8' }).trim()).toBe('refs/heads/main');
 
     // code_change artifacts carry the delivery record.
     const change = await prisma.artifact.findFirstOrThrow({ where: { taskId: api!.id } });
@@ -408,6 +412,80 @@ describe('merge serialization, conflicts and crash recovery (AC-13)', () => {
     const merge = await prisma.agentEvent.findFirstOrThrow({ where: { runId: second.id, type: 'merge.finished' } });
     expect(merge.payload).toMatchObject({ alreadyMerged: true });
   });
+});
+
+describe('merge lease fairness and loss (P2, P6)', () => {
+  const backends = (n: number) => {
+    const base = FAKE_OUTPUTS['engineering_lead.technical_plan'];
+    const be = base.engineeringTasks[1]!;
+    return { ...base, engineeringTasks: Array.from({ length: n }, (_, i) => ({ ...be, key: `be${i}`, objective: `be${i}`, dependsOn: [] })) };
+  };
+  const planning = async (s: Awaited<ReturnType<typeof setup>>) => {
+    for (let i = 0; i < 4; i++) {
+      const [job] = await s.orch.claim(1);
+      await s.orch.process(job!);
+    }
+  };
+  const until = async (check: () => Promise<boolean>, timeoutMs = 20_000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (!(await check())) {
+      if (Date.now() > deadline) throw new Error('timed out waiting');
+      await new Promise((r) => setTimeout(r, 25));
+    }
+  };
+
+  it('gives the lease to the oldest waiter first', async () => {
+    const s = await setup({ plan: backends(3), sandboxDelayMs: 400 });
+    await planning(s);
+    const jobs = await s.orch.claim(3);
+    expect(jobs).toHaveLength(3);
+    const running = jobs.map((job) => s.orch.process(job));
+    // Hold the lease ourselves once the repository exists (checks take over a second), so all three runs queue for it.
+    await until(async () => (await prisma.repository.findUnique({ where: { projectId: s.project.id } }))?.status === 'ready');
+    const blocker = '00000000-0000-4000-8000-0000000000aa';
+    // Take it as soon as provisioning releases it.
+    await until(
+      async () =>
+        (
+          await prisma.repository.updateMany({
+            where: { projectId: s.project.id, mergeLeaseToken: null },
+            data: { mergeLeaseToken: blocker, mergeLeaseExpiresAt: new Date(Date.now() + 60_000) },
+          })
+        ).count === 1,
+    );
+    expect(await prisma.pullRequest.count({ where: { projectId: s.project.id, status: 'merged' } })).toBe(0);
+    await until(async () => (await prisma.pullRequest.count({ where: { projectId: s.project.id, mergeQueuedAt: { not: null } } })) === 3);
+    // Choose the queue order: be2 first, then be0, then be1.
+    const prs = await prisma.pullRequest.findMany({ where: { projectId: s.project.id }, include: { task: true } });
+    const t0 = Date.now() - 60_000;
+    const order = ['be2', 'be0', 'be1'];
+    for (const pr of prs) await prisma.pullRequest.update({ where: { id: pr.id }, data: { mergeQueuedAt: new Date(t0 + order.indexOf(pr.task.delegationKey!) * 1000) } });
+    await prisma.repository.update({ where: { projectId: s.project.id }, data: { mergeLeaseToken: null, mergeLeaseExpiresAt: null } });
+    expect((await Promise.all(running)).sort()).toEqual(['succeeded', 'succeeded', 'succeeded']);
+    const merged = await prisma.pullRequest.findMany({ where: { projectId: s.project.id, status: 'merged' }, include: { task: true }, orderBy: { mergedAt: 'asc' } });
+    expect(merged.map((pr) => pr.task.delegationKey)).toEqual(order);
+  });
+
+  it('stops a merge whose lease is lost while checks rerun, closing the pull request; the retry merges', async () => {
+    const s = await setup({ plan: backends(2), sandboxDelayMs: 1_200, mergeLeaseMs: 3_000 });
+    await planning(s);
+    const jobs = await s.orch.claim(2);
+    const running = jobs.map((job) => s.orch.process(job));
+    // The second merge rebases (main moved) and reruns its checks: steal its lease then.
+    await until(async () => (await prisma.pullRequest.count({ where: { projectId: s.project.id, phase: 'rerunning_checks' } })) === 1, 60_000);
+    await prisma.repository.update({ where: { projectId: s.project.id }, data: { mergeLeaseToken: '00000000-0000-4000-8000-0000000000bb', mergeLeaseExpiresAt: new Date(Date.now() + 600_000) } });
+    expect((await Promise.all(running)).sort()).toEqual(['retry', 'succeeded']);
+    const lost = await prisma.agentRun.findFirstOrThrow({ where: { projectId: s.project.id, status: 'failed' } });
+    expect(lost).toMatchObject({ failureCategory: 'tool_error', retryable: true });
+    expect(lost.failureMessage).toMatch(/merge lease was lost/);
+    expect(await prisma.pullRequest.findFirstOrThrow({ where: { runId: lost.id } })).toMatchObject({ status: 'closed', closedReason: 'run_failed' });
+    expect(s.mainLog()).toHaveLength(2);
+    await prisma.repository.update({ where: { projectId: s.project.id }, data: { mergeLeaseToken: null, mergeLeaseExpiresAt: null } });
+    await s.makeDue();
+    await s.orch.drain();
+    expect(await projectStatus(s.project.id)).toBe('completed');
+    expect(s.mainLog()).toHaveLength(3);
+  }, 120_000);
 });
 
 describe('cancel during a sandbox step (AC-14, REQ-24)', () => {
