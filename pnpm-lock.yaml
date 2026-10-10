@@ -487,6 +487,9 @@ importers:
       '@aico/agent-runtime':
         specifier: workspace:*
         version: link:../agent-runtime
+      '@aico/artifact-store':
+        specifier: workspace:*
+        version: link:../artifact-store
       '@aico/database':
         specifier: workspace:*
         version: link:../database

@@ -78,25 +78,35 @@ describe('planDelegations', () => {
     dependsOn,
   });
 
-  it('assigns the BA, blocks non-runnable roles, and keeps dependency keys', () => {
-    const plan = planDelegations([delegation('req', 'BUSINESS_ANALYST'), delegation('backlog', 'PRODUCT_MANAGER', ['req'])], {
-      businessAnalystAgentId: 'ba-1',
-    });
+  it('assigns an agent per planning role, merges precedence edges and blocks later-phase roles (REQ-6, REQ-7)', () => {
+    const plan = planDelegations(
+      [
+        delegation('plan', 'ENGINEERING_LEAD'),
+        delegation('backlog', 'PRODUCT_MANAGER'),
+        delegation('req', 'BUSINESS_ANALYST'),
+        delegation('ui', 'FRONTEND', ['plan']),
+        delegation('qa', 'QA'),
+        delegation('design', 'UI_UX'),
+      ],
+      { BUSINESS_ANALYST: 'ba-1', PRODUCT_MANAGER: 'pm-1', ENGINEERING_LEAD: 'el-1' },
+    );
     expect(plan).toEqual([
-      expect.objectContaining({ key: 'req', assigneeAgentId: 'ba-1', status: 'pending', blockedReason: null, outputSchemaId: 'business_analyst.requirements' }),
-      expect.objectContaining({
-        key: 'backlog',
-        assigneeAgentId: null,
-        status: 'blocked',
-        blockedReason: 'role_not_runnable_until_phase_3',
-        outputSchemaId: null,
-        dependsOn: ['req'],
-      }),
+      expect.objectContaining({ key: 'plan', assigneeAgentId: 'el-1', status: 'pending', outputSchemaId: 'engineering_lead.technical_plan', dependsOn: ['req', 'backlog'] }),
+      expect.objectContaining({ key: 'backlog', assigneeAgentId: 'pm-1', status: 'pending', outputSchemaId: 'product_manager.backlog', dependsOn: ['req'] }),
+      expect.objectContaining({ key: 'req', assigneeAgentId: 'ba-1', status: 'pending', blockedReason: null, outputSchemaId: 'business_analyst.requirements', dependsOn: [] }),
+      expect.objectContaining({ key: 'ui', assigneeAgentId: null, status: 'blocked', blockedReason: 'role_not_runnable_until_phase_4', outputSchemaId: null, dependsOn: ['plan'] }),
+      expect.objectContaining({ key: 'qa', status: 'blocked', blockedReason: 'role_not_runnable_until_phase_5' }),
+      expect.objectContaining({ key: 'design', status: 'blocked', blockedReason: 'role_not_runnable_until_phase_4' }),
     ]);
+    expect(plan.some((p) => p.blockedReason === 'role_not_runnable_until_phase_3')).toBe(false);
   });
 
-  it('blocks BA work when no eligible BA agent exists', () => {
-    expect(planDelegations([delegation('req', 'BUSINESS_ANALYST')], { businessAnalystAgentId: null })[0]).toMatchObject({
+  it('blocks planning work when no eligible agent of that role exists', () => {
+    expect(planDelegations([delegation('backlog', 'PRODUCT_MANAGER')], { BUSINESS_ANALYST: 'ba-1' })[0]).toMatchObject({
+      status: 'blocked',
+      blockedReason: 'no_eligible_agent',
+    });
+    expect(planDelegations([delegation('req', 'BUSINESS_ANALYST')], {})[0]).toMatchObject({
       status: 'blocked',
       blockedReason: 'no_eligible_agent',
     });
@@ -110,8 +120,12 @@ describe('deriveProjectStatus', () => {
     expect(deriveProjectStatus([t('succeeded'), t('queued')])).toBe('active');
   });
 
-  it('completes when runnable work succeeded and the rest awaits later phases', () => {
+  it('completes when runnable work succeeded and the rest awaits later phases (REQ-12)', () => {
     expect(deriveProjectStatus([t('succeeded'), t('blocked', 'role_not_runnable_until_phase_3')])).toBe('completed');
+    expect(
+      deriveProjectStatus([t('succeeded'), t('blocked', 'role_not_runnable_until_phase_4'), t('blocked', 'role_not_runnable_until_phase_5')]),
+    ).toBe('completed');
+    expect(deriveProjectStatus([t('succeeded'), t('blocked', 'no_eligible_agent')])).toBe('failed');
   });
 
   it('stays active while delegated tasks await plan approval', () => {

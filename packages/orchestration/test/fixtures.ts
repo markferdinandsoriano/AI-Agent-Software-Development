@@ -1,4 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { FilesystemArtifactStore } from '@aico/artifact-store';
 import type { AgentRole, Prisma, PrismaClient } from '@aico/database';
 import { ROLE_OUTPUT_SCHEMA_IDS, TASK_MAX_ATTEMPTS, taskIdempotencyKey } from '@aico/shared';
 
@@ -73,15 +77,31 @@ export async function createOrganization(prisma: PrismaClient, spec: Organizatio
   return { organizationId: organization.id, userId: user.id, departmentId: department.id };
 }
 
-/** An organization with a CEO and (unless `ba: null`) a Business Analyst. */
+/** A filesystem artifact store in a fresh temporary directory (one per call). */
+export function testArtifactStore(): FilesystemArtifactStore {
+  return new FilesystemArtifactStore({ root: path.join(mkdtempSync(path.join(tmpdir(), 'aico-artifacts-')), 'artifacts-test') });
+}
+
+/**
+ * An organization with the planning team: a CEO and (unless `null`) a Business Analyst, a Product Manager and an
+ * Engineering Lead (C-9: without the PM and Eng Lead, the Phase 3 fake plan fails the project).
+ */
 export async function createCompany(
   prisma: PrismaClient,
-  options: { ceo?: Partial<AgentSpec>; ba?: Partial<AgentSpec> | null; org?: OrganizationSpec } = {},
+  options: {
+    ceo?: Partial<AgentSpec>;
+    ba?: Partial<AgentSpec> | null;
+    pm?: Partial<AgentSpec> | null;
+    el?: Partial<AgentSpec> | null;
+    org?: OrganizationSpec;
+  } = {},
 ) {
   const ctx = await createOrganization(prisma, options.org);
   const ceo = await createAgent(prisma, ctx, { role: 'CEO', ...options.ceo });
   const ba = options.ba === null ? null : await createAgent(prisma, ctx, { role: 'BUSINESS_ANALYST', ...options.ba });
-  return { ...ctx, ceo, ba };
+  const pm = options.pm === null ? null : await createAgent(prisma, ctx, { role: 'PRODUCT_MANAGER', ...options.pm });
+  const el = options.el === null ? null : await createAgent(prisma, ctx, { role: 'ENGINEERING_LEAD', ...options.el });
+  return { ...ctx, ceo, ba, pm, el };
 }
 
 /** Same rows as POST /projects: the project, the CEO root task (queued) and its run_task job. */

@@ -4,10 +4,14 @@ import { capEventPayload } from '@aico/observability';
 import {
   AUDIT_ACTIONS,
   type AgentEventType,
+  type AgentRole,
   type AgentSuspendedReason,
+  blockedReasonForRole,
   type CeoDelegationOutput,
+  type EngineeringLeadTechnicalPlanOutput,
   type LiveEventType,
   type ProjectPlanPayload,
+  RUNNABLE_AGENT_ROLES,
   TASK_MAX_ATTEMPTS,
   type TaskBlockedReason,
   taskIdempotencyKey,
@@ -141,8 +145,9 @@ export async function enqueueTaskJob(
 
 /**
  * Creates the CEO's delegations as child tasks, in bulk (one statement for tasks, one for dependencies). The
- * orchestrator assigns agents (never the model): the oldest eligible Business Analyst of the same organization,
- * or a blocked task when the role cannot run yet. When the organization requires plan approval and at least one
+ * orchestrator assigns agents (never the model): per runnable role, the oldest eligible agent of that role in the
+ * same organization; a blocked task when the role cannot run yet (REQ-7). Dependencies are the CEO's merged with
+ * the planning precedence BA → PM → ENGINEERING_LEAD (REQ-6), and the approval payload shows the merged edges (REQ-8). When the organization requires plan approval and at least one
  * delegation can run, runnable tasks wait as `awaiting_approval` behind one pending `project_plan` approval
  * (REQ-10, A-10).
  */
@@ -151,15 +156,20 @@ export async function createDelegatedTasks(
   input: { organizationId: string; projectId: string; parentTaskId: string; ceoAgentId: string; output: CeoDelegationOutput },
 ): Promise<{ approvalId: string | null }> {
   if (input.output.delegations.length === 0) return { approvalId: null };
-  const [ba, organization] = await Promise.all([
-    tx.agent.findFirst({
-      where: { organizationId: input.organizationId, role: 'BUSINESS_ANALYST', enabled: true, archivedAt: null, suspendedAt: null },
-      orderBy: { id: 'asc' },
-      select: { id: true },
-    }),
+  const roles = [...new Set(input.output.delegations.map((d) => d.role))].filter((role) => RUNNABLE_AGENT_ROLES.includes(role));
+  const [agents, organization] = await Promise.all([
+    roles.length === 0
+      ? Promise.resolve([])
+      : tx.agent.findMany({
+          where: { organizationId: input.organizationId, role: { in: roles }, enabled: true, archivedAt: null, suspendedAt: null },
+          orderBy: { id: 'asc' },
+          select: { id: true, role: true },
+        }),
     tx.organization.findUniqueOrThrow({ where: { id: input.organizationId }, select: { requirePlanApproval: true } }),
   ]);
-  const plan = planDelegations(input.output.delegations, { businessAnalystAgentId: ba?.id ?? null });
+  const eligible: Partial<Record<AgentRole, string>> = {};
+  for (const agent of agents) eligible[agent.role] ??= agent.id;
+  const plan = planDelegations(input.output.delegations, eligible);
   const holdForApproval = organization.requirePlanApproval && plan.some((planned) => planned.status === 'pending');
   const now = new Date();
   const rows = await tx.task.createManyAndReturn({
@@ -183,7 +193,8 @@ export async function createDelegatedTasks(
     select: { id: true, delegationKey: true },
   });
   const idByKey = new Map(rows.map((row) => [row.delegationKey, row.id]));
-  // Keys were validated by the output schema (unique, known, acyclic), so every lookup resolves.
+  // Keys were validated by the output schema and the plan rules (unique, known, acyclic after the merge), so every
+  // lookup resolves.
   const idFor = (key: string): string => {
     const id = idByKey.get(key);
     if (!id) throw new Error(`Unknown delegation key ${key}`);
@@ -225,6 +236,54 @@ export async function createDelegatedTasks(
     select: { id: true },
   });
   return { approvalId: approval.id };
+}
+
+/**
+ * Creates the Eng Lead's engineering tasks (REQ-11) as children of its task, in one statement, with their
+ * dependency edges in a second. They are blocked until the phase that runs their role (no agent, no output schema,
+ * no approval in Phase 3), carry the trace ids and estimate, and keep the Eng Lead's key in `delegationKey`.
+ */
+export async function createEngineeringTasks(
+  tx: Tx,
+  input: { organizationId: string; projectId: string; parentTaskId: string; engineeringLeadAgentId: string; output: EngineeringLeadTechnicalPlanOutput },
+): Promise<string[]> {
+  const tasks = input.output.engineeringTasks;
+  if (tasks.length === 0) return [];
+  const now = new Date();
+  const rows = await tx.task.createManyAndReturn({
+    data: tasks.map((task) => ({
+      organizationId: input.organizationId,
+      projectId: input.projectId,
+      parentTaskId: input.parentTaskId,
+      title: task.title,
+      objective: task.objective,
+      acceptanceCriteria: task.acceptanceCriteria,
+      assigneeRole: task.role,
+      assigneeAgentId: null,
+      createdByAgentId: input.engineeringLeadAgentId,
+      delegationKey: task.key,
+      status: 'blocked' as const,
+      blockedReason: blockedReasonForRole(task.role) ?? 'no_eligible_agent',
+      outputSchemaId: null,
+      traceIds: task.traceIds,
+      estimate: task.estimate,
+      maxAttempts: TASK_MAX_ATTEMPTS,
+      finishedAt: now,
+    })),
+    select: { id: true, delegationKey: true },
+  });
+  const idByKey = new Map(rows.map((row) => [row.delegationKey, row.id]));
+  const idFor = (key: string): string => {
+    const id = idByKey.get(key);
+    if (!id) throw new Error(`Unknown engineering task key ${key}`);
+    return id;
+  };
+  // The schema rejected unknown, duplicate and cyclic dependencies; deduplicated defensively anyway.
+  const dependencies = tasks.flatMap((task) =>
+    [...new Set(task.dependsOn)].map((key) => ({ organizationId: input.organizationId, taskId: idFor(task.key), dependsOnTaskId: idFor(key) })),
+  );
+  if (dependencies.length > 0) await tx.taskDependency.createMany({ data: dependencies });
+  return rows.map((row) => row.id);
 }
 
 const UNSATISFIABLE: readonly TaskStatus[] = ['failed', 'blocked', 'cancelled'];

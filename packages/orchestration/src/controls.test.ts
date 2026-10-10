@@ -3,7 +3,7 @@ import { FakeTransport, type FakeReply } from '@aico/agent-runtime';
 import { createNotificationListener, createPrismaClient, type NotificationListener, type Prisma } from '@aico/database';
 import { TEST_DATABASE_URL } from '@aico/database/testing';
 import { createLogger } from '@aico/observability';
-import { createAgent, createCompany, createProject, seedSpend, uniqueQueue } from '../test/fixtures.ts';
+import { createAgent, createCompany, createProject, seedSpend, testArtifactStore, uniqueQueue } from '../test/fixtures.ts';
 import {
   cancelProject,
   ControlError,
@@ -30,7 +30,7 @@ afterAll(async () => {
 });
 
 function orchestrator(transport = new FakeTransport(), overrides: Partial<ConstructorParameters<typeof Orchestrator>[0]> = {}) {
-  return new Orchestrator({ prisma, transport, logger, queue: uniqueQueue(), workerId: 'w1', ...overrides });
+  return new Orchestrator({ prisma, transport, artifactStore: testArtifactStore(), logger, queue: uniqueQueue(), workerId: 'w1', ...overrides });
 }
 
 const replies =
@@ -293,19 +293,23 @@ describe('plan approval', () => {
     return { ...ctx, tasks, approval, ba: tasks.find((x) => x.assigneeRole === 'BUSINESS_ANALYST')! };
   }
 
-  it('holds the CEO’s runnable delegations for approval (AC-6)', async () => {
+  it('holds the CEO’s runnable delegations for approval with the merged order (AC-6, REQ-8, AC-2)', async () => {
     const { project: p, tasks, approval, ba, orch } = await planned();
     expect(tasks.map((x) => [x.assigneeRole, x.status, x.blockedReason])).toEqual([
       ['CEO', 'succeeded', null],
+      ['ENGINEERING_LEAD', 'awaiting_approval', null],
+      ['PRODUCT_MANAGER', 'awaiting_approval', null],
       ['BUSINESS_ANALYST', 'awaiting_approval', null],
-      ['PRODUCT_MANAGER', 'blocked', 'role_not_runnable_until_phase_3'],
+      ['FRONTEND', 'blocked', 'role_not_runnable_until_phase_4'],
     ]);
     expect(approval).toMatchObject({ kind: 'project_plan', subjectType: 'project', status: 'pending', organizationId: p.organizationId });
     expect(approval.payload).toMatchObject({
       summary: expect.any(String),
       tasks: [
+        { key: 'technical-plan', role: 'ENGINEERING_LEAD', runnable: true, dependsOn: ['requirements', 'backlog'] },
+        { key: 'backlog', role: 'PRODUCT_MANAGER', runnable: true, dependsOn: ['requirements'] },
         { taskId: ba.id, key: 'requirements', role: 'BUSINESS_ANALYST', runnable: true, dependsOn: [] },
-        { key: 'backlog', role: 'PRODUCT_MANAGER', runnable: false, dependsOn: ['requirements'] },
+        { key: 'web-app', role: 'FRONTEND', runnable: false, dependsOn: ['technical-plan'] },
       ],
     });
     expect(await prisma.job.count({ where: { queue: orch.queue } })).toBe(1);
@@ -374,7 +378,7 @@ describe('plan approval', () => {
   });
 
   it('creates no approval when no delegation is runnable (A-10)', async () => {
-    const { project: p, orch } = await setup({ ba: null, org: { requirePlanApproval: true } });
+    const { project: p, orch } = await setup({ ba: null, pm: null, el: null, org: { requirePlanApproval: true } });
     await orch.drain();
     expect(await prisma.approval.count({ where: { subjectId: p.id } })).toBe(0);
     expect((await project(p.id)).status).toBe('failed');
@@ -437,8 +441,8 @@ describe('retry', () => {
       summary: 'Chain.',
       delegations: [
         { key: 'a', role: 'BUSINESS_ANALYST', title: 'A', objective: 'o', acceptanceCriteria: ['c'], dependsOn: [] },
-        { key: 'b', role: 'BUSINESS_ANALYST', title: 'B', objective: 'o', acceptanceCriteria: ['c'], dependsOn: ['a'] },
-        { key: 'c', role: 'BUSINESS_ANALYST', title: 'C', objective: 'o', acceptanceCriteria: ['c'], dependsOn: ['b'] },
+        { key: 'b', role: 'PRODUCT_MANAGER', title: 'B', objective: 'o', acceptanceCriteria: ['c'], dependsOn: ['a'] },
+        { key: 'c', role: 'ENGINEERING_LEAD', title: 'C', objective: 'o', acceptanceCriteria: ['c'], dependsOn: ['b'] },
       ],
     };
     const transport = new FakeTransport({

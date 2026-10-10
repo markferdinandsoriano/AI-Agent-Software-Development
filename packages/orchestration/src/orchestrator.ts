@@ -1,18 +1,30 @@
 import {
   type AgentRunResult,
+  type ArtifactInput,
+  buildArtifactInputs,
   MAX_MODEL_CALLS,
   type ModelTransport,
   runAgentTask,
   type TaskHandoff,
   totalTokens,
+  validateAgentOutput,
 } from '@aico/agent-runtime';
+import { type ArtifactStore, ArtifactStoreError, artifactStorageKey, uuidv7 } from '@aico/artifact-store';
 import { Prisma, type PrismaClient } from '@aico/database';
 import { type Logger, newTraceId, runLogger } from '@aico/observability';
 import {
   AGENT_OUTPUT_SCHEMAS,
   type AgentOutputSchemaId,
   type AgentRole,
+  allowedReferenceIds,
+  ARTIFACT_KINDS,
+  type ArtifactKind,
+  artifactKindForSchema,
+  artifactStableIds,
+  blockedReasonForRole,
   type CeoDelegationOutput,
+  type EngineeringLeadTechnicalPlanOutput,
+  type OutputAcceptanceContext,
   AUDIT_ACTIONS,
   DEFAULT_DAILY_LIMIT_USD,
   DEFAULT_RUN_BUDGET_USD,
@@ -42,6 +54,7 @@ import {
 import {
   blockTask,
   createDelegatedTasks,
+  createEngineeringTasks,
   notifyLiveEvent,
   resolveProject,
   runtimeEvents,
@@ -54,6 +67,8 @@ import {
 export interface OrchestratorOptions {
   prisma: PrismaClient;
   transport: ModelTransport;
+  /** Where planning outputs are written and input artifacts are read (ADR 0009). */
+  artifactStore: ArtifactStore;
   logger: Logger;
   /** Job queue to poll; children are enqueued on the same queue. */
   queue: string;
@@ -86,6 +101,28 @@ export const LIMIT_RACE_DEFER_MS = 2_000;
 const TX_OPTIONS = { timeout: 15_000, maxWait: 10_000 } as const;
 const LEASE_EXPIRED_MESSAGE = 'The worker running this attempt stopped responding (lease expired); the task will be retried.';
 
+/** An upstream artifact a run is given (refs only; content is loaded after the start transaction commits). */
+export interface InputArtifactRef {
+  artifactId: string;
+  kind: ArtifactKind;
+  version: number;
+  title: string;
+  schemaId: AgentOutputSchemaId;
+  storageKey: string;
+  sha256: string;
+}
+
+/** What completion writes for an accepted planning output: the object is already in the store. */
+interface StoredArtifact {
+  artifactId: string;
+  kind: ArtifactKind;
+  schemaId: AgentOutputSchemaId;
+  schemaVersion: number;
+  storageKey: string;
+  sha256: string;
+  sizeBytes: number;
+}
+
 /** A run that passed eligibility and budget checks and is ready for the model call. */
 export interface StartedRun {
   kind: 'started';
@@ -103,6 +140,13 @@ export interface StartedRun {
   dailyLimitUsd: string | null;
   budgetUsd: string;
   handoff: TaskHandoff;
+  /** Latest artifact of each succeeded dependency, in planning precedence order (REQ-9). */
+  inputArtifacts: InputArtifactRef[];
+  /**
+   * Set by `execute` once the input artifacts are loaded: the ids this output may cite (REQ-5). Completion re-runs the
+   * acceptance checks with it (REQ-14).
+   */
+  acceptanceContext?: OutputAcceptanceContext;
 }
 
 export type StartOutcome = StartedRun | { kind: 'finished' | 'skipped' | 'lost' | 'deferred' | 'cancelled' };
@@ -127,6 +171,7 @@ export class Orchestrator {
   readonly queue: string;
   private readonly prisma: PrismaClient;
   private readonly transport: ModelTransport;
+  private readonly artifactStore: ArtifactStore;
   private readonly logger: Logger;
   private readonly options: OrchestratorOptions;
   private readonly leaseMs: number;
@@ -139,6 +184,7 @@ export class Orchestrator {
     this.options = options;
     this.prisma = options.prisma;
     this.transport = options.transport;
+    this.artifactStore = options.artifactStore;
     this.logger = options.logger;
     this.queue = options.queue;
     this.leaseMs = options.leaseMs ?? DEFAULT_LEASE_MS;
@@ -210,10 +256,18 @@ export class Orchestrator {
     return this.completeRun(job, started, result);
   }
 
-  /** The model call(s), outside any transaction. */
-  execute(started: StartedRun, signal: AbortSignal = new AbortController().signal): Promise<AgentRunResult> {
+  /**
+   * Loads the input artifacts through the store (sha256 verified), then makes the model call(s); all outside any
+   * transaction. An input that is missing, tampered or unreadable fails the run `storage_error` (not retryable)
+   * before any model call (REQ-13).
+   */
+  async execute(started: StartedRun, signal: AbortSignal = new AbortController().signal): Promise<AgentRunResult> {
+    const loaded = await this.loadInputs(started);
+    if (!loaded.ok) return loaded.result;
+    started.acceptanceContext = loaded.acceptanceContext;
     return runAgentTask({
-      handoff: started.handoff,
+      handoff: loaded.handoff,
+      acceptanceContext: loaded.acceptanceContext,
       role: started.role,
       systemInstructions: started.systemInstructions,
       model: started.model,
@@ -222,6 +276,57 @@ export class Orchestrator {
       timeoutMs: this.runTimeoutMs,
       signal,
     });
+  }
+
+  private async loadInputs(
+    started: StartedRun,
+  ): Promise<{ ok: true; handoff: TaskHandoff; acceptanceContext: OutputAcceptanceContext } | { ok: false; result: AgentRunResult }> {
+    const citesInputs = started.role === 'PRODUCT_MANAGER' || started.role === 'ENGINEERING_LEAD';
+    if (started.inputArtifacts.length === 0) {
+      return { ok: true, handoff: started.handoff, acceptanceContext: citesInputs ? { referenceIds: [] } : {} };
+    }
+    const loaded: (Omit<ArtifactInput, 'truncated'> & { kind: ArtifactKind })[] = [];
+    for (const ref of started.inputArtifacts) {
+      try {
+        const bytes = await this.artifactStore.get(ref.storageKey, ref.sha256);
+        const content = bytes.toString('utf8');
+        loaded.push({
+          artifactId: ref.artifactId,
+          kind: ref.kind,
+          version: ref.version,
+          title: ref.title,
+          sha256: ref.sha256,
+          ids: artifactStableIds(ref.schemaId, JSON.parse(content)),
+          content,
+        });
+      } catch (error) {
+        const code = error instanceof ArtifactStoreError ? error.code : 'parse';
+        runLogger(this.logger, { organizationId: started.organizationId, runId: started.runId, traceId: started.traceId }).error(
+          { artifactId: ref.artifactId, taskId: started.taskId, code },
+          'Input artifact unavailable; the run fails without a model call',
+        );
+        return {
+          ok: false,
+          result: {
+            status: 'failed',
+            failure: {
+              category: 'storage_error',
+              message: 'An input document is missing or failed its integrity check; no model call was made.',
+              retryable: false,
+            },
+            calls: [],
+            events: [],
+            costUnknown: false,
+          },
+        };
+      }
+    }
+    const artifacts = buildArtifactInputs(loaded);
+    return {
+      ok: true,
+      handoff: { ...started.handoff, requiredInputs: { ...started.handoff.requiredInputs, artifacts } },
+      acceptanceContext: citesInputs ? { referenceIds: allowedReferenceIds(started.role, loaded) } : {},
+    };
   }
 
   /** Eligibility and pre-call budget checks, then the run row (running) — or a terminal outcome without a call. */
@@ -280,7 +385,8 @@ export class Orchestrator {
       const config = agent?.currentConfigVersion ?? null;
       const schemaId = task.outputSchemaId as AgentOutputSchemaId | null;
       if (!agent || !config || !schemaId || !(task.assigneeRole in ROLE_OUTPUT_SCHEMA_IDS)) {
-        await blockTask(tx, task.id, 'queued', agent && config ? 'role_not_runnable_until_phase_3' : 'agent_unavailable');
+        const laterPhase = task.assigneeRole in ROLE_OUTPUT_SCHEMA_IDS ? null : blockedReasonForRole(task.assigneeRole);
+        await blockTask(tx, task.id, 'queued', laterPhase ?? 'agent_unavailable');
         await finishJob(tx, job.id, 'done');
         await resolve();
         return { kind: 'finished' as const };
@@ -402,7 +508,7 @@ export class Orchestrator {
         },
       ]);
 
-      const handoff = await this.buildHandoff(tx, {
+      const { handoff, inputArtifacts } = await this.buildHandoff(tx, {
         task,
         runId: run.id,
         agentId: agent.id,
@@ -427,6 +533,7 @@ export class Orchestrator {
         dailyLimitUsd: limit?.toString() ?? null,
         budgetUsd,
         handoff,
+        inputArtifacts,
       };
     }, TX_OPTIONS);
   }
@@ -442,24 +549,55 @@ export class Orchestrator {
       maxTokens: number | null;
       budgetUsd: string;
     },
-  ): Promise<TaskHandoff> {
+  ): Promise<{ handoff: TaskHandoff; inputArtifacts: InputArtifactRef[] }> {
     const { task } = input;
     const parent = task.parentTaskId
       ? await tx.task.findUnique({ where: { id: task.parentTaskId }, select: { output: true } })
       : null;
     const dependencies = await tx.taskDependency.findMany({
-      where: { taskId: task.id },
-      select: { dependsOn: { select: { title: true, assigneeRole: true, status: true, output: true } } },
+      where: { taskId: task.id, dependsOn: { status: 'succeeded' } },
+      select: {
+        dependsOn: {
+          select: {
+            id: true,
+            title: true,
+            assigneeRole: true,
+            artifacts: {
+              orderBy: { version: 'desc' },
+              take: 1,
+              select: { id: true, kind: true, version: true, title: true, schemaId: true, storageKey: true, sha256: true },
+            },
+          },
+        },
+      },
+      orderBy: { dependsOnTaskId: 'asc' },
     });
     const ceoSummary = (parent?.output as Partial<CeoDelegationOutput> | null)?.summary;
     const summary = [`Project "${task.project.name}".`, ceoSummary ? `CEO plan: ${ceoSummary}` : 'You are the first agent on this project.'].join(' ');
     const requiredInputs: Record<string, unknown> = task.parentTaskId === null ? {} : { projectBrief: task.project.brief };
-    const dependencyOutputs = dependencies
-      .filter((d) => d.dependsOn.status === 'succeeded')
-      .map((d) => ({ title: d.dependsOn.title, role: d.dependsOn.assigneeRole, output: d.dependsOn.output }));
-    if (dependencyOutputs.length > 0) requiredInputs.dependencyOutputs = dependencyOutputs;
+    // REQ-9: refs only here (inside the transaction); content is loaded through the store after commit. A dependency
+    // with an artifact is passed only as that artifact, never also as its raw output.
+    const inputArtifacts: InputArtifactRef[] = dependencies
+      .flatMap((d) => d.dependsOn.artifacts)
+      .map((a) => ({
+        artifactId: a.id,
+        kind: a.kind,
+        version: a.version,
+        title: a.title,
+        schemaId: a.schemaId as AgentOutputSchemaId,
+        storageKey: a.storageKey,
+        sha256: a.sha256,
+      }))
+      .sort((a, b) => ARTIFACT_KINDS.indexOf(a.kind) - ARTIFACT_KINDS.indexOf(b.kind) || a.artifactId.localeCompare(b.artifactId));
+    const withoutArtifact = dependencies.filter((d) => d.dependsOn.artifacts.length === 0).map((d) => d.dependsOn.id);
+    if (withoutArtifact.length > 0) {
+      const outputs = await tx.task.findMany({ where: { id: { in: withoutArtifact } }, select: { title: true, assigneeRole: true, output: true }, orderBy: { id: 'asc' } });
+      requiredInputs.dependencyOutputs = outputs.map((d) => ({ title: d.title, role: d.assigneeRole, output: d.output }));
+    }
+    // What this attempt was given (the latest attempt wins).
+    await tx.task.update({ where: { id: task.id }, data: { artifactInputIds: inputArtifacts.map((a) => a.artifactId) } });
 
-    return {
+    const handoff: TaskHandoff = {
       handoffId: input.runId,
       organizationId: task.organizationId,
       projectId: task.projectId,
@@ -468,7 +606,10 @@ export class Orchestrator {
       toAgentId: input.agentId,
       agentConfigVersionId: input.agentConfigVersionId,
       objective: task.objective,
-      context: { summary, artifactRefs: [] },
+      context: {
+        summary,
+        artifactRefs: inputArtifacts.map((a) => ({ artifactId: a.artifactId, kind: a.kind, version: a.version, storageKey: a.storageKey, sha256: a.sha256 })),
+      },
       requiredInputs,
       expectedOutput: { schemaId: input.schemaId, schemaVersion: AGENT_OUTPUT_SCHEMAS[input.schemaId].version },
       acceptanceCriteria: task.acceptanceCriteria,
@@ -480,6 +621,7 @@ export class Orchestrator {
       },
       idempotencyKey: taskIdempotencyKey(task.id),
     };
+    return { handoff, inputArtifacts };
   }
 
   /**
@@ -487,12 +629,68 @@ export class Orchestrator {
    * task. Without the lease, or for a task already terminal, only cost and events are recorded (idempotent).
    */
   async completeRun(job: ClaimedJob, started: StartedRun, result: AgentRunResult): Promise<ProcessOutcome> {
-    const outcome = await this.recordCompletion(job, started, result);
+    const { result: checked, stored } = await this.prepareAcceptance(started, result);
+    const outcome = await this.recordCompletion(job, started, checked, stored);
     if (result.calls.length > 0) await this.enforceOrganizationLimit(started.organizationId, result);
     return outcome;
   }
 
-  private async recordCompletion(job: ClaimedJob, started: StartedRun, result: AgentRunResult): Promise<ProcessOutcome> {
+  /**
+   * Before the completion transaction (REQ-10, REQ-14): re-run Zod, the size cap and the acceptance checks on a
+   * "succeeded" result (a mismatch is `validation_error`, not retryable), then write a planning output's object to
+   * the store. The object is written before the row that references it: if the run is then not accepted (lost lease,
+   * cancelled project, budget) or the transaction fails, an orphan object remains for `artifacts:gc`, never a row
+   * without content. A failed write fails the run `storage_error` (retryable); its paid calls are still recorded.
+   */
+  private async prepareAcceptance(
+    started: StartedRun,
+    result: AgentRunResult,
+  ): Promise<{ result: AgentRunResult; stored: StoredArtifact | null }> {
+    if (result.status !== 'succeeded') return { result, stored: null };
+    const schemaId = started.handoff.expectedOutput.schemaId;
+    const log = runLogger(this.logger, { organizationId: started.organizationId, runId: started.runId, traceId: started.traceId });
+    const check = validateAgentOutput(schemaId, result.output, started.acceptanceContext ?? {});
+    if (!check.ok) {
+      log.warn({ issueCount: check.issues.length }, 'Output failed the orchestrator re-check');
+      return {
+        result: {
+          ...result,
+          status: 'failed',
+          output: undefined,
+          failure: {
+            category: 'validation_error',
+            message: `The orchestrator rejected the agent's output (${check.issues[0] ?? 'invalid'}).`.slice(0, 500),
+            retryable: false,
+          },
+        },
+        stored: null,
+      };
+    }
+    const kind = artifactKindForSchema(schemaId);
+    if (!kind) return { result: { ...result, output: check.value }, stored: null };
+    const artifactId = uuidv7();
+    const storageKey = artifactStorageKey({ organizationId: started.organizationId, projectId: started.projectId, artifactId });
+    try {
+      const { sha256, size } = await this.artifactStore.put(storageKey, Buffer.from(JSON.stringify(check.value), 'utf8'));
+      return {
+        result: { ...result, output: check.value },
+        stored: { artifactId, kind, schemaId, schemaVersion: AGENT_OUTPUT_SCHEMAS[schemaId].version, storageKey, sha256, sizeBytes: size },
+      };
+    } catch (error) {
+      log.error({ artifactId, taskId: started.taskId, code: error instanceof ArtifactStoreError ? error.code : 'unknown' }, 'Could not store the artifact');
+      return {
+        result: {
+          ...result,
+          status: 'failed',
+          output: undefined,
+          failure: { category: 'storage_error', message: 'The document could not be saved; the task will be retried.', retryable: true },
+        },
+        stored: null,
+      };
+    }
+  }
+
+  private async recordCompletion(job: ClaimedJob, started: StartedRun, result: AgentRunResult, stored: StoredArtifact | null): Promise<ProcessOutcome> {
     const log = runLogger(this.logger, { organizationId: started.organizationId, runId: started.runId, traceId: started.traceId });
     const outcome = await this.prisma.$transaction(async (tx): Promise<ProcessOutcome> => {
       const locked = await lockJob(tx, job.id);
@@ -604,6 +802,44 @@ export class Orchestrator {
       if (result.status === 'succeeded') {
         await finishRun({ status: 'succeeded' });
         await transitionTask(tx, task.id, 'running', 'succeeded', { output: result.output as Prisma.InputJsonValue });
+        if (stored) {
+          // Version per task, computed under the project lock taken above.
+          const latest = await tx.artifact.aggregate({ where: { taskId: task.id }, _max: { version: true } });
+          const version = (latest._max.version ?? 0) + 1;
+          await tx.artifact.create({
+            data: {
+              id: stored.artifactId,
+              organizationId: started.organizationId,
+              projectId: started.projectId,
+              taskId: task.id,
+              runId: started.runId,
+              kind: stored.kind,
+              schemaId: stored.schemaId,
+              schemaVersion: stored.schemaVersion,
+              version,
+              title: task.title,
+              storageKey: stored.storageKey,
+              sha256: stored.sha256,
+              sizeBytes: stored.sizeBytes,
+              createdByAgentId: started.agentId,
+            },
+          });
+          await writeEvents(tx, eventCtx, [
+            {
+              type: 'artifact.created',
+              payload: { artifactId: stored.artifactId, kind: stored.kind, version, sizeBytes: stored.sizeBytes, sha256: stored.sha256 },
+            },
+          ]);
+        }
+        if (started.role === 'ENGINEERING_LEAD') {
+          await createEngineeringTasks(tx, {
+            organizationId: started.organizationId,
+            projectId: started.projectId,
+            parentTaskId: task.id,
+            engineeringLeadAgentId: started.agentId,
+            output: result.output as EngineeringLeadTechnicalPlanOutput,
+          });
+        }
         if (started.role === 'CEO') {
           await createDelegatedTasks(tx, {
             organizationId: started.organizationId,
