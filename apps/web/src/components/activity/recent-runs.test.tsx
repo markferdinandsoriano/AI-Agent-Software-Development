@@ -87,3 +87,16 @@ describe('RecentRuns', () => {
     expect(screen.getByText(/One call was stopped mid-way; its cost isn’t known and isn’t included\.$/)).toBeInTheDocument();
   });
 });
+
+describe('RecentRuns: review runs (Phase 5 ux §13.1)', () => {
+  it('labels a review run with its round and links its coding run, and explains a run waiting for a decision', () => {
+    const coding = activity({ status: 'needs_input', qualityGateApprovalId: '0190a000-0000-7000-8000-0000000000dd', agent: { ...ba, name: 'Bo Backend' } });
+    const reviewRun = activity({ purpose: 'security_review', parentRunId: coding.id, round: 1, agent: { ...ba, name: 'Sam Security' } });
+    render(<RecentRuns runs={[reviewRun, coding]} manage />);
+    expect(screen.getByText('Security review · round 1')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Bo Backend’s run' })).toHaveAttribute('href', `#run-${coding.id}-toggle`);
+    expect(screen.getByText('Waiting for decision')).toBeInTheDocument();
+    expect(screen.getByText(/The run stopped with blocking defects for an owner or admin to decide\. It made no further model calls\./)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Review the decision' })).toHaveAttribute('href', '/approvals#approval-0190a000-0000-7000-8000-0000000000dd');
+  });
+});

@@ -38,6 +38,11 @@ describe('describeBoardChanges', () => {
 });
 
 describe('describeActivityChanges', () => {
+  it('doesn’t announce review runs starting, and ends them with the review word (Phase 5 ux §13.1)', () => {
+    const before = { running: [{ id: 'r1', agent: 'Sam', task: 'API', purpose: 'security_review' }], statuses: { r1: 'running' } };
+    const after = { running: [{ id: 'r2', agent: 'Quinn', task: 'API', purpose: 'qa_review' }], statuses: { r1: 'succeeded', r2: 'running' } };
+    expect(describeActivityChanges(before, after)).toBe('Sam’s security review of “API” finished.');
+  });
   it('announces runs that start and finish, never costs', () => {
     const before = { running: [{ id: 'r1', agent: 'Bea', task: 'Spec' }], statuses: { r1: 'running' } };
     const after = { running: [{ id: 'r2', agent: 'Chief', task: 'Plan' }], statuses: { r1: 'succeeded', r2: 'running' } };

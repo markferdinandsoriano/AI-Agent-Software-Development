@@ -247,6 +247,24 @@ export interface OutcomeNote {
   artifactsLink: boolean;
   /** Show "Open the repository" (pull requests merged into main). */
   repositoryLink?: boolean;
+  /** Phase 5: links to the project's accepted and open defects. */
+  defectLinks?: { accepted: boolean; open: boolean };
+}
+
+/** Phase 5 rows recorded before security and QA agents could run: retryable now (§9.4, REQ-17). */
+const LEGACY_PHASE_5 = new Set(['role_not_runnable_until_phase_5', 'dependency_not_runnable_until_phase_5']);
+
+function legacyPhase5Sentence(n: number): string {
+  return `${plural(n, 'security or QA task was', 'security or QA tasks were')} recorded before those agents could run; an owner or admin can retry ${n === 1 ? 'it' : 'them'} now.`;
+}
+
+/** " {a} defects were accepted by an owner or admin. {o} lower-severity defects remain open." (§9.4). */
+function defectSentences(defects: { accepted: number; open: number } | undefined): string {
+  if (!defects) return '';
+  const parts: string[] = [];
+  if (defects.accepted > 0) parts.push(`${plural(defects.accepted, 'defect was', 'defects were')} accepted by an owner or admin.`);
+  if (defects.open > 0) parts.push(`${plural(defects.open, 'lower-severity defect remains', 'lower-severity defects remain')} open.`);
+  return parts.length > 0 ? ` ${parts.join(' ')}` : '';
 }
 
 interface OutcomeTask {
@@ -260,9 +278,11 @@ interface OutcomeTask {
 }
 
 /** The static note shown once a project is completed or failed; null otherwise (the status banner covers the rest). */
-export function outcomeNote(status: string, tasks: readonly OutcomeTask[], manage: boolean): OutcomeNote | null {
+export function outcomeNote(status: string, tasks: readonly OutcomeTask[], manage: boolean, defects?: { accepted: number; open: number }): OutcomeNote | null {
   const artifactsLink = tasks.some((t) => (t.artifacts?.length ?? 0) > 0);
   if (status === 'completed') {
+    const defectText = defectSentences(defects);
+    const defectLinks = defects && (defects.accepted > 0 || defects.open > 0) ? { defectLinks: { accepted: defects.accepted > 0, open: defects.open > 0 } } : {};
     const roleOf = new Map(tasks.filter((t) => t.id !== undefined).map((t) => [t.id, t.assigneeRole]));
     const rejected = tasks.filter((t) => t.status === 'cancelled' && t.blockedReason === 'plan_rejected');
     const technical = rejected.filter((t) => t.parentTaskId !== undefined && t.parentTaskId !== null && roleOf.get(t.parentTaskId) === 'ENGINEERING_LEAD');
@@ -284,16 +304,18 @@ export function outcomeNote(status: string, tasks: readonly OutcomeTask[], manag
     const n = waiting.length;
     const listed = n === 1 ? 'it’s' : 'they’re';
     const merged = tasks.filter((t) => t.latestPullRequest?.status === 'merged').length;
+    const legacy5 = waiting.filter((t) => t.blockedReason !== null && LEGACY_PHASE_5.has(t.blockedReason)).length;
     if (merged > 0) {
-      const phase5 = n > 0 ? ` ${plural(n, 'task is', 'tasks are')} waiting for roles that run in Phase 5; ${listed} listed below as blocked.` : '';
+      const phase5 = legacy5 > 0 ? ` ${legacyPhase5Sentence(legacy5)}` : '';
       return {
         tone: 'info',
-        text: `Completed. ${plural(merged, 'pull request', 'pull requests')} merged into main.${phase5}`,
+        text: `Completed. ${plural(merged, 'pull request', 'pull requests')} merged into main.${phase5}${defectText}`,
         artifactsLink,
         repositoryLink: true,
+        ...defectLinks,
       };
     }
-    if (n === 0) return { tone: 'info', text: 'Completed. Every task finished and its output was accepted.', artifactsLink };
+    if (n === 0) return { tone: 'info', text: `Completed. Every task finished and its output was accepted.${defectText}`, artifactsLink, ...defectLinks };
     if (waiting.every((t) => t.blockedReason === LEGACY_PHASE_3)) {
       return {
         tone: 'info',
@@ -305,14 +327,15 @@ export function outcomeNote(status: string, tasks: readonly OutcomeTask[], manag
     if (waiting.some((t) => t.blockedReason === LEGACY_PHASE_3 || t.blockedReason === LEGACY_PHASE_4)) {
       return {
         tone: 'info',
-        text: `Completed. ${saved}${plural(n, 'task is', 'tasks are')} kept as a record: recorded before ${n === 1 ? 'its role' : 'their roles'} could run, or waiting for roles that run in Phase 5; ${listed} listed below as blocked.`,
+        text: `Completed. ${saved}${plural(n, 'task is', 'tasks are')} kept as a record: recorded before ${n === 1 ? 'its role' : 'their roles'} could run; ${listed} listed below as blocked.`,
         artifactsLink,
       };
     }
     return {
       tone: 'info',
-      text: `Completed. ${saved}${plural(n, 'task is', 'tasks are')} waiting for roles that run in Phase 5; ${listed} listed below as blocked.`,
+      text: `Completed. ${saved}${legacyPhase5Sentence(n)}${defectText}`,
       artifactsLink,
+      ...defectLinks,
     };
   }
   if (status === 'failed') {

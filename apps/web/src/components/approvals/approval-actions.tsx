@@ -177,7 +177,7 @@ function RejectDialog({ approvalId, projectId, projectName, delegated, nextAppro
       triggerName={text.rejectName}
       title={text.dialogTitle}
       description={text.dialogDescription}
-      hint="Everyone in the organization can read this on the Approvals page. Up to 1,000 characters."
+      hint="Owners and admins can read this on the Approvals page. Up to 1,000 characters."
       submitLabel={text.submitReject}
       submitVariant="destructive"
       pendingLabel="Rejecting…"
@@ -218,7 +218,7 @@ export function QualityGateActions({
         triggerClassName="w-full sm:w-auto"
         title={`Accept ${defectCount} blocking ${defectCount === 1 ? 'defect' : 'defects'} and merge pull request #${pullRequestNumber}?`}
         description="Each listed defect is marked accepted with your reason, and the change merges into main without another review. You can’t undo a merge from here."
-        hint="Saved on each accepted defect. Members of the organization can read it there. Up to 1,000 characters."
+        hint="Saved on each accepted defect. Owners and admins can read it there. Up to 1,000 characters."
         submitLabel="Accept and merge"
         submitVariant="primary"
         pendingLabel="Accepting…"
@@ -232,7 +232,7 @@ export function QualityGateActions({
         triggerClassName="w-full sm:w-auto"
         title={`Reject pull request #${pullRequestNumber} for “${taskTitle}”?`}
         description="The pull request closes without merging, its open defects are marked obsolete, and the task fails. You can’t undo this, but an owner or admin can retry the task from the latest main."
-        hint="Everyone in the organization can read this on the Approvals page. Up to 1,000 characters."
+        hint="Owners and admins can read this on the Approvals page. Up to 1,000 characters."
         submitLabel="Reject pull request"
         submitVariant="destructive"
         pendingLabel="Rejecting…"

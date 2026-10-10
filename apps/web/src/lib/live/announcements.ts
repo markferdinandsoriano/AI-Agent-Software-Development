@@ -143,7 +143,8 @@ export function describeBoardChanges(previous: BoardSnapshot, next: BoardSnapsho
 // Agent Activity -----------------------------------------------------------------------------------------------
 
 export interface ActivitySnapshot {
-  running: { id: string; agent: string; task: string }[];
+  /** `purpose` (Phase 5): review runs are not announced when they start, and end with the review word. */
+  running: { id: string; agent: string; task: string; purpose?: string }[];
   /** Run statuses of the runs on the page (recent runs and running now). */
   statuses: Record<string, string>;
 }
@@ -152,9 +153,16 @@ export function describeActivityChanges(previous: ActivitySnapshot, next: Activi
   const wasRunning = new Set(previous.running.map((run) => run.id));
   const isRunning = new Set(next.running.map((run) => run.id));
   const changes: string[] = [];
-  for (const run of next.running) if (!wasRunning.has(run.id)) changes.push(`${run.agent} started “${run.task}”.`);
+  for (const run of next.running) {
+    // Two review runs start per round: announcing them would double the noise (Phase 5 ux §13.1).
+    if (!wasRunning.has(run.id) && (run.purpose ?? 'task') === 'task') changes.push(`${run.agent} started “${run.task}”.`);
+  }
   for (const run of previous.running) {
     if (isRunning.has(run.id)) continue;
+    if (run.purpose === 'security_review' || run.purpose === 'qa_review') {
+      changes.push(`${run.agent}’s ${run.purpose === 'security_review' ? 'security' : 'QA'} review of “${run.task}” finished.`);
+      continue;
+    }
     const status = next.statuses[run.id];
     changes.push(status ? `${run.agent} finished “${run.task}”: ${runStatusBadge(status).label.toLowerCase()}.` : `${run.agent} finished “${run.task}”.`);
   }

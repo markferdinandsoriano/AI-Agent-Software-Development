@@ -11,6 +11,7 @@ import {
   type EngineerCodeChangeOutput,
   type ProductManagerBacklogOutput,
   type ProjectTask,
+  type QaTestPlanOutput,
   type UiUxDesignSpecOutput,
 } from '@aico/shared';
 import { Badge } from '@aico/ui';
@@ -213,6 +214,27 @@ function DesignSpecOutput({ output, artifact }: { output: UiUxDesignSpecOutput; 
   );
 }
 
+/** The QA test plan (Phase 5 ux §9.3): summary, counts and the full document. */
+function TestPlanOutput({ output, artifact }: { output: QaTestPlanOutput; artifact: ArtifactRefDto | undefined }) {
+  const tasks = new Set(output.testCases.flatMap((testCase) => testCase.taskKeys)).size;
+  return (
+    <div className="grid gap-1">
+      <OutputHeading>Summary</OutputHeading>
+      <p className={PROSE}>{output.summary}</p>
+      <p className="text-sm text-muted-foreground">
+        {plural(output.testCases.length, 'test case', 'test cases')} for {plural(tasks, 'task', 'tasks')}.
+      </p>
+      {artifact ? (
+        <Link href={`/artifacts/${artifact.id}`} className={LINK}>
+          Read the full test plan
+        </Link>
+      ) : null}
+    </div>
+  );
+}
+
+const RATIONALE_PREVIEW = 300;
+
 /** Frontend and backend (§11.4): the agent's summary, its pull request and the code-change document. */
 function CodeChangeOutput({
   output,
@@ -223,6 +245,21 @@ function CodeChangeOutput({
   artifact: ArtifactRefDto | undefined;
   pullRequest: { id: string; number: number } | null;
 }) {
+  // A SECURITY or QA result with no change (Phase 5 ux §12.3): the reason, shortened, and the full document.
+  if (output.noChangeRationale) {
+    const text = output.noChangeRationale;
+    return (
+      <div className="grid gap-1">
+        <OutputHeading>No change needed</OutputHeading>
+        <p className={PROSE}>{text.length > RATIONALE_PREVIEW ? `${text.slice(0, RATIONALE_PREVIEW)}…` : text}</p>
+        {artifact ? (
+          <Link href={`/artifacts/${artifact.id}#no-change`} className={LINK}>
+            Read the full reason
+          </Link>
+        ) : null}
+      </div>
+    );
+  }
   return (
     <div className="grid gap-1">
       <OutputHeading>Summary</OutputHeading>
@@ -271,6 +308,8 @@ export function TaskOutput({
       return <DesignSpecOutput output={parsed.data} artifact={latest(artifacts)} />;
     case 'engineer.code_change':
       return <CodeChangeOutput output={parsed.data} artifact={latest(artifacts)} pullRequest={pullRequest} />;
+    case 'qa.test_plan':
+      return <TestPlanOutput output={parsed.data} artifact={latest(artifacts)} />;
     default:
       return <RawOutput output={output} />;
   }

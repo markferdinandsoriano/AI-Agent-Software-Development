@@ -91,7 +91,7 @@ export function ResolutionForm({ defectId, projectId, pullRequestId, title }: { 
           value={reason}
           onChange={(event) => setReason(event.target.value)}
           describedBy={`${id}-count`}
-          hint="Members of the organization can read this on the defect. Up to 1,000 characters."
+          hint="Owners and admins can read this on the defect. Up to 1,000 characters."
           errors={errorsFor(state, 'reason')}
         />
         <p id={`${id}-count`} className={`text-xs tabular-nums ${tooLong ? 'text-destructive' : 'text-muted-foreground'}`}>

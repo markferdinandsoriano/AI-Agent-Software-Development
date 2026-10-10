@@ -189,3 +189,13 @@ describe('describeStatusChanges: Phase 4 (ux §7.5)', () => {
     );
   });
 });
+
+describe('describeStatusChanges: quality gates (Phase 5 ux §9.4)', () => {
+  it('says a task waits for a quality-gate decision, never a plan', () => {
+    const task = (status: string) => ({ id: 't', title: 'Build the API', status, parentTaskId: 'p', approvalKind: status === 'awaiting_approval' ? 'quality_gate' : null });
+    expect(describeStatusChanges({ project: 'active', tasks: [task('running')] }, { project: 'active', tasks: [task('awaiting_approval')] })).toBe(
+      '“Build the API” is waiting for a quality-gate decision.',
+    );
+    expect(describeStatusChanges({ project: 'active', tasks: [task('awaiting_approval')] }, { project: 'active', tasks: [task('pending')] })).toBe('');
+  });
+});

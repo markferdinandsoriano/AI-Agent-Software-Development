@@ -296,7 +296,7 @@ export function EngineeringTaskBlock({ task, ctx }: { task: ProjectTask; ctx: En
         {runs.length > 0 ? (
           <>
             <span aria-hidden="true">·</span>
-            <span className="tabular-nums">Cost {formatUsd(sumUsd(runs.map((run) => run.costUsd)))}</span>
+            <span className="tabular-nums">Cost {formatUsd(sumUsd(runs.flatMap((run) => [run.costUsd, run.reviewCostUsd])))}</span>
           </>
         ) : null}
       </p>

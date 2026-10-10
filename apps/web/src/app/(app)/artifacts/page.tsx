@@ -21,7 +21,7 @@ export const metadata: Metadata = { title: 'Artifacts' };
 
 const TITLE = 'Artifacts';
 const DESCRIPTION =
-  'Documents written by your agents: requirements, backlogs and technical plans, design specs, and summaries of code changes. Each one is a fixed version you can read and download.';
+  'Documents written by your agents: requirements, backlogs, technical plans, test plans, design specs and summaries of code changes. Each one is a fixed version you can read and download.';
 const LINK = 'underline underline-offset-4';
 
 type Props = { searchParams: Promise<{ projectId?: string; kind?: string; cursor?: string }> };

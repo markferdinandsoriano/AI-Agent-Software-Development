@@ -7,6 +7,7 @@ import { artifactRefLabel } from '@/lib/artifacts/format';
 import { formatDateTime } from '@/lib/format';
 import { taskAnchorId } from '@/lib/projects/format';
 import { ArtifactContent } from './artifact-content';
+import type { PlanTaskRef } from './test-plan-document';
 import { KindBadge } from './kind-badge';
 
 const LINK = 'inline-block py-0.5 underline underline-offset-4 [overflow-wrap:anywhere]';
@@ -94,6 +95,11 @@ function VersionNav({ artifact }: { artifact: ArtifactDetail }) {
   );
 }
 
+/** A SECURITY or QA result with no change (ADR 0014): `delivery` null and `noChange` set. */
+function hasNoChange(content: unknown): boolean {
+  return typeof content === 'object' && content !== null && 'noChange' in content && (content as { noChange?: unknown }).noChange != null;
+}
+
 function About({ artifact }: { artifact: ArtifactDetail }) {
   const agent = artifact.createdByAgent;
   return (
@@ -129,6 +135,12 @@ function About({ artifact }: { artifact: ArtifactDetail }) {
             </ul>
           )}
         </dd>
+        {artifact.kind === 'code_change' && !artifact.pullRequest && hasNoChange(artifact.content) ? (
+          <>
+            <dt className="text-muted-foreground">Result</dt>
+            <dd>No change needed</dd>
+          </>
+        ) : null}
         {artifact.pullRequest ? (
           <>
             <dt className="text-muted-foreground">Pull request</dt>
@@ -154,6 +166,9 @@ export function caveatFor(kind: string): string {
   if (kind === 'design_spec') {
     return 'Written by an AI agent and checked only for format and for story ids that exist in the backlog. Review it before acting on it.';
   }
+  if (kind === 'test_plan') {
+    return 'Written by the QA agent and checked only for format and for requirement, story and task ids that exist. It describes tests to write; it doesn’t prove they exist. Review it before relying on it.';
+  }
   if (kind === 'code_change') {
     return 'Written by an AI agent. The files changed come from the commit, not from the agent; the summary, approach and test list are the agent’s own account. Review them before relying on them.';
   }
@@ -161,7 +176,7 @@ export function caveatFor(kind: string): string {
 }
 
 /** One verified artifact (ux spec §4.1): header, versions, provenance, caveat, then the document. */
-export function ArtifactDetailView({ artifact }: { artifact: ArtifactDetail }) {
+export function ArtifactDetailView({ artifact, planTasks = [] }: { artifact: ArtifactDetail; planTasks?: readonly PlanTaskRef[] }) {
   return (
     <>
       <Header artifact={artifact} />
@@ -169,7 +184,14 @@ export function ArtifactDetailView({ artifact }: { artifact: ArtifactDetail }) {
         {artifact.versions.length > 1 ? <VersionNav artifact={artifact} /> : null}
         <About artifact={artifact} />
         <p className="max-w-prose text-sm text-muted-foreground">{caveatFor(artifact.kind)}</p>
-        <ArtifactContent schemaId={artifact.schemaId} content={artifact.content} selfKind={artifact.kind} inputs={artifact.inputArtifacts} />
+        <ArtifactContent
+          schemaId={artifact.schemaId}
+          content={artifact.content}
+          selfKind={artifact.kind}
+          inputs={artifact.inputArtifacts}
+          planTasks={planTasks}
+          pullRequestId={artifact.pullRequest?.id ?? null}
+        />
         <Link href="/artifacts" className="w-fit py-1 text-sm underline underline-offset-4">
           Back to artifacts
         </Link>

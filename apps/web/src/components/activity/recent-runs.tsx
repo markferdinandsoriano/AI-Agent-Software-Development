@@ -7,7 +7,8 @@ import { type ActivityRun, type RunEvent, runEventListResponseSchema } from '@ai
 import { Button, Skeleton, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableRowHeader } from '@aico/ui';
 import { RunStatusBadge, TestTransportBadge } from '@/components/projects/status-badges';
 import { formatDateTime } from '@/lib/format';
-import { failureExplanation, formatDuration, formatTokens, formatUsd, taskAnchorId } from '@/lib/projects/format';
+import { failureExplanation, formatDuration, formatTokens, formatUsd, needsInputExplanation, taskAnchorId } from '@/lib/projects/format';
+import { roundWord, runPurposeWord } from '@/lib/quality/format';
 import { describeRunEvent } from '@/lib/runs/format';
 
 const COLUMNS = 8;
@@ -72,7 +73,8 @@ function Timeline({ run, events, onRetry }: { run: ActivityRun; events: Events |
  * Recent runs with an expandable event timeline per run (ux spec §4.3–4.4). Open rows and loaded events are kept by
  * run id across live refreshes; an open timeline is refetched when its run changes.
  */
-export function RecentRuns({ runs }: { runs: ActivityRun[] }) {
+export function RecentRuns({ runs, manage = false }: { runs: ActivityRun[]; manage?: boolean }) {
+  const byId = new Map(runs.map((run) => [run.id, run]));
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
   const [events, setEvents] = useState<Record<string, Events>>({});
   const signatures = useRef(new Map<string, string>());
@@ -124,7 +126,9 @@ export function RecentRuns({ runs }: { runs: ActivityRun[] }) {
       <TableBody>
         {runs.map((run) => {
           const isOpen = open.has(run.id);
-          const explanation = failureExplanation(run, { role: run.agent.role });
+          const explanation = failureExplanation(run, { role: run.agent.role }) ?? (run.status === 'needs_input' ? needsInputExplanation() : null);
+          const purpose = runPurposeWord(run.purpose);
+          const parent = run.parentRunId ? byId.get(run.parentRunId) : undefined;
           const duration = formatDuration(run);
           const started = run.startedAt ? formatDateTime(run.startedAt) : null;
           const Chevron = isOpen ? ChevronDown : ChevronRight;
@@ -145,6 +149,11 @@ export function RecentRuns({ runs }: { runs: ActivityRun[] }) {
                     <Chevron aria-hidden="true" className="size-4 shrink-0" />
                     {run.startedAt ? <time dateTime={run.startedAt}>{started}</time> : 'Not started'}
                   </button>
+                  {purpose ? (
+                    <span className="block text-xs text-muted-foreground">
+                      {purpose} · {roundWord(run.round)}
+                    </span>
+                  ) : null}
                 </TableRowHeader>
                 <TableCell className={WIDE}>
                   <Link href={`/organization/agents/${run.agent.id}`} className={LINK}>
@@ -156,6 +165,18 @@ export function RecentRuns({ runs }: { runs: ActivityRun[] }) {
                     {run.taskTitle}
                   </Link>
                   <span className="block text-xs text-muted-foreground [overflow-wrap:anywhere]">{run.projectName}</span>
+                  {purpose && run.parentRunId ? (
+                    <span className="block text-xs text-muted-foreground">
+                      Reviewing{' '}
+                      {parent ? (
+                        <a href={`#run-${parent.id}-toggle`} className="inline-block py-0.5 underline underline-offset-4">
+                          {parent.agent.name}’s run
+                        </a>
+                      ) : (
+                        'the coding run'
+                      )}
+                    </span>
+                  ) : null}
                   <span className="block text-xs text-muted-foreground sm:hidden">
                     {run.agent.name} · attempt {run.attempt}
                   </span>
@@ -178,6 +199,14 @@ export function RecentRuns({ runs }: { runs: ActivityRun[] }) {
                 <TableRow className={isOpen ? 'border-b-0' : undefined}>
                   <TableCell colSpan={COLUMNS} className="pt-0 text-xs whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">
                     {explanation}
+                    {run.status === 'needs_input' ? (
+                      <>
+                        {' '}
+                        <Link href={run.qualityGateApprovalId ? `/approvals#approval-${run.qualityGateApprovalId}` : '/approvals'} className={LINK}>
+                          {manage ? 'Review the decision' : 'View the decision'}
+                        </Link>
+                      </>
+                    ) : null}
                   </TableCell>
                 </TableRow>
               ) : null}

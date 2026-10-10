@@ -51,8 +51,9 @@ const BLOCKED_SHORT: Record<string, string> = {
   role_not_runnable_until_phase_3: 'Recorded before its role could run',
   // Legacy rows (A-3): written before UI/UX, frontend and backend agents ran.
   role_not_runnable_until_phase_4: 'Recorded before its role could run',
-  role_not_runnable_until_phase_5: 'Runs in Phase 5',
-  dependency_not_runnable_until_phase_5: 'Waits on a Phase 5 task',
+  // Phase 5 ux §10.2: security and QA run now, so these are rows recorded before they could.
+  role_not_runnable_until_phase_5: 'Recorded before its role could run',
+  dependency_not_runnable_until_phase_5: 'Waits on an earlier-recorded task',
   no_eligible_agent: 'No agent available',
   dependency_not_satisfiable: 'Waiting on a task that can’t finish',
   agent_unavailable: 'Agent unavailable',

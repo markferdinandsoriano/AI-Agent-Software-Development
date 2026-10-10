@@ -27,6 +27,7 @@ const GUARDRAIL_PHRASES: Record<string, (path: string | undefined, reason: Guard
   tests_not_changed: (path) => `a test it listed isn’t part of the change${path ? ` (${path})` : ''}`,
   secret_detected: (path, reason) =>
     `it contains what looks like a secret${reason.ruleId ? ` (${secretRuleWord(reason.ruleId)})` : ''}${path ? ` in ${secretLocation(path, reason.line)}` : ''}. The value isn’t stored or shown`,
+  binary_file: (path) => `it added or changed a binary file${path ? ` (${path})` : ''}. Agents may add only png, jpg, gif, webp or ico images`,
   outside_role_scope: (path) => `a QA agent may change only test files and documentation, but it changed ${path ?? 'another file'}`,
 };
 
