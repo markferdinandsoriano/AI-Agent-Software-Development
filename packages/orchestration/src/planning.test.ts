@@ -37,7 +37,7 @@ async function setup(
 const requestsFor = (transport: FakeTransport, schemaId: string) => transport.requests.filter((r) => r.outputSchemaId === schemaId);
 
 /** The `<handoff>` JSON of a prompt. */
-function handoffData(prompt: string): { inputs: { artifacts?: { artifactId: string; version: number; ids: string[]; sha256: string; truncated: boolean; content: string }[]; dependencyOutputs?: unknown } } {
+function handoffData(prompt: string): { inputs: { artifacts?: { artifactId: string; version: number; ids: string[]; sha256: string; truncated: boolean; content: unknown }[]; dependencyOutputs?: unknown } } {
   const match = /<handoff>\n([\s\S]*?)\n<\/handoff>/.exec(prompt);
   return JSON.parse(match![1]!) as ReturnType<typeof handoffData>;
 }
@@ -123,10 +123,12 @@ describe('input artifacts (AC-5, AC-6)', () => {
         sha256: requirements.sha256,
         ids: ['US-1', 'US-2', 'FR-1', 'FR-2', 'NFR-1'],
         truncated: false,
-        content: expect.any(String),
+        content: FAKE_OUTPUTS['business_analyst.requirements'],
       },
     ]);
-    expect(JSON.parse(pm.inputs.artifacts![0]!.content)).toEqual(FAKE_OUTPUTS['business_analyst.requirements']);
+    // Serialized once (P1): no doubly escaped quotes.
+    expect(pmRequest!.prompt).not.toContain('\\"userStories\\"');
+    expect(pmRequest!.prompt).toContain('"userStories":[');
     expect(pm.inputs.dependencyOutputs).toBeUndefined();
     expect(pmRequest!.prompt).not.toContain(requirements.storageKey);
     expect(pmRequest!.prompt).not.toContain('storageKey');
@@ -149,7 +151,7 @@ describe('input artifacts (AC-5, AC-6)', () => {
     await orch.drain();
     const [input] = handoffData(requestsFor(transport, 'product_manager.backlog')[0]!.prompt).inputs.artifacts!;
     expect(input!.truncated).toBe(true);
-    expect(input!.content).toMatch(/…\[truncated: \d+ of \d+ bytes, sha256 [0-9a-f]{64}\]$/);
+    expect(String(input!.content)).toMatch(/…\[truncated: \d+ of \d+ bytes, sha256 [0-9a-f]{64}\]$/);
     expect(input!.ids).toHaveLength(30 + 2 + 1);
     // The PM's references were checked against the full index: the fixture cites FR-1, FR-2 and NFR-1.
     expect((await prisma.project.findUniqueOrThrow({ where: { id: project.id } })).status).toBe('completed');
@@ -170,7 +172,7 @@ describe('input artifacts (AC-5, AC-6)', () => {
     await orch.drain();
     const [input] = handoffData(requestsFor(transport, 'product_manager.backlog')[0]!.prompt).inputs.artifacts!;
     expect(input).toMatchObject({ artifactId: id, version: 2 });
-    expect(input!.content).toContain('Revised requirements.');
+    expect(input!.content).toMatchObject({ summary: 'Revised requirements.' });
     expect((await taskFor('PRODUCT_MANAGER')).artifactInputIds).toEqual([id]);
   });
 });
@@ -255,8 +257,9 @@ describe('write ordering and orphans (AC-9)', () => {
     expect(await objectCount()).toBe(2);
   });
 
-  it('writes no row when the run goes over budget', async () => {
-    const { orch, taskFor, objectCount } = await setup({ company: { pm: { maxTokensPerRun: 10 } } });
+  it('writes no row when the run goes over budget after the call', async () => {
+    // The PM prompt is estimated well under 2000 tokens, but the fake call uses 3700.
+    const { orch, taskFor, objectCount } = await setup({ company: { pm: { maxTokensPerRun: 2000 } } });
     await orch.drain();
     const pmTask = await taskFor('PRODUCT_MANAGER');
     expect(pmTask).toMatchObject({ status: 'blocked', blockedReason: 'budget_exceeded' });
@@ -315,5 +318,31 @@ describe('storage failures (AC-10)', () => {
     expect((await taskFor('BUSINESS_ANALYST')).status).toBe('succeeded');
     expect(await prisma.artifact.count({ where: { taskId: baTask.id } })).toBe(1);
     expect((await prisma.project.findUniqueOrThrow({ where: { id: project.id } })).status).toBe('completed');
+  });
+});
+
+describe('pre-call prompt size check (P1)', () => {
+  it('ends a run whose prompt alone exceeds maxTokensPerRun with no model call and suspends the agent', async () => {
+    const base = FAKE_OUTPUTS['business_analyst.requirements'];
+    const large = {
+      ...base,
+      userStories: Array.from({ length: 30 }, (_, i) => ({ ...base.userStories[0]!, id: `US-${i + 1}`, iWant: 'w'.repeat(1700), soThat: 's'.repeat(1700) })),
+    };
+    expect(Buffer.byteLength(JSON.stringify(large))).toBeGreaterThan(100_000);
+    const respond: FakeResponder = (req) => (req.outputSchemaId === 'business_analyst.requirements' ? { kind: 'output', output: large } : { kind: 'fixture' });
+    const { orch, transport, taskFor, pm } = await setup({ respond, company: { pm: { maxTokensPerRun: 10_000 } } });
+    await orch.drain();
+    expect(requestsFor(transport, 'product_manager.backlog')).toHaveLength(0);
+    const pmTask = await taskFor('PRODUCT_MANAGER');
+    expect(pmTask).toMatchObject({ status: 'blocked', blockedReason: 'budget_exceeded' });
+    const run = await prisma.agentRun.findFirstOrThrow({ where: { taskId: pmTask.id } });
+    expect(run).toMatchObject({ status: 'budget_exceeded', retryable: false });
+    expect(run.failureMessage).toMatch(/no model call was made/);
+    expect(await prisma.costRecord.count({ where: { runId: run.id } })).toBe(0);
+    const blocked = await prisma.agentEvent.findFirstOrThrow({ where: { runId: run.id, type: 'budget.blocked' } });
+    expect(blocked.payload).toMatchObject({ phase: 'pre', scope: 'agent', reason: 'max_tokens_per_run', maxTokensPerRun: 10_000 });
+    expect((blocked.payload as { estimatedTokens: number }).estimatedTokens).toBeGreaterThan(10_000);
+    expect(await prisma.agent.findUniqueOrThrow({ where: { id: pm!.id } })).toMatchObject({ enabled: false, suspendedReason: 'max_tokens_per_run' });
+    expect(await prisma.artifact.count({ where: { taskId: pmTask.id } })).toBe(0);
   });
 });

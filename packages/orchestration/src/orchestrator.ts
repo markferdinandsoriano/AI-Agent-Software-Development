@@ -1,7 +1,8 @@
 import {
   type AgentRunResult,
-  type ArtifactInput,
+  type ArtifactSource,
   buildArtifactInputs,
+  estimatePromptTokens,
   MAX_MODEL_CALLS,
   type ModelTransport,
   runAgentTask,
@@ -110,6 +111,7 @@ export interface InputArtifactRef {
   schemaId: AgentOutputSchemaId;
   storageKey: string;
   sha256: string;
+  sizeBytes: number;
 }
 
 /** What completion writes for an accepted planning output: the object is already in the store. */
@@ -147,6 +149,11 @@ export interface StartedRun {
    * acceptance checks with it (REQ-14).
    */
   acceptanceContext?: OutputAcceptanceContext;
+  /**
+   * Set by `execute` when the assembled prompt alone is estimated over the agent's maxTokensPerRun (P1): the run ends
+   * budget_exceeded (max_tokens_per_run) with no model call, and the agent is suspended like after an over-limit call.
+   */
+  preflightBudget?: { estimatedTokens: number };
 }
 
 export type StartOutcome = StartedRun | { kind: 'finished' | 'skipped' | 'lost' | 'deferred' | 'cancelled' };
@@ -265,6 +272,19 @@ export class Orchestrator {
     const loaded = await this.loadInputs(started);
     if (!loaded.ok) return loaded.result;
     started.acceptanceContext = loaded.acceptanceContext;
+    if (started.maxTokensPerRun !== null) {
+      const estimatedTokens = estimatePromptTokens({ role: started.role, systemInstructions: started.systemInstructions, handoff: loaded.handoff });
+      if (estimatedTokens > started.maxTokensPerRun) {
+        started.preflightBudget = { estimatedTokens };
+        return {
+          status: 'failed',
+          failure: { category: 'policy_violation', message: 'The prompt is larger than the agent allows per run.', retryable: false },
+          calls: [],
+          events: [],
+          costUnknown: false,
+        };
+      }
+    }
     return runAgentTask({
       handoff: loaded.handoff,
       acceptanceContext: loaded.acceptanceContext,
@@ -285,19 +305,19 @@ export class Orchestrator {
     if (started.inputArtifacts.length === 0) {
       return { ok: true, handoff: started.handoff, acceptanceContext: citesInputs ? { referenceIds: [] } : {} };
     }
-    const loaded: (Omit<ArtifactInput, 'truncated'> & { kind: ArtifactKind })[] = [];
+    const loaded: ArtifactSource[] = [];
     for (const ref of started.inputArtifacts) {
       try {
-        const bytes = await this.artifactStore.get(ref.storageKey, ref.sha256);
-        const content = bytes.toString('utf8');
+        const bytes = await this.artifactStore.get(ref.storageKey, ref.sha256, { expectedSize: ref.sizeBytes });
+        const text = bytes.toString('utf8');
         loaded.push({
           artifactId: ref.artifactId,
           kind: ref.kind,
           version: ref.version,
           title: ref.title,
           sha256: ref.sha256,
-          ids: artifactStableIds(ref.schemaId, JSON.parse(content)),
-          content,
+          ids: artifactStableIds(ref.schemaId, JSON.parse(text)),
+          text,
         });
       } catch (error) {
         const code = error instanceof ArtifactStoreError ? error.code : 'parse';
@@ -565,7 +585,7 @@ export class Orchestrator {
             artifacts: {
               orderBy: { version: 'desc' },
               take: 1,
-              select: { id: true, kind: true, version: true, title: true, schemaId: true, storageKey: true, sha256: true },
+              select: { id: true, kind: true, version: true, title: true, schemaId: true, storageKey: true, sha256: true, sizeBytes: true },
             },
           },
         },
@@ -587,6 +607,7 @@ export class Orchestrator {
         schemaId: a.schemaId as AgentOutputSchemaId,
         storageKey: a.storageKey,
         sha256: a.sha256,
+        sizeBytes: a.sizeBytes,
       }))
       .sort((a, b) => ARTIFACT_KINDS.indexOf(a.kind) - ARTIFACT_KINDS.indexOf(b.kind) || a.artifactId.localeCompare(b.artifactId));
     const withoutArtifact = dependencies.filter((d) => d.dependsOn.artifacts.length === 0).map((d) => d.dependsOn.id);
@@ -608,7 +629,8 @@ export class Orchestrator {
       objective: task.objective,
       context: {
         summary,
-        artifactRefs: inputArtifacts.map((a) => ({ artifactId: a.artifactId, kind: a.kind, version: a.version, storageKey: a.storageKey, sha256: a.sha256 })),
+        // No storage key on the handoff (S7): only this process reads the store.
+        artifactRefs: inputArtifacts.map((a) => ({ artifactId: a.artifactId, kind: a.kind, version: a.version, sha256: a.sha256 })),
       },
       requiredInputs,
       expectedOutput: { schemaId: input.schemaId, schemaVersion: AGENT_OUTPUT_SCHEMAS[input.schemaId].version },
@@ -737,6 +759,9 @@ export class Orchestrator {
         const limit = started.dailyLimitUsd === null ? null : new Prisma.Decimal(started.dailyLimitUsd);
         budgetReason = checkPostCall({ runTokens, maxTokensPerRun: started.maxTokensPerRun, spentTodayUsd: spent, dailyLimitUsd: limit });
         budgetPayload = { runTokens, maxTokensPerRun: started.maxTokensPerRun, spentTodayUsd: spent.toFixed(6), dailyLimitUsd: started.dailyLimitUsd };
+      } else if (started.preflightBudget) {
+        budgetReason = 'max_tokens_per_run';
+        budgetPayload = { phase: 'pre', estimatedTokens: started.preflightBudget.estimatedTokens, maxTokensPerRun: started.maxTokensPerRun };
       }
       const suspendForBudget = async () => {
         if (!budgetReason) return;
@@ -777,8 +802,9 @@ export class Orchestrator {
       if (budgetReason) {
         await finishRun({
           status: 'budget_exceeded',
-          failureMessage:
-            budgetReason === 'max_tokens_per_run'
+          failureMessage: started.preflightBudget
+            ? `The prompt is about ${started.preflightBudget.estimatedTokens} tokens, over the agent's limit of ${started.maxTokensPerRun} per run; no model call was made.`
+            : budgetReason === 'max_tokens_per_run'
               ? `The run used ${String(budgetPayload.runTokens)} tokens, over the agent's limit of ${started.maxTokensPerRun}.`
               : 'The run pushed the agent over its daily cost limit.',
           retryable: false,

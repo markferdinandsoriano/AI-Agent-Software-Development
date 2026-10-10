@@ -81,6 +81,8 @@ export const RUN_EVENT_PREVIEW_FIELDS = [
   'limitSource',
   'runTokens',
   'maxTokensPerRun',
+  /** budget.blocked phase 'pre' with reason max_tokens_per_run: the prompt-size estimate (P1). */
+  'estimatedTokens',
   'status',
   'outcome',
   'failureCategory',

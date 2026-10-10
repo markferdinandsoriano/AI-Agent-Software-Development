@@ -404,11 +404,13 @@ function findPlanRuleIssues(output: CeoDelegationOutput): string[] {
 /** Data the orchestrator supplies for the checks that need more than the output itself (C-3). */
 export interface OutputAcceptanceContext {
   /**
-   * Stable ids the output may cite, taken from the full input artifacts (REQ-5, A-7). Undefined means there is no
-   * reference context (nothing is checked).
+   * Stable ids the output may cite, taken from the full input artifacts (REQ-5, A-7). Required for the PM and the Eng
+   * Lead: without it their output is rejected (fail closed, S2).
    */
   referenceIds?: readonly string[];
 }
+
+const MISSING_REFERENCE_CONTEXT = '(root): The input artifacts this output must cite were not supplied, so its references cannot be checked.';
 
 /**
  * Checks a schema-valid output against the rules Zod cannot see (C-3): the CEO plan rules (REQ-6) and the
@@ -422,7 +424,7 @@ export function findOutputAcceptanceIssues(schemaId: AgentOutputSchemaId, output
     case 'business_analyst.requirements':
       return [];
     case 'product_manager.backlog': {
-      if (!context.referenceIds) return [];
+      if (!context.referenceIds) return [MISSING_REFERENCE_CONTEXT];
       const allowed = new Set(context.referenceIds);
       const issues: string[] = [];
       const unknown = (path: string, ids: readonly string[]) => {
@@ -435,7 +437,7 @@ export function findOutputAcceptanceIssues(schemaId: AgentOutputSchemaId, output
       return issues;
     }
     case 'engineering_lead.technical_plan': {
-      if (!context.referenceIds) return [];
+      if (!context.referenceIds) return [MISSING_REFERENCE_CONTEXT];
       const allowed = new Set(context.referenceIds);
       const issues: string[] = [];
       (output as EngineeringLeadTechnicalPlanOutput).engineeringTasks.forEach((task, t) => {

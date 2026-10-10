@@ -257,7 +257,9 @@ describe('cross-artifact references (REQ-5, A-7)', () => {
     expect(findOutputAcceptanceIssues('engineering_lead.technical_plan', plan, { referenceIds: ['US-1', 'FR-1'] })).toEqual([
       'engineeringTasks.0.traceIds: Unknown trace id "ST-1" (not in the input artifacts).',
     ]);
-    // No reference context (an old run): nothing to check against.
-    expect(findOutputAcceptanceIssues('product_manager.backlog', fabricated, {})).toEqual([]);
+    // No reference context: fail closed (S2).
+    for (const [id, output] of [['product_manager.backlog', backlog], ['engineering_lead.technical_plan', plan]] as const) {
+      expect(findOutputAcceptanceIssues(id, output, {})).toEqual([expect.stringMatching(/were not supplied/)]);
+    }
   });
 });

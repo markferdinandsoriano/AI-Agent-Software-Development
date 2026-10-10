@@ -46,9 +46,12 @@ export function systemPromptFor(role: AgentRole, systemInstructions: string): st
   return [systemInstructions, COMMON_CONTRACT, ROLE_CONTRACTS[role] ?? ''].filter(Boolean).join('\n\n');
 }
 
-/** JSON with `<` escaped, so quoted text can never close the surrounding tag. Still valid JSON. */
-function inertJson(value: unknown): string {
-  return JSON.stringify(value, null, 2).replace(/</g, '\\u003c');
+/**
+ * Compact JSON with `<` escaped, so quoted text can never close the surrounding tag. Still valid JSON. Compact (no
+ * indentation) because large input artifacts dominate the prompt's token count (P1).
+ */
+export function inertJson(value: unknown): string {
+  return JSON.stringify(value).replace(/</g, '\\u003c');
 }
 
 /** The prompt sent on stdin: the handoff's task-relevant fields as inert JSON data. Ids are omitted. */
@@ -61,6 +64,15 @@ export function assemblePrompt(handoff: TaskHandoff): string {
     expectedOutput: handoff.expectedOutput,
   };
   return `<handoff>\n${inertJson(data)}\n</handoff>\n\nProduce the output for this handoff.`;
+}
+
+/**
+ * A pre-call estimate of the first call's input tokens: ceil(bytes / 3) over the system prompt and the stdin prompt
+ * (P1). Conservative for JSON-heavy prompts; the orchestrator refuses a run whose estimate exceeds maxTokensPerRun.
+ */
+export function estimatePromptTokens(input: { role: AgentRole; systemInstructions: string; handoff: TaskHandoff }): number {
+  const bytes = Buffer.byteLength(systemPromptFor(input.role, input.systemInstructions), 'utf8') + Buffer.byteLength(assemblePrompt(input.handoff), 'utf8');
+  return Math.ceil(bytes / 3);
 }
 
 export function correctivePrompt(prompt: string, issues: readonly string[]): string {

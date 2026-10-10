@@ -464,7 +464,7 @@ describe('budget enforcement', () => {
   it('checks the budget on a run cancelled by shutdown after a paid call, instead of requeueing it', async () => {
     // Call 1 returns invalid output using 1,550 tokens; the corrective call hangs until the worker shuts down.
     const transport = new FakeTransport({ respond: replies({ kind: 'invalid' }, { kind: 'timeout' }) });
-    const { orch, task, ceo, job } = await setup({ ceo: { maxTokensPerRun: 100 } }, orchestrator(transport));
+    const { orch, task, ceo, job } = await setup({ ceo: { maxTokensPerRun: 1000 } }, orchestrator(transport));
     const [claimed] = await orch.claim(1);
     const controller = new AbortController();
     setTimeout(() => controller.abort(), 200);
@@ -496,7 +496,7 @@ describe('budget enforcement', () => {
   });
 
   it('ends a run over its token limit as budget_exceeded, keeps the cost, rejects the output, suspends the agent', async () => {
-    const { orch, task, ceo } = await setup({ ceo: { maxTokensPerRun: 100 } });
+    const { orch, task, ceo } = await setup({ ceo: { maxTokensPerRun: 1000 } });
     const [job] = await orch.claim(1);
     await orch.process(job!);
     const run = await prisma.agentRun.findFirstOrThrow({ where: { taskId: task.id } });
