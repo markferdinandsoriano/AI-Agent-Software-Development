@@ -263,7 +263,7 @@ export class EngineeringPipeline {
           outcome.pullRequestId = pr.id;
           const trigger: CheckRunTrigger = ctx.callIndex === 0 ? 'initial' : 'corrected';
           const checks = await this.runChecks(input, ws, repository.name, { pullRequestId: pr.id, head, trigger, deadline, signal, emit: ctx.emit });
-          await this.updateBody(pr.id, input, { title: task.title, delegationKey, traceIds: task.traceIds, codeChange, checks: checks.results });
+          await this.updateBody(pr.id, input, repository.name, { title: task.title, delegationKey, traceIds: task.traceIds, codeChange, checks: checks.results }, signal);
           if (checks.failed) {
             const failed = checks.failed;
             outcome.failedStep = failed.step;
@@ -333,6 +333,8 @@ export class EngineeringPipeline {
         head,
         base,
         title: task.title,
+        delegationKey,
+        traceIds: task.traceIds,
         codeChange,
         diffStats,
         deadline,
@@ -600,10 +602,16 @@ export class EngineeringPipeline {
     return { ...row, opened: true };
   }
 
+  /**
+   * Renders the body with the check results into the pull request row and onto the provider (GitHub keeps the body it
+   * was opened with otherwise). The provider update is best effort: a failure is logged and never blocks the merge.
+   */
   private async updateBody(
     pullRequestId: string,
     input: CodingRunInput,
+    repositoryName: string,
     data: { title: string; delegationKey: string; traceIds: string[]; codeChange: EngineerCodeChangeOutput; checks: { step: string; status: string; durationMs: number }[] },
+    signal?: AbortSignal,
   ): Promise<void> {
     const body = renderPullRequestBody({
       taskTitle: data.title,
@@ -615,7 +623,12 @@ export class EngineeringPipeline {
       ...data.codeChange,
       checks: data.checks,
     });
-    await this.prisma.pullRequest.updateMany({ where: { id: pullRequestId, status: 'open' }, data: { body } });
+    const { count } = await this.prisma.pullRequest.updateMany({ where: { id: pullRequestId, status: 'open' }, data: { body } });
+    if (count === 0) return;
+    const { number } = await this.prisma.pullRequest.findUniqueOrThrow({ where: { id: pullRequestId }, select: { number: true } });
+    await this.options.gitProvider
+      .updatePullRequestBody({ name: repositoryName, number, body, ...(signal ? { signal } : {}) })
+      .catch((error: unknown) => this.logger.warn({ runId: input.runId, pullRequestId, error: describeError(error) }, 'Could not update the pull request body on the provider'));
   }
 
   private async setPhase(pullRequestId: string, phase: PullRequestPhase): Promise<void> {
@@ -791,6 +804,8 @@ export class EngineeringPipeline {
       head: string;
       base: string;
       title: string;
+      delegationKey: string;
+      traceIds: string[];
       codeChange: EngineerCodeChangeOutput;
       diffStats: DiffStat[];
       deadline: number;
@@ -856,6 +871,14 @@ export class EngineeringPipeline {
           if (held.lost.aborted && !pr.signal.aborted) throw leaseLost();
           throw error;
         }
+        // The rerun checks are the results the merge rests on: the body shows them, here and on the provider.
+        await this.updateBody(
+          pr.pullRequestId,
+          input,
+          repository.name,
+          { title: pr.title, delegationKey: pr.delegationKey, traceIds: pr.traceIds, codeChange: pr.codeChange, checks: checks.results },
+          signal,
+        );
         if (checks.failed) {
           throw new Fatal(
             { category: 'tool_error', message: `${STEP_WORDS[checks.failed.step]} ${checks.failed.status === 'timed_out' ? 'timed out' : 'failed'} after updating the branch with main.`, retryable: true },

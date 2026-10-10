@@ -94,6 +94,9 @@ export class LocalGitProvider implements GitProvider {
     return { number: null, externalUrl: null };
   }
 
+  /** The pull request row holds the body; the orchestrator updates it. */
+  async updatePullRequestBody(_input: { name: string; number: number; body: string; signal?: AbortSignal }): Promise<void> {}
+
   async publishStatus(_input: { name: string; sha: string; state: CommitStatusState; description: string }): Promise<void> {}
 
   /**

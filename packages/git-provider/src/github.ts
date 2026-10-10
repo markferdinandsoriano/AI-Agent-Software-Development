@@ -196,12 +196,14 @@ export class GitHubGitProvider implements GitProvider {
     return sha && SHA_PATTERN.test(sha) ? sha : null;
   }
 
-  /** Pull request required, `aico/checks` required and up to date. Fails closed (A-13). */
+  /** Pull request required, `aico/checks` required and up to date, enforced for admins. Fails closed (A-13). */
   private async protectMain(name: string, signal?: AbortSignal): Promise<void> {
     try {
       await this.call('PUT', `/repos/${this.options.owner}/${name}/branches/main/protection`, 'protecting main', {
         required_status_checks: { strict: true, contexts: [CHECKS_STATUS_CONTEXT] },
-        enforce_admins: false,
+        // Admins too, so the token owner cannot bypass protection: the template is pushed before this call, and main
+        // moves afterwards only through the pull request merge API once aico/checks passed.
+        enforce_admins: true,
         required_pull_request_reviews: { required_approving_review_count: 0 },
         restrictions: null,
         allow_force_pushes: false,
@@ -230,6 +232,12 @@ export class GitHubGitProvider implements GitProvider {
     const number = result.data?.number;
     if (!Number.isInteger(number) || (number as number) < 1) throw new GitProviderError('provider_unavailable', 'GitHub returned no pull request number.', true);
     return { number: number as number, externalUrl: result.data?.html_url ?? null };
+  }
+
+  /** Replaces the body only (the check results became known), escaped exactly as at open. */
+  async updatePullRequestBody(input: { name: string; number: number; body: string; signal?: AbortSignal }): Promise<void> {
+    if (!Number.isInteger(input.number) || input.number < 1) throw new Error('Invalid pull request number.');
+    await this.call('PATCH', `/repos/${this.options.owner}/${input.name}/pulls/${input.number}`, 'updating the pull request body', { body: escapeForGitHub(input.body) }, [], input.signal);
   }
 
   async publishStatus(input: { name: string; sha: string; state: CommitStatusState; description: string }): Promise<void> {

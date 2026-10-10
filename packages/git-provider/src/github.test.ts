@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { type FetchLike, GitHubGitProvider, githubRepositoryName } from './github.ts';
+import { escapeForGitHub } from './pr-body.ts';
 import type { GitProviderError } from './provider.ts';
 import { squashMessage } from './workspace.ts';
 
@@ -63,6 +64,20 @@ describe('GitHub driver request shapes (AC-15)', () => {
     }
   });
 
+  it('updates a pull request body with the same escaping as at open, and only its body', async () => {
+    const { fetch, calls } = mockFetch(() => ({ status: 200, body: { number: 7 } }));
+    const github = provider(fetch);
+    const body = 'Checks (install, build and test in the isolated sandbox):\n- install: passed (1.2 s)\nPing @admin, see ![x](https://evil)';
+    await github.updatePullRequestBody({ name: 'r', number: 7, body });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ method: 'PATCH', url: 'https://api.github.com/repos/aico-sandbox/r/pulls/7' });
+    expect(calls[0]?.body).toEqual({ body: escapeForGitHub(body) });
+    expect(JSON.stringify(calls[0]?.body)).not.toContain('@admin');
+    expect(JSON.stringify(calls[0]?.body)).not.toContain('https://evil');
+    expect(calls[0]?.headers.authorization).toBe(`Bearer ${TOKEN}`);
+    await expect(github.updatePullRequestBody({ name: 'r', number: 0, body })).rejects.toThrow();
+  });
+
   it('treats 429 with retry-after and 5xx as retryable, 401 and 404 as not', async () => {
     const statusFor = (status: number, headers?: Record<string, string>) => provider(mockFetch(() => ({ status, headers })).fetch);
     const failure = async (github: GitHubGitProvider) => {
@@ -101,7 +116,7 @@ describe('GitHub driver request shapes (AC-15)', () => {
     });
   });
 
-  it('applies protection requiring a pull request and aico/checks on an adopted repository', async () => {
+  it('applies protection requiring a pull request and aico/checks, enforced for admins, on an adopted repository', async () => {
     const { fetch, calls } = mockFetch((call) => {
       if (call.method === 'GET' && call.url.includes('/repos/aico-sandbox/aico-todo-01920000') && !call.url.includes('branches')) return { status: 200, body: { html_url: 'https://github.com/aico-sandbox/aico-todo-01920000' } };
       if (call.url.endsWith('/branches/main')) return { status: 200, body: { commit: { sha } } };
@@ -111,7 +126,14 @@ describe('GitHub driver request shapes (AC-15)', () => {
     });
     const info = await provider(fetch).ensureRepository({ projectId: '01920000-0000-7000-8000-000000000001', projectName: 'Todo' });
     expect(info).toMatchObject({ name: 'aico-todo-01920000', mainSha: sha, created: false, externalUrl: 'https://github.com/aico-sandbox/aico-todo-01920000' });
-    expect(calls.at(-1)?.body).toMatchObject({ required_status_checks: { strict: true, contexts: ['aico/checks'] }, required_pull_request_reviews: { required_approving_review_count: 0 } });
+    expect(calls.at(-1)?.body).toMatchObject({
+      required_status_checks: { strict: true, contexts: ['aico/checks'] },
+      required_pull_request_reviews: { required_approving_review_count: 0 },
+      // The token owner cannot bypass protection either: main moves only through the merge API after checks pass.
+      enforce_admins: true,
+      allow_force_pushes: false,
+      allow_deletions: false,
+    });
   });
 
   it('refuses to adopt an existing repository without the template marker (S-L5)', async () => {
