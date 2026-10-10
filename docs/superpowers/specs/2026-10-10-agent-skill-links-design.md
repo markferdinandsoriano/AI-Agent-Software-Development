@@ -43,7 +43,7 @@ On `agentConfigInputSchema`:
 ### Data (`packages/database`)
 
 - `AgentConfigVersion.skills String[] @default([])`.
-- New Prisma migration adding the column as `TEXT[] NOT NULL DEFAULT '{}'`, so existing versions read as `[]`.
+- New Prisma migration adding the column as `TEXT[] DEFAULT ARRAY[]::TEXT[]` (same shape as `capabilities`). PostgreSQL fills the default into existing rows, so earlier versions read as `[]`.
 
 ### API (`apps/api/src/modules/agents`)
 
