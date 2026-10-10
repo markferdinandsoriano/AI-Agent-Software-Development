@@ -387,6 +387,8 @@ model Task {
   @@index([projectId])
   @@index([organizationId])
   @@index([organizationId, status, id])
+  /// Task Board role filter and its counts (Phase 3).
+  @@index([organizationId, assigneeRole, status])
 }
 
 model TaskDependency {

@@ -9,6 +9,8 @@ import {
   createArtifactStore,
   FilesystemArtifactStore,
   isArtifactStorageKey,
+  MAX_ARTIFACT_OBJECT_BYTES,
+  readOnlyArtifactStore,
   resolveArtifactStoreDir,
   sha256Hex,
   uuidv7,
@@ -131,6 +133,47 @@ describe('FilesystemArtifactStore (ADR 0009, AC-12)', () => {
     const blocked = new FilesystemArtifactStore({ root: path.join(readOnlyParent, 'artifacts') });
     expect(await errorCode(blocked.checkWritable())).toBe('io');
     chmodSync(readOnlyParent, 0o700);
+  });
+
+  it('refuses to read an object larger than expected or than the cap, before reading it (S4)', async () => {
+    const root = tempRoot();
+    const store = new FilesystemArtifactStore({ root });
+    const key = artifactStorageKey(ids());
+    const big = Buffer.alloc(MAX_ARTIFACT_OBJECT_BYTES + 1, 'x');
+    const { sha256, size } = await store.put(key, big);
+    expect(await errorCode(store.get(key, sha256))).toBe('integrity');
+    expect(await errorCode(store.get(key, sha256, { expectedSize: size }))).toBeUndefined();
+    const small = artifactStorageKey(ids());
+    const written = await store.put(small, bytes('{"a":1}'));
+    // Within the cap the sha256 decides; a size far over the expectation is refused.
+    expect(await errorCode(store.get(small, written.sha256, { expectedSize: 7 }))).toBeUndefined();
+    chmodSync(path.join(root, small), 0o600);
+    writeFileSync(path.join(root, small), Buffer.alloc(MAX_ARTIFACT_OBJECT_BYTES + 10, 'y'));
+    expect(await errorCode(store.get(small, written.sha256, { expectedSize: 7 }))).toBe('integrity');
+  });
+
+  it('tightens a group- or other-accessible root to 0700 and refuses a symlinked root (S5)', async () => {
+    const root = tempRoot();
+    mkdirSync(root, { mode: 0o755 });
+    chmodSync(root, 0o755);
+    await new FilesystemArtifactStore({ root }).checkWritable();
+    expect(statSync(root).mode & 0o777).toBe(0o700);
+
+    const link = path.join(path.dirname(tempRoot()), 'linked-root');
+    symlinkSync(root, link);
+    expect(await errorCode(new FilesystemArtifactStore({ root: link }).checkWritable())).toBe('invalid_config');
+  });
+
+  it('exposes only verified reads through the read-only wrapper (S3)', async () => {
+    const store = new FilesystemArtifactStore({ root: tempRoot() });
+    const key = artifactStorageKey(ids());
+    const { sha256 } = await store.put(key, bytes('x'));
+    const reader = readOnlyArtifactStore(store);
+    expect(Object.keys(reader).sort()).toEqual(['exists', 'get']);
+    expect('put' in reader || 'remove' in reader || 'list' in reader).toBe(false);
+    expect(Object.isFrozen(reader)).toBe(true);
+    expect((await reader.get(key, sha256)).toString()).toBe('x');
+    expect(await reader.exists(key)).toBe(true);
   });
 
   it('requires an absolute root', () => {

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -25,5 +25,17 @@ describe('resetArtifactDirectory (e2e reset, A-8)', () => {
     expect(() => resetArtifactDirectory(dev)).toThrow(/Refusing/);
     expect(existsSync(dev)).toBe(true);
     expect(() => resetArtifactDirectory('artifacts-e2e')).toThrow(/relative/);
+  });
+
+  it('refuses paths outside <repo>/.data and the temp directory, traversal and symlinks (S6)', () => {
+    expect(() => resetArtifactDirectory('/etc/artifacts-e2e')).toThrow(/outside/);
+    expect(() => resetArtifactDirectory(path.join(parent, '..', '..', 'etc', 'artifacts-e2e'))).toThrow(/outside/);
+    const target = path.join(parent, 'precious');
+    mkdirSync(target);
+    writeFileSync(path.join(target, 'keep.json'), '{}');
+    const link = path.join(parent, 'linked-e2e');
+    symlinkSync(target, link);
+    expect(() => resetArtifactDirectory(link)).toThrow(/symbolic link/);
+    expect(existsSync(path.join(target, 'keep.json'))).toBe(true);
   });
 });

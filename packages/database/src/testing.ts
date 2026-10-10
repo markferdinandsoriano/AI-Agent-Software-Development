@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { rmSync } from 'node:fs';
+import { lstatSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
@@ -42,16 +43,36 @@ export async function resetDatabase(url: string): Promise<void> {
   });
 }
 
+/** The repository's `.data` directory (development and e2e state). */
+const repoDataDir = path.resolve(packageDir, '..', '..', '.data');
+
+function isInside(parent: string, child: string): boolean {
+  const relative = path.relative(parent, child);
+  return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
+}
+
 /**
  * Wipes an artifact store directory used by tests or e2e (A-8: `<repo>/.data/artifacts-e2e`). Like resetDatabase, it
- * refuses anything that is not clearly a throwaway root: the path must be absolute and its last segment must end in
- * `-e2e` or `-test`. The worker recreates the directory (0700) at startup.
+ * refuses anything that is not clearly a throwaway root (S6): the path must be absolute, inside `<repo>/.data` or the
+ * OS temp directory, not a symbolic link, and its last segment must end in `-e2e` or `-test`. The worker recreates
+ * the directory (0700) at startup.
  */
 export function resetArtifactDirectory(dir: string): void {
   if (!path.isAbsolute(dir)) throw new Error('Refusing to reset an artifact directory given as a relative path.');
-  const name = path.basename(dir);
+  const resolved = path.resolve(dir);
+  const name = path.basename(resolved);
   if (!name.endsWith('-e2e') && !name.endsWith('-test')) {
     throw new Error(`Refusing to reset artifact directory "${name}": its name must end with "-e2e" or "-test".`);
   }
-  rmSync(dir, { recursive: true, force: true });
+  if (!isInside(repoDataDir, resolved) && !isInside(path.resolve(tmpdir()), resolved)) {
+    throw new Error('Refusing to reset an artifact directory outside <repo>/.data and the OS temp directory.');
+  }
+  let isLink = false;
+  try {
+    isLink = lstatSync(resolved).isSymbolicLink();
+  } catch {
+    return; // Nothing to wipe.
+  }
+  if (isLink) throw new Error('Refusing to reset an artifact directory that is a symbolic link.');
+  rmSync(resolved, { recursive: true, force: true });
 }

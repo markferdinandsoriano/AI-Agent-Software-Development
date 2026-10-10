@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { link, lstat, mkdir, open, readdir, unlink } from 'node:fs/promises';
+import { chmod, link, lstat, mkdir, open, readdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
 
 /**
@@ -29,11 +29,33 @@ export interface PutResult {
   size: number;
 }
 
+/**
+ * Objects larger than this (or than the caller's expected size, if larger) are refused before they are read (S4):
+ * planning outputs are capped at 256 KB, so anything bigger was not written by the orchestrator.
+ */
+export const MAX_ARTIFACT_OBJECT_BYTES = 256 * 1024;
+
+export interface GetOptions {
+  /** The size recorded on the Artifact row; the read is refused when the file is larger than max(this, the cap). */
+  expectedSize?: number;
+}
+
 /** What the API needs: verified reads only. */
 export interface ArtifactReader {
   /** The object's bytes, only when they hash to `sha256` (else `integrity`); `not_found` when missing. */
-  get(key: string, sha256: string): Promise<Buffer>;
+  get(key: string, sha256: string, options?: GetOptions): Promise<Buffer>;
   exists(key: string): Promise<boolean>;
+}
+
+/**
+ * A frozen object exposing only `get` and `exists` (S3): what apps/api is given, so no write, list or delete path is
+ * reachable from the API process. Deploy the API with the store mounted read-only as well.
+ */
+export function readOnlyArtifactStore(store: ArtifactReader): ArtifactReader {
+  return Object.freeze({
+    get: (key: string, sha256: string, options?: GetOptions) => store.get(key, sha256, options),
+    exists: (key: string) => store.exists(key),
+  });
 }
 
 export interface ArtifactStore extends ArtifactReader {
@@ -161,7 +183,7 @@ export class FilesystemArtifactStore implements ArtifactStore, ArtifactStoreMain
     }
   }
 
-  async get(key: string, sha256: string): Promise<Buffer> {
+  async get(key: string, sha256: string, options: GetOptions = {}): Promise<Buffer> {
     const file = this.resolveKey(key);
     if (!SHA256_PATTERN.test(sha256)) throw new ArtifactStoreError('integrity', 'The expected sha256 is malformed.');
     let content: Buffer;
@@ -169,6 +191,10 @@ export class FilesystemArtifactStore implements ArtifactStore, ArtifactStoreMain
       await this.assertNoSymlinkedDirectories(path.dirname(file));
       const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
       try {
+        // Stat the open descriptor (no TOCTOU) and refuse an oversized object before reading it (S4).
+        const limit = Math.max(options.expectedSize ?? 0, MAX_ARTIFACT_OBJECT_BYTES);
+        const stat = await handle.stat();
+        if (!stat.isFile() || stat.size > limit) throw new ArtifactStoreError('integrity', 'The artifact object has an unexpected size.');
         content = await handle.readFile();
       } finally {
         await handle.close();
@@ -241,10 +267,17 @@ export class FilesystemArtifactStore implements ArtifactStore, ArtifactStoreMain
     return file;
   }
 
+  /**
+   * Creates the root (0700) if needed. The root is never a symbolic link (S5), and a root that is group- or
+   * other-accessible is tightened to 0700. The root and its parents are trusted (operator configuration); see
+   * ADR 0009 for the intermediate-directory assumption.
+   */
   private async ensureRoot(): Promise<void> {
     await mkdir(this.root, { recursive: true, mode: 0o700 });
     const stat = await lstat(this.root);
+    if (stat.isSymbolicLink()) throw new ArtifactStoreError('invalid_config', 'The artifact store root must not be a symbolic link.');
     if (!stat.isDirectory()) throw new ArtifactStoreError('io', 'The artifact store root is not a directory.');
+    if ((stat.mode & 0o077) !== 0) await chmod(this.root, 0o700);
   }
 
   /** Creates each directory between the root and `dir` (0700), refusing any component that is not a real directory. */
