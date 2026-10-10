@@ -352,6 +352,7 @@ describe('quality_gate approvals (REQ-7, REQ-62)', () => {
 
   it('the approve body is optional with a 1–1000 character reason', () => {
     expect(approveApprovalBodySchema.parse(undefined)).toBeUndefined();
+    expect(approveApprovalBodySchema.parse(null)).toBeNull();
     expect(approveApprovalBodySchema.parse({})).toEqual({});
     expect(approveApprovalBodySchema.parse({ reason: ' Accepted ' })).toEqual({ reason: 'Accepted' });
     expect(approveApprovalBodySchema.safeParse({ reason: '  ' }).success).toBe(false);

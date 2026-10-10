@@ -64,7 +64,10 @@ export type Defect = z.infer<typeof defectSchema>;
 const countRecord = <T extends readonly [string, ...string[]]>(values: T) =>
   z.object(Object.fromEntries(values.map((v) => [v, z.number().int().nonnegative()])) as Record<T[number], z.ZodNumber>);
 
-/** GET /defects: newest first; `counts` over the filtered set without pagination. Foreign filter ids → empty. */
+/**
+ * GET /defects: newest first. `counts` are facets over the other filters, never the cursor: by status ignoring the
+ * status filter, by severity ignoring the severity filter. Foreign filter ids → an empty page.
+ */
 export const defectListResponseSchema = z.object({
   items: z.array(defectSchema),
   nextCursor: z.uuid().nullable(),

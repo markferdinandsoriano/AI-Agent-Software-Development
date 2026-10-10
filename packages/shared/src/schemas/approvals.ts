@@ -194,5 +194,5 @@ export type RejectApprovalBody = z.infer<typeof rejectApprovalBodySchema>;
  * POST /approvals/:id/approve (Phase 5, REQ-62): an optional body. `reason` is required for `quality_gate` (missing:
  * 400 VALIDATION_FAILED) and stored when given for the other kinds (A-24).
  */
-export const approveApprovalBodySchema = z.strictObject({ reason: decisionReasonSchema.optional() }).optional();
+export const approveApprovalBodySchema = z.strictObject({ reason: decisionReasonSchema.optional() }).nullish();
 export type ApproveApprovalBody = z.infer<typeof approveApprovalBodySchema>;
