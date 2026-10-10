@@ -76,6 +76,10 @@ Business Analyst, Product Manager and Engineering Lead workflows; requirements s
 ## Phase 4: Autonomous Engineering
 Isolated execution sandboxes; GitHub App integration (repositories, branches, pushes, PRs, CI status, branch protection); frontend and backend coding agents; build and test execution; Repositories page.
 
+## Phase 4 code-review follow-ups
+- `findTaskCommit` scans only the newest 500 commits on `main`; with the local driver a retry after more than 500 later merges would rerun an already merged task. Theoretical today (retries follow within minutes).
+- `escapeForGitHub` backslash-escapes characters in PR titles that GitHub then renders literally (cosmetic).
+
 ## Phase 5: Security and Quality Assurance
 Security and QA agents; dependency, secret and static scanning; test plan generation and execution; defect creation and remediation loops with retry limits; PR quality gates.
 
