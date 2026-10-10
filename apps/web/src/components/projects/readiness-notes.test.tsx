@@ -25,6 +25,7 @@ function agent(role: Agent['role'], overrides: Partial<Agent> = {}, dailyCostLim
       model: 'claude-haiku-5-5',
       systemInstructions: 'x',
       capabilities: [],
+      skills: [],
       maxTokensPerRun,
       dailyCostLimitUsd,
       createdAt: at,
