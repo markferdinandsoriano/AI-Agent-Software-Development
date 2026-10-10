@@ -34,6 +34,8 @@ export const workerEnvSchema = z
       .regex(/^\d{1,6}(\.\d{1,2})?$/, 'Expected a USD amount such as 5.00')
       .default(DEFAULT_DAILY_LIMIT_USD),
     WORKER_RUN_TIMEOUT_SECONDS: int(10, 3600).default(300),
+    /** Deadline for Product Manager and Engineering Lead runs (large outputs; a real Eng Lead call took 194 s). */
+    WORKER_PLANNING_RUN_TIMEOUT_SECONDS: int(10, 3600).default(900),
     /**
      * Lease renewal interval; each heartbeat also checks for an owner cancel, so it bounds cancel latency (REQ-6).
      * The lease (120 s) stays far longer than two heartbeats.

@@ -18,6 +18,7 @@ describe('loadWorkerEnv', () => {
       WORKER_DEFAULT_RUN_BUDGET_USD: '0.50',
       WORKER_DEFAULT_DAILY_LIMIT_USD: '5.00',
       WORKER_RUN_TIMEOUT_SECONDS: 300,
+      WORKER_PLANNING_RUN_TIMEOUT_SECONDS: 900,
       WORKER_HEARTBEAT_MS: 30_000,
       WORKER_QUEUE: 'orchestration',
       LOG_LEVEL: 'info',
@@ -32,6 +33,11 @@ describe('loadWorkerEnv', () => {
     expect(loadWorkerEnv({ ...base, ARTIFACT_STORE_DIR: '/srv/artifacts' }).ARTIFACT_STORE_DIR).toBe('/srv/artifacts');
     expect(() => loadWorkerEnv({ ...base, ARTIFACT_STORE_DIR: 'data/artifacts' })).toThrow(/ARTIFACT_STORE_DIR/);
     expect(() => loadWorkerEnv({ ...base, ARTIFACT_STORE_DRIVER: 's3' })).toThrow(/s3 is not implemented/);
+  });
+
+  it('reads the planning run deadline separately from the default one', () => {
+    expect(loadWorkerEnv({ ...base, WORKER_PLANNING_RUN_TIMEOUT_SECONDS: '1200' }).WORKER_PLANNING_RUN_TIMEOUT_SECONDS).toBe(1200);
+    expect(() => loadWorkerEnv({ ...base, WORKER_PLANNING_RUN_TIMEOUT_SECONDS: '5' })).toThrow(/WORKER_PLANNING_RUN_TIMEOUT_SECONDS/);
   });
 
   it('requires DATABASE_URL and validates numbers and amounts', () => {
