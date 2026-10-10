@@ -104,13 +104,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * Keeps only RUN_EVENT_PREVIEW_FIELDS. `error` keeps its user-safe `category` and `message`; its `detail` (CLI
+ * Keeps only RUN_EVENT_PREVIEW_FIELDS (`issues` becomes `issueCount`). `error` keeps its user-safe `category` and `message`; its `detail` (CLI
  * stderr, operator-only) and every prompt/output preview are dropped (REQ-23).
  */
 export function toPreviewPayload(payload: Prisma.JsonValue): Record<string, unknown> {
   if (!isRecord(payload)) return {};
   const preview: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(payload)) {
+    if (key === 'issues') {
+      // Validation issues quote model output: preview only how many there were (sec L1).
+      if (Array.isArray(value)) preview.issueCount = value.length;
+      continue;
+    }
     if (!PREVIEW_FIELDS.has(key)) continue;
     if (key === 'error') {
       if (isRecord(value)) preview.error = { category: value.category, message: value.message };

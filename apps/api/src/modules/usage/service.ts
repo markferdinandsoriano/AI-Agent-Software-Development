@@ -60,9 +60,10 @@ function groupBy<K extends string>(rows: GroupRow[], key: (row: GroupRow) => K):
 const byCostDesc = (a: { costUsd: string }, b: { costUsd: string }) => new Prisma.Decimal(b.costUsd).comparedTo(a.costUsd);
 
 /**
- * GET /usage (REQ-24). One aggregate over CostRecord grouped by (project, agent, model) — each run has exactly one
- * of each, so distinct-run counts add up — then every breakdown is summed from those rows, so all reconcile exactly
- * to the totals. Department is the agent's current department (A-16). "Today" is the UTC day by the database clock.
+ * GET /usage (REQ-24). Cost and tokens from CostRecord and run counts from AgentRun (runs started in the range),
+ * both grouped by (project, agent, model); every breakdown is summed from the merged rows, so all reconcile
+ * exactly to the totals. Department is the agent's current department (A-16). "Today" is the UTC day by the
+ * database clock; 30d starts at 00:00 UTC 29 days before today.
  */
 export async function getUsage(
   prisma: PrismaClient,
@@ -75,17 +76,43 @@ export async function getUsage(
            (date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') - ${query.range === '30d' ? 29 : 0} * interval '1 day' AS "from",
            now() AS now`;
   if (!bounds) throw new Error('No database clock');
-  const rows = await prisma.$queryRaw<GroupRow[]>`
-    SELECT "projectId", "agentId", model,
-           SUM("costUsd")::text AS "costUsd",
-           SUM("inputTokens")::text AS "inputTokens",
-           SUM("outputTokens")::text AS "outputTokens",
-           SUM("cacheReadTokens")::text AS "cacheReadTokens",
-           SUM("cacheWriteTokens")::text AS "cacheWriteTokens",
-           COUNT(DISTINCT "runId")::int AS "runCount"
-    FROM "CostRecord"
-    WHERE "organizationId" = ${ctx.organizationId}::uuid AND "createdAt" >= ${bounds.from}
-    GROUP BY "projectId", "agentId", model`;
+  // Two hash aggregates instead of COUNT(DISTINCT "runId"), which sorted every cost row and spilled to disk at
+  // default work_mem on large organizations (perf F1).
+  const [costRows, runRows] = await Promise.all([
+    prisma.$queryRaw<Omit<GroupRow, 'runCount'>[]>`
+      SELECT "projectId", "agentId", model,
+             SUM("costUsd")::text AS "costUsd",
+             SUM("inputTokens")::text AS "inputTokens",
+             SUM("outputTokens")::text AS "outputTokens",
+             SUM("cacheReadTokens")::text AS "cacheReadTokens",
+             SUM("cacheWriteTokens")::text AS "cacheWriteTokens"
+      FROM "CostRecord"
+      WHERE "organizationId" = ${ctx.organizationId}::uuid AND "createdAt" >= ${bounds.from}
+      GROUP BY "projectId", "agentId", model`,
+    prisma.$queryRaw<{ projectId: string; agentId: string; model: string; runCount: number }[]>`
+      SELECT "projectId", "agentId", model, COUNT(*)::int AS "runCount"
+      FROM "AgentRun"
+      WHERE "organizationId" = ${ctx.organizationId}::uuid AND "createdAt" >= ${bounds.from}
+      GROUP BY "projectId", "agentId", model`,
+  ]);
+  // Merge on (project, agent, model): every run has exactly one of each, so per-breakdown run counts add up.
+  const merged = new Map<string, GroupRow>();
+  const keyOf = (row: { projectId: string; agentId: string; model: string }) => `${row.projectId}|${row.agentId}|${row.model}`;
+  for (const row of costRows) merged.set(keyOf(row), { ...row, runCount: 0 });
+  for (const row of runRows) {
+    const existing = merged.get(keyOf(row));
+    if (existing) existing.runCount = row.runCount;
+    else
+      merged.set(keyOf(row), {
+        ...row,
+        costUsd: '0',
+        inputTokens: '0',
+        outputTokens: '0',
+        cacheReadTokens: '0',
+        cacheWriteTokens: '0',
+      });
+  }
+  const rows = [...merged.values()];
 
   const [organization, agents, spentRows, orgSpent] = await Promise.all([
     prisma.organization.findUniqueOrThrow({

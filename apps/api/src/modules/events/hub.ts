@@ -11,6 +11,7 @@ export interface LiveEventSource {
   on(event: 'disconnect', listener: (error: Error | undefined) => void): unknown;
   off(event: 'notification', listener: (payload: string) => void): unknown;
   off(event: 'connect', listener: (info: { reconnect: boolean }) => void): unknown;
+  off(event: 'disconnect', listener: (error: Error | undefined) => void): unknown;
 }
 
 export interface EventHubOptions {
@@ -19,6 +20,8 @@ export interface EventHubOptions {
   heartbeatMs?: number;
   revalidateMs?: number;
   perSession?: number;
+  perUser?: number;
+  perOrganization?: number;
   perProcess?: number;
   retryMs?: number;
 }
@@ -36,39 +39,52 @@ interface Stream extends StreamOwner {
   closed: boolean;
 }
 
-/** A stream whose client stopped reading is dropped rather than buffered without bound. */
+/**
+ * Backpressure bound (perf F5): frames are tiny (≤ ~1 KB), so a stream with more than 1 MB queued in its socket
+ * buffer belongs to a client that stopped reading. It is destroyed rather than buffered without bound; the worst
+ * case per process is perProcess × 1 MB (200 MB) only if every client stalls at once, and the client reconnects
+ * and refetches.
+ */
 const MAX_BUFFERED_BYTES = 1024 * 1024;
 
 /**
  * Fans the one process-wide LISTEN connection out to SSE streams (ADR 0008). Every stream belongs to one session
  * and one organization (from the session, never the request); a notification goes only to streams of its
- * organization. Streams are capped per session and per process, kept alive with comment frames, and re-checked
+ * organization. Streams are capped per session, user, organization and process, kept alive with comment frames, and re-checked
  * read-only every `revalidateMs` (no sliding expiry, REQ-28).
  */
 export class EventHub {
   private readonly streams = new Set<Stream>();
-  private readonly perSessionCount = new Map<string, number>();
+  /** Open streams per session, user and organization (keys prefixed by kind). */
+  private readonly counts = new Map<string, number>();
   private sequence = 0;
   private readonly heartbeatMs: number;
   private readonly revalidateMs: number;
   private readonly perSession: number;
+  private readonly perUser: number;
+  private readonly perOrganization: number;
   private readonly perProcess: number;
   private readonly retryMs: number;
 
   private readonly onNotification = (payload: string) => this.dispatch(payload);
   private readonly onConnect = ({ reconnect }: { reconnect: boolean }) => {
     // Notifications sent while the connection was down are lost: tell every page to refetch.
-    if (reconnect) for (const stream of this.streams) this.write(stream, `event: resync\ndata: {}\n\n`);
+    if (reconnect) this.resyncAll();
   };
+  // Also on loss: pages refetch at once instead of showing state that may already be stale (sec suggestion).
+  private readonly onDisconnect = () => this.resyncAll();
 
   constructor(private readonly options: EventHubOptions) {
     this.heartbeatMs = options.heartbeatMs ?? LIVE_STREAM_LIMITS.heartbeatMs;
     this.revalidateMs = options.revalidateMs ?? LIVE_STREAM_LIMITS.revalidateMs;
     this.perSession = options.perSession ?? LIVE_STREAM_LIMITS.perSession;
+    this.perUser = options.perUser ?? LIVE_STREAM_LIMITS.perUser;
+    this.perOrganization = options.perOrganization ?? LIVE_STREAM_LIMITS.perOrganization;
     this.perProcess = options.perProcess ?? LIVE_STREAM_LIMITS.perProcess;
     this.retryMs = options.retryMs ?? LIVE_STREAM_LIMITS.retryMs;
     options.source.on('notification', this.onNotification);
     options.source.on('connect', this.onConnect);
+    options.source.on('disconnect', this.onDisconnect);
   }
 
   get size(): number {
@@ -80,9 +96,25 @@ export class EventHub {
     if (!this.options.source.connected) {
       throw new AppError(503, 'SERVICE_UNAVAILABLE', 'Live updates are temporarily unavailable.');
     }
-    if (this.streams.size >= this.perProcess || (this.perSessionCount.get(owner.sessionId) ?? 0) >= this.perSession) {
-      throw new AppError(429, 'RATE_LIMITED', 'Too many live update connections. Close other tabs and try again.');
+    // Session, user and organization caps sit under the process cap, so one account cannot exhaust it (sec M2).
+    const caps = [
+      { cap: 'session', limit: this.perSession, open: this.counts.get(`s:${owner.sessionId}`) ?? 0 },
+      { cap: 'user', limit: this.perUser, open: this.counts.get(`u:${owner.userId}`) ?? 0 },
+      { cap: 'organization', limit: this.perOrganization, open: this.counts.get(`o:${owner.organizationId}`) ?? 0 },
+      { cap: 'process', limit: this.perProcess, open: this.streams.size },
+    ] as const;
+    const reached = caps.find((entry) => entry.open >= entry.limit);
+    if (reached) {
+      throw new AppError(429, 'RATE_LIMITED', 'Too many live update connections. Close other tabs and try again.', {
+        reason: 'stream_limit',
+        cap: reached.cap,
+        limit: reached.limit,
+      });
     }
+  }
+
+  private static keys(owner: StreamOwner): string[] {
+    return [`s:${owner.sessionId}`, `u:${owner.userId}`, `o:${owner.organizationId}`];
   }
 
   /** Takes over a hijacked response: writes the SSE head and keeps the stream until either side closes it. */
@@ -102,7 +134,7 @@ export class EventHub {
       revalidate: setInterval(() => void this.revalidate(stream), this.revalidateMs),
     };
     this.streams.add(stream);
-    this.perSessionCount.set(owner.sessionId, (this.perSessionCount.get(owner.sessionId) ?? 0) + 1);
+    for (const key of EventHub.keys(owner)) this.counts.set(key, (this.counts.get(key) ?? 0) + 1);
     raw.on('close', () => this.release(stream));
     this.write(stream, `retry: ${this.retryMs}\n\n`);
   }
@@ -117,6 +149,11 @@ export class EventHub {
     this.closeAll();
     this.options.source.off('notification', this.onNotification);
     this.options.source.off('connect', this.onConnect);
+    this.options.source.off('disconnect', this.onDisconnect);
+  }
+
+  private resyncAll(): void {
+    for (const stream of this.streams) this.write(stream, `event: resync\ndata: {}\n\n`);
   }
 
   private dispatch(payload: string): void {
@@ -157,9 +194,11 @@ export class EventHub {
     clearInterval(stream.heartbeat);
     clearInterval(stream.revalidate);
     this.streams.delete(stream);
-    const count = (this.perSessionCount.get(stream.sessionId) ?? 1) - 1;
-    if (count <= 0) this.perSessionCount.delete(stream.sessionId);
-    else this.perSessionCount.set(stream.sessionId, count);
+    for (const key of EventHub.keys(stream)) {
+      const count = (this.counts.get(key) ?? 1) - 1;
+      if (count <= 0) this.counts.delete(key);
+      else this.counts.set(key, count);
+    }
   }
 
   /** Read-only session check: never slides expiry or writes lastUsedAt (E15). */

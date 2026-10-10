@@ -20,6 +20,8 @@ beforeAll(async () => {
 });
 afterAll(() => app.close());
 
+const today0 = (iso: string) => `${iso.slice(0, 10)}T00:00:00.000Z`;
+
 function sum(rows: UsageTotals[]) {
   return rows.reduce(
     (acc, row) => ({
@@ -42,7 +44,7 @@ describe('GET /usage', () => {
     await runProjectWork(first.id);
     const second = await startProject(app, owner, 'Second');
     await runProjectWork(second.id);
-    // An older cost record (10 days ago) counts for 30d only.
+    // An older run and its cost record (10 days ago) count for 30d only.
     const old = await testPrisma.costRecord.findFirstOrThrow({ where: { projectId: first.id, agentId: ceo.id } });
     await testPrisma.$executeRaw`ALTER TABLE "CostRecord" DISABLE TRIGGER USER`;
     try {
@@ -50,6 +52,24 @@ describe('GET /usage', () => {
     } finally {
       await testPrisma.$executeRaw`ALTER TABLE "CostRecord" ENABLE TRIGGER USER`;
     }
+    await testPrisma.agentRun.update({ where: { id: old.runId }, data: { createdAt: new Date(Date.now() - 10 * 86_400_000) } });
+    // A run blocked before any call (no cost) still counts as a run started today.
+    const blocked = await testPrisma.agentRun.findFirstOrThrow({ where: { projectId: second.id, agentId: ceo.id } });
+    await testPrisma.agentRun.create({
+      data: {
+        organizationId: owner.organizationId,
+        projectId: second.id,
+        taskId: blocked.taskId,
+        agentId: ceo.id,
+        agentConfigVersionId: blocked.agentConfigVersionId,
+        attempt: 99,
+        status: 'budget_exceeded',
+        idempotencyKey: blocked.idempotencyKey,
+        traceId: blocked.traceId,
+        model: blocked.model,
+        transport: 'fake',
+      },
+    });
 
     const viewer = await createMemberSession(app, owner.organizationId, 'VIEWER');
     const get = async (range: string) => {
@@ -58,7 +78,10 @@ describe('GET /usage', () => {
       return usageResponseSchema.parse(response.json());
     };
     const month = await get('30d');
-    expect(month.totals).toMatchObject({ costUsd: '0.026400', runCount: 4, inputTokens: 6000, outputTokens: 2500 });
+    expect(month.totals).toMatchObject({ costUsd: '0.026400', runCount: 5, inputTokens: 6000, outputTokens: 2500 });
+    // The 30-day window starts at the beginning of the UTC day 29 days ago.
+    expect(month.from).toMatch(/T00:00:00\.000Z$/);
+    expect(Date.parse(today0(month.to)) - Date.parse(month.from)).toBe(29 * 86_400_000);
     for (const breakdown of [month.byProject, month.byAgent, month.byDepartment, month.byModel]) {
       const total = sum(breakdown);
       expect(total.costUsd.toFixed(6)).toBe(month.totals.costUsd);
@@ -66,12 +89,12 @@ describe('GET /usage', () => {
       expect(total.inputTokens).toBe(month.totals.inputTokens);
     }
     expect(month.byProject.map((p) => p.name).sort()).toEqual(['First', 'Second']);
-    expect(month.byAgent.find((a) => a.agentId === ceo.id)).toMatchObject({ costUsd: '0.008400', runCount: 2, role: 'CEO' });
+    expect(month.byAgent.find((a) => a.agentId === ceo.id)).toMatchObject({ costUsd: '0.008400', runCount: 3, role: 'CEO' });
     expect(month.byDepartment.map((d) => d.name).sort()).toEqual(['Business Analysis', 'Executive Office']);
     expect(month.byModel).toEqual([expect.objectContaining({ model: 'claude-haiku-5-5', costUsd: '0.026400' })]);
 
     const today = await get('today');
-    expect(today.totals).toMatchObject({ costUsd: '0.022200', runCount: 3 });
+    expect(today.totals).toMatchObject({ costUsd: '0.022200', runCount: 4 });
     expect(today.limits).toMatchObject({
       organizationDailyLimitUsd: '10.00',
       organizationSpentTodayUsd: '0.022200',

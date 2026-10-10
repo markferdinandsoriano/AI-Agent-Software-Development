@@ -8,6 +8,7 @@ import {
   createAgentViaApi,
   createMemberSession,
   createTestApp,
+  login,
   signUp,
   startProject,
   testPrisma,
@@ -95,7 +96,14 @@ afterEach(async () => {
   await Promise.all(streams.splice(0).map((s) => s.close()));
 });
 
-async function startApp(options: { source?: LiveEventSource; perSession?: number; perProcess?: number; revalidateMs?: number }) {
+async function startApp(options: {
+  source?: LiveEventSource;
+  perSession?: number;
+  perUser?: number;
+  perOrganization?: number;
+  perProcess?: number;
+  revalidateMs?: number;
+}) {
   let hub: EventHub | undefined;
   const app = await createTestApp(
     {},
@@ -107,6 +115,8 @@ async function startApp(options: { source?: LiveEventSource; perSession?: number
           heartbeatMs: 100,
           revalidateMs: options.revalidateMs ?? 60_000,
           perSession: options.perSession ?? 10,
+          perUser: options.perUser ?? 20,
+          perOrganization: options.perOrganization ?? 100,
           perProcess: options.perProcess ?? 200,
         });
         return hub;
@@ -117,7 +127,7 @@ async function startApp(options: { source?: LiveEventSource; perSession?: number
   const address = app.server.address();
   if (!address || typeof address === 'string') throw new Error('no address');
   const baseUrl = `http://127.0.0.1:${address.port}`;
-  const open = async (session: TestSession | null, path?: string) => {
+  const open = async (session: Pick<TestSession, 'cookie'> | null, path?: string) => {
     const stream = await openStream(baseUrl, session?.cookie ?? null, path);
     streams.push(stream);
     return stream;
@@ -197,12 +207,17 @@ describe('GET /events/stream', () => {
       await limited.open(owner);
       const third = await limited.open(owner);
       expect(third.response.status).toBe(429);
-      expect(errorResponseSchema.parse(await third.response.json()).error.code).toBe('RATE_LIMITED');
+      expect(errorResponseSchema.parse(await third.response.json()).error).toMatchObject({
+        code: 'RATE_LIMITED',
+        details: { reason: 'stream_limit', cap: 'session', limit: 2 },
+      });
 
       const other = await signUp(limited.app);
       expect((await limited.open(other)).response.status).toBe(200);
       // Process-wide cap (3) reached.
-      expect((await limited.open(await signUp(limited.app))).response.status).toBe(429);
+      const overProcess = await limited.open(await signUp(limited.app));
+      expect(overProcess.response.status).toBe(429);
+      expect(((await overProcess.response.json()) as { error: { details: unknown } }).error.details).toMatchObject({ cap: 'process', limit: 3 });
 
       await first.close();
       await new Promise((resolve) => setTimeout(resolve, 100));
@@ -211,6 +226,34 @@ describe('GET /events/stream', () => {
     } finally {
       await Promise.all(streams.splice(0).map((s) => s.close()));
       await limited.app.close();
+    }
+  });
+
+  it('caps streams per user across sessions and per organization (sec M2)', async () => {
+    const capped = await startApp({ perSession: 10, perUser: 2, perOrganization: 3 });
+    try {
+      const owner = await signUp(capped.app);
+      const secondSession = await login(capped.app, owner.email);
+      expect(secondSession.cookie).not.toBe(owner.cookie);
+      expect((await capped.open(owner)).response.status).toBe(200);
+      expect((await capped.open(secondSession)).response.status).toBe(200);
+      const overUser = await capped.open(secondSession);
+      expect(overUser.response.status).toBe(429);
+      expect(errorResponseSchema.parse(await overUser.response.json()).error).toMatchObject({
+        code: 'RATE_LIMITED',
+        details: { reason: 'stream_limit', cap: 'user', limit: 2 },
+      });
+
+      const colleague = await createMemberSession(capped.app, owner.organizationId, 'VIEWER');
+      expect((await capped.open(colleague)).response.status).toBe(200);
+      const overOrganization = await capped.open(await createMemberSession(capped.app, owner.organizationId, 'ADMIN'));
+      expect(overOrganization.response.status).toBe(429);
+      expect(errorResponseSchema.parse(await overOrganization.response.json()).error.details).toMatchObject({ cap: 'organization', limit: 3 });
+      // Another organization is unaffected.
+      expect((await capped.open(await signUp(capped.app))).response.status).toBe(200);
+    } finally {
+      await Promise.all(streams.splice(0).map((s) => s.close()));
+      await capped.app.close();
     }
   });
 
@@ -258,12 +301,16 @@ describe('GET /events/stream', () => {
       await stream.waitFor((f) => f.retry !== undefined);
       source.connected = false;
       source.emit('disconnect', new Error('gone'));
+      // Pages refetch as soon as the connection is lost, not only once it is back (sec suggestion).
+      expect(await stream.waitFor((f) => f.event === 'resync')).toBeDefined();
+      const resyncsBefore = stream.frames.filter((f) => f.event === 'resync').length;
       const refused = await flaky.open(owner);
       expect(refused.response.status).toBe(503);
       expect(errorResponseSchema.parse(await refused.response.json()).error.code).toBe('SERVICE_UNAVAILABLE');
       source.connected = true;
       source.emit('connect', { reconnect: true });
-      expect(await stream.waitFor((f) => f.event === 'resync')).toBeDefined();
+      await stream.waitFor((f) => f.event === 'resync' && stream.frames.filter((x) => x.event === 'resync').length > resyncsBefore);
+      expect(stream.frames.filter((f) => f.event === 'resync').length).toBe(resyncsBefore + 1);
       // A malformed or foreign payload is dropped, a valid one delivered.
       source.emit('notification', 'not json');
       source.emit('notification', JSON.stringify({ v: 1, organizationId: owner.organizationId, type: 'task.output', at: new Date().toISOString() }));

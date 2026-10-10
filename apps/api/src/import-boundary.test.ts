@@ -1,0 +1,34 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ESLint } from 'eslint';
+import { describe, expect, it } from 'vitest';
+
+const apiDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+/** Lints source text as if it were a non-test file in apps/api/src, with apps/api's ESLint config. */
+async function restrictedImports(source: string, file = 'src/modules/fixture/service.ts'): Promise<string[]> {
+  const eslint = new ESLint({ cwd: apiDir });
+  const [result] = await eslint.lintText(source, { filePath: path.join(apiDir, file) });
+  return (result?.messages ?? []).filter((m) => m.ruleId === 'no-restricted-imports').map((m) => m.message);
+}
+
+describe('apps/api dependency rule (docs/architecture/overview.md)', () => {
+  it('rejects the orchestration root, other orchestration subpaths and the agent runtime in API source', async () => {
+    const messages = await restrictedImports(
+      [
+        "import { Orchestrator } from '@aico/orchestration';",
+        "import { createCompany } from '@aico/orchestration/testing';",
+        "import { FakeTransport } from '@aico/agent-runtime';",
+        'export const used = [Orchestrator, createCompany, FakeTransport];',
+        '',
+      ].join('\n'),
+    );
+    expect(messages).toHaveLength(3);
+    expect(messages.filter((m) => m.includes('only @aico/orchestration/control'))).toHaveLength(2);
+    expect(messages.filter((m) => m.includes('Only apps/worker runs agents'))).toHaveLength(1);
+  });
+
+  it('allows @aico/orchestration/control', async () => {
+    expect(await restrictedImports("import { retryTask } from '@aico/orchestration/control';\nexport const used = retryTask;\n")).toEqual([]);
+  });
+});

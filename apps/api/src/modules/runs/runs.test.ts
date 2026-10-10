@@ -97,6 +97,17 @@ describe('GET /runs/:id/events', () => {
     }
   });
 
+  it('previews validation issues as a count only (sec L1)', async () => {
+    const transport = new FakeTransport({ respond: (_req, i) => (i === 0 ? { kind: 'invalid' } : { kind: 'fixture' }) });
+    const { owner, project } = await ranProject(transport);
+    const run = await testPrisma.agentRun.findFirstOrThrow({ where: { taskId: project.rootTaskId } });
+    const response = await app.inject({ method: 'GET', url: `/api/v1/runs/${run.id}/events`, headers: authed(owner.cookie) });
+    const rejected = runEventListResponseSchema.parse(response.json()).items.find((e) => e.type === 'output.rejected')!;
+    expect(rejected.payload).toEqual({ callIndex: 0, schemaId: 'ceo.delegation', issueCount: expect.any(Number) });
+    expect(rejected.payload.issueCount).toBeGreaterThan(0);
+    expect(response.body).not.toContain('"issues"');
+  });
+
   it('returns 404 for another organization’s run', async () => {
     const { project } = await ranProject();
     const run = await testPrisma.agentRun.findFirstOrThrow({ where: { taskId: project.rootTaskId } });

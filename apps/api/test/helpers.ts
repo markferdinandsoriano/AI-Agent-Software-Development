@@ -102,6 +102,18 @@ export async function signUp(
   };
 }
 
+/** Signs an existing user in again: a second, independent session. */
+export async function login(app: FastifyInstance, email: string): Promise<{ cookie: string }> {
+  const response = await app.inject({
+    method: 'POST',
+    url: '/api/v1/auth/login',
+    headers: CLIENT_HEADERS,
+    payload: { email, password: TEST_PASSWORD },
+  });
+  if (response.statusCode !== 200) throw new Error(`Login failed (${response.statusCode}): ${response.body}`);
+  return { cookie: sessionCookie(response) };
+}
+
 /** Creates a user directly in the database with a membership, then signs them in through the API. */
 export async function createMemberSession(
   app: FastifyInstance,
