@@ -31,19 +31,27 @@ Monorepo, shared contract, PostgreSQL and Prisma with integrity constraints, ses
 
 ## Phase 2A follow-ups
 - Retention for `Job` (done/dead rows), `AgentEvent` and `CostRecord`. Events and cost records are append-only by trigger, so retention needs an archival/partitioning plan (e.g. monthly partitions dropped by a privileged role) rather than DELETE. The claim and reaper indexes are already partial, so finished jobs do not slow polling.
-- `GET /projects/:id` returns every task output (worst case about 0.7 MB with 11 tasks at the 64 KB cap) and the project page polls it every 3 s while work is active. Phase 2B replaces polling with SSE (LISTEN/NOTIFY) and a status-only payload, loading outputs on demand.
-- Create delegated tasks with `createMany` instead of one insert per delegation (at most 10 today).
+- ~~Project detail payload and 3 s polling~~ — done in Phase 2B (SSE via LISTEN/NOTIFY, outputs on demand).
+- ~~`createMany` for delegated tasks~~ — done in Phase 2B.
 - Re-probe the `claude` CLI on every upgrade to confirm user memory (`~/.claude/CLAUDE.md`) stays out of agent prompts (ADR 0007).
 
-## Phase 2: Functional Agent Orchestration
+## Phase 2B follow-ups
+- SSE has no replay; pages refetch on reconnect. Add replay (event ids backed by a table) only if a consumer needs history.
+- Cancel waits up to one heartbeat (30 s) to abort an in-flight run. A worker `LISTEN` on project status would make it instant.
+- Cancelling a project leaves its cancelled tasks' `queued` job rows until a later claim drains them; clean them up in `cancelProject`.
+- Pages don't refresh when organization settings or an agent's configuration change (no live event for those yet).
+- Concurrency tests for a control racing `startRun` / `completeRun`; lock order is verified by review only.
+- Agent Conversations page moves to Phase 3 (structured handoffs between more than two roles).
+
+## Phase 2: Functional Agent Orchestration (2A and 2B done)
 1. Spike and ADR: durable workflow engine (Temporal vs a PostgreSQL job table with an outbox).
 2. Spike and ADR: agent loop (Anthropic SDK tool runner vs a thin in-house loop).
 3. `apps/worker`, `packages/orchestration`, `packages/agent-runtime`, `packages/observability`.
 4. Data model: projects, workflows, workflow runs, tasks, task dependencies, agent runs, agent events, cost records, budget policies, approvals.
 5. Finalize the agent execution contract; structured outputs validated before acceptance.
 6. Budget enforcement in the orchestrator (pre-call and post-call checks, automatic suspension).
-7. Retries with limits, timeouts, cancellation, pause and resume.
-8. SSE live updates; Agent Activity, Projects, Task Board, Approvals, Budget and Usage pages.
+7. ~~Retries with limits, timeouts, cancellation, pause and resume.~~ Done (2A retries/timeouts, 2B cancel/pause/resume).
+8. ~~SSE live updates; Agent Activity, Projects, Task Board, Approvals, Budget and Usage pages.~~ Done in 2B (Conversations moved to Phase 3).
 9. Acceptance: the owner submits a brief, the CEO agent delegates a real task to the Business Analyst, and the result is stored and shown.
 
 ## Phase 3: Autonomous Project Planning

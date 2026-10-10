@@ -103,7 +103,7 @@ Run statuses used in Phase 2A: `running → succeeded | failed | timed_out | bud
 
 ## Phase 2B: owner controls, plan approval and live events
 
-**Who writes status.** Invariant 1 still holds: only `packages/orchestration` writes task, run and job status. The API runs the owner's controls through `@aico/orchestration/control` (`pauseProject`, `resumeProject`, `cancelProject`, `retryTask`, `decideApproval`) inside its own transaction, then writes its audit row; that subpath imports no `@aico/agent-runtime` code (dependency rule in `docs/architecture/overview.md`, enforced by ESLint in `apps/api`). Lock order: organization → project → approval → agent in the API; job → project → agent in the worker; the worker never takes the organization lock after a project lock.
+**Who writes status.** Invariant 1 still holds: only `packages/orchestration` writes task, run and job status. The API runs the owner's controls through `@aico/orchestration/control` (`pauseProject`, `resumeProject`, `cancelProject`, `retryTask`, `decideApproval`) inside its own transaction, then writes its audit row; that subpath imports no `@aico/agent-runtime` code (dependency rule in `docs/architecture/overview.md`, enforced by ESLint in `apps/api`). Lock order: organization → project → approval → agent in the API; job → organization (only when the organization has a daily limit) → project → agent in the worker; the worker never takes the organization lock after a project lock.
 
 **Statuses.**
 
