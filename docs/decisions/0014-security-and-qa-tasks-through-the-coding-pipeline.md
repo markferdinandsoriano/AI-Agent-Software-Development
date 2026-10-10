@@ -13,6 +13,6 @@ The Engineering Lead already plans SECURITY and QA engineering tasks (the 2026-1
 
 ## Consequences
 - One execution model, one set of gates, one remediation loop: no second path for findings without a pull request.
-- A planned SECURITY task that finds nothing to change ends with an empty diff, which the Phase 4 guardrail rejects; the Eng Lead prompt steers away from such tasks, and a repository-wide security assessment of `main` belongs to Phase 6 release readiness.
+- A planned SECURITY or QA task that finds nothing to change may end with an empty diff when its output sets `noChangeRationale` (a reason of at least 40 characters, untrusted text): the task succeeds with no pull request and the rationale is stored on its `code_change` artifact, so a correct "already safe" finding is not punished as a failure. For FRONTEND and BACKEND an empty diff is still rejected, and a `noChangeRationale` from them is a validation error. The Eng Lead prompt still steers away from no-op tasks; a repository-wide security assessment of `main` belongs to Phase 6 release readiness.
 - The test plan adds one planning call and one serial step before coding starts; in exchange engineers and the QA reviewer share test case ids (`TC-n`), which is what "test plan execution" is measured against.
 - A SECURITY task's pull request may be reviewed by the same SECURITY agent that wrote it when only one is registered (a fresh call with its own context); a second agent of the role is preferred when available.
