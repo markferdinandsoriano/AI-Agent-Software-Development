@@ -183,4 +183,28 @@ describe.skipIf(!imageAvailable)('podman sandbox (integration)', () => {
     const result = await small.run({ step: 'build', workspaceDir: dir, runId: randomUUID(), signal: new AbortController().signal, timeoutMs: 30_000 });
     expect(result.status).toBe('failed');
   });
+
+  it('runs npm audit in a manifest-only container with registry network and returns the JSON report (AC-20)', async () => {
+    const dir = fixture({});
+    // Only manifests in the mount: the container cannot see anything else.
+    const result = await runner.audit({ manifestDir: dir, runId: randomUUID(), signal: new AbortController().signal, timeoutMs: 120_000 });
+    expect(result.status, result.log.toString().slice(-2000)).toBe('completed');
+    const report = JSON.parse(result.report.toString()) as { auditReportVersion?: number; vulnerabilities?: object };
+    expect(report.auditReportVersion).toBe(2);
+    expect(report.vulnerabilities).toEqual({});
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect((await listManagedContainers()).filter((c) => c.name.includes('-audit-'))).toEqual([]);
+  });
+
+  it('cannot write into the read-only manifest mount (AC-20)', async () => {
+    const dir = fixture({});
+    const { buildAuditPodmanArgs } = await import('../src/podman.ts');
+    const args = buildAuditPodmanArgs({ manifestDir: dir, runId: randomUUID(), containerName: `aico-it-${randomUUID().slice(0, 8)}`, image: (await preparePodman({ image: IMAGE })).image, timeoutSeconds: 60 });
+    // Same container shape, a different command: touching the mount fails.
+    const probe = [...args.slice(0, -5), 'sh', '-c', 'touch /audit/x 2>&1; ls /audit'];
+    const out = execFileSync('podman', probe, { encoding: 'utf8' });
+    expect(out).toMatch(/Read-only file system/);
+    expect(out).toContain('package.json');
+    expect(out).not.toMatch(/^x$/m);
+  });
 });

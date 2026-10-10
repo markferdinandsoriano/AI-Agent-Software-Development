@@ -4,7 +4,18 @@ import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { CappedLog, DEFAULT_LOG_CAP_BYTES } from './log.ts';
-import { SandboxError, type SandboxRunner, type SandboxRunRequest, type SandboxRunResult, type SandboxStep, STEP_COMMANDS } from './types.ts';
+import {
+  AUDIT_COMMAND,
+  AUDIT_REPORT_MAX_BYTES,
+  type AuditRunRequest,
+  type AuditRunResult,
+  SandboxError,
+  type SandboxRunner,
+  type SandboxRunRequest,
+  type SandboxRunResult,
+  type SandboxStep,
+  STEP_COMMANDS,
+} from './types.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -136,6 +147,77 @@ export function buildPodmanArgs(input: {
     'FORCE_COLOR=0',
     input.image,
     ...STEP_COMMANDS[input.step],
+  ];
+}
+
+/**
+ * The `podman run` argv of the dependency audit (Phase 5, ADR 0012): the default network (registry), every Phase 4
+ * isolation flag, a read-only mount of the manifest-only scratch directory at /audit (never the workspace), and no
+ * environment beyond HOME and npm's cache and log directories under /tmp. No credentials, no package scripts.
+ */
+export function buildAuditPodmanArgs(input: {
+  manifestDir: string;
+  runId: string;
+  containerName: string;
+  image: string;
+  timeoutSeconds: number;
+  limits?: PodmanLimits;
+  instanceId?: string;
+}): string[] {
+  if (!RUN_ID_PATTERN.test(input.runId)) throw new SandboxError('The run id must be a lowercase uuid.');
+  if (!path.isAbsolute(input.manifestDir) || input.manifestDir.includes(':') || input.manifestDir.includes(',')) {
+    throw new SandboxError('The manifest directory must be an absolute path without ":" or ",".');
+  }
+  if (input.instanceId !== undefined && !INSTANCE_ID_PATTERN.test(input.instanceId)) throw new SandboxError('The instance id must be hex.');
+  const limits = input.limits ?? DEFAULT_PODMAN_LIMITS;
+  return [
+    'run',
+    '--rm',
+    '--name',
+    input.containerName,
+    '--label',
+    `${MANAGED_LABEL}=1`,
+    '--label',
+    `${RUN_LABEL}=${input.runId}`,
+    ...(input.instanceId ? ['--label', `${INSTANCE_LABEL}=${input.instanceId}`] : []),
+    '--read-only',
+    '--tmpfs',
+    `/tmp:rw,nosuid,nodev,size=${limits.tmpfsSize}`,
+    '--user',
+    `${CONTAINER_UID}:${CONTAINER_UID}`,
+    `--userns=keep-id:uid=${CONTAINER_UID},gid=${CONTAINER_UID}`,
+    '--cap-drop=all',
+    '--security-opt',
+    'no-new-privileges',
+    `--memory=${limits.memory}`,
+    `--memory-swap=${limits.memory}`,
+    `--cpus=${limits.cpus}`,
+    `--pids-limit=${limits.pidsLimit}`,
+    '--ulimit',
+    `fsize=${limits.maxFileBytes}:${limits.maxFileBytes}`,
+    '--ulimit',
+    `nofile=${limits.openFiles}:${limits.openFiles}`,
+    '--timeout',
+    String(input.timeoutSeconds),
+    '--pull=never',
+    '-v',
+    `${input.manifestDir}:/audit:ro,nosuid,nodev,noexec`,
+    '-w',
+    '/audit',
+    '-e',
+    'HOME=/tmp',
+    '-e',
+    'npm_config_cache=/tmp/.npm',
+    '-e',
+    'npm_config_logs_dir=/tmp/npm-logs',
+    '-e',
+    'npm_config_update_notifier=false',
+    '-e',
+    'npm_config_ignore_scripts=true',
+    '-e',
+    'NO_COLOR=1',
+    input.image,
+    ...AUDIT_COMMAND,
   ];
 }
 
@@ -301,6 +383,72 @@ export class PodmanSandboxRunner implements SandboxRunner {
           return finish(result('error', code, `${command} could not reach the package registry (exit ${code}).`));
         }
         return finish(result('failed', code, `${command} exited with code ${code}.`));
+      });
+    });
+  }
+
+  /** The dependency audit container (Phase 5): stdout (the JSON report) kept apart from the combined log. */
+  audit(request: AuditRunRequest): Promise<AuditRunResult> {
+    const started = Date.now();
+    const log = new CappedLog(this.options.logCapBytes ?? DEFAULT_LOG_CAP_BYTES);
+    const done = (status: AuditRunResult['status'], exitCode: number | null, summary: string, report: Buffer, aborted = false): AuditRunResult => ({
+      status,
+      report,
+      log: log.toBuffer(),
+      exitCode,
+      durationMs: Date.now() - started,
+      summary,
+      aborted,
+    });
+    if (request.signal.aborted) return Promise.resolve(done('error', null, 'The audit was stopped before it started.', Buffer.alloc(0), true));
+    const containerName = `aico-${request.runId}-audit-${randomBytes(4).toString('hex')}`;
+    const args = buildAuditPodmanArgs({
+      manifestDir: request.manifestDir,
+      runId: request.runId,
+      containerName,
+      image: this.options.image,
+      timeoutSeconds: Math.ceil(request.timeoutMs / 1000) + (this.options.timeoutBackstopSeconds ?? 5),
+      limits: this.options.limits,
+      instanceId: this.options.instanceId,
+    });
+    return new Promise<AuditRunResult>((resolve) => {
+      const child = spawn(this.podman, args, { shell: false, stdio: ['ignore', 'pipe', 'pipe'], env: podmanEnvironment() });
+      const out: Buffer[] = [];
+      let outBytes = 0;
+      let stopped: 'timeout' | 'aborted' | 'overflow' | null = null;
+      const stop = (reason: 'timeout' | 'aborted' | 'overflow') => {
+        if (stopped) return;
+        stopped = reason;
+        void this.killContainer(containerName);
+      };
+      const timer = setTimeout(() => stop('timeout'), request.timeoutMs);
+      const onAbort = () => stop('aborted');
+      request.signal.addEventListener('abort', onAbort, { once: true });
+      child.stdout.on('data', (chunk: Buffer) => {
+        log.write(chunk);
+        outBytes += chunk.length;
+        if (outBytes > AUDIT_REPORT_MAX_BYTES) return stop('overflow');
+        out.push(chunk);
+      });
+      child.stderr.on('data', (chunk: Buffer) => log.write(chunk));
+      let settled = false;
+      const finish = (value: AuditRunResult) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        request.signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      };
+      child.on('error', () => finish(done('error', null, 'The container runtime could not be started.', Buffer.alloc(0))));
+      child.on('close', (code) => {
+        if (stopped) void this.killContainer(containerName);
+        const report = Buffer.concat(out);
+        if (stopped === 'aborted') return finish(done('error', null, 'The audit was stopped (the run was cancelled or the worker stopped).', Buffer.alloc(0), true));
+        if (stopped === 'timeout') return finish(done('error', null, `npm audit ran longer than ${Math.round(request.timeoutMs / 1000)} s and was stopped.`, Buffer.alloc(0)));
+        if (stopped === 'overflow') return finish(done('error', null, 'The npm audit report was too large.', Buffer.alloc(0)));
+        // npm audit exits 1 when it found vulnerabilities; the report is on stdout either way.
+        if ((code === 0 || code === 1) && report.length > 0) return finish(done('completed', code, `npm audit finished (exit ${code}).`, report));
+        return finish(done('error', code, `npm audit could not complete (exit ${code ?? 'signal'}).`, report));
       });
     });
   }

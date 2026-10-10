@@ -1,4 +1,4 @@
-import type { SandboxRunner, SandboxRunRequest, SandboxRunResult } from './types.ts';
+import type { AuditRunRequest, AuditRunResult, SandboxRunner, SandboxRunRequest, SandboxRunResult } from './types.ts';
 
 interface Waiter {
   priority: 'high' | 'normal';
@@ -60,6 +60,30 @@ export function limitSandboxConcurrency(runner: SandboxRunner, concurrency: numb
     },
     get waiting() {
       return queue.length;
+    },
+    async audit(request: AuditRunRequest): Promise<AuditRunResult> {
+      const queuedAt = Date.now();
+      const failed = (summary: string, aborted: boolean): AuditRunResult => ({
+        status: 'error',
+        report: Buffer.alloc(0),
+        log: Buffer.alloc(0),
+        exitCode: null,
+        durationMs: Date.now() - queuedAt,
+        summary,
+        aborted,
+      });
+      if (request.signal.aborted) return failed('The audit was stopped before it started.', true);
+      const waitLimit = AbortSignal.timeout(Math.max(0, request.timeoutMs));
+      if (!(await acquire(AbortSignal.any([request.signal, waitLimit]), 'normal'))) {
+        return request.signal.aborted ? failed('The audit was stopped while waiting for a sandbox.', true) : failed('No sandbox was free within the audit limit.', false);
+      }
+      try {
+        const remaining = request.timeoutMs - (Date.now() - queuedAt);
+        if (remaining <= 0) return failed('No sandbox was free within the audit limit.', false);
+        return await runner.audit({ ...request, timeoutMs: remaining });
+      } finally {
+        release();
+      }
     },
     async run(request: SandboxRunRequest): Promise<SandboxRunResult> {
       const queuedAt = Date.now();
