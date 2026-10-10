@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { rmSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
@@ -39,4 +40,18 @@ export async function resetDatabase(url: string): Promise<void> {
     env: { ...process.env, DATABASE_URL: url },
     stdio: 'pipe',
   });
+}
+
+/**
+ * Wipes an artifact store directory used by tests or e2e (A-8: `<repo>/.data/artifacts-e2e`). Like resetDatabase, it
+ * refuses anything that is not clearly a throwaway root: the path must be absolute and its last segment must end in
+ * `-e2e` or `-test`. The worker recreates the directory (0700) at startup.
+ */
+export function resetArtifactDirectory(dir: string): void {
+  if (!path.isAbsolute(dir)) throw new Error('Refusing to reset an artifact directory given as a relative path.');
+  const name = path.basename(dir);
+  if (!name.endsWith('-e2e') && !name.endsWith('-test')) {
+    throw new Error(`Refusing to reset artifact directory "${name}": its name must end with "-e2e" or "-test".`);
+  }
+  rmSync(dir, { recursive: true, force: true });
 }

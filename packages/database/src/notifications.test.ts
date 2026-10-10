@@ -176,4 +176,42 @@ describe('createNotificationListener', () => {
     await prisma.project.update({ where: { id: project.id }, data: { status: 'paused' } });
     expect(await waitFor(() => eventsFor(project.id).find((e) => e.status === 'paused'))).toBeDefined();
   });
+
+  it('notifies artifact.created with ids only, after commit (Phase 3)', async () => {
+    const { organization, project } = await createProject();
+    const department = await prisma.department.create({ data: { organizationId: organization.id, name: 'D' } });
+    const agent = await prisma.agent.create({ data: { organizationId: organization.id, departmentId: department.id, name: 'BA', role: 'BUSINESS_ANALYST' } });
+    const user = await prisma.user.findFirstOrThrow({ where: { projectsCreated: { some: { id: project.id } } } });
+    const version = await prisma.agentConfigVersion.create({
+      data: { agentId: agent.id, organizationId: organization.id, version: 1, provider: 'anthropic', model: 'm', systemInstructions: 'x', capabilities: [], createdById: user.id },
+    });
+    const task = await prisma.task.create({
+      data: { organizationId: organization.id, projectId: project.id, title: 'Secret title', objective: 'o', assigneeRole: 'BUSINESS_ANALYST' },
+    });
+    const run = await prisma.agentRun.create({
+      data: {
+        organizationId: organization.id, projectId: project.id, taskId: task.id, agentId: agent.id, agentConfigVersionId: version.id,
+        attempt: 1, status: 'running', idempotencyKey: `task:${task.id}`, traceId: 'a'.repeat(32), model: 'm', transport: 'fake',
+      },
+    });
+    const id = randomUUID();
+    await prisma.artifact.create({
+      data: {
+        id, organizationId: organization.id, projectId: project.id, taskId: task.id, runId: run.id, kind: 'requirements',
+        schemaId: 'business_analyst.requirements', schemaVersion: 2, version: 1, title: 'Secret title',
+        storageKey: `org/${organization.id}/project/${project.id}/artifact/${id}.json`, sha256: 'a'.repeat(64), sizeBytes: 1, createdByAgentId: agent.id,
+      },
+    });
+    const event = await waitFor(() => eventsFor(project.id).find((e) => e.type === 'artifact.created'));
+    expect(event).toEqual({
+      v: 1,
+      organizationId: organization.id,
+      type: 'artifact.created',
+      projectId: project.id,
+      taskId: task.id,
+      artifactId: id,
+      at: expect.any(String),
+    });
+    expect(received.join('')).not.toContain('Secret title');
+  });
 });

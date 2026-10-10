@@ -1,0 +1,29 @@
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
+import { resetArtifactDirectory } from './testing.ts';
+
+const parent = mkdtempSync(path.join(tmpdir(), 'aico-reset-'));
+afterAll(() => rmSync(parent, { recursive: true, force: true }));
+
+describe('resetArtifactDirectory (e2e reset, A-8)', () => {
+  it('wipes a -e2e or -test directory', () => {
+    for (const name of ['artifacts-e2e', 'artifacts-test']) {
+      const dir = path.join(parent, name);
+      mkdirSync(path.join(dir, 'org'), { recursive: true });
+      writeFileSync(path.join(dir, 'org', 'x.json'), '{}');
+      resetArtifactDirectory(dir);
+      expect(existsSync(dir)).toBe(false);
+    }
+    expect(() => resetArtifactDirectory(path.join(parent, 'missing-e2e'))).not.toThrow();
+  });
+
+  it('refuses the development root and relative paths', () => {
+    const dev = path.join(parent, 'artifacts');
+    mkdirSync(dev);
+    expect(() => resetArtifactDirectory(dev)).toThrow(/Refusing/);
+    expect(existsSync(dev)).toBe(true);
+    expect(() => resetArtifactDirectory('artifacts-e2e')).toThrow(/relative/);
+  });
+});
