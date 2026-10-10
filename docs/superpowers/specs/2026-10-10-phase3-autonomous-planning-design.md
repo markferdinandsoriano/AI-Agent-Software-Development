@@ -15,7 +15,7 @@ The AI organization turns a brief into a complete, reviewable plan: requirements
 
 1. The planning chain runs CEO → BA → PM → Eng Lead in dependency order regardless of the order the CEO lists delegations.
 2. Each downstream agent receives the upstream artifacts' content in its handoff (bounded), and its output references them.
-3. Artifacts are immutable, content-addressed (sha256 verified on read), versioned per task (a retry adds a version), and never stored in the database row.
+3. Artifacts are immutable, content-addressed (sha256 verified on read), versioned per task (the model supports versions; in Phase 3 only failed tasks can be retried and they have no artifact, so every artifact is version 1 until a later phase adds re-runs — analysis A-6), and never stored in the database row.
 4. Engineering tasks and their dependencies appear on the project page and Task Board with the reason they are not yet runnable.
 5. Plan quality guardrails: every story has ≥ 1 acceptance criterion; every engineering task traces to ≥ 1 story or requirement id; dependency graphs are acyclic. Violations are invalid output (corrective call).
 6. All gates pass; e2e covers the acceptance flow on the fake transport; one manual real run (claude-cli, haiku) of the full chain is recorded.
@@ -95,6 +95,8 @@ All join the isolation and viewer sweeps. Project detail gains `artifacts[]` (id
 - Manual: one real claude-cli run of the full chain on `claude-haiku-5-5`, cost recorded.
 
 ## Assumptions
+
+The requirements analysis (`docs/superpowers/analysis/2026-10-10-phase3-requirements.md`, C-1–C-14, A-1–A-26) refines this spec; where they differ, the analysis wins.
 
 1. Filesystem object store for this phase; production needs the `s3` driver (interface ready).
 2. No owner approval for the technical plan in Phase 3 (engineering tasks cannot run yet); Phase 4 adds an approval before engineering starts.
