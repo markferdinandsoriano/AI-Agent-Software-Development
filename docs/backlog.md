@@ -34,6 +34,7 @@ Monorepo, shared contract, PostgreSQL and Prisma with integrity constraints, ses
 - ~~Project detail payload and 3 s polling~~ — done in Phase 2B (SSE via LISTEN/NOTIFY, outputs on demand).
 - ~~`createMany` for delegated tasks~~ — done in Phase 2B.
 - Re-probe the `claude` CLI on every upgrade to confirm user memory (`~/.claude/CLAUDE.md`) stays out of agent prompts (ADR 0007).
+- Load agent skill links during agent execution: fetch and snapshot the linked SKILL.md at run time, with SSRF protections and size limits. Today links are stored and shown only.
 
 ## Phase 2B follow-ups
 - SSE has no replay; pages refetch on reconnect. Add replay (event ids backed by a table) only if a consumer needs history.

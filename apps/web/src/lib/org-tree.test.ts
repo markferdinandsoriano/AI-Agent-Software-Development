@@ -31,6 +31,7 @@ const agent = (id: string, departmentId: string): Agent => ({
     model: 'claude-haiku-5-5',
     systemInstructions: 'x',
     capabilities: [],
+    skills: [],
     maxTokensPerRun: null,
     dailyCostLimitUsd: null,
     createdAt: at,

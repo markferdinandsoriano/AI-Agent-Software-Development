@@ -6,6 +6,7 @@ const base: DiffableConfig = {
   model: 'claude-sonnet-5-5',
   systemInstructions: 'A',
   capabilities: ['planning'],
+  skills: [],
   maxTokensPerRun: null,
   dailyCostLimitUsd: '10.00',
 };
@@ -58,5 +59,17 @@ describe('diffAgentConfig', () => {
     const [change] = diffAgentConfig({ ...base, capabilities: ['a, b'] }, { ...base, capabilities: ['a', 'b'] });
     expect(change?.before).toBe('"a, b"');
     expect(change?.after).toBe('a, b');
+  });
+
+  it('reports skill changes with the Skills label, order-sensitively', () => {
+    const a = 'https://example.com/a';
+    const b = 'https://example.com/b';
+    expect(diffAgentConfig({ ...base, skills: [] }, { ...base, skills: [] })).toEqual([]);
+    expect(diffAgentConfig({ ...base, skills: [] }, { ...base, skills: [a] })).toEqual([
+      { field: 'skills', label: 'Skills', before: 'None', after: a },
+    ]);
+    expect(diffAgentConfig({ ...base, skills: [a, b] }, { ...base, skills: [b, a] }).map((c) => c.field)).toEqual([
+      'skills',
+    ]);
   });
 });

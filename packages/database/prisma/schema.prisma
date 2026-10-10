@@ -320,6 +320,7 @@ model AgentConfigVersion {
   model              String
   systemInstructions String
   capabilities       String[]
+  skills             String[]      @default([])
   maxTokensPerRun    Int?
   dailyCostLimitUsd  Decimal?      @db.Decimal(10, 2)
   createdById        String        @db.Uuid

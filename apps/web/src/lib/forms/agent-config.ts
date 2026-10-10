@@ -9,6 +9,11 @@ export function parseCapabilities(raw: string): string[] {
     .filter((item) => item.length > 0);
 }
 
+/** One link per line; repeated links are dropped so pasting one twice is not an error. */
+export function parseSkills(raw: string): string[] {
+  return [...new Set(parseCapabilities(raw))];
+}
+
 /** Empty → null (not set); anything else → a number, NaN when invalid so the schema reports it. */
 export function optionalInteger(raw: string): number | null {
   const trimmed = raw.trim();
@@ -23,6 +28,7 @@ export function agentConfigFromForm(formData: FormData): Record<string, unknown>
     model: formText(formData, 'model'),
     systemInstructions: formText(formData, 'systemInstructions'),
     capabilities: parseCapabilities(formText(formData, 'capabilities')),
+    skills: parseSkills(formText(formData, 'skills')),
     maxTokensPerRun: optionalInteger(formText(formData, 'maxTokensPerRun')),
     dailyCostLimitUsd: dailyLimit === '' ? null : dailyLimit,
   };

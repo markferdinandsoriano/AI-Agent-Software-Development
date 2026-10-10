@@ -55,6 +55,33 @@ function newVersion(session: TestSession, agentId: string, payload: Record<strin
 }
 
 describe('agents', () => {
+  it('stores skill links on the config version and versions changes to them', async () => {
+    const owner = await signUp(app);
+    const skill = 'https://github.com/anthropics/skills/tree/main/skills/pdf';
+    const created = agentSchema.parse((await createAgent(owner, { config: { ...config, skills: [skill] } })).json());
+    expect(created.currentConfig.skills).toEqual([skill]);
+
+    const response = await newVersion(owner, created.id, { ...config, skills: [skill, 'https://example.com/writing'] });
+    expect(response.statusCode).toBe(201);
+    const version = agentConfigVersionSchema.parse(response.json());
+    expect(version).toMatchObject({ version: 2, skills: [skill, 'https://example.com/writing'] });
+  });
+
+  it('defaults skills to an empty list when omitted', async () => {
+    const owner = await signUp(app);
+    const created = agentSchema.parse((await createAgent(owner)).json());
+    expect(created.currentConfig.skills).toEqual([]);
+  });
+
+  it('rejects non-https skill links with the item path', async () => {
+    const owner = await signUp(app);
+    const response = await createAgent(owner, {
+      config: { ...config, skills: ['https://example.com/ok', 'http://example.com/no'] },
+    });
+    expect(response.statusCode).toBe(400);
+    expect(JSON.stringify(errorResponseSchema.parse(response.json()).error.details)).toContain('skills');
+  });
+
   it('registers an agent with configuration version 1', async () => {
     const owner = await signUp(app);
     const response = await createAgent(owner);

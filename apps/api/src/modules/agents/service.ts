@@ -23,6 +23,7 @@ function configData(config: AgentConfigInput) {
     model: config.model,
     systemInstructions: config.systemInstructions,
     capabilities: config.capabilities,
+    skills: config.skills,
     maxTokensPerRun: config.maxTokensPerRun,
     dailyCostLimitUsd: config.dailyCostLimitUsd,
   };

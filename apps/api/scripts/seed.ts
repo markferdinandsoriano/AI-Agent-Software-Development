@@ -29,6 +29,7 @@ const baseConfig = {
   provider: 'anthropic' as const,
   model: 'claude-haiku-5-5',
   capabilities: [],
+  skills: [],
   maxTokensPerRun: null,
   dailyCostLimitUsd: '1.00',
 };
