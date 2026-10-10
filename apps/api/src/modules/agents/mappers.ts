@@ -20,6 +20,7 @@ export function toConfigVersion(row: ConfigVersionRow): AgentConfigVersion {
     model: row.model,
     systemInstructions: row.systemInstructions,
     capabilities: row.capabilities,
+    skills: row.skills,
     maxTokensPerRun: row.maxTokensPerRun,
     dailyCostLimitUsd: row.dailyCostLimitUsd === null ? null : row.dailyCostLimitUsd.toFixed(2),
     createdAt: row.createdAt.toISOString(),
