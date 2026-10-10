@@ -33,7 +33,7 @@ const delegationSchema = z.strictObject({
 });
 export type Delegation = z.infer<typeof delegationSchema>;
 
-/** Duplicate keys, unknown or self dependencies, and cycles. Returns human-readable issues (empty when valid). */
+/** Duplicate keys, duplicate, unknown or self dependencies, and cycles. Returns human-readable issues (empty when valid). */
 export function findDelegationGraphIssues(delegations: readonly Pick<Delegation, 'key' | 'dependsOn'>[]): string[] {
   const issues: string[] = [];
   const keys = new Set<string>();
@@ -42,7 +42,13 @@ export function findDelegationGraphIssues(delegations: readonly Pick<Delegation,
     keys.add(d.key);
   }
   for (const d of delegations) {
+    const seen = new Set<string>();
     for (const dep of d.dependsOn) {
+      if (seen.has(dep)) {
+        issues.push(`Duplicate dependency "${dep}" in "${d.key}".`);
+        continue;
+      }
+      seen.add(dep);
       if (dep === d.key) issues.push(`Delegation "${d.key}" depends on itself.`);
       else if (!keys.has(dep)) issues.push(`Delegation "${d.key}" depends on unknown key "${dep}".`);
     }

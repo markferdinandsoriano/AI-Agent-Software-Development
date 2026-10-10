@@ -111,6 +111,36 @@ describe('runAgentTask', () => {
     expect(result.failure?.category).toBe('validation_error');
   });
 
+  it('treats a duplicate dependency as invalid output and makes the corrective call', async () => {
+    const duplicate = {
+      summary: 'x',
+      delegations: [
+        { key: 'a', role: 'BUSINESS_ANALYST', title: 'A', objective: 'o', acceptanceCriteria: ['c'], dependsOn: [] },
+        { key: 'b', role: 'PRODUCT_MANAGER', title: 'B', objective: 'o', acceptanceCriteria: ['c'], dependsOn: ['a', 'a'] },
+      ],
+    };
+    const transport = new FakeTransport({ respond: sequence({ kind: 'output', output: duplicate }, { kind: 'fixture' }) });
+    const result = await runAgentTask(input(transport));
+    expect(result.status).toBe('succeeded');
+    expect(result.calls).toHaveLength(2);
+    expect(result.events.find((e) => e.type === 'output.rejected')?.payload.issues).toEqual([
+      'delegations: Duplicate dependency "a" in "b".',
+    ]);
+  });
+
+  it('keeps paid calls when a later step throws an unexpected error', async () => {
+    const transport = new FakeTransport({ respond: sequence({ kind: 'invalid' }, { kind: 'fixture' }) });
+    const generate = transport.generate.bind(transport);
+    let call = 0;
+    transport.generate = async (request) => {
+      if (call++ === 1) throw new Error('unexpected bug');
+      return generate(request);
+    };
+    const result = await runAgentTask(input(transport));
+    expect(result).toMatchObject({ status: 'failed', failure: { category: 'model_error', retryable: true } });
+    expect(result.calls).toHaveLength(1);
+  });
+
   it('rejects an output larger than 64 KB', async () => {
     const big = { ...FAKE_OUTPUTS['ceo.delegation'], summary: 'x'.repeat(4000) };
     const huge = { ...big, delegations: Array.from({ length: 10 }, (_, i) => ({ ...big.delegations[0]!, key: `k${i}`, dependsOn: [], objective: 'o'.repeat(4000), acceptanceCriteria: Array.from({ length: 20 }, () => 'c'.repeat(2000)) })) };

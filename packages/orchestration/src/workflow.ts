@@ -161,8 +161,10 @@ export async function createDelegatedTasks(
     if (!id) throw new Error(`Unknown delegation key ${key}`);
     return id;
   };
+  // Deduplicated defensively: a repeated key would violate unique(taskId, dependsOnTaskId) and roll back the
+  // whole completion transaction, losing the paid run's cost records.
   const dependencies = plan.flatMap((planned) =>
-    planned.dependsOn.map((key) => ({
+    [...new Set(planned.dependsOn)].map((key) => ({
       organizationId: input.organizationId,
       taskId: idFor(planned.key),
       dependsOnTaskId: idFor(key),

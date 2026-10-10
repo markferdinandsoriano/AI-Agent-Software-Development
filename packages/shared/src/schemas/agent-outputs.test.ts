@@ -56,6 +56,7 @@ describe('ceoDelegationOutputSchema', () => {
       [delegation('a', ['missing'])],
       [delegation('a', ['b']), delegation('b', ['a'])],
       [delegation('a', ['a'])],
+      [delegation('a'), delegation('b', ['a', 'a'])],
     ]) {
       expect(ceoDelegationOutputSchema.safeParse({ summary: 'x', delegations }).success, JSON.stringify(delegations)).toBe(
         false,
@@ -82,6 +83,7 @@ describe('findDelegationGraphIssues', () => {
     expect(findDelegationGraphIssues([delegation('a', ['b']), delegation('b', ['a'])]).join(' ')).toMatch(/cycle/i);
     expect(findDelegationGraphIssues([delegation('a', ['zzz'])]).join(' ')).toMatch(/unknown/i);
     expect(findDelegationGraphIssues([delegation('a'), delegation('a')]).join(' ')).toMatch(/duplicate/i);
+    expect(findDelegationGraphIssues([delegation('a'), delegation('b', ['a', 'a'])])).toEqual(['Duplicate dependency "a" in "b".']);
   });
 });
 

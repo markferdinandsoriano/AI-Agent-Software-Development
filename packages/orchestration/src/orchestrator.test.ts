@@ -7,6 +7,7 @@ import { EVENT_PAYLOAD_MAX_BYTES } from '@aico/observability';
 import { createAgent, createCompany, createProject, seedSpend, uniqueQueue } from '../test/fixtures.ts';
 import { backoffMs } from './backoff.ts';
 import { Orchestrator } from './orchestrator.ts';
+import { createDelegatedTasks } from './workflow.ts';
 
 const prisma = createPrismaClient(TEST_DATABASE_URL);
 afterAll(() => prisma.$disconnect());
@@ -182,6 +183,24 @@ describe('project kickoff workflow', () => {
   });
 });
 
+describe('createDelegatedTasks', () => {
+  it('writes each dependency once even if the plan repeats it', async () => {
+    const { project, task, ceo, organizationId } = await setup();
+    const delegation = { role: 'BUSINESS_ANALYST' as const, title: 't', objective: 'o', acceptanceCriteria: ['c'] };
+    await prisma.$transaction((tx) =>
+      createDelegatedTasks(tx, {
+        organizationId,
+        projectId: project.id,
+        parentTaskId: task.id,
+        ceoAgentId: ceo.id,
+        output: { summary: 's', delegations: [{ ...delegation, key: 'a', dependsOn: [] }, { ...delegation, key: 'b', dependsOn: ['a', 'a'] }] },
+      }),
+    );
+    const b = await prisma.task.findFirstOrThrow({ where: { projectId: project.id, delegationKey: 'b' } });
+    expect(await prisma.taskDependency.count({ where: { taskId: b.id } })).toBe(1);
+  });
+});
+
 describe('validation', () => {
   it('accepts the corrected output after one invalid output, recording both calls', async () => {
     const { orch, task } = await setup({}, orchestrator(new FakeTransport({ respond: replies({ kind: 'invalid' }, { kind: 'fixture' }) })));
@@ -313,7 +332,7 @@ describe('retries and leases', () => {
     expect(await prisma.costRecord.count({ where: { taskId: task.id } })).toBe(before.costs + 1);
   });
 
-  it('puts the task back in line without spending an attempt when the worker shuts down mid-run', async () => {
+  it('requeues the task on worker shutdown, refunding the job attempt while the task attempt number keeps counting', async () => {
     const transport = new FakeTransport({ respond: replies({ kind: 'timeout' }) });
     const { orch, task } = await setup({}, orchestrator(transport));
     const [job] = await orch.claim(1);
@@ -321,7 +340,7 @@ describe('retries and leases', () => {
     setTimeout(() => controller.abort(), 100);
     await orch.process(job!, controller.signal);
     expect(await prisma.job.findUniqueOrThrow({ where: { id: job!.id } })).toMatchObject({ status: 'queued', attempts: 0 });
-    expect((await prisma.task.findUniqueOrThrow({ where: { id: task.id } })).status).toBe('queued');
+    expect(await prisma.task.findUniqueOrThrow({ where: { id: task.id } })).toMatchObject({ status: 'queued', attempts: 1 });
     expect((await prisma.agentRun.findFirstOrThrow({ where: { taskId: task.id } })).status).toBe('cancelled');
   });
 });

@@ -124,7 +124,21 @@ export async function runAgentTask(input: RunAgentTaskInput): Promise<AgentRunRe
       if (remainingMicros <= 0n) break;
       prompt = correctivePrompt(assemblePrompt(handoff), validation.issues);
     } catch (error) {
-      if (!(error instanceof TransportError)) throw error;
+      if (!(error instanceof TransportError)) {
+        // An unexpected error (a bug, a malformed transport result) must not lose calls already paid for: the
+        // orchestrator records `calls` as cost. Report a retryable failure instead of throwing.
+        emit('model.result', {
+          callIndex,
+          durationMs: Date.now() - started,
+          error: { category: 'model_error', message: 'Unexpected runtime error', detail: summarizeText(String(error), PREVIEW_CHARS) },
+        });
+        return {
+          status: 'failed',
+          failure: { category: 'model_error', message: 'The agent runtime failed unexpectedly.', retryable: true },
+          calls,
+          events,
+        };
+      }
       if (error.usage && error.costUsd) {
         calls.push({
           callIndex,
