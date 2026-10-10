@@ -19,6 +19,10 @@ process.stdin.on('end', () => {
     setInterval(() => undefined, 1000);
     return;
   }
+  if (mode === 'flood') {
+    setInterval(() => process.stdout.write('x'.repeat(64 * 1024)), 5);
+    return;
+  }
   if (mode === 'garbage') {
     process.stdout.write('this is not json');
     process.exit(0);

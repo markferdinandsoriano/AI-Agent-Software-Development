@@ -22,7 +22,11 @@ export function cliEnvironment(source: Record<string, string | undefined>): Reco
   return env;
 }
 
-/** The exact argv (ADR 0007): no tools, no MCP servers, no settings or CLAUDE.md, no session files, a spend cap. */
+/**
+ * The exact argv (ADR 0007): no tools (`--tools ""`), no MCP servers (`--strict-mcp-config`), no setting sources
+ * (`--setting-sources ""`), no session files, a spend cap. That user memory (~/.claude/CLAUDE.md and its imports)
+ * stays out of the prompt is verified by probe, not guaranteed by a flag: see ADR 0007 (re-probe on CLI upgrades).
+ */
 export function buildClaudeArgs(request: Pick<GenerateRequest, 'model' | 'system' | 'outputJsonSchema' | 'maxBudgetUsd'>): string[] {
   return [
     '-p',
@@ -54,13 +58,17 @@ export interface ClaudeCliTransportOptions {
   envSource?: Record<string, string | undefined>;
   /** Parent directory for the per-call empty working directory. */
   tmpRoot?: string;
+  /** Larger responses are a model_error; reading stops and the CLI is killed. Default 8 MB. */
+  stdoutLimitBytes?: number;
 }
 
-const STDOUT_LIMIT = 8 * 1024 * 1024;
+const STDOUT_LIMIT_BYTES = 8 * 1024 * 1024;
 const STDERR_KEEP = 4096;
 
 export class ClaudeCliTransport implements ModelTransport {
   readonly name = 'claude-cli' as const;
+  /** Bytes of stdout kept from the most recent call (diagnostics and tests). */
+  lastStdoutBytes = 0;
   private readonly options: Required<Omit<ClaudeCliTransportOptions, 'envSource'>> & {
     envSource: Record<string, string | undefined>;
   };
@@ -69,6 +77,7 @@ export class ClaudeCliTransport implements ModelTransport {
     this.options = {
       cliPath: options.cliPath,
       killGraceMs: options.killGraceMs ?? 5_000,
+      stdoutLimitBytes: options.stdoutLimitBytes ?? STDOUT_LIMIT_BYTES,
       envSource: options.envSource ?? process.env,
       tmpRoot: options.tmpRoot ?? tmpdir(),
     };
@@ -110,9 +119,17 @@ export class ClaudeCliTransport implements ModelTransport {
 
       child.stdout.setEncoding('utf8');
       child.stderr.setEncoding('utf8');
+      let stdoutBytes = 0;
       child.stdout.on('data', (chunk: string) => {
+        // Once over the limit, discard everything else the process writes while it is being killed.
+        if (stopReason === 'overflow') return;
         stdout += chunk;
-        if (stdout.length > STDOUT_LIMIT) stop('overflow');
+        stdoutBytes += Buffer.byteLength(chunk);
+        this.lastStdoutBytes = stdoutBytes;
+        if (stdoutBytes > this.options.stdoutLimitBytes) {
+          stdout = '';
+          stop('overflow');
+        }
       });
       child.stderr.on('data', (chunk: string) => {
         stderr = (stderr + chunk).slice(-STDERR_KEEP);

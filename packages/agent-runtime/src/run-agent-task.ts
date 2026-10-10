@@ -138,6 +138,7 @@ export async function runAgentTask(input: RunAgentTaskInput): Promise<AgentRunRe
       emit('model.result', {
         callIndex,
         durationMs: Date.now() - started,
+        // `detail` may hold CLI stderr: operator-only (events and logs). Never expose it through an API route.
         error: { category: error.category, message: error.message, detail: summarizeText(error.detail ?? '', PREVIEW_CHARS) },
         ...(error.usage ? { usage: error.usage, costUsd: error.costUsd } : {}),
       });

@@ -168,6 +168,14 @@ describe('ClaudeCliTransport', () => {
     );
   });
 
+  it('stops reading and kills the CLI once stdout passes the size limit', async () => {
+    const { cliPath } = fakeCli('flood');
+    const transport = new ClaudeCliTransport({ cliPath, envSource: { PATH: process.env.PATH }, killGraceMs: 200, stdoutLimitBytes: 256 * 1024 });
+    const error = await transport.generate(request()).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ category: 'model_error', message: expect.stringMatching(/too large/) });
+    expect(transport.lastStdoutBytes).toBeLessThanOrEqual(256 * 1024 + 64 * 1024);
+  });
+
   it('reports a missing executable as a model_error', async () => {
     await expect(
       new ClaudeCliTransport({ cliPath: '/nonexistent/claude', envSource: { PATH: process.env.PATH } }).generate(request()),
