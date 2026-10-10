@@ -11,6 +11,17 @@ const DESKTOP = 'hidden lg:table-cell';
 const updatedAt = (pr: PullRequestSummary) => pr.mergedAt ?? pr.closedAt ?? pr.createdAt;
 
 /**
+ * The phone line: "{status} · {merge short} · {checks}". The merge short is dropped when it only repeats the status
+ * ("Merged · Merged", "Closed · Closed") and kept when it adds a reason ("Closed · Closed: project cancelled").
+ */
+function phoneStateLine(pr: PullRequestSummary): string {
+  const status = pullRequestStatusBadge(pr.status).label;
+  const merge = mergeShort(pr.mergeState);
+  const checks = checkSummaryText(pr.checks, pr.task.status === 'running');
+  return (merge === status ? [status, checks] : [status, merge, checks]).join(' · ');
+}
+
+/**
  * A repository's pull requests, newest first (Phase 4 ux §4.2). The title is the row's only link. Phones keep the row
  * header (a status, merge and checks line, then the branch); tablets add the state columns, which take over the checks
  * so they never show twice; desktops show all seven.
@@ -39,7 +50,7 @@ export function PullRequestTable({ items }: { items: readonly PullRequestSummary
                   <span className="tabular-nums">#{pr.number}</span> {pr.title}
                 </Link>
                 <span className="block text-xs text-muted-foreground sm:hidden">
-                  {pullRequestStatusBadge(pr.status).label} · {mergeShort(pr.mergeState)} · {checkSummaryText(pr.checks, pr.task.status === 'running')}
+                  {phoneStateLine(pr)}
                 </span>
                 <span className="hidden text-xs text-muted-foreground [overflow-wrap:anywhere] sm:block lg:hidden">
                   {pr.task.title} · Updated <time dateTime={at}>{formatDateTime(at)}</time>

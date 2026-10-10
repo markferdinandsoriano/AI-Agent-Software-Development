@@ -52,7 +52,7 @@ describe('PullRequestTable and BranchList (ux §4.2–4.3)', () => {
     expect(rows[1]).toHaveTextContent('Checks running (1 of 3 done)');
     expect(within(rows[1]!).getAllByText('task/web-1').length).toBeGreaterThan(0);
     expect(rows[2]).toHaveTextContent('Checks passed');
-    expect(rows[2]).toHaveTextContent('Merged · Merged');
+    expect(rows[2]).toHaveTextContent('Merged · Checks passed');
   });
 
   it('shows “Not run” with its reason for checks a closed pull request never finished, even while the task runs again', () => {
@@ -85,6 +85,37 @@ describe('PullRequestTable and BranchList (ux §4.2–4.3)', () => {
     expect(within(row).getByText('.', { selector: '.sr-only', normalizer: (t) => t.trim() })).toBeInTheDocument();
   });
 
+  it('drops the merge state from the phone line when it repeats the status word, and keeps it when it adds a reason', () => {
+    const mergedPr = pullRequestSummary({
+      status: 'merged',
+      mergeState: 'merged',
+      task: { ...pullRequestSummary().task, status: 'succeeded' },
+      checks: { state: 'passed', steps: [{ step: 'install', status: 'passed' }, { step: 'build', status: 'passed' }, { step: 'test', status: 'passed' }] },
+      mergedAt: '2026-10-10T10:00:00.000Z',
+    });
+    const closedPlain = pullRequestSummary({
+      status: 'closed',
+      mergeState: 'closed',
+      checks: { state: 'not_run', steps: [{ step: 'install', status: 'passed' }, { step: 'build', status: null }, { step: 'test', status: null }] },
+      closedAt: '2026-10-10T10:00:00.000Z',
+    });
+    const closedConflict = pullRequestSummary({
+      status: 'closed',
+      closedReason: 'conflict',
+      mergeState: 'closed_conflict',
+      checks: { state: 'passed', steps: [{ step: 'install', status: 'passed' }, { step: 'build', status: 'passed' }, { step: 'test', status: 'passed' }] },
+      closedAt: '2026-10-10T10:00:00.000Z',
+    });
+    render(<PullRequestTable items={[mergedPr, closedPlain, closedConflict]} />);
+    const rows = within(screen.getByRole('region', { name: 'Pull requests' })).getAllByRole('row');
+    const phoneLine = (row: HTMLElement) => within(row).getByRole('rowheader').querySelector('.sm\\:hidden');
+    expect(phoneLine(rows[1]!)).toHaveTextContent(/^Merged · Checks passed$/);
+    expect(phoneLine(rows[2]!)).toHaveTextContent(/^Closed · Not run$/);
+    expect(phoneLine(rows[3]!)).toHaveTextContent(/^Closed · Closed: conflicted with main · Checks passed$/);
+    // The tablet-and-up Merge column still shows the merge state on its own.
+    expect(within(rows[1]!).getAllByRole('cell')[1]).toHaveTextContent(/^Merged$/);
+  });
+
   it('puts the check state on the phone line after status and merge, hidden from tablet up so it never shows twice', () => {
     const closed = pullRequestSummary({
       status: 'closed',
@@ -104,7 +135,7 @@ describe('PullRequestTable and BranchList (ux §4.2–4.3)', () => {
     const rows = within(screen.getByRole('region', { name: 'Pull requests' })).getAllByRole('row');
     const phoneLine = (row: HTMLElement) => within(row).getByRole('rowheader').querySelector('.sm\\:hidden');
     expect(phoneLine(rows[1]!)).toHaveTextContent(/^Closed · Closed: project cancelled · Not run$/);
-    expect(phoneLine(rows[2]!)).toHaveTextContent(/^Merged · Merged · Checks passed$/);
+    expect(phoneLine(rows[2]!)).toHaveTextContent(/^Merged · Checks passed$/);
     // The Checks column is the tablet-and-up copy.
     const checksCell = within(rows[1]!).getAllByRole('cell')[2]!;
     expect(checksCell).toHaveClass('hidden', 'sm:table-cell');
