@@ -1,6 +1,7 @@
 import type { Prisma, PrismaClient } from '@aico/database';
 import {
   AUDIT_ACTIONS,
+  MAX_ACTIVE_PROJECTS_PER_ORGANIZATION,
   ORCHESTRATION_QUEUE,
   type CreateProjectBody,
   type PaginationQuery,
@@ -108,6 +109,16 @@ export async function createProject(
       orderBy: { id: 'asc' },
     });
     if (!ceo) throw noCeoAgent();
+    // Serialized by the organization lock above, so concurrent requests cannot both pass the check.
+    const active = await tx.project.count({ where: { organizationId: ctx.organizationId, status: 'active' } });
+    if (active >= MAX_ACTIVE_PROJECTS_PER_ORGANIZATION) {
+      throw new AppError(
+        409,
+        'TOO_MANY_ACTIVE_PROJECTS',
+        `This organization already has ${MAX_ACTIVE_PROJECTS_PER_ORGANIZATION} active projects. Wait for one to finish before starting another.`,
+        { limit: MAX_ACTIVE_PROJECTS_PER_ORGANIZATION },
+      );
+    }
     const project = await tx.project.create({
       data: { organizationId: ctx.organizationId, name: body.name, brief: body.brief, createdById: ctx.userId },
     });

@@ -68,3 +68,6 @@ export function taskIdempotencyKey(taskId: string): string {
 
 /** The job queue the API enqueues project work on and the worker polls. */
 export const ORCHESTRATION_QUEUE = 'orchestration';
+
+/** POST /projects refuses a new project while the organization has this many `active` ones (spend containment). */
+export const MAX_ACTIVE_PROJECTS_PER_ORGANIZATION = 5;

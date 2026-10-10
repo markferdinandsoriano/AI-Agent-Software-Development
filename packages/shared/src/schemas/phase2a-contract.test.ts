@@ -14,6 +14,7 @@ const now = '2026-10-10T00:00:00.000Z';
 describe('Phase 2A contract additions', () => {
   it('adds NO_CEO_AGENT to the error codes', () => {
     expect(ERROR_CODES).toContain('NO_CEO_AGENT');
+    expect(ERROR_CODES).toContain('TOO_MANY_ACTIVE_PROJECTS');
   });
 
   it('adds the archive, suspend and project audit actions and the project target', () => {

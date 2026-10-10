@@ -141,6 +141,35 @@ describe('POST /projects', () => {
     await expectNoCeo();
   });
 
+  it('caps active projects per organization at 5 with 409 TOO_MANY_ACTIVE_PROJECTS', async () => {
+    const owner = await signUp(app);
+    await createAgent(owner, 'CEO');
+    const ids: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      const response = await createProject(owner, { name: `P${i}`, brief: 'b' });
+      expect(response.statusCode).toBe(201);
+      ids.push(projectDetailSchema.parse(response.json()).id);
+    }
+    const before = await counts(owner.organizationId);
+    const refused = await createProject(owner, { name: 'P5', brief: 'b' });
+    expect(refused.statusCode).toBe(409);
+    expect(errorResponseSchema.parse(refused.json()).error.code).toBe('TOO_MANY_ACTIVE_PROJECTS');
+    expect(await counts(owner.organizationId)).toEqual(before);
+
+    // Finished projects do not count.
+    await testPrisma.project.update({ where: { id: ids[0]! }, data: { status: 'completed' } });
+    expect((await createProject(owner, { name: 'P6', brief: 'b' })).statusCode).toBe(201);
+  });
+
+  it('enforces the active-project cap under concurrent requests', async () => {
+    const owner = await signUp(app);
+    await createAgent(owner, 'CEO');
+    for (let i = 0; i < 4; i++) await createProject(owner, { name: `P${i}`, brief: 'b' });
+    const statuses = await Promise.all([0, 1, 2].map((i) => createProject(owner, { name: `C${i}`, brief: 'b' }).then((r) => r.statusCode)));
+    expect(statuses.sort()).toEqual([201, 409, 409]);
+    expect(await testPrisma.project.count({ where: { organizationId: owner.organizationId, status: 'active' } })).toBe(5);
+  });
+
   it('forbids viewers', async () => {
     const owner = await signUp(app);
     await createAgent(owner, 'CEO');
