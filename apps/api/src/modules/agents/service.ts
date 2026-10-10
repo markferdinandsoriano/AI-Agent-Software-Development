@@ -5,6 +5,7 @@ import {
   type AgentConfigVersion,
   type AgentListQuery,
   AUDIT_ACTIONS,
+  type ConfigVersionInput,
   type CreateAgentBody,
   type UpdateAgentBody,
 } from '@aico/shared';
@@ -195,17 +196,23 @@ export async function createConfigVersion(
   prisma: PrismaClient,
   ctx: OrgContext,
   agentId: string,
-  config: AgentConfigInput,
+  config: ConfigVersionInput,
   ip: string | null,
 ): Promise<AgentConfigVersion> {
   return prisma.$transaction(async (tx) => {
     if (!(await lockAgent(tx, ctx.organizationId, agentId))) throw notFound('Agent');
     const agent = await tx.agent.findFirstOrThrow({ where: { id: agentId }, select: { archivedAt: true } });
     if (agent.archivedAt) throw conflict(ARCHIVED_MESSAGE);
-    const latest = await tx.agentConfigVersion.aggregate({ where: { agentId }, _max: { version: true } });
-    const version = (latest._max.version ?? 0) + 1;
+    // Read under the agent lock: the previous version is the latest one, and its skills carry over when omitted.
+    const latest = await tx.agentConfigVersion.findFirst({
+      where: { agentId, organizationId: ctx.organizationId },
+      orderBy: { version: 'desc' },
+      select: { version: true, skills: true },
+    });
+    const version = (latest?.version ?? 0) + 1;
+    const skills = config.skills ?? latest?.skills ?? [];
     const row = await tx.agentConfigVersion.create({
-      data: { agentId, organizationId: ctx.organizationId, version, createdById: ctx.userId, ...configData(config) },
+      data: { agentId, organizationId: ctx.organizationId, version, createdById: ctx.userId, ...configData({ ...config, skills }) },
       include: configVersionInclude,
     });
     await tx.agent.update({ where: { id: agentId }, data: { currentConfigVersionId: row.id } });

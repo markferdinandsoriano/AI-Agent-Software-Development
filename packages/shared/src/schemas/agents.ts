@@ -48,35 +48,47 @@ export const usdAmountSchema = z
   .trim()
   .regex(/^\d{1,8}(\.\d{1,2})?$/, 'Enter an amount like 25 or 25.50');
 
+const skillsSchema = z
+  .array(skillLinkSchema)
+  .max(20, 'At most 20 skills')
+  .refine((items) => new Set(items).size === items.length, { message: 'Skills must be unique' });
+
+const agentConfigFields = {
+  provider: z.enum(MODEL_PROVIDERS),
+  model: z.string(),
+  systemInstructions: z
+    .string()
+    .trim()
+    .min(1, 'Required')
+    .max(20_000, 'Must be at most 20000 characters')
+    .refine(hasNoNullCharacters, { message: NULL_CHARACTER_MESSAGE }),
+  capabilities: z
+    .array(capabilitySchema)
+    .max(30, 'At most 30 capabilities')
+    .refine((items) => new Set(items.map((c) => c.toLowerCase())).size === items.length, {
+      message: 'Capabilities must be unique',
+    }),
+  maxTokensPerRun: z.number().int().min(1).max(2_000_000).nullable(),
+  dailyCostLimitUsd: usdAmountSchema.nullable(),
+};
+
+const knownModel = (config: { provider: (typeof MODEL_PROVIDERS)[number]; model: string }) => isKnownModel(config.provider, config.model);
+const UNKNOWN_MODEL = { message: 'Unknown model for provider', path: ['model'] };
+
+/** An agent's configuration at creation (`POST /agents`, `config`): omitted `skills` means none. */
 export const agentConfigInputSchema = z
-  .object({
-    provider: z.enum(MODEL_PROVIDERS),
-    model: z.string(),
-    systemInstructions: z
-      .string()
-      .trim()
-      .min(1, 'Required')
-      .max(20_000, 'Must be at most 20000 characters')
-      .refine(hasNoNullCharacters, { message: NULL_CHARACTER_MESSAGE }),
-    capabilities: z
-      .array(capabilitySchema)
-      .max(30, 'At most 30 capabilities')
-      .refine((items) => new Set(items.map((c) => c.toLowerCase())).size === items.length, {
-        message: 'Capabilities must be unique',
-      }),
-    skills: z
-      .array(skillLinkSchema)
-      .max(20, 'At most 20 skills')
-      .refine((items) => new Set(items).size === items.length, { message: 'Skills must be unique' })
-      .default([]),
-    maxTokensPerRun: z.number().int().min(1).max(2_000_000).nullable(),
-    dailyCostLimitUsd: usdAmountSchema.nullable(),
-  })
-  .refine((config) => isKnownModel(config.provider, config.model), {
-    message: 'Unknown model for provider',
-    path: ['model'],
-  });
+  .object({ ...agentConfigFields, skills: skillsSchema.default([]) })
+  .refine(knownModel, UNKNOWN_MODEL);
 export type AgentConfigInput = z.infer<typeof agentConfigInputSchema>;
+
+/**
+ * A new configuration version (`POST /agents/:id/config-versions`). `skills` omitted keeps the previous version's
+ * skills; `skills: []` clears them (API-1).
+ */
+export const configVersionInputSchema = z
+  .object({ ...agentConfigFields, skills: skillsSchema.optional() })
+  .refine(knownModel, UNKNOWN_MODEL);
+export type ConfigVersionInput = z.infer<typeof configVersionInputSchema>;
 
 const actorSchema = z.object({ id: z.uuid(), name: z.string() });
 

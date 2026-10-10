@@ -36,6 +36,7 @@ On `agentConfigInputSchema`:
 
 - `skills: z.array(skillLinkSchema).max(20, 'At most 20 skills').refine(unique, 'Skills must be unique').default([])`.
 - `.default([])` keeps existing API callers, seeds and test fixtures that omit `skills` valid.
+- A new configuration version (`POST /agents/:id/config-versions`, `configVersionInputSchema`) has no default: omitted `skills` keeps the previous version's skills, and `skills: []` clears them (QA API-1). Agent creation keeps `.default([])`.
 - Uniqueness is exact string match after trimming. (The API rejects duplicates; the web form never sends them because its parser de-duplicates.)
 
 `agentConfigVersionSchema` gains `skills: z.array(z.string())`.

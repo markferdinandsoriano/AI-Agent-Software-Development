@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { agentConfigInputSchema } from './agents.ts';
+import { agentConfigInputSchema, configVersionInputSchema } from './agents.ts';
 
 const base = {
   provider: 'anthropic',
@@ -22,6 +22,15 @@ function messages(skills: unknown): string[] {
 describe('agent config skills', () => {
   it('defaults to an empty list when omitted', () => {
     expect(agentConfigInputSchema.parse(base).skills).toEqual([]);
+  });
+
+  it('a new config version may omit skills (kept from the previous version) or send [] to clear them (API-1)', () => {
+    expect(configVersionInputSchema.parse(base).skills).toBeUndefined();
+    expect(configVersionInputSchema.parse({ ...base, skills: [] }).skills).toEqual([]);
+    expect(configVersionInputSchema.parse({ ...base, skills: ['https://example.com/a'] }).skills).toEqual(['https://example.com/a']);
+    expect(configVersionInputSchema.safeParse({ ...base, skills: ['http://example.com/a'] }).success).toBe(false);
+    expect(configVersionInputSchema.safeParse({ ...base, skills: null }).success).toBe(false);
+    expect(configVersionInputSchema.safeParse({ ...base, model: 'gpt-5' }).success).toBe(false);
   });
 
   it('accepts https links from any host, including query strings and fragments', () => {
