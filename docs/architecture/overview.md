@@ -17,7 +17,9 @@ apps/api  ── Fastify: authentication, authorization, domain services, audit 
    ├── apps/worker ── durable workflows + agent runs                           [Phase 2]
    │      ├── agent runtime → model transport (claude CLI; API reserved)        [Phase 2]
    │      ├── execution sandbox (rootless Podman per step, ADR 0010)            [Phase 4]
-   │      └── git provider (local bare repositories or GitHub, ADR 0011)       [Phase 4]
+   │      ├── git provider (local bare repositories or GitHub, ADR 0011)       [Phase 4]
+   │      └── quality gate: secret scan, lint, audit, Security/QA reviews,
+   │          defects and remediation (ADRs 0012–0014)                        [Phase 5]
    ├── artifact store (filesystem; s3 reserved, ADR 0009)                       [Phase 3]
    └── SSE live updates (LISTEN/NOTIFY triggers, ADR 0008)                    [Phase 2B]
 ```
@@ -47,7 +49,7 @@ apps/api  ── Fastify: authentication, authorization, domain services, audit 
 - `apps/api` → `@aico/shared`, `@aico/database`, `@aico/orchestration/control` (control, approval and retry transitions it runs inside its own transactions) and `@aico/artifact-store` (read-only: it is given an `ArtifactReader` and never writes or creates the store root). It never imports `@aico/agent-runtime` or the orchestration root; an ESLint `no-restricted-imports` rule enforces this (Phase 2B), and `import-boundary.test.ts` asserts the store is allowed (Phase 3).
 - `apps/worker` → `@aico/orchestration`, `@aico/agent-runtime`, `@aico/artifact-store`, `@aico/execution-sandbox`, `@aico/git-provider`, `@aico/database`, `@aico/shared`, `@aico/observability`.
 - `@aico/orchestration` (root) → `@aico/agent-runtime`, `@aico/artifact-store`, `@aico/execution-sandbox`, `@aico/git-provider`, `@aico/database`, `@aico/shared`, `@aico/observability`. Its `control` subpath must not import any of the runtime, store, sandbox or git packages (`control-boundary.test.ts`).
-- `@aico/artifact-store`, `@aico/execution-sandbox` and `@aico/git-provider` depend on Node built-ins only (`git-provider` uses `execution-sandbox` in a test only).
+- `@aico/artifact-store` and `@aico/execution-sandbox` depend on Node built-ins only, and `@aico/git-provider` on Node built-ins and `@aico/shared` (guardrail limits, secret rule ids) (`git-provider` uses `execution-sandbox` in a test only).
 - `apps/api` never imports `@aico/execution-sandbox` or `@aico/git-provider` (ESLint `no-restricted-imports`, `import-boundary.test.ts`): only the worker runs git and podman; the API reads repository, pull request and check state from the database and logs from the store.
 - No package imports from `apps/*`.
 - From Phase 2: only `apps/worker` talks to model providers and sandboxes; the API enqueues work and reads state.
@@ -62,6 +64,7 @@ apps/api  ── Fastify: authentication, authorization, domain services, audit 
 - The orchestrator (Phase 2) is the sole authority for task ownership and workflow transitions; agents propose, the orchestrator decides. Budget limits are enforced by the orchestrator independently of agent output.
 - Artifacts (Phase 3) are immutable: content lives in the store under a key built from ids only (`org/<org>/project/<project>/artifact/<id>.json`), the `Artifact` row holds its sha256 and is append-only (database triggers), and every read verifies the sha256 (a mismatch or missing object is never served: 500 `ARTIFACT_UNAVAILABLE`). The object is written before its row, so a failure leaves an orphan object (swept by `pnpm artifacts:gc` after 24 h), never a row without content.
 - Engineering (Phase 4): agents only edit files in their run's workspace (CLI file tools, confined by policy); the orchestrator alone commits, pushes and merges, under diff guardrails (protected paths, symlinks, sizes) computed from git, never from the agent's claim. No agent-written code runs on the host: install, build and test run in rootless Podman. `main` changes only through the orchestrator's merge (local: compare-and-swap `update-ref`, pushes to `main` refused by a hook; GitHub: protected branch, required status `aico/checks`). Merges are serialized per repository by a lease, and every squash commit carries `AICO-Task: <taskId>` so a retry after a crash records the merge instead of repeating it. `CheckRun` rows are append-only; check logs live in the store (`check-log/<id>.log`, sha256-verified on read).
+- Quality (Phase 5): a pull request merges only when its quality gate passes (ADR 0012): an in-house secret scan of the diff before anything is committed or pushed, install, build, lint (ESLint with a security plugin, inline disables ignored) and test in the sandbox, a dependency audit in a manifest-only container, and Security and QA reviews by read-only agents (`Read,Glob,Grep` in a clean export of the head; ADR 0013). The model reports findings; the orchestrator decides the verdict. Blocking findings become defects that go back to the coding agent for a bounded number of rounds, then to an owner decision (`quality_gate` approval). Findings never leave the app: GitHub sees gate names, statuses and counts only.
 - Agent text is data everywhere: inert JSON inside `<handoff>` in prompts (including upstream artifacts), React text nodes in the web app, and fully escaped text in Markdown exports. Cross-artifact id references are checked by the orchestrator, not trusted from the model.
 
 ## Request flow (Phase 1)
