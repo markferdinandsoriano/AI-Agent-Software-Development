@@ -101,6 +101,11 @@ describe('role-aware output schemas and contracts (REQ-13, REQ-15, REQ-16, REQ-3
     expect(security).toMatch(/read-only copy/);
     expect(security).toMatch(/orchestrator does, from the severities/);
     expect(systemPromptFor('QA', 'x', 'qa.review')).toMatch(/numbered from 1/);
+    // S5-4: reviewers cite a secret's location, never its value (the orchestrator also scans and redacts their text).
+    for (const schema of ['security.review', 'qa.review'] as const) {
+      expect(systemPromptFor(schema === 'qa.review' ? 'QA' : 'SECURITY', 'x', schema)).toMatch(/Never reproduce secret values[^.]*; cite the path and line only\./);
+    }
+    expect(systemPromptFor('QA', 'x', 'qa.test_plan')).toMatch(/Never reproduce secret values/);
     expect(systemPromptFor('BACKEND', 'x', 'engineer.remediation')).toMatch(/remediation round[\s\S]*addressed/);
     expect(systemPromptFor('QA', 'x', 'engineer.code_change')).toMatch(/only tests and documentation/);
     expect(systemPromptFor('SECURITY', 'x', 'engineer.code_change')).toMatch(/noChangeRationale/);

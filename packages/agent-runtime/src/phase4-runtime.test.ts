@@ -122,6 +122,25 @@ describe('one corrective call shared across schema, guardrail and check failures
     expect(transport.requests.every((r) => r.workspace?.dir === dir && r.timeoutMs <= 30_000)).toBe(true);
   });
 
+  it('a tool-less run gets the output-correction wording, never the "fix your files" one (S5-4)', async () => {
+    const transport = new FakeTransport();
+    const result = await runAgentTask({
+      handoff: { ...handoff, expectedOutput: { schemaId: 'ceo.delegation', schemaVersion: 1 } },
+      role: 'CEO',
+      systemInstructions: 'x',
+      model: 'claude-haiku-5-5',
+      transport,
+      maxBudgetUsd: '1.00',
+      timeoutMs: 60_000,
+      signal: new AbortController().signal,
+      postValidate: async (_o, ctx) => (ctx.callIndex === 0 ? guardrailFailure : { ok: true }),
+    });
+    expect(result.status).toBe('succeeded');
+    expect(transport.requests[1]?.prompt).toContain('<validation_errors>');
+    expect(transport.requests[1]?.prompt).not.toContain('file tools');
+    expect(transport.requests[1]?.prompt).toContain('Return a corrected JSON object');
+  });
+
   it('succeeds when the corrected change passes', async () => {
     const dir = mkdtempSync(path.join(scratch, 'ws-'));
     const result = await runCoding(new FakeTransport(), async (_o, i) => (i === 0 ? guardrailFailure : { ok: true }), dir);

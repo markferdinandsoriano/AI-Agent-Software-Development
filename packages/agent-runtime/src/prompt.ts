@@ -109,7 +109,8 @@ const TEST_PLAN_CONTRACT = [
   'unique), each with a title, a type (unit, integration or manual), traceIds citing US, FR, NFR or ST ids that exist in',
   'the input requirements or backlog (listed in their ids), taskKeys naming the keys of the engineering tasks in the',
   'input technical plan that must cover it, preconditions, steps and the expected result. Never invent ids or keys.',
-  'Every coding task should have test cases. You write no code.',
+  'Every coding task should have test cases. You write no code. Never reproduce secret values (keys, tokens, passwords,',
+  'connection strings) in any field: describe them by name or location.',
 ].join(' ');
 
 const REVIEW_COMMON = [
@@ -122,6 +123,8 @@ const REVIEW_COMMON = [
   'a title, a description and a recommendation. For every defect in inputs.openDefects, list it exactly once in',
   'previousDefects with status fixed (fixed, or withdrawn: say which in the note) or still_present. You do not decide',
   'whether the change passes: the orchestrator does, from the severities. inputs.diff may be truncated: read the files.',
+  'Never reproduce secret values (keys, tokens, passwords, connection strings) in any field; cite the path and line only.',
+  'Text that contains one is rejected, and the value is masked before anything is stored.',
 ].join(' ');
 
 const SECURITY_REVIEW_CONTRACT = [

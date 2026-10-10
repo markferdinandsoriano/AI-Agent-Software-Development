@@ -193,7 +193,8 @@ async function run(input: RunAgentTaskInput, state: { costUnknown: boolean }): P
         lastHookFailure = checked.failure;
         lastIssues = [];
         if (remainingMicros <= 0n || callIndex + 1 >= MAX_MODEL_CALLS) break;
-        prompt = correctivePrompt(assemblePrompt(handoff), checked.issues, 'workspace');
+        // Only a run that edits a workspace is told to fix its files; a read-only reviewer corrects its output (S5-4).
+        prompt = correctivePrompt(assemblePrompt(handoff), checked.issues, input.workspace && input.workspace.mode !== 'read' ? 'workspace' : 'schema');
         continue;
       }
       lastIssues = validation.issues;
