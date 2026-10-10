@@ -15,7 +15,8 @@
     "db:migrate": "pnpm --filter @aico/database db:migrate",
     "db:generate": "pnpm --filter @aico/database generate",
     "db:seed": "pnpm --filter @aico/api db:seed",
-    "artifacts:gc": "pnpm --filter @aico/worker artifacts:gc"
+    "artifacts:gc": "pnpm --filter @aico/worker artifacts:gc",
+    "template:audit": "pnpm --filter @aico/git-provider template:audit"
   },
   "devDependencies": {
     "@eslint/js": "9.39.5",

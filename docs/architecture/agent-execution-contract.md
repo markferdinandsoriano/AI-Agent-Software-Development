@@ -86,7 +86,7 @@ interface UsageRecord {
 ```text
 queued → running → (succeeded | failed | needs_input | cancelled | timed_out | budget_exceeded)
 failed (retryable, attempts < max) → queued
-needs_input → waiting_for_approval → queued | cancelled      (not used yet)
+needs_input → (run ends; a quality_gate approval decides; accept starts a new resume run of the task, reject fails it)   (Phase 5)
 running → cancelled (owner cancel: aborted at the next heartbeat; failureCategory cancelled_by_owner)
 ```
 
@@ -100,7 +100,7 @@ running → cancelled (owner cancel: aborted at the next heartbeat; failureCateg
 5. Events `run.started`, `model.call`, `model.result`, `output.validated`, `output.rejected`, `budget.blocked` and `run.finished` carry `organizationId`, `runId` and a W3C trace id; payloads are capped at 16 KB and prompt/output text is truncated with a sha256 of the full text.
 6. Each AgentRun records the configuration version current at its start.
 
-Run statuses used in Phase 2A: `running → succeeded | failed | timed_out | budget_exceeded | cancelled` (`cancelled` when the worker stops mid-run: the task is requeued and the job's attempt is refunded, so a shutdown does not count toward the retry limit; the task's attempt number keeps counting, since every run gets a unique `(taskId, attempt)`). `needs_input` is not used yet.
+Run statuses used in Phase 2A: `running → succeeded | failed | timed_out | budget_exceeded | cancelled` (`cancelled` when the worker stops mid-run: the task is requeued and the job's attempt is refunded, so a shutdown does not count toward the retry limit; the task's attempt number keeps counting, since every run gets a unique `(taskId, attempt)`). `needs_input` is not used before Phase 5. From Phase 5 a coding run that reached its remediation limit with blocking defects ends `needs_input`: the run does not resume; the task waits behind a `quality_gate` approval, and accepting it starts a new run of the task that merges the open pull request without a model call (ADR 0013).
 
 ## Phase 2B: owner controls, plan approval and live events
 
