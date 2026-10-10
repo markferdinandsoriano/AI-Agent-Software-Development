@@ -27,6 +27,20 @@ function roleLabel(value: string | undefined): string {
 
 const quoted = (value: string | undefined) => (value ? ` “${value}”` : '');
 
+const SUSPENSION_REASONS: Record<string, string> = {
+  daily_cost_limit: 'daily cost limit reached',
+  max_tokens_per_run: 'per-run token limit exceeded',
+};
+
+function suspensionReason(value: string | undefined): string {
+  return (value !== undefined && Object.hasOwn(SUSPENSION_REASONS, value) ? SUSPENSION_REASONS[value] : undefined) ?? 'budget limit reached';
+}
+
+function changedFields(metadata: Record<string, unknown>): string[] {
+  const value = metadata.changedFields;
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+}
+
 export function describeAuditEntry(entry: AuditLogEntry): string {
   const actor = entry.actor?.name ?? 'System';
   const m = entry.metadata;
@@ -51,11 +65,17 @@ export function describeAuditEntry(entry: AuditLogEntry): string {
     case AUDIT_ACTIONS.AGENT_CREATED:
       return `${actor} registered agent${quoted(text(m, 'name'))}`;
     case AUDIT_ACTIONS.AGENT_UPDATED:
-      return `${actor} updated an agent`;
+      return changedFields(m).includes('suspended') ? `${actor} re-enabled an agent and cleared its suspension` : `${actor} updated an agent`;
     case AUDIT_ACTIONS.AGENT_CONFIG_VERSION_CREATED:
       return version === undefined ? `${actor} saved a new agent configuration version` : `${actor} saved agent configuration version ${version}`;
     case AUDIT_ACTIONS.AGENT_DELETED:
       return `${actor} deleted agent${quoted(text(m, 'name'))}`;
+    case AUDIT_ACTIONS.AGENT_ARCHIVED:
+      return `${actor} archived agent${quoted(text(m, 'name'))}`;
+    case AUDIT_ACTIONS.AGENT_SUSPENDED:
+      return `${actor} suspended agent${quoted(text(m, 'name'))}: ${suspensionReason(text(m, 'reason'))}`;
+    case AUDIT_ACTIONS.PROJECT_CREATED:
+      return `${actor} created project${quoted(text(m, 'name'))}`;
     case AUDIT_ACTIONS.INVITATION_CREATED:
       return `${actor} invited ${text(m, 'email') ?? 'someone'} as ${roleLabel(text(m, 'role'))}`;
     case AUDIT_ACTIONS.INVITATION_REVOKED:
