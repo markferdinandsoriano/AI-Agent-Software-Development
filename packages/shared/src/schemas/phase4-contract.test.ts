@@ -114,6 +114,8 @@ describe('engineer.code_change v1', () => {
     expect(issues(['README.md'])).toEqual([]);
     expect(issues(['api/README.md', 'docs/setup/guide.txt', 'web/CHANGELOG.md', 'README'])).toEqual([]);
     expect(issues(['README.md', 'api/src/app.ts'])).toHaveLength(1);
+    // Code under docs/ is code (CR-2).
+    expect(issues(['docs/guide.md', 'docs/gen.ts'])).toHaveLength(1);
     expect(issues(['api/src/app.ts'])).toHaveLength(1);
     // Without the real diff (or with an empty one) nothing proves the change is documentation only.
     expect(issues(undefined)).toHaveLength(1);
@@ -126,7 +128,18 @@ describe('engineer.code_change v1', () => {
     ['readme', true],
     ['web/README.txt', true],
     ['docs/architecture.png', true],
-    ['docs/a/b.ts', true],
+    ['docs/a/b.ts', false],
+    ['docs/x.ts', false],
+    ['docs/gen.ts', false],
+    ['docs/build.sh', false],
+    ['docs/Makefile', false],
+    ['docs/a/guide.RST', true],
+    ['docs/notes.adoc', true],
+    ['docs/img/diagram.SVG', true],
+    ['docs/shot.jpeg', true],
+    ['docs/shot.webp', true],
+    ['docs/anim.gif', true],
+    ['api/docs/diagram.png', false],
     ['NOTES.md', true],
     ['api/src/notes.MD', true],
     ['api/src/app.ts', false],

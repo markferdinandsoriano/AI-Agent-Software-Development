@@ -519,13 +519,15 @@ export interface OutputAcceptanceContext {
 
 /**
  * A documentation file, for the tests rule of coding runs: Markdown anywhere (`*.md`, `*.markdown`), a README with no
- * extension or a plain-text one, or anything under the root `docs/`. Case-insensitive. Code files are never
- * documentation, JSDoc-only edits included: they can break the build.
+ * extension or a plain-text one, or, under the root `docs/` (any depth), a text document (`.txt`, `.rst`, `.adoc`) or
+ * an image (`.png`, `.jpg`, `.jpeg`, `.gif`, `.svg`, `.webp`). Case-insensitive. Code files are never documentation,
+ * under `docs/` too (a generator script there can run in the build), JSDoc-only edits included.
  */
 export function isDocumentationPath(path: string): boolean {
   const lower = path.toLowerCase();
   const base = lower.split('/').at(-1) ?? '';
-  return /\.(md|markdown)$/.test(base) || /^readme(\.(txt|rst|adoc))?$/.test(base) || lower.startsWith('docs/');
+  if (/\.(md|markdown)$/.test(base) || /^readme(\.(txt|rst|adoc))?$/.test(base)) return true;
+  return lower.startsWith('docs/') && /\.(txt|rst|adoc|png|jpe?g|gif|svg|webp)$/.test(base);
 }
 
 const MISSING_REFERENCE_CONTEXT = '(root): The input artifacts this output must cite were not supplied, so its references cannot be checked.';
