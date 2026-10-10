@@ -1,4 +1,5 @@
-import { CLIENT_HEADER_NAME, CLIENT_HEADER_VALUE, type ErrorCode } from '@aico/shared';
+import { CLIENT_HEADER_NAME, CLIENT_HEADER_VALUE, type ErrorCode, errorResponseSchema } from '@aico/shared';
+import { resolveClientIp } from '../client-ip';
 
 const UPSTREAM_PATH = '/api/v1/events/stream';
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]+$/;
@@ -36,15 +37,20 @@ export async function proxyEventStream(input: {
   apiUrl: string;
   cookieName: string;
   fetchImpl?: typeof fetch;
+  /** WEB_TRUST_PROXY: forward the client IP the same way apiGet/apiSend do (overwrite, never append). */
+  trustProxy?: boolean;
 }): Promise<Response> {
   const token = readSessionToken(input.request.headers.get('cookie'), input.cookieName);
   if (!token) return jsonError(401, 'UNAUTHENTICATED', 'Sign in to continue.');
   const fetchImpl = input.fetchImpl ?? fetch;
+  const headers: Record<string, string> = { cookie: `${input.cookieName}=${token}`, [CLIENT_HEADER_NAME]: CLIENT_HEADER_VALUE, accept: 'text/event-stream' };
+  const clientIp = resolveClientIp(input.request.headers.get('x-forwarded-for'), input.trustProxy ?? false);
+  if (clientIp) headers['x-forwarded-for'] = clientIp;
   let upstream: Response;
   try {
     upstream = await fetchImpl(new URL(UPSTREAM_PATH, input.apiUrl), {
       method: 'GET',
-      headers: { cookie: `${input.cookieName}=${token}`, [CLIENT_HEADER_NAME]: CLIENT_HEADER_VALUE, accept: 'text/event-stream' },
+      headers,
       cache: 'no-store',
       signal: input.request.signal,
     });
@@ -52,9 +58,10 @@ export async function proxyEventStream(input: {
     return jsonError(503, 'SERVICE_UNAVAILABLE', 'Live updates are not available right now.');
   }
   if (upstream.status !== 200 || !upstream.body) {
-    const body: unknown = await upstream.json().catch(() => null);
-    if (body !== null && typeof body === 'object' && 'error' in body) {
-      return Response.json(body, { status: upstream.status, headers: { 'cache-control': 'no-store' } });
+    // Only the documented error shape is passed on (re-serialised from the parse, so nothing else leaks through).
+    const parsed = errorResponseSchema.safeParse(await upstream.json().catch(() => null));
+    if (parsed.success && upstream.status !== 200) {
+      return Response.json(parsed.data, { status: upstream.status, headers: { 'cache-control': 'no-store' } });
     }
     return jsonError(upstream.status === 200 ? 502 : upstream.status, 'INTERNAL', `Live updates failed (${upstream.status}).`);
   }

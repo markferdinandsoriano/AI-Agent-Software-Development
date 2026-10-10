@@ -56,6 +56,14 @@ describe('proxyEventStream', () => {
     expect(response.status).toBe(429);
     expect(await response.json()).toEqual(upstream);
 
+    const forged = vi.fn(async () => Response.json({ error: { code: 'UNAUTHENTICATED', message: 'x', extra: '<script>' }, other: 1 }, { status: 401 }));
+    const third = await proxyEventStream({ request: request('aico_session=tok').request, apiUrl: API, cookieName: 'aico_session', fetchImpl: forged });
+    expect(await third.json()).toEqual({ error: { code: 'UNAUTHENTICATED', message: 'x' } });
+    const unknownCode = vi.fn(async () => Response.json({ error: { code: 'NOPE', message: 'x' } }, { status: 500 }));
+    const fourth = await proxyEventStream({ request: request('aico_session=tok').request, apiUrl: API, cookieName: 'aico_session', fetchImpl: unknownCode });
+    expect(fourth.status).toBe(500);
+    expect((await fourth.json()).error.code).toBe('INTERNAL');
+
     const unauthenticated = vi.fn(async () => new Response('not json', { status: 401 }));
     const second = await proxyEventStream({ request: request('aico_session=tok').request, apiUrl: API, cookieName: 'aico_session', fetchImpl: unauthenticated });
     expect(second.status).toBe(401);
@@ -85,5 +93,16 @@ describe('proxyEventStream', () => {
     controller.abort();
     await reader.cancel();
     expect(cancelled).toBe(true);
+  });
+
+  it('forwards the client IP only behind a trusted proxy, overwriting the header', async () => {
+    const fetchImpl = vi.fn(async () => sseResponse());
+    const headers = { 'x-forwarded-for': 'spoofed, 203.0.113.7' };
+    await proxyEventStream({ request: request('aico_session=tok', headers).request, apiUrl: API, cookieName: 'aico_session', fetchImpl, trustProxy: true });
+    const [, trusted] = fetchImpl.mock.calls[0] as unknown as [URL, RequestInit];
+    expect((trusted.headers as Record<string, string>)['x-forwarded-for']).toBe('203.0.113.7');
+    await proxyEventStream({ request: request('aico_session=tok', headers).request, apiUrl: API, cookieName: 'aico_session', fetchImpl, trustProxy: false });
+    const [, untrusted] = fetchImpl.mock.calls[1] as unknown as [URL, RequestInit];
+    expect(untrusted.headers as Record<string, string>).not.toHaveProperty('x-forwarded-for');
   });
 });
