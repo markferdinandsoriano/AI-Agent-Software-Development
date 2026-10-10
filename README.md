@@ -133,6 +133,10 @@ docs/             Architecture, decisions (ADRs), backlog, specs and plans
 - An organization can have at most 5 active projects; `POST /projects` returns 409 `TOO_MANY_ACTIVE_PROJECTS` beyond that.
 - Agent runs bill the owner's local Claude login through the `claude` CLI. The worker passes the CLI only `PATH`, `HOME`, `USER`, `LANG`, `TMPDIR` and `CLAUDE_CONFIG_DIR`; the CLI reads its credentials from `$HOME/.claude`.
 - In Phase 2A only the CEO and Business Analyst run. Delegations to other roles are recorded as blocked tasks until Phase 3.
+- The project page refreshes itself every 3 seconds while a project is in progress (paused while the browser tab is hidden); live streaming arrives in Phase 2B. The project list is a snapshot and does not refresh on its own.
+- Projects and tasks can't be paused, cancelled, retried or resumed yet: a failed or blocked task stays that way, and re-enabling a suspended agent does not restart its blocked task (Phase 2B). Task Board, Agent Activity, Agent Conversations, Approvals and Budget and Usage are Phase 2B placeholders with no data.
+- Archiving an agent can't be undone in the UI. Archived agents keep their department, so a department that holds one can't be deleted.
+- Costs from the `fake` test transport (tests and e2e only) are labelled "Test transport" in the UI; they are fixtures, not real spend.
 - `embedded-postgres` is for development and CI. Production should use a managed or containerized PostgreSQL through `DATABASE_URL`.
 - Rate limiting is in memory, per API process.
 - The development database accumulates test users, because the API has no account deletion.
