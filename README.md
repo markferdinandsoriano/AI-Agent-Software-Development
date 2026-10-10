@@ -39,7 +39,7 @@ Open http://localhost:4000.
 | `pnpm db:migrate` | Apply (and, if the schema changed, create) Prisma migrations on the dev database |
 | `pnpm db:generate` | Regenerate the Prisma client. Turbo also does this before typecheck, lint, test, build and dev |
 | `pnpm db:seed` | Create a development owner, organization and two agents (a CEO and a Business Analyst). Idempotent |
-| `pnpm dev` | Run the API, web and worker in watch mode. The worker uses the `claude-cli` transport by default, so creating a project runs real (billed) model calls; set `WORKER_MODEL_TRANSPORT=fake` to avoid that. The worker spends real money through the CLI unless `WORKER_MODEL_TRANSPORT=fake`, and logs a warning at startup saying so |
+| `pnpm dev` | Run the API, web and worker in watch mode. The worker uses the `claude-cli` transport by default, so creating a project runs real (billed) model calls and the worker logs a warning at startup; set `WORKER_MODEL_TRANSPORT=fake` to avoid that |
 | `pnpm typecheck` / `pnpm lint` | Strict TypeScript and ESLint (including jsx-a11y) across the monorepo |
 | `pnpm test` | Unit and integration tests. Integration tests use the real `ai_company_test` database, so `pnpm db:start` must be running |
 | `pnpm build` | Production builds (API bundle with tsup, web with Next.js) |
