@@ -11,6 +11,7 @@ const version = (n: number, model: string, systemInstructions = 'Same'): AgentCo
   model,
   systemInstructions,
   capabilities: [],
+  skills: [],
   maxTokensPerRun: null,
   dailyCostLimitUsd: null,
   createdAt: '2026-10-09T12:00:00.000Z',
