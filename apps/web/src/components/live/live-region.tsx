@@ -4,12 +4,16 @@ import { useEffect, useState } from 'react';
 import {
   type ActivitySnapshot,
   type ApprovalsSnapshot,
+  type ArtifactsSnapshot,
   type BoardSnapshot,
   type BudgetSnapshot,
+  type ConversationsSnapshot,
   describeActivityChanges,
   describeApprovalChanges,
+  describeArtifactChanges,
   describeBoardChanges,
   describeBudgetChanges,
+  describeHandoffChanges,
 } from '@/lib/live/announcements';
 import { describeStatusChanges, type StatusSnapshot } from '@/lib/projects/announce';
 import { useLiveConnection, useLiveEvents } from './live-events';
@@ -36,6 +40,8 @@ export type LiveRegionProps = Reset &
     | { scope: 'activity'; snapshot: ActivitySnapshot | null }
     | { scope: 'approvals'; snapshot: ApprovalsSnapshot | null }
     | { scope: 'budget'; snapshot: BudgetSnapshot | null }
+    | { scope: 'artifacts'; snapshot: ArtifactsSnapshot | null }
+    | { scope: 'conversations'; projectId: string | undefined; snapshot: ConversationsSnapshot | null }
   );
 
 function describe(props: LiveRegionProps, previous: unknown): string {
@@ -51,6 +57,10 @@ function describe(props: LiveRegionProps, previous: unknown): string {
       return describeApprovalChanges(previous as ApprovalsSnapshot, props.snapshot);
     case 'budget':
       return describeBudgetChanges(previous as BudgetSnapshot, props.snapshot);
+    case 'artifacts':
+      return describeArtifactChanges(previous as ArtifactsSnapshot, props.snapshot);
+    case 'conversations':
+      return describeHandoffChanges(previous as ConversationsSnapshot, props.snapshot);
   }
 }
 
@@ -60,7 +70,8 @@ function describe(props: LiveRegionProps, previous: unknown): string {
  * changed between two renders, once; never on first render, and never costs, tokens or times.
  */
 export function LiveRegion(props: LiveRegionProps) {
-  useLiveEvents(props.scope, props.scope === 'project' ? { projectId: props.projectId } : {});
+  const projectId = props.scope === 'project' || props.scope === 'conversations' ? props.projectId : undefined;
+  useLiveEvents(props.scope, projectId ? { projectId } : {});
   const signature = JSON.stringify(props.snapshot);
   const resetKey = props.resetKey ?? '';
   const [seen, setSeen] = useState({ signature, resetKey, snapshot: props.snapshot as unknown });

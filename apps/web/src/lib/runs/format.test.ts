@@ -27,6 +27,16 @@ describe('describeRunEvent', () => {
     expect(describeRunEvent(e('run.finished', { status: 'budget_exceeded' }), 'Bea')).toBe('Run finished: budget limit reached.');
     expect(describeRunEvent(e('tool.call'), 'Bea')).toBe('tool.call');
   });
+  it('words the pre-call token check and a saved document', () => {
+    expect(
+      describeRunEvent(e('budget.blocked', { phase: 'pre', scope: 'agent', reason: 'max_tokens_per_run', estimatedTokens: 52000, maxTokensPerRun: 20000 }), 'Bea'),
+    ).toBe('Stopped before calling the model: the prompt (~52,000 tokens) exceeds this agent’s per-run token limit (20,000).');
+    expect(describeRunEvent(e('budget.blocked', { phase: 'pre', reason: 'max_tokens_per_run' }), 'Bea')).toBe(
+      'Stopped before calling the model: the prompt exceeds this agent’s per-run token limit.',
+    );
+    expect(describeRunEvent(e('artifact.created', { kind: 'backlog', version: 1, sizeBytes: 10 }), 'Bea')).toBe('Document saved: Backlog, version 1.');
+    expect(describeRunEvent(e('artifact.created'), 'Bea')).toBe('Document saved.');
+  });
 });
 
 describe('formatElapsed', () => {

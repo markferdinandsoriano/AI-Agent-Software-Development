@@ -18,7 +18,7 @@ export interface NavItem {
   slug: string;
   label: string;
   icon: LucideIcon;
-  /** null = available now; otherwise the label of the phase that delivers it, e.g. '3' (rendered "Phase 3"). */
+  /** null = available now; otherwise the label of the phase that delivers it, e.g. '4' (rendered "Phase 4"). */
   availableInPhase: string | null;
   summary: string;
 }
@@ -29,9 +29,9 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { href: '/projects', slug: 'projects', label: 'Projects', icon: FolderKanban, availableInPhase: null, summary: 'Submit project briefs and follow them through the AI organization.' },
   { href: '/tasks', slug: 'tasks', label: 'Task Board', icon: SquareKanban, availableInPhase: null, summary: 'Every task by status, across projects.' },
   { href: '/activity', slug: 'activity', label: 'Agent Activity', icon: Activity, availableInPhase: null, summary: 'Runs in progress and recent runs, with tokens, cost and each run’s events.' },
-  { href: '/conversations', slug: 'conversations', label: 'Agent Conversations', icon: MessagesSquare, availableInPhase: '3', summary: 'Structured handoffs between agents, once more roles work together.' },
+  { href: '/conversations', slug: 'conversations', label: 'Agent Conversations', icon: MessagesSquare, availableInPhase: null, summary: 'Every handoff between agents in a project, in order, with the documents each one carried.' },
   { href: '/repositories', slug: 'repositories', label: 'Repositories', icon: GitBranch, availableInPhase: '4', summary: 'Connected GitHub repositories, branches and pull requests.' },
-  { href: '/artifacts', slug: 'artifacts', label: 'Artifacts', icon: FileText, availableInPhase: '3', summary: 'Requirements, backlogs, designs and technical plans produced by agents.' },
+  { href: '/artifacts', slug: 'artifacts', label: 'Artifacts', icon: FileText, availableInPhase: null, summary: 'Requirements, backlogs and technical plans written by planning agents, with versions and Markdown downloads.' },
   { href: '/approvals', slug: 'approvals', label: 'Approvals', icon: ShieldCheck, availableInPhase: null, summary: 'The CEO agent’s plans, waiting for your decision before delegated work runs.' },
   { href: '/budget', slug: 'budget', label: 'Budget and Usage', icon: Wallet, availableInPhase: null, summary: 'AI spend by project, agent, department and model, with the organization’s daily limit.' },
   { href: '/settings', slug: 'settings', label: 'Settings', icon: Settings, availableInPhase: null, summary: 'Members, invitations and audit log.' },

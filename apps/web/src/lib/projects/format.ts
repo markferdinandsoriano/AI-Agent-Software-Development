@@ -1,4 +1,4 @@
-import type { ProjectStatus, RunFailureCategory, RunStatus, TaskStatus } from '@aico/shared';
+import { LATER_PHASE_BLOCKED_REASONS, type ProjectStatus, type RunFailureCategory, type RunStatus, type TaskStatus } from '@aico/shared';
 
 export type StatusVariant = 'neutral' | 'outline' | 'success' | 'warning' | 'destructive';
 export interface StatusBadge {
@@ -82,6 +82,16 @@ const FAILURE_TEXT: Record<RunFailureCategory, string> = {
   validation_error: 'The agent’s answer didn’t match the required format, even after one correction request.',
   policy_violation: 'The run was refused: the assigned agent wasn’t allowed to run.',
   cancelled_by_owner: 'The project was cancelled, so the run was stopped.',
+  storage_error:
+    'A stored document couldn’t be read or saved, so the run stopped and its output wasn’t used. Any model calls it made are included in the cost.',
+};
+
+/** `storage_error` told apart by the run's `storageFailure` (ux spec §2.3); never a key, path or hash. */
+const STORAGE_FAILURE_TEXT: Record<string, string> = {
+  input_integrity:
+    'A document this task needed failed its integrity check or is missing, so the run stopped before any model call. No cost was recorded.',
+  write_failed:
+    'The agent’s document couldn’t be saved, so its output wasn’t used. The model calls it made are paid for and included in the cost. Retrying runs the task again.',
 };
 
 const STOPPED_BY_CANCEL = 'Why it stopped: the project was cancelled, so the run was stopped and its output wasn’t used.';
@@ -95,40 +105,67 @@ export function failureExplanation(run: {
   failureCategory: string | null;
   failureMessage: string | null;
   costUnknown?: boolean;
+  storageFailure?: string | null;
 }): string | null {
   if (run.failureCategory === 'cancelled_by_owner') return run.costUnknown ? `${STOPPED_BY_CANCEL} ${STOPPED_CALL_COST}` : STOPPED_BY_CANCEL;
   if (run.status === 'budget_exceeded') return 'Stopped by a budget limit. The output was not used.';
   if (run.status !== 'failed' && run.status !== 'timed_out') return null;
   const category = run.failureCategory;
-  const text = category !== null && Object.hasOwn(FAILURE_TEXT, category) ? FAILURE_TEXT[category as RunFailureCategory] : 'The run failed.';
+  const storage = category === 'storage_error' && run.storageFailure && Object.hasOwn(STORAGE_FAILURE_TEXT, run.storageFailure) ? STORAGE_FAILURE_TEXT[run.storageFailure] : undefined;
+  const text =
+    storage ?? (category !== null && Object.hasOwn(FAILURE_TEXT, category) ? FAILURE_TEXT[category as RunFailureCategory] : 'The run failed.');
   return `Why it failed: ${text}${run.failureMessage ? ` Details: ${run.failureMessage}` : ''}`;
 }
 
-const PHASE_3_BLOCK = 'role_not_runnable_until_phase_3';
+const LATER_PHASE = new Set<string>(LATER_PHASE_BLOCKED_REASONS);
+const LEGACY_PHASE_3 = 'role_not_runnable_until_phase_3';
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+export interface OutcomeNote {
+  tone: 'info' | 'destructive';
+  text: string;
+  /** Show "View this project’s artifacts" (the project produced at least one document). */
+  artifactsLink: boolean;
+}
 
 /** The static note shown once a project is completed or failed; null otherwise (the status banner covers the rest). */
 export function outcomeNote(
   status: string,
-  tasks: readonly { status: string; blockedReason: string | null }[],
+  tasks: readonly { status: string; blockedReason: string | null; artifacts?: readonly unknown[] }[],
   manage: boolean,
-): { tone: 'info' | 'destructive'; text: string } | null {
+): OutcomeNote | null {
+  const artifactsLink = tasks.some((t) => (t.artifacts?.length ?? 0) > 0);
   if (status === 'completed') {
     const rejected = tasks.filter((t) => t.status === 'cancelled' && t.blockedReason === 'plan_rejected').length;
     if (rejected > 0) {
-      return { tone: 'info', text: `Completed. The CEO’s plan was rejected, so its ${plural(rejected, 'delegated task', 'delegated tasks')} didn’t run.` };
+      return {
+        tone: 'info',
+        text: `Completed. The CEO’s plan was rejected, so its ${plural(rejected, 'delegated task', 'delegated tasks')} didn’t run.`,
+        artifactsLink,
+      };
     }
-    const waiting = tasks.filter((t) => t.status === 'blocked' && t.blockedReason === PHASE_3_BLOCK).length;
-    if (waiting === 0) return { tone: 'info', text: 'Completed. Every task finished and its output was accepted.' };
+    const waiting = tasks.filter((t) => t.status === 'blocked' && t.blockedReason !== null && LATER_PHASE.has(t.blockedReason));
+    if (waiting.length === 0) return { tone: 'info', text: 'Completed. Every task finished and its output was accepted.', artifactsLink };
+    const n = waiting.length;
+    const listed = n === 1 ? 'it’s' : 'they’re';
+    if (waiting.every((t) => t.blockedReason === LEGACY_PHASE_3)) {
+      return {
+        tone: 'info',
+        text: `Completed. ${plural(n, 'delegated task was', 'delegated tasks were')} recorded for roles that couldn’t run yet; ${listed} listed below as blocked.`,
+        artifactsLink,
+      };
+    }
+    const saved = artifactsLink ? 'The planning documents are saved, and ' : '';
     return {
       tone: 'info',
-      text: `Completed. ${waiting} delegated ${waiting === 1 ? 'task is' : 'tasks are'} waiting for roles that run in Phase 3; they’re listed below as blocked.`,
+      text: `Completed. ${saved}${plural(n, 'task is', 'tasks are')} waiting for roles that run in Phase 4 or 5; ${listed} listed below as blocked.`,
+      artifactsLink,
     };
   }
   if (status === 'failed') {
     const failed = tasks.filter((t) => t.status === 'failed').length;
-    const blocked = tasks.filter((t) => t.status === 'blocked' && t.blockedReason !== PHASE_3_BLOCK).length;
+    const blocked = tasks.filter((t) => t.status === 'blocked' && !(t.blockedReason !== null && LATER_PHASE.has(t.blockedReason))).length;
     const failedPart = `${plural(failed, 'task', 'tasks')} failed`;
     const summary =
       failed > 0 && blocked > 0
@@ -139,7 +176,7 @@ export function outcomeNote(
             ? `${blocked} ${blocked === 1 ? 'task is' : 'tasks are'} blocked`
             : 'The project stopped';
     const next = manage ? 'Retry a task to continue this project.' : 'An owner or admin can retry failed tasks.';
-    return { tone: 'destructive', text: `Failed. ${summary}. ${next}` };
+    return { tone: 'destructive', text: `Failed. ${summary}. ${next}`, artifactsLink };
   }
   return null;
 }

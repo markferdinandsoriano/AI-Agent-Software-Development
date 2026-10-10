@@ -7,6 +7,22 @@ const snap = (project: string, tasks: ([string, string, string, string | null] |
 });
 
 describe('describeStatusChanges', () => {
+  it('announces the Eng Lead’s engineering tasks as one sentence, never one per task', () => {
+    const el = { id: 'el', title: 'Write the technical plan', status: 'running', parentTaskId: 'r', blockedReason: null, assigneeRole: 'ENGINEERING_LEAD', assigneeName: 'Eli Lead' };
+    const before: StatusSnapshot = { project: 'active', tasks: [{ id: 'r', title: 'Plan', status: 'succeeded', parentTaskId: null }, el] };
+    const children = Array.from({ length: 40 }, (_, i) => ({
+      id: `e${i}`,
+      title: `Engineering ${i}`,
+      status: 'blocked',
+      parentTaskId: 'el',
+      blockedReason: 'role_not_runnable_until_phase_4',
+      assigneeRole: 'FRONTEND',
+      assigneeName: null,
+    }));
+    const after: StatusSnapshot = { project: 'completed', tasks: [before.tasks[0]!, { ...el, status: 'succeeded' }, ...children] };
+    expect(describeStatusChanges(before, after)).toBe('Eli Lead proposed 40 engineering tasks. “Write the technical plan” succeeded. Project completed.');
+  });
+
   it('announces nothing when no status changed', () => {
     const a = snap('active', [['r', 'Launch plan', 'running', null]]);
     expect(describeStatusChanges(a, snap('active', [['r', 'Launch plan', 'running', null]]))).toBe('');
@@ -20,7 +36,7 @@ describe('describeStatusChanges', () => {
       ['b', 'Backlog', 'blocked', 'r'],
     ]);
     expect(describeStatusChanges(before, after)).toBe(
-      'The CEO delegated 2 tasks. “Launch plan” succeeded. “Requirements for Launch plan” is queued. “Backlog” is blocked.',
+      'The CEO delegated 2 tasks. “Launch plan” succeeded.',
     );
     const done = snap('completed', [
       ['r', 'Launch plan', 'succeeded', null],
@@ -64,7 +80,7 @@ describe('describeStatusChanges', () => {
       ['a', 'Spec', 'awaiting_approval', 'r'],
       ['b', 'Backlog', 'blocked', 'r'],
     ]);
-    expect(describeStatusChanges(before, after)).toBe('The CEO delegated 2 tasks. The plan is waiting for approval. “Launch plan” succeeded. “Backlog” is blocked.');
+    expect(describeStatusChanges(before, after)).toBe('The CEO delegated 2 tasks. The plan is waiting for approval. “Launch plan” succeeded.');
   });
 
   it('announces an approved plan once, then the task changes', () => {

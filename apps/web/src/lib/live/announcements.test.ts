@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { LiveEvent } from '@aico/shared';
 import {
+  type ArtifactsSnapshot,
   type BoardSnapshot,
+  type ConversationsSnapshot,
   describeActivityChanges,
+  describeArtifactChanges,
+  describeHandoffChanges,
   describeApprovalChanges,
   describeBoardChanges,
   describeBudgetChanges,
@@ -97,5 +101,96 @@ describe('liveFilter', () => {
     expect(liveFilter('budget')(e('task.status'))).toBe(false);
     expect(liveFilter('nav')(e('approval.status'))).toBe(true);
     expect(liveFilter('nav')(e('task.status'))).toBe(false);
+    expect(liveFilter('artifacts')(e('artifact.created', 'p1'))).toBe(true);
+    expect(liveFilter('artifacts')(e('task.status', 'p1'))).toBe(false);
+    for (const type of ['task.status', 'run.status', 'artifact.created', 'project.status'] as const) {
+      expect(liveFilter('conversations', 'p1')(e(type, 'p1'))).toBe(true);
+      expect(liveFilter('conversations', 'p1')(e(type, 'p2'))).toBe(false);
+    }
+    expect(liveFilter('conversations', 'p1')(e('run.cost', 'p1'))).toBe(false);
+    expect(liveFilter('conversations')(e('task.status', 'p1'))).toBe(false);
+  });
+});
+
+describe('describeArtifactChanges', () => {
+  const snap = (items: [string, string, string][], newest = true): ArtifactsSnapshot => ({
+    newest,
+    items: items.map(([id, kind, title]) => ({ id, kind, title })),
+  });
+  it('announces each new artifact once, at most three, then a count', () => {
+    const before = snap([['a', 'requirements', 'Specify requirements']]);
+    expect(describeArtifactChanges(before, snap([['b', 'backlog', 'Plan the backlog'], ['a', 'requirements', 'Specify requirements']]))).toBe(
+      'New backlog: “Plan the backlog”.',
+    );
+    const many = snap([
+      ['f', 'technical_plan', 'F'],
+      ['e', 'backlog', 'E'],
+      ['d', 'requirements', 'D'],
+      ['c', 'requirements', 'C'],
+      ['b', 'requirements', 'B'],
+      ['a', 'requirements', 'Specify requirements'],
+    ]);
+    expect(describeArtifactChanges(before, many)).toBe('New technical plan: “F”. New backlog: “E”. New requirements: “D”. 2 more new artifacts.');
+    expect(describeArtifactChanges(before, before)).toBe('');
+  });
+  it('announces nothing on an older page', () => {
+    expect(describeArtifactChanges(snap([], false), snap([['b', 'backlog', 'B']], false))).toBe('');
+  });
+});
+
+describe('describeHandoffChanges', () => {
+  type Entry = ConversationsSnapshot['entries'][number];
+  const entry = (overrides: Partial<Entry> & Pick<Entry, 'id' | 'title'>): Entry => ({
+    status: 'pending',
+    fromRole: 'CEO',
+    fromName: 'Ada',
+    toName: 'Brook',
+    artifactsOut: [],
+    ...overrides,
+  });
+  const root = entry({ id: 'r', title: 'Spring launch', status: 'succeeded', fromRole: null, fromName: 'Olive Owner', toName: 'Ada' });
+  it('announces new entries, status changes of existing ones, new documents and the project change, in that order', () => {
+    const ba = entry({ id: 'ba', title: 'Specify requirements', status: 'running' });
+    const before: ConversationsSnapshot = { project: 'active', entries: [root, ba] };
+    const after: ConversationsSnapshot = {
+      project: 'active',
+      entries: [
+        root,
+        { ...ba, status: 'succeeded', artifactsOut: [{ id: 'x', kind: 'requirements', version: 1 }] },
+        entry({ id: 'pm', title: 'Plan the backlog', toName: 'Pat' }),
+      ],
+    };
+    expect(describeHandoffChanges(before, after)).toBe(
+      'Ada handed “Plan the backlog” to Pat. “Specify requirements” succeeded. Requirements version 1 is ready.',
+    );
+  });
+  it('collapses new engineering tasks into one sentence and ends with the project outcome', () => {
+    const el = entry({ id: 'el', title: 'Write the technical plan', status: 'running', toName: 'Eli' });
+    const before: ConversationsSnapshot = { project: 'active', entries: [root, el] };
+    const engineering = Array.from({ length: 5 }, (_, i) =>
+      entry({ id: `e${i}`, title: `E${i}`, status: 'blocked', fromRole: 'ENGINEERING_LEAD', fromName: 'Eli', toName: 'Frontend Developer' }),
+    );
+    const after: ConversationsSnapshot = {
+      project: 'completed',
+      entries: [root, { ...el, status: 'succeeded', artifactsOut: [{ id: 'y', kind: 'technical_plan', version: 1 }] }, ...engineering],
+    };
+    expect(describeHandoffChanges(before, after)).toBe(
+      'Eli handed off 5 engineering tasks. “Write the technical plan” succeeded. Technical plan version 1 is ready. Project completed.',
+    );
+  });
+  it('never announces pending or queued, and caps status sentences at three', () => {
+    const entries = ['a', 'b', 'c', 'd', 'e'].map((id) => entry({ id, title: id.toUpperCase(), status: 'pending' }));
+    const before: ConversationsSnapshot = { project: 'active', entries };
+    const after: ConversationsSnapshot = {
+      project: 'failed',
+      entries: [
+        { ...entries[0]!, status: 'queued' },
+        { ...entries[1]!, status: 'running' },
+        { ...entries[2]!, status: 'failed' },
+        { ...entries[3]!, status: 'blocked' },
+        { ...entries[4]!, status: 'succeeded' },
+      ],
+    };
+    expect(describeHandoffChanges(before, after)).toBe('“B” is running. “C” failed. “D” is blocked. 1 more handoff changed. Project failed.');
   });
 });

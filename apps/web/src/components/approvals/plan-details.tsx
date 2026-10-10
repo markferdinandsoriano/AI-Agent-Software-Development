@@ -1,6 +1,14 @@
-import { AGENT_ROLE_LABELS, type ProjectPlanPayload } from '@aico/shared';
+import { AGENT_ROLE_LABELS, isPlanningRole, type PlanTask, type ProjectPlanPayload } from '@aico/shared';
+import { phaseForRole } from '@/lib/artifacts/format';
 
 const PROSE = 'whitespace-pre-wrap [overflow-wrap:anywhere]';
+/** Why a delegation won't run (ux spec §6.6): its role runs in a later phase, or no agent of a planning role is available. */
+function notRunnableSuffix(task: PlanTask): string {
+  const phase = phaseForRole(task.role);
+  if (phase) return `· runs in Phase ${phase}`;
+  return `· no ${AGENT_ROLE_LABELS[task.role]} agent is available, so it will be blocked`;
+}
+
 const SUMMARY_ROW = 'cursor-pointer rounded-sm py-2 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring';
 
 /**
@@ -11,6 +19,7 @@ export function PlanDetails({ plan, projectName, headingLevel = 'h4' }: { plan: 
   const Heading = headingLevel;
   const runnable = plan.tasks.filter((task) => task.runnable);
   const titleByKey = new Map(plan.tasks.map((task) => [task.key, task.title]));
+  const planningRoles = new Set(plan.tasks.filter((task) => isPlanningRole(task.role)).map((task) => task.role));
   return (
     <div className="grid gap-3">
       <div className="grid gap-1">
@@ -35,7 +44,7 @@ export function PlanDetails({ plan, projectName, headingLevel = 'h4' }: { plan: 
             <li key={task.taskId} className="grid gap-1 rounded-md border border-border p-3 text-sm">
               <p>
                 <span className={`font-medium ${PROSE}`}>{task.title}</span> · {AGENT_ROLE_LABELS[task.role]}
-                {task.runnable ? null : <span className="text-muted-foreground"> · won’t run until its role is available</span>}
+                {task.runnable ? null : <span className="text-muted-foreground"> {notRunnableSuffix(task)}</span>}
               </p>
               {task.dependsOn.length > 0 ? (
                 <p className={`text-muted-foreground ${PROSE}`}>
@@ -60,6 +69,11 @@ export function PlanDetails({ plan, projectName, headingLevel = 'h4' }: { plan: 
             </li>
           ))}
         </ol>
+        {planningRoles.size >= 2 ? (
+          <p className="text-sm text-muted-foreground">
+            Planning tasks always run in this order: Business Analyst, then Product Manager, then Engineering Team Lead.
+          </p>
+        ) : null}
       </div>
     </div>
   );

@@ -1,13 +1,18 @@
+import Link from 'next/link';
 import type { ReactNode } from 'react';
 import {
-  AGENT_OUTPUT_SCHEMAS,
   AGENT_ROLE_LABELS,
+  type ArtifactRefDto,
   type BusinessAnalystRequirementsOutput,
+  type BusinessAnalystRequirementsV1Output,
   type CeoDelegationOutput,
+  type EngineeringLeadTechnicalPlanOutput,
+  parseAgentOutput,
+  type ProductManagerBacklogOutput,
   type ProjectTask,
-  type RequirementPriority,
 } from '@aico/shared';
 import { Badge } from '@aico/ui';
+import { backlogCountSentence, PRIORITY_LABELS } from '@/lib/artifacts/format';
 import { TaskLink } from './task-link';
 
 const PROSE = 'max-w-prose whitespace-pre-wrap text-sm [overflow-wrap:anywhere]';
@@ -54,8 +59,6 @@ function CeoOutput({ output, delegatedTasks }: { output: CeoDelegationOutput; de
   );
 }
 
-const PRIORITY_LABELS: Record<RequirementPriority, string> = { must: 'Must', should: 'Should', could: 'Could', wont: 'Won’t' };
-
 function Section({ title, count, children }: { title: string; count: number; children: ReactNode }) {
   return (
     <details className="rounded-md border border-border px-3">
@@ -79,7 +82,10 @@ function TextList({ items }: { items: readonly string[] }) {
   );
 }
 
-function BusinessAnalystOutput({ output }: { output: BusinessAnalystRequirementsOutput }) {
+type Requirements = BusinessAnalystRequirementsOutput | BusinessAnalystRequirementsV1Output;
+
+/** v2 stories start with their id; v2 NFRs read "{NFR-n} · {statement}" (ux spec §6.4). v1 keeps the 2A layout. */
+function BusinessAnalystOutput({ output }: { output: Requirements }) {
   return (
     <div className="grid gap-3">
       <div className="grid gap-1">
@@ -91,6 +97,7 @@ function BusinessAnalystOutput({ output }: { output: BusinessAnalystRequirements
           <ol className="grid list-decimal gap-3 pl-5 text-sm">
             {output.userStories.map((story, index) => (
               <li key={index} className="grid max-w-prose gap-1 [overflow-wrap:anywhere]">
+                {'id' in story ? <code className="text-xs">{story.id}</code> : null}
                 <p className="whitespace-pre-wrap">
                   As a {story.asA}, I want {story.iWant}, so that {story.soThat}.
                 </p>
@@ -114,7 +121,7 @@ function BusinessAnalystOutput({ output }: { output: BusinessAnalystRequirements
           </ol>
         </Section>
         <Section title="Non-functional requirements" count={output.nonFunctionalRequirements.length}>
-          <TextList items={output.nonFunctionalRequirements} />
+          <TextList items={output.nonFunctionalRequirements.map((item) => (typeof item === 'string' ? item : `${item.id} · ${item.statement}`))} />
         </Section>
         <Section title="Assumptions" count={output.assumptions.length}>
           <TextList items={output.assumptions} />
@@ -145,22 +152,70 @@ function RawOutput({ output }: { output: unknown }) {
   );
 }
 
+const LINK = 'inline-block w-fit py-0.5 text-sm underline underline-offset-4';
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** The newest version of the task's artifact (ux spec §6.4); links are omitted when there is none. */
+function latest(artifacts: readonly ArtifactRefDto[]): ArtifactRefDto | undefined {
+  return artifacts.reduce<ArtifactRefDto | undefined>((best, a) => (!best || a.version > best.version ? a : best), undefined);
+}
+
+function ProductManagerOutput({ output, artifact }: { output: ProductManagerBacklogOutput; artifact: ArtifactRefDto | undefined }) {
+  return (
+    <div className="grid gap-1">
+      <OutputHeading>Summary</OutputHeading>
+      <p className={PROSE}>{output.summary}</p>
+      <p className="text-sm text-muted-foreground">{backlogCountSentence(output)}</p>
+      {artifact ? (
+        <Link href={`/artifacts/${artifact.id}`} className={LINK}>
+          Read the full backlog
+        </Link>
+      ) : null}
+    </div>
+  );
+}
+
+function EngineeringLeadOutput({ output, artifact }: { output: EngineeringLeadTechnicalPlanOutput; artifact: ArtifactRefDto | undefined }) {
+  return (
+    <div className="grid gap-1">
+      <OutputHeading>Summary</OutputHeading>
+      <p className={PROSE}>{output.summary}</p>
+      <p className="text-sm text-muted-foreground">
+        {plural(output.architecture.components.length, 'component', 'components')}, {plural(output.decisions.length, 'decision', 'decisions')},{' '}
+        {plural(output.engineeringTasks.length, 'engineering task', 'engineering tasks')} (listed below).
+      </p>
+      {artifact ? (
+        <Link href={`/artifacts/${artifact.id}`} className={LINK}>
+          Read the full technical plan
+        </Link>
+      ) : null}
+    </div>
+  );
+}
+
 /** A succeeded task's validated output as readable sections. Everything renders as text (no HTML, no markdown). */
 export function TaskOutput({
   outputSchemaId,
   output,
   delegatedTasks,
+  artifacts = [],
 }: {
   outputSchemaId: string | null;
   output: unknown;
   delegatedTasks: readonly ProjectTask[];
+  artifacts?: readonly ArtifactRefDto[];
 }) {
-  if (outputSchemaId === 'ceo.delegation') {
-    const parsed = AGENT_OUTPUT_SCHEMAS['ceo.delegation'].schema.safeParse(output);
-    if (parsed.success) return <CeoOutput output={parsed.data} delegatedTasks={delegatedTasks} />;
-  } else if (outputSchemaId === 'business_analyst.requirements') {
-    const parsed = AGENT_OUTPUT_SCHEMAS['business_analyst.requirements'].schema.safeParse(output);
-    if (parsed.success) return <BusinessAnalystOutput output={parsed.data} />;
+  const parsed = outputSchemaId ? parseAgentOutput(outputSchemaId, output) : null;
+  switch (parsed?.schemaId) {
+    case 'ceo.delegation':
+      return <CeoOutput output={parsed.data} delegatedTasks={delegatedTasks} />;
+    case 'business_analyst.requirements':
+      return <BusinessAnalystOutput output={parsed.data} />;
+    case 'product_manager.backlog':
+      return <ProductManagerOutput output={parsed.data} artifact={latest(artifacts)} />;
+    case 'engineering_lead.technical_plan':
+      return <EngineeringLeadOutput output={parsed.data} artifact={latest(artifacts)} />;
+    default:
+      return <RawOutput output={output} />;
   }
-  return <RawOutput output={output} />;
 }

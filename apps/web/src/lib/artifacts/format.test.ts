@@ -1,0 +1,103 @@
+import { describe, expect, it } from 'vitest';
+import {
+  artifactRefLabel,
+  backlogCountSentence,
+  engineeringTasksIntro,
+  estimateLabel,
+  joinWords,
+  kindLabel,
+  kindLower,
+  phaseForRole,
+  projectEngineeringIntro,
+  referenceHref,
+} from './format';
+
+const requirements = { id: '0190a000-0000-7000-8000-0000000000a1', kind: 'requirements' as const, version: 1, title: 'Specify requirements' };
+const backlog = { id: '0190a000-0000-7000-8000-0000000000a2', kind: 'backlog' as const, version: 1, title: 'Plan the backlog' };
+
+describe('kind words', () => {
+  it('maps each kind to one word, and shows an unknown kind as its raw value', () => {
+    expect(kindLabel('requirements')).toBe('Requirements');
+    expect(kindLabel('backlog')).toBe('Backlog');
+    expect(kindLabel('technical_plan')).toBe('Technical plan');
+    expect(kindLabel('design')).toBe('design');
+    expect(kindLower('technical_plan')).toBe('technical plan');
+    expect(artifactRefLabel({ kind: 'backlog', version: 2 })).toBe('Backlog, version 2');
+  });
+  it('formats estimates in upper case', () => {
+    expect(estimateLabel('m')).toBe('Estimate: M');
+    expect(estimateLabel('xl')).toBe('Estimate: XL');
+  });
+});
+
+describe('phaseForRole', () => {
+  it('names the phase a role runs in, or null for roles that run now', () => {
+    expect(phaseForRole('FRONTEND')).toBe(4);
+    expect(phaseForRole('UI_UX')).toBe(4);
+    expect(phaseForRole('BACKEND')).toBe(4);
+    expect(phaseForRole('SECURITY')).toBe(5);
+    expect(phaseForRole('QA')).toBe(5);
+    expect(phaseForRole('PRODUCT_MANAGER')).toBeNull();
+  });
+});
+
+describe('joinWords', () => {
+  it('joins one, two and three items', () => {
+    expect(joinWords(['A'])).toBe('A');
+    expect(joinWords(['A', 'B'])).toBe('A and B');
+    expect(joinWords(['A', 'B', 'C'])).toBe('A, B and C');
+  });
+});
+
+describe('referenceHref', () => {
+  it('links requirement ids to the requirements input and story ids to the backlog input', () => {
+    const ctx = { selfKind: 'technical_plan', inputs: [requirements, backlog] };
+    expect(referenceHref('FR-3', ctx)).toBe(`/artifacts/${requirements.id}#FR-3`);
+    expect(referenceHref('US-1', ctx)).toBe(`/artifacts/${requirements.id}#US-1`);
+    expect(referenceHref('NFR-12', ctx)).toBe(`/artifacts/${requirements.id}#NFR-12`);
+    expect(referenceHref('ST-40', ctx)).toBe(`/artifacts/${backlog.id}#ST-40`);
+  });
+  it('links story ids in-page on the backlog itself', () => {
+    expect(referenceHref('ST-4', { selfKind: 'backlog', inputs: [requirements] })).toBe('#ST-4');
+    expect(referenceHref('EP-2', { selfKind: 'backlog', inputs: [requirements] })).toBe('#EP-2');
+  });
+  it('uses the latest input version when several are given', () => {
+    const v2 = { ...requirements, id: '0190a000-0000-7000-8000-0000000000b1', version: 2 };
+    expect(referenceHref('FR-1', { selfKind: 'backlog', inputs: [v2, requirements] })).toBe(`/artifacts/${v2.id}#FR-1`);
+  });
+  it('returns null when the id is malformed or its artifact is unknown', () => {
+    expect(referenceHref('ST-1', { selfKind: 'technical_plan', inputs: [requirements] })).toBeNull();
+    expect(referenceHref('FR-1', { selfKind: 'backlog', inputs: [] })).toBeNull();
+    for (const bad of ['FR-0', 'fr-1', 'FR-1"><script>', 'javascript:alert(1)', 'XX-1', 'FR-12345']) {
+      expect(referenceHref(bad, { selfKind: 'backlog', inputs: [requirements] })).toBeNull();
+    }
+  });
+});
+
+describe('backlogCountSentence', () => {
+  it('counts epics and stories by priority, keeping zero parts', () => {
+    const story = (priority: 'must' | 'should' | 'could' | 'wont') => ({ priority });
+    expect(
+      backlogCountSentence({ epics: [{ stories: [story('must'), story('should')] }, { stories: [story('must')] }] }),
+    ).toBe('2 epics and 3 stories: 2 must, 1 should, 0 could, 0 won’t.');
+    expect(backlogCountSentence({ epics: [{ stories: [story('wont')] }] })).toBe('1 epic and 1 story: 0 must, 0 should, 0 could, 1 won’t.');
+  });
+});
+
+describe('engineering intros', () => {
+  const t = (role: string) => ({ role });
+  it('words the technical plan intro and omits zero parts', () => {
+    expect(engineeringTasksIntro([t('UI_UX'), t('BACKEND'), t('FRONTEND'), t('SECURITY'), t('QA')])).toBe(
+      '5 engineering tasks. None runs yet: 3 for Frontend, Backend and UI/UX run in Phase 4, and 2 for Security and QA run in Phase 5.',
+    );
+    expect(engineeringTasksIntro([t('FRONTEND')])).toBe('1 engineering task. None runs yet: 1 for Frontend, Backend and UI/UX runs in Phase 4.');
+    expect(engineeringTasksIntro([t('QA'), t('QA')])).toBe('2 engineering tasks. None runs yet: 2 for Security and QA run in Phase 5.');
+    expect(engineeringTasksIntro([])).toBe('0 engineering tasks.');
+  });
+  it('words the project page intro and omits zero parts', () => {
+    expect(projectEngineeringIntro([t('UI_UX'), t('BACKEND'), t('QA')])).toBe(
+      '3 engineering tasks proposed in the technical plan. None runs yet: 2 run in Phase 4 and 1 in Phase 5.',
+    );
+    expect(projectEngineeringIntro([t('QA')])).toBe('1 engineering task proposed in the technical plan. None runs yet: 1 runs in Phase 5.');
+  });
+});

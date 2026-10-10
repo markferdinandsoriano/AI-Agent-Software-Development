@@ -1,3 +1,4 @@
+import { artifactRefLabel } from '../artifacts/format';
 import { formatTokens, formatUsd, runStatusBadge } from '../projects/format';
 
 /** "under 1 min", "7 min", "2 h 5 min": whole minutes, so the figure changes at most once a minute. */
@@ -60,7 +61,17 @@ export function describeRunEvent(event: { type: string; payload: Record<string, 
       return count === null ? 'Output didn’t match the required format.' : `Output didn’t match the required format (${count} ${count === 1 ? 'problem' : 'problems'}).`;
     }
     case 'budget.blocked':
+      if (p.phase === 'pre' && p.reason === 'max_tokens_per_run') {
+        const estimated = num(p.estimatedTokens);
+        const limit = num(p.maxTokensPerRun);
+        return `Stopped before calling the model: the prompt${estimated === null ? '' : ` (~${formatTokens(estimated)} tokens)`} exceeds this agent’s per-run token limit${limit === null ? '' : ` (${formatTokens(limit)})`}.`;
+      }
       return p.scope === 'organization' ? 'Not run: the organization reached its daily cost limit.' : `Not run: ${agentName} reached a budget limit.`;
+    case 'artifact.created': {
+      const kind = str(p.kind);
+      const version = num(p.version);
+      return kind && version !== null ? `Document saved: ${artifactRefLabel({ kind, version })}.` : 'Document saved.';
+    }
     case 'run.finished': {
       const status = str(p.status);
       return status ? `Run finished: ${runStatusBadge(status).label.toLowerCase()}.` : 'Run finished.';

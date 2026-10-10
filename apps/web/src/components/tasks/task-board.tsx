@@ -92,7 +92,7 @@ function Column({ column, tasks, count, shown }: { column: BoardColumn; tasks: B
       )}
       {count > CARDS_PER_COLUMN ? (
         <p className="text-xs text-muted-foreground">
-          Showing the newest {CARDS_PER_COLUMN} of {count}. Filter by project or agent to see others.
+          Showing the newest {CARDS_PER_COLUMN} of {count}. Filter by project, agent or role to see others.
         </p>
       ) : null}
     </section>

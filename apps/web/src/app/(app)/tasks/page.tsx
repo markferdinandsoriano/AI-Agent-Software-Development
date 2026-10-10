@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { z } from 'zod';
-import { TASK_STATUSES } from '@aico/shared';
+import { AGENT_ROLES, TASK_STATUSES } from '@aico/shared';
 import { Button } from '@aico/ui';
 import { LiveLine } from '@/components/live/live-line';
 import { LiveRegion } from '@/components/live/live-region';
@@ -22,13 +22,18 @@ export const metadata: Metadata = { title: 'Task Board' };
 const TITLE = 'Task Board';
 const DESCRIPTION = 'Every task in your organization, grouped by status. Open a card to see the task in its project.';
 
-type Props = { searchParams: Promise<{ projectId?: string; agentId?: string; column?: string }> };
+type Props = { searchParams: Promise<{ projectId?: string; agentId?: string; assigneeRole?: string; column?: string }> };
 
 export default async function TaskBoardPage({ searchParams }: Props) {
   const params = await searchParams;
   const projectId = z.uuid().safeParse(params.projectId);
   const agentId = z.uuid().safeParse(params.agentId);
-  const filters = { projectId: projectId.success ? projectId.data : undefined, agentId: agentId.success ? agentId.data : undefined };
+  const assigneeRole = z.enum(AGENT_ROLES).safeParse(params.assigneeRole);
+  const filters = {
+    projectId: projectId.success ? projectId.data : undefined,
+    agentId: agentId.success ? agentId.data : undefined,
+    assigneeRole: assigneeRole.success ? assigneeRole.data : undefined,
+  };
   const [me, board, projects, agents] = await Promise.all([getMe(), loadBoard(filters), getProjectOptions(), loadAllAgents()]);
   if (!board.ok) {
     return (
@@ -47,10 +52,10 @@ export default async function TaskBoardPage({ searchParams }: Props) {
     cards: BOARD_COLUMNS.flatMap((column) => columns[column.key].map((task) => ({ id: task.id, title: task.title, column: column.key }))),
   };
   const total = TASK_STATUSES.reduce((sum, status) => sum + counts[status], 0);
-  const filtered = Boolean(filters.projectId || filters.agentId);
+  const filtered = Boolean(filters.projectId || filters.agentId || filters.assigneeRole);
   // A filter change replaces the cards on purpose: announce the result, not "new tasks".
   const reset = {
-    resetKey: `${filters.projectId ?? ''}|${filters.agentId ?? ''}`,
+    resetKey: `${filters.projectId ?? ''}|${filters.agentId ?? ''}|${filters.assigneeRole ?? ''}`,
     resetMessage: total === 0 ? 'No tasks match these filters.' : `${total} ${total === 1 ? 'task' : 'tasks'}.`,
   };
 
@@ -94,7 +99,10 @@ export default async function TaskBoardPage({ searchParams }: Props) {
       <PageHeader title={TITLE} description={DESCRIPTION} />
       <div className="grid gap-4">
         <LiveLine className="-mt-4" />
-        <BoardFilters projects={projectOptions} agentGroups={groups} projectId={filters.projectId ?? ''} agentId={filters.agentId ?? ''} />
+        <BoardFilters projects={projectOptions} agentGroups={groups} projectId={filters.projectId ?? ''}
+          agentId={filters.agentId ?? ''}
+          assigneeRole={filters.assigneeRole ?? ''}
+        />
         {total === 0 ? (
           <p className="text-sm text-muted-foreground">
             No tasks match these filters.{' '}

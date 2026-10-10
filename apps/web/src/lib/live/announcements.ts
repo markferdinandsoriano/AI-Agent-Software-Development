@@ -1,11 +1,17 @@
 import type { LiveEvent, LiveEventType } from '@aico/shared';
+import { kindLabel, kindLower } from '../artifacts/format';
+import { projectSentence } from '../projects/announce';
 import { runStatusBadge } from '../projects/format';
 import { BOARD_COLUMNS } from '../tasks/board';
 
 /** Which page a live subscription belongs to; each has its own event filter (ux spec §1.4). */
-export type LiveScope = 'project' | 'tasks' | 'activity' | 'approvals' | 'budget' | 'nav';
+export type LiveScope = 'project' | 'conversations' | 'tasks' | 'activity' | 'approvals' | 'budget' | 'artifacts' | 'nav';
 
-const SCOPE_TYPES: Record<Exclude<LiveScope, 'project'>, readonly LiveEventType[]> = {
+/** Conversations follows one project (ux spec §1.2): these types, filtered to its `projectId`. */
+const CONVERSATION_TYPES: readonly LiveEventType[] = ['task.status', 'run.status', 'artifact.created', 'project.status'];
+
+const SCOPE_TYPES: Record<Exclude<LiveScope, 'project' | 'conversations'>, readonly LiveEventType[]> = {
+  artifacts: ['artifact.created'],
   tasks: ['task.status', 'project.status', 'approval.status'],
   activity: ['run.status', 'run.cost'],
   approvals: ['approval.status', 'project.status'],
@@ -15,6 +21,9 @@ const SCOPE_TYPES: Record<Exclude<LiveScope, 'project'>, readonly LiveEventType[
 
 export function liveFilter(scope: LiveScope, projectId?: string): (event: LiveEvent) => boolean {
   if (scope === 'project') return (event) => event.type === 'budget.org_limit' || (projectId !== undefined && event.projectId === projectId);
+  if (scope === 'conversations') {
+    return (event) => projectId !== undefined && event.projectId === projectId && CONVERSATION_TYPES.includes(event.type);
+  }
   const types = SCOPE_TYPES[scope];
   return (event) => types.includes(event.type);
 }
@@ -129,5 +138,79 @@ export function describeBudgetChanges(previous: BudgetSnapshot, next: BudgetSnap
     if (sentence) changes.push(sentence(agent.name));
   }
   sentences.push(...capped(changes, (n) => `${n} more ${n === 1 ? 'agent' : 'agents'} changed.`));
+  return sentences.join(' ');
+}
+
+// Artifacts ----------------------------------------------------------------------------------------------------
+
+export interface ArtifactsSnapshot {
+  /** Only the newest page announces: rows never move on an older (cursor) page. */
+  newest: boolean;
+  items: { id: string; kind: string; title: string }[];
+}
+
+/** "New {kind}: “{title}”." once per new row, at most three, then a count (ux spec §3.4). */
+export function describeArtifactChanges(previous: ArtifactsSnapshot, next: ArtifactsSnapshot): string {
+  if (!next.newest) return '';
+  const seen = new Set(previous.items.map((item) => item.id));
+  const added = next.items.filter((item) => !seen.has(item.id)).map((item) => `New ${kindLower(item.kind)}: “${item.title}”.`);
+  return capped(added, (n) => `${n} more new ${n === 1 ? 'artifact' : 'artifacts'}.`).join(' ');
+}
+
+// Agent Conversations ------------------------------------------------------------------------------------------
+
+export interface ConversationsSnapshot {
+  project: string;
+  entries: {
+    id: string;
+    title: string;
+    status: string;
+    /** The handing role; engineering tasks are handed by the ENGINEERING_LEAD. Null for the owner. */
+    fromRole: string | null;
+    fromName: string;
+    toName: string;
+    artifactsOut: { id: string; kind: string; version: number }[];
+  }[];
+}
+
+const HANDOFF_SENTENCES: Record<string, (title: string) => string> = {
+  running: (title) => `“${title}” is running.`,
+  succeeded: (title) => `“${title}” succeeded.`,
+  failed: (title) => `“${title}” failed.`,
+  blocked: (title) => `“${title}” is blocked.`,
+  cancelled: (title) => `“${title}” was cancelled.`,
+};
+
+/**
+ * One message per refresh (ux spec §5.3): new handoffs (engineering tasks as one sentence), status changes of
+ * handoffs that existed before (pending and queued are silent), new documents, then the project's change.
+ */
+export function describeHandoffChanges(previous: ConversationsSnapshot, next: ConversationsSnapshot): string {
+  const before = new Map(previous.entries.map((entry) => [entry.id, entry]));
+  const sentences: string[] = [];
+
+  const created = next.entries.filter((entry) => !before.has(entry.id));
+  const handed = created.filter((entry) => entry.fromRole !== 'ENGINEERING_LEAD').map((entry) => `${entry.fromName} handed “${entry.title}” to ${entry.toName}.`);
+  sentences.push(...handed.slice(0, MAX_SENTENCES));
+  const engineeringBy = new Map<string, number>();
+  for (const entry of created) if (entry.fromRole === 'ENGINEERING_LEAD') engineeringBy.set(entry.fromName, (engineeringBy.get(entry.fromName) ?? 0) + 1);
+  for (const [name, count] of engineeringBy) sentences.push(`${name} handed off ${count} engineering ${count === 1 ? 'task' : 'tasks'}.`);
+
+  const changes: string[] = [];
+  for (const entry of next.entries) {
+    const old = before.get(entry.id);
+    if (!old || old.status === entry.status) continue;
+    const sentence = Object.hasOwn(HANDOFF_SENTENCES, entry.status) ? HANDOFF_SENTENCES[entry.status] : undefined;
+    if (sentence) changes.push(sentence(entry.title));
+  }
+  sentences.push(...capped(changes, (n) => `${n} more ${n === 1 ? 'handoff' : 'handoffs'} changed.`));
+
+  const known = new Set(previous.entries.flatMap((entry) => entry.artifactsOut.map((artifact) => artifact.id)));
+  for (const entry of next.entries) {
+    for (const artifact of entry.artifactsOut) if (!known.has(artifact.id)) sentences.push(`${kindLabel(artifact.kind)} version ${artifact.version} is ready.`);
+  }
+
+  const outcome = projectSentence(previous.project, next.project);
+  if (outcome) sentences.push(outcome);
   return sentences.join(' ');
 }
