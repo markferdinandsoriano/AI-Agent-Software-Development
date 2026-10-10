@@ -9,7 +9,9 @@ import {
   mainNav,
   registerEngineeringTeam,
   registerPlanningTeam,
+  REVIEWS_OFF,
   scrollsSideways,
+  setQualityPolicy,
   signUp,
   submitProject,
   switchTheme,
@@ -53,16 +55,18 @@ test('technical-plan approval runs design, backend and frontend; pull requests m
 
   await registerPlanningTeam(page);
   await registerEngineeringTeam(page);
+  // The reviews are covered by phase5-quality.spec.ts; here the quality gate is the checks and scans.
+  await setQualityPolicy(page, REVIEWS_OFF);
   await page.goto('/projects/new');
   await expect(page.getByText('Chief Executive (CEO) will receive this brief.', { exact: false })).toBeVisible();
   await submitProject(page, { name: 'Booking app', brief: 'Build a booking app: submit a brief, follow task status.' });
 
-  // The CEO's plan: Security now runs in Phase 5, and UI/UX, frontend and backend come only from the technical plan.
+  // The CEO's plan: engineering work (UI/UX, frontend, backend, security and QA) comes only from the technical plan.
   await expect(page.getByRole('note').filter({ hasText: 'Plan waiting for approval' })).toBeVisible({ timeout: 30_000 });
   await page.goto('/approvals');
   const plan = page.getByRole('article', { name: 'Plan for “Booking app”' });
   await expect(plan).toContainText('Project plan');
-  await expect(plan).toContainText('Audit the release · Security Engineer · runs in Phase 5');
+  await expect(plan).not.toContainText('Audit the release');
   await plan.getByRole('button', { name: 'Approve plan for “Booking app”' }).click();
   await expect(page.getByRole('heading', { name: 'Waiting for a decision' })).toBeFocused();
 
@@ -72,13 +76,19 @@ test('technical-plan approval runs design, backend and frontend; pull requests m
   await expect(liveRegion(page)).toContainText('New technical plan waiting for approval: “Booking app”.');
   await expect(technical).toContainText('Technical plan');
   await expect(technical).toContainText('by Eli Lead (Engineering Team Lead)');
-  await expect(technical).toContainText('3 tasks will run when the technical plan is approved: 1 UI/UX, 1 frontend and 1 backend.');
+  // Phase 5 (ux §8): the orchestrator's test plan is listed first with no estimate, and every coding task waits on it.
+  await expect(technical).toContainText(
+    '6 tasks will run when the technical plan is approved: 1 test plan, 1 UI/UX, 1 frontend, 1 backend, 1 security and 1 QA.',
+  );
+  await expect(technical.getByRole('listitem').first()).toContainText('Plan the tests· QA· Quinn Tester· Estimate: —');
   await expect(technical).toContainText('Build the web pages· Frontend Developer· Fern Frontend· Estimate: M');
-  await expect(technical).toContainText('After: “Design the brief and status pages”, “Build the briefs API”');
-  await expect(technical.getByText('2 tasks won’t run now')).toBeVisible();
+  await expect(technical).toContainText('After: “Design the brief and status pages”, “Build the briefs API”, “Plan the tests”');
+  await expect(technical.getByText(/won’t run now/)).toHaveCount(0);
   await expect(technical.getByRole('heading', { name: 'What happens next' })).toBeVisible();
-  await expect(technical).toContainText('No person reviews the code first; security and QA review arrive in Phase 5.');
-  await expect(technical).toContainText('Approving starts paid runs for the UI/UX, frontend and backend agents.');
+  await expect(technical).toContainText('Before anything is pushed, the change is scanned for secrets.');
+  await expect(technical).toContainText('A pull request merges into main automatically once its quality gate passes');
+  await expect(technical).not.toContainText('The Security and QA agents review each pull request.');
+  await expect(technical).toContainText('Approving starts paid runs for the UI/UX, frontend, backend, security and QA agents.');
   await accessibleInBothThemes(page);
 
   // Decide it on the project page instead: the same card, one heading level higher, focus to Tasks afterwards.
@@ -102,9 +112,9 @@ test('technical-plan approval runs design, backend and frontend; pull requests m
   // The project finishes once both pull requests merged (web after api and the design spec).
   await page.goto(projectUrl);
   await waitForProjectToFinish(page);
-  const outcome = page.getByRole('note').filter({ hasText: 'Completed. 2 pull requests merged into main.' });
+  const outcome = page.getByRole('note').filter({ hasText: 'Completed. 3 pull requests merged into main.' });
   await expect(outcome).toBeVisible();
-  await expect(outcome).toContainText('waiting for roles that run in Phase 5');
+  await expect(outcome).not.toContainText('Phase 5');
   await expect(outcome.getByRole('link', { name: 'Open the repository' })).toBeVisible();
   await expect(page.getByText(/Phase 4/)).toHaveCount(0);
   const web = engineering.getByRole('article', { name: 'Build the web pages' });
@@ -112,6 +122,8 @@ test('technical-plan approval runs design, backend and frontend; pull requests m
   await expect(web).toContainText('Branch: task/web-1');
   await expect(web).toContainText('Checks passed');
   await expect(web).toContainText('Merge: Merged');
+  await expect(web).toContainText('Quality gate: passed');
+  await expect(web).toContainText('No open defects');
   const api = engineering.getByRole('article', { name: 'Build the briefs API' });
   await expect(api).toContainText('Merge: Merged');
   const design = engineering.getByRole('article', { name: 'Design the brief and status pages' });
@@ -130,7 +142,8 @@ test('technical-plan approval runs design, backend and frontend; pull requests m
   await expect(page.locator('[id="component-0"]')).toBeFocused();
   await expectAccessible(page);
   await page.goto('/artifacts?kind=code_change');
-  await expect(page.getByRole('region', { name: 'Artifacts' }).getByRole('row')).toHaveCount(3);
+  // Three merged changes and the Security task's no-change result.
+  await expect(page.getByRole('region', { name: 'Artifacts' }).getByRole('row')).toHaveCount(5);
   await page.getByRole('region', { name: 'Artifacts' }).getByRole('link', { name: 'Build the web pages' }).click();
   await expect(page.getByRole('heading', { level: 2, name: /^Files changed \(\d+\)$/ })).toBeVisible();
   await expect(page.getByRole('link', { name: /^#\d+ in / })).toBeVisible();
@@ -140,36 +153,40 @@ test('technical-plan approval runs design, backend and frontend; pull requests m
   await mainNav(page).getByRole('link', { name: 'Repositories', exact: true }).click();
   const row = page.getByRole('region', { name: 'Repositories' }).getByRole('row').nth(1);
   await expect(row).toContainText('Ready');
-  await expect(row).toContainText('0 open · 2 merged');
+  await expect(row).toContainText('0 open · 3 merged');
   await expect(row).toContainText('Local');
   await accessibleInBothThemes(page);
   await row.getByRole('link').click();
-  await expect(page.getByRole('heading', { level: 2, name: 'Pull requests (2)' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 2, name: 'Pull requests (3)' })).toBeVisible();
   const prs = page.getByRole('region', { name: 'Pull requests' });
-  await expect(prs.getByRole('row')).toHaveCount(3);
+  await expect(prs.getByRole('row')).toHaveCount(4);
   await expect(prs.getByRole('row').nth(1)).toContainText('Merged');
-  await expect(page.getByRole('heading', { level: 2, name: 'Branches (3)' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 2, name: 'Branches (4)' })).toBeVisible();
   await expect(page.getByText('Default branch', { exact: true })).toBeVisible();
   await expect(page.getByRole('link', { name: /Open on GitHub/ })).toHaveCount(0);
   await expect(mainNav(page).getByRole('link', { name: 'Repositories', exact: true })).toHaveAttribute('aria-current', 'page');
   await accessibleInBothThemes(page);
 
-  // The pull request page: merged, three passed checks with log downloads, files changed, then the agent's account.
+  // The pull request page: merged, the quality gate with log downloads, files changed, then the agent's account.
   await page.goto(webPullRequestHref);
   await expect(page.getByRole('heading', { level: 1, name: 'Build the web pages' })).toBeVisible();
   await expect(mainNav(page).getByRole('link', { name: 'Repositories', exact: true })).toHaveAttribute('aria-current', 'page');
   await expect(page.getByText('Status:').locator('..')).toContainText('Status: Merged. Merged into main');
   const steps = page.getByRole('list', { name: 'Steps to merge' });
   await expect(steps.getByRole('listitem')).toHaveText([
-    'Checks pass on the branch — Done',
+    'Quality gate passes — Done',
     'Tasks it depends on are merged — Done',
     'Branch is up to date with main — Done',
     'Merged into main — Done',
   ]);
-  const current = page.getByRole('region', { name: /^Checks on commit [0-9a-f]{7}$/ }).first();
-  await expect(current.getByRole('row')).toHaveCount(4);
-  await expect(current.getByRole('cell', { name: 'Passed', exact: true })).toHaveCount(3);
-  const download = current.getByRole('link', { name: /^Download log: Install, passed, commit [0-9a-f]{7}$/ });
+  // Phase 5 (ux §3): eight gate rows, the reviews off by policy; the check runs sit in a closed history disclosure.
+  const gate = page.getByRole('region', { name: 'Quality gate results' });
+  await expect(gate.getByRole('row')).toHaveCount(9);
+  await expect(gate.getByRole('row', { name: /Security review/ })).toContainText('Off by policy');
+  await expect(page.getByText('Ready to merge', { exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 2, name: 'Reviews' })).toHaveCount(0);
+  await expect(page.getByText(/^Check runs by commit \(1 commit\)$/)).toBeVisible();
+  const download = gate.getByRole('link', { name: /^Download log: Install, passed, commit [0-9a-f]{7}$/ });
   const [file] = await Promise.all([page.waitForEvent('download'), download.click()]);
   expect(file.suggestedFilename()).toMatch(/^pr-\d+-install-[0-9a-f]{8}\.log$/);
   const href = (await download.getAttribute('href')) ?? '';

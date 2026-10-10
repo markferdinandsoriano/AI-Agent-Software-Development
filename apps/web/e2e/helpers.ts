@@ -100,7 +100,7 @@ export async function registerAgent(
   page: Page,
   input: {
     name: string;
-    role: 'CEO' | 'BUSINESS_ANALYST' | 'PRODUCT_MANAGER' | 'ENGINEERING_LEAD' | 'UI_UX' | 'FRONTEND' | 'BACKEND' | 'QA';
+    role: 'CEO' | 'BUSINESS_ANALYST' | 'PRODUCT_MANAGER' | 'ENGINEERING_LEAD' | 'UI_UX' | 'FRONTEND' | 'BACKEND' | 'SECURITY' | 'QA';
     department: string;
   },
 ): Promise<string> {
@@ -128,14 +128,54 @@ export async function registerPlanningTeam(page: Page): Promise<void> {
 }
 
 /**
- * The Phase 4 engineering team: UI/UX, Frontend and Backend. Without them the Eng Lead's engineering tasks are blocked
- * `no_eligible_agent` and the project fails (A-2), so every chain flow that completes registers them too.
+ * The engineering team: UI/UX, Frontend, Backend, Security and QA. Without them the Eng Lead's engineering tasks are
+ * blocked `no_eligible_agent` and the project fails (A-2); from Phase 5 the QA agent also writes the test plan every
+ * coding task waits for (S-14), and the Security and QA agents review each pull request.
  */
 export async function registerEngineeringTeam(page: Page): Promise<void> {
   await registerAgent(page, { name: 'Uma Designer', role: 'UI_UX', department: 'UI/UX' });
   await registerAgent(page, { name: 'Fern Frontend', role: 'FRONTEND', department: '— Frontend Development' });
   await registerAgent(page, { name: 'Bo Backend', role: 'BACKEND', department: '— Backend Development' });
+  await registerAgent(page, { name: 'Sam Security', role: 'SECURITY', department: '— Security Engineering' });
+  await registerAgent(page, { name: 'Quinn Tester', role: 'QA', department: '— Quality Assurance' });
 }
+
+export interface QualityPolicyInput {
+  lint?: boolean;
+  audit?: boolean;
+  securityReview?: boolean;
+  qaReview?: boolean;
+  blockSeverity?: 'critical' | 'high' | 'medium' | 'low';
+  maxRemediationRounds?: 0 | 1 | 2 | 3;
+}
+
+/**
+ * Sets the organization's quality policy on Settings → Quality (owner only; Phase 5 ux §11.3). Flows that aren't about
+ * the quality gate turn the reviews off, so the worker's fake review scenarios (playwright.config.ts) don't touch them.
+ */
+export async function setQualityPolicy(page: Page, policy: QualityPolicyInput): Promise<void> {
+  await page.goto('/settings/quality');
+  await expect(page.getByRole('heading', { level: 2, name: 'Quality policy' })).toBeVisible();
+  const switches: [keyof QualityPolicyInput, string][] = [
+    ['lint', 'Lint'],
+    ['audit', 'Dependency audit'],
+    ['securityReview', 'Security review'],
+    ['qaReview', 'QA review'],
+  ];
+  for (const [key, label] of switches) {
+    const wanted = policy[key];
+    if (wanted === undefined) continue;
+    const toggle = page.getByRole('switch', { name: label });
+    if ((await toggle.getAttribute('aria-checked')) !== String(wanted)) await toggle.click();
+  }
+  if (policy.blockSeverity) await page.getByLabel('Block merging at').selectOption(policy.blockSeverity);
+  if (policy.maxRemediationRounds !== undefined) await page.getByLabel('Fix rounds').selectOption(String(policy.maxRemediationRounds));
+  await page.getByRole('button', { name: 'Save quality policy' }).click();
+  await expect(page.getByText('Quality policy saved.')).toBeVisible();
+}
+
+/** Reviews off: the quality gate is install, build, lint, test, audit and the secret scan. */
+export const REVIEWS_OFF: QualityPolicyInput = { securityReview: false, qaReview: false };
 
 /**
  * Approves the technical plan from the card on the project page (Phase 4 ux §6.1) once the Eng Lead has run; focus
@@ -170,8 +210,11 @@ export async function waitForProjectToFinish(page: Page): Promise<void> {
 
 /** The chain's fake costs: CEO $0.004200 + BA $0.009000 + PM $0.011000 + Eng Lead $0.014000. */
 export const CHAIN_COST = '$0.038200';
-/** Plus the engineering runs: UI/UX $0.012000, and Backend and Frontend $0.020000 each (one call each when checks pass). */
-export const ENGINEERING_CHAIN_COST = '$0.090200';
+/**
+ * Plus the engineering runs with reviews off: UI/UX $0.012000, the QA test plan $0.013000, and Backend, Frontend,
+ * Security (no change, playwright.config.ts) and QA $0.020000 each (one call each when checks pass).
+ */
+export const ENGINEERING_CHAIN_COST = '$0.143200';
 
 /** The project page's single polite live region. */
 export function liveRegion(page: Page) {

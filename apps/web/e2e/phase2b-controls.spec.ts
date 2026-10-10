@@ -216,7 +216,7 @@ test('the Task Board, Activity and Budget pages update live without polling', as
 
   await page.goto('/approvals');
   await expect(page.getByText('Plan approval is turned off, so new project plans and technical plans run without waiting.')).toBeVisible();
-  await expect(page.getByText('No plans have been decided yet.')).toBeVisible();
+  await expect(page.getByText('Nothing has been decided yet.')).toBeVisible();
   for (const theme of ['Light', 'Dark'] as const) {
     await switchTheme(page, theme);
     await expectAccessible(page);

@@ -10,6 +10,8 @@ import {
   registerAgent,
   registerEngineeringTeam,
   registerPlanningTeam,
+  REVIEWS_OFF,
+  setQualityPolicy,
   signUp,
   submitProject,
   uniqueEmail,
@@ -46,6 +48,8 @@ test('owner submits a brief, approves the CEO’s plan and watches the planning 
 
   await registerPlanningTeam(page);
   await registerEngineeringTeam(page);
+  // This flow is about projects, not the quality gate (phase5-quality.spec.ts): reviews off.
+  await setQualityPolicy(page, REVIEWS_OFF);
 
   await page.goto('/projects/new');
   await expect(page.getByText('Chief Executive (CEO) will receive this brief. Daily cost limit: $1.00.')).toBeVisible();
@@ -72,7 +76,7 @@ test('owner submits a brief, approves the CEO’s plan and watches the planning 
   await expectAccessible(page);
   await card.getByRole('button', { name: 'Approve plan for “Spring launch”' }).click();
   await expect(page.getByRole('heading', { name: 'Waiting for a decision' })).toBeFocused();
-  await expect(page.getByText('No plans are waiting for a decision.', { exact: false })).toBeVisible();
+  await expect(page.getByText('Nothing is waiting for a decision.', { exact: false })).toBeVisible();
   await expect(page.getByRole('article', { name: /Spring launch/ })).toContainText('Approved by Olive Owner');
   await expect(mainNav(page).getByRole('link', { name: 'Approvals', exact: true })).toBeVisible();
 
@@ -82,9 +86,8 @@ test('owner submits a brief, approves the CEO’s plan and watches the planning 
   await waitForProjectToFinish(page);
   const live = liveRegion(page);
   await expect(live).toContainText('Project completed.');
-  const outcome = page.getByRole('note').filter({
-    hasText: 'Completed. 2 pull requests merged into main. 3 tasks are waiting for roles that run in Phase 5; they’re listed below as blocked.',
-  });
+  // Phase 5: the API, web and QA tasks merge; the Security task answers that no change was needed (fake scenario).
+  const outcome = page.getByRole('note').filter({ hasText: 'Completed. 3 pull requests merged into main.' });
   await expect(outcome.getByRole('link', { name: 'Open the repository' })).toBeVisible();
   await expect(outcome).toBeVisible();
   await expect(outcome.getByRole('link', { name: 'View this project’s artifacts' })).toBeVisible();
@@ -110,10 +113,14 @@ test('owner submits a brief, approves the CEO’s plan and watches the planning 
   await baTask.getByText('Functional requirements (2)').click();
   await expect(baTask).toContainText('The system stores each submitted brief.');
 
-  const auditTask = page.getByRole('article', { name: 'Audit the release' });
-  await expect(auditTask).toContainText('Blocked');
-  await expect(auditTask.getByRole('note')).toContainText('Security Engineer agents don’t run yet.');
-  await expect(auditTask.getByRole('note')).toContainText('Security Engineer tasks start in Phase 5.');
+  // The CEO no longer delegates security work; the Security task comes from the technical plan and runs.
+  await expect(page.getByRole('article', { name: 'Audit the release' })).toHaveCount(0);
+  const securityTask = page.getByRole('article', { name: 'Review the API' });
+  await expect(securityTask).toContainText('Succeeded');
+  await expect(securityTask).toContainText('Finished without a change: the agent explained why none was needed.');
+  const testPlanTask = page.getByRole('article', { name: 'Plan the tests' });
+  await expect(testPlanTask).toContainText('Estimate: —');
+  await expect(testPlanTask.getByRole('link', { name: 'Test plan, version 1, for “Plan the tests”' })).toBeVisible();
 
   // The dependency link moves focus to the task it names.
   const pmTask = page.getByRole('article', { name: 'Plan the backlog' });
