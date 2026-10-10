@@ -232,6 +232,12 @@ export class GitHubGitProvider implements GitProvider {
     return { number: number as number, externalUrl: result.data?.html_url ?? null };
   }
 
+  /** Replaces the body only (the check results became known), escaped exactly as at open. */
+  async updatePullRequestBody(input: { name: string; number: number; body: string; signal?: AbortSignal }): Promise<void> {
+    if (!Number.isInteger(input.number) || input.number < 1) throw new Error('Invalid pull request number.');
+    await this.call('PATCH', `/repos/${this.options.owner}/${input.name}/pulls/${input.number}`, 'updating the pull request body', { body: escapeForGitHub(input.body) }, [], input.signal);
+  }
+
   async publishStatus(input: { name: string; sha: string; state: CommitStatusState; description: string }): Promise<void> {
     if (!SHA_PATTERN.test(input.sha)) throw new Error('Invalid commit.');
     await this.call('POST', `/repos/${this.options.owner}/${input.name}/statuses/${input.sha}`, 'publishing the check status', {

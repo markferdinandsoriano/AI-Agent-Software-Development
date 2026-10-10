@@ -433,6 +433,88 @@ describe('corrections and failures of coding runs (AC-3, AC-11, REQ-22)', () => 
   });
 });
 
+describe('pull request body on the provider once the checks are known', () => {
+  const onlyApi = () => {
+    const base = FAKE_OUTPUTS['engineering_lead.technical_plan'];
+    return { ...base, engineeringTasks: [{ ...base.engineeringTasks[1]!, dependsOn: [] }] };
+  };
+  /** Records body updates and merges, in order, on the local provider. */
+  const recording = (log: string[], bodies: { number: number; body: string }[], options: { failUpdates?: boolean } = {}) => (local: LocalGitProvider) =>
+    Object.assign(Object.create(local) as LocalGitProvider, {
+      updatePullRequestBody: async (input: Parameters<GitProvider['updatePullRequestBody']>[0]) => {
+        log.push(`body #${input.number}`);
+        bodies.push({ number: input.number, body: input.body });
+        if (options.failUpdates) throw new GitProviderError('provider_unavailable', 'GitHub failed while updating the pull request body (status 502).', true);
+      },
+      merge: async (input: Parameters<LocalGitProvider['merge']>[0]) => {
+        log.push(`merge #${input.number}`);
+        return local.merge(input);
+      },
+    });
+
+  it('updates the body with the failed results before the corrective attempt, and with the final results before the merge', async () => {
+    let tests = 0;
+    const log: string[] = [];
+    const bodies: { number: number; body: string }[] = [];
+    const s = await setup({
+      plan: onlyApi(),
+      sandbox: (r) => (r.step === 'test' && tests++ === 0 ? { status: 'failed', exitCode: 1, log: 'FAIL\n' } : { status: 'passed' }),
+      gitProvider: recording(log, bodies),
+    });
+    await s.orch.drain();
+    const api = await s.byKey('api');
+    expect(api.status).toBe('succeeded');
+    expect(log).toEqual(['body #1', 'body #1', 'merge #1']);
+    expect(bodies[0]!.body).toContain('- test: failed');
+    expect(bodies[1]!.body).toContain('- test: passed');
+    for (const { body } of bodies) expect(body).not.toContain('not run yet');
+    // The provider's body is the app's body, rendered once.
+    const pr = await prisma.pullRequest.findFirstOrThrow({ where: { taskId: api.id } });
+    expect(bodies.at(-1)!.body).toBe(pr.body);
+  });
+
+  it('a body update that fails is logged and never blocks the merge', async () => {
+    const log: string[] = [];
+    const s = await setup({ plan: onlyApi(), gitProvider: recording(log, [], { failUpdates: true }) });
+    await s.orch.drain();
+    const api = await s.byKey('api');
+    expect(api.status).toBe('succeeded');
+    expect(log).toEqual(['body #1', 'merge #1']);
+    expect(await prisma.pullRequest.findFirstOrThrow({ where: { taskId: api.id } })).toMatchObject({ status: 'merged' });
+  });
+
+  it('after a rebase, the rerun checks update the body again before the merge', async () => {
+    const base = FAKE_OUTPUTS['engineering_lead.technical_plan'];
+    const be = base.engineeringTasks[1]!;
+    const plan = { ...base, engineeringTasks: [{ ...be, key: 'one', objective: 'one', dependsOn: [] }, { ...be, key: 'two', objective: 'two', dependsOn: [] }] };
+    const disjoint: FakeResponder = (request) => {
+      if (request.outputSchemaId !== 'engineer.code_change') return { kind: 'fixture' };
+      const tag = objectiveFromPrompt(request.prompt) === 'one' ? 'one' : 'two';
+      return {
+        kind: 'files',
+        files: { [`api/src/${tag}.ts`]: `export const ${tag} = 1;\n`, [`api/src/${tag}.test.ts`]: "import { it } from 'vitest';\nit('ok', () => {});\n" },
+        output: { summary: tag, approach: tag, testsAdded: [`api/src/${tag}.test.ts`], followUps: [] },
+      };
+    };
+    const log: string[] = [];
+    const bodies: { number: number; body: string }[] = [];
+    const s = await setup({ plan, respond: disjoint, sandboxDelayMs: 150, gitProvider: recording(log, bodies) });
+    for (let i = 0; i < 4; i++) {
+      const [job] = await s.orch.claim(1);
+      await s.orch.process(job!);
+    }
+    const jobs = await s.orch.claim(2);
+    expect(jobs).toHaveLength(2);
+    expect(await Promise.all(jobs.map((job) => s.orch.process(job)))).toEqual(['succeeded', 'succeeded']);
+    const prs = await prisma.pullRequest.findMany({ where: { projectId: s.project.id }, include: { checkRuns: true } });
+    const rebased = prs.find((p) => p.checkRuns.some((c) => c.trigger === 'rebased'))!;
+    expect(rebased).toBeDefined();
+    const mine = log.filter((entry) => entry.endsWith(`#${rebased.number}`));
+    expect(mine).toEqual([`body #${rebased.number}`, `body #${rebased.number}`, `merge #${rebased.number}`]);
+    expect(bodies.filter((b) => b.number === rebased.number).at(-1)!.body).toBe(rebased.body);
+  });
+});
+
 describe('merge serialization, conflicts and crash recovery (AC-13)', () => {
   const twoBackends = () => {
     const base = FAKE_OUTPUTS['engineering_lead.technical_plan'];

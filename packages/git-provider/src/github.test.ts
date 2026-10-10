@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { type FetchLike, GitHubGitProvider, githubRepositoryName } from './github.ts';
+import { escapeForGitHub } from './pr-body.ts';
 import type { GitProviderError } from './provider.ts';
 import { squashMessage } from './workspace.ts';
 
@@ -61,6 +62,20 @@ describe('GitHub driver request shapes (AC-15)', () => {
       expect(call.headers.authorization).toBe(`Bearer ${TOKEN}`);
       expect(call.url).not.toContain(TOKEN);
     }
+  });
+
+  it('updates a pull request body with the same escaping as at open, and only its body', async () => {
+    const { fetch, calls } = mockFetch(() => ({ status: 200, body: { number: 7 } }));
+    const github = provider(fetch);
+    const body = 'Checks (install, build and test in the isolated sandbox):\n- install: passed (1.2 s)\nPing @admin, see ![x](https://evil)';
+    await github.updatePullRequestBody({ name: 'r', number: 7, body });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ method: 'PATCH', url: 'https://api.github.com/repos/aico-sandbox/r/pulls/7' });
+    expect(calls[0]?.body).toEqual({ body: escapeForGitHub(body) });
+    expect(JSON.stringify(calls[0]?.body)).not.toContain('@admin');
+    expect(JSON.stringify(calls[0]?.body)).not.toContain('https://evil');
+    expect(calls[0]?.headers.authorization).toBe(`Bearer ${TOKEN}`);
+    await expect(github.updatePullRequestBody({ name: 'r', number: 0, body })).rejects.toThrow();
   });
 
   it('treats 429 with retry-after and 5xx as retryable, 401 and 404 as not', async () => {

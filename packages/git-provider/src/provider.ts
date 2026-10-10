@@ -55,6 +55,11 @@ export interface GitProvider {
   gitAuthEnv(): Record<string, string>;
   /** Opens the pull request. `number` is null when the caller assigns it (local: a database row). */
   openPullRequest(input: { name: string; branch: string; title: string; body: string; defaultBranch: string }): Promise<{ number: number | null; externalUrl: string | null }>;
+  /**
+   * Replaces the pull request's body once its check results are known, rendered as at open (GitHub: the body is
+   * escaped the same way; local: nothing, the database row holds the body).
+   */
+  updatePullRequestBody(input: { name: string; number: number; body: string; signal?: AbortSignal }): Promise<void>;
   /** Publishes the check result on a commit (GitHub commit status `aico/checks`; local: nothing). */
   publishStatus(input: { name: string; sha: string; state: CommitStatusState; description: string }): Promise<void>;
   /**
