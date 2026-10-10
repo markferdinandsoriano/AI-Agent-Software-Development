@@ -24,9 +24,14 @@ export type StreamControlEvent = (typeof STREAM_CONTROL_EVENTS)[number];
 export const STREAM_CLOSE_REASONS = ['session_ended', 'membership_removed', 'organization_switched', 'server_shutdown'] as const;
 export type StreamCloseReason = (typeof STREAM_CLOSE_REASONS)[number];
 
-/** Stream limits (429 RATE_LIMITED beyond them) and timings. */
+/**
+ * Stream limits and timings. Beyond a cap: 429 RATE_LIMITED with
+ * `details: { reason: 'stream_limit', cap: 'session' | 'user' | 'organization' | 'process', limit }`.
+ */
 export const LIVE_STREAM_LIMITS = {
   perSession: 10,
+  perUser: 20,
+  perOrganization: 100,
   perProcess: 200,
   heartbeatMs: 15_000,
   revalidateMs: 60_000,

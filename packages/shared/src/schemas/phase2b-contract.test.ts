@@ -160,7 +160,9 @@ describe('Agent Activity', () => {
 describe('run event previews', () => {
   it('lists the payload fields safe to preview and excludes prompts, outputs and diagnostics', () => {
     expect(RUN_EVENT_PREVIEW_FIELDS).toEqual(expect.arrayContaining(['callIndex', 'usage', 'costUsd', 'costUnknown', 'error', 'status']));
-    for (const unsafe of ['prompt', 'output', 'detail', 'stderr']) expect(RUN_EVENT_PREVIEW_FIELDS).not.toContain(unsafe);
+    for (const unsafe of ['prompt', 'output', 'detail', 'stderr', 'issues']) expect(RUN_EVENT_PREVIEW_FIELDS).not.toContain(unsafe);
+    // Validation issues quote model output: only their number is previewed (sec L1).
+    expect(RUN_EVENT_PREVIEW_FIELDS).toContain('issueCount');
   });
 });
 

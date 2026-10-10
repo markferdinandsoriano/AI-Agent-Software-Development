@@ -3,14 +3,17 @@ import { AGENT_ROLES } from '../agents.ts';
 import { isoDateTimeSchema } from './common.ts';
 import { usdCostSchema } from './projects.ts';
 
-/** `today`: the current UTC day (database clock). `30d`: the 30 UTC days ending today, inclusive. */
+/** `today`: the current UTC day (database clock). `30d`: from 00:00 UTC 29 days ago through now (30 UTC days). */
 export const USAGE_RANGES = ['today', '30d'] as const;
 export type UsageRange = (typeof USAGE_RANGES)[number];
 
 export const usageQuerySchema = z.object({ range: z.enum(USAGE_RANGES).default('today') });
 export type UsageQuery = z.infer<typeof usageQuerySchema>;
 
-/** Sums of transport-reported cost records. `runCount` counts distinct runs with at least one record. */
+/**
+ * Sums of transport-reported cost records in the range. `runCount` counts runs started in the range, including
+ * runs that made no model call (for example blocked by a budget before the call).
+ */
 export const usageTotalsSchema = z.object({
   costUsd: usdCostSchema,
   inputTokens: z.number().int().nonnegative(),

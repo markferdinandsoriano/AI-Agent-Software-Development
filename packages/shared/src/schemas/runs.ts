@@ -52,7 +52,8 @@ export const RUN_EVENTS_LIMIT = 200;
 /**
  * The only payload keys GET /runs/:id/events returns; everything else (prompt and output previews, hashes,
  * transport diagnostics such as `error.detail` / stderr) is dropped. `error` keeps only `category` and `message`
- * (user-safe). All values are numbers, short strings, booleans, or small objects (`usage`).
+ * (user-safe). Validation `issues` quote model output, so only `issueCount` (their number) is returned. All values
+ * are numbers, short strings, booleans, or small objects (`usage`).
  */
 export const RUN_EVENT_PREVIEW_FIELDS = [
   'attempt',
@@ -70,7 +71,7 @@ export const RUN_EVENT_PREVIEW_FIELDS = [
   'durationMs',
   'error',
   'schemaId',
-  'issues',
+  'issueCount',
   'phase',
   'scope',
   'reason',
