@@ -1,5 +1,6 @@
-import { lstat, mkdir, readdir, rm } from 'node:fs/promises';
-import { GUARDRAIL_LIMITS } from './guardrails.ts';
+import { lstat, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { GUARDRAIL_LIMITS, isSafeRelativePath } from './guardrails.ts';
+import type { ScanLine } from './secrets.ts';
 import path from 'node:path';
 import { git, GitError, type GitOptions, type GitProtocol, gitText, SHA_PATTERN } from './git.ts';
 import type { ChangedFile } from './guardrails.ts';
@@ -15,11 +16,14 @@ export function branchNameFor(delegationKey: string, attempt: number): string {
   return `task/${delegationKey}-${attempt}`;
 }
 
-/** Where a run's checkout (`ws/<runId>`, the agent's cwd and the container's /workspace) and git dir (`git/<runId>`) live. */
-export function workspacePaths(root: string, runId: string): { dir: string; gitDir: string } {
+/**
+ * Where a run's checkout (`ws/<runId>`, the agent's cwd and the container's /workspace), git dir (`git/<runId>`) and
+ * review export (`rv/<runId>`, Phase 5: the reviewers' read-only cwd, the head's tracked files only) live.
+ */
+export function workspacePaths(root: string, runId: string): { dir: string; gitDir: string; reviewDir: string } {
   if (!path.isAbsolute(root)) throw new Error('The workspace root must be an absolute path.');
   if (!RUN_ID_PATTERN.test(runId)) throw new Error('The run id must be a lowercase uuid.');
-  return { dir: path.join(root, 'ws', runId), gitDir: path.join(root, 'git', runId) };
+  return { dir: path.join(root, 'ws', runId), gitDir: path.join(root, 'git', runId), reviewDir: path.join(root, 'rv', runId) };
 }
 
 /** The trailer every squash commit carries (REQ-21): a retry finds it on main and records the merge instead of redoing it. */
@@ -310,10 +314,119 @@ export class GitWorkspace {
     return null;
   }
 
-  /** Deletes the checkout and its git dir. Container-written files are host-owned (keep-id), so no privilege is needed. */
+  /** Deletes the checkout, its git dir and its review export. Container-written files are host-owned (keep-id). */
   async remove(): Promise<void> {
     await removeWorkspace(this.init.root, this.init.runId);
   }
+
+  /**
+   * The added lines of the staged change against `base` (after collectChanges), for the secret scanner (REQ-18): every
+   * `+` line of `git diff --cached -U0 --no-renames`, with its path and new line number. Binary files and deletions add
+   * nothing.
+   */
+  async addedLines(base: string): Promise<ScanLine[]> {
+    if (!SHA_PATTERN.test(base)) throw new Error('Invalid base.');
+    const out = (
+      await this.run(['diff', '--cached', '-U0', '--no-renames', '--no-color', '--no-ext-diff', '--no-textconv', '--src-prefix=a/', '--dst-prefix=b/', base])
+    ).stdout.toString('utf8');
+    return parseAddedLines(out);
+  }
+
+  /** The unified diff `base..head` (3 lines of context), for review prompts. */
+  async diffText(base: string, head: string): Promise<string> {
+    if (!SHA_PATTERN.test(base) || !SHA_PATTERN.test(head)) throw new Error('Invalid commit.');
+    return (await this.run(['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '-U3', base, head])).stdout.toString('utf8');
+  }
+
+  /** Fetches a task branch (the resume run checks out the open pull request's head, Phase 5); returns its commit. */
+  async fetchBranch(branch: string): Promise<string> {
+    if (!BRANCH_PATTERN.test(branch)) throw new Error('Invalid branch.');
+    const ref = `refs/remotes/origin/${branch}`;
+    await this.run(['fetch', '--quiet', '--no-tags', '--no-recurse-submodules', 'origin', `+refs/heads/${branch}:${ref}`]);
+    return this.resolve(ref);
+  }
+
+  /** Tracked entries of a commit: regular files (100644, 100755) and the rest (symlinks, submodules) flagged. */
+  async treeEntries(sha: string): Promise<{ path: string; mode: string; blob: string }[]> {
+    if (!SHA_PATTERN.test(sha)) throw new Error('Invalid commit.');
+    const raw = (await this.run(['ls-tree', '-r', '-z', '--full-tree', sha])).stdout.toString('utf8');
+    return raw
+      .split('\0')
+      .filter(Boolean)
+      .flatMap((record) => {
+        const tab = record.indexOf('\t');
+        const [mode, type, blob] = record.slice(0, tab).split(' ');
+        const file = record.slice(tab + 1);
+        return type === 'blob' && mode && blob ? [{ path: file, mode, blob }] : [];
+      });
+  }
+
+  /** A tracked file's bytes at a commit (null when absent). Read from git, never from the working tree. */
+  async readBlob(sha: string, file: string): Promise<Buffer | null> {
+    if (!SHA_PATTERN.test(sha) || !isSafeRelativePath(file)) throw new Error('Invalid commit or path.');
+    const result = await this.run(['cat-file', 'blob', `${sha}:${file}`], { okCodes: [128] });
+    return result.exitCode === 128 ? null : result.stdout;
+  }
+
+  /**
+   * Exports the tracked regular files of `sha` into `dest` (Phase 5 review export, REQ-35): from git objects, never the
+   * working tree, so no `.git`, `node_modules` or build output; symlinks and submodules are skipped. Returns each file's
+   * line count (the reviewers' reference checks).
+   */
+  async exportTree(sha: string, dest: string): Promise<Map<string, number>> {
+    if (!path.isAbsolute(dest)) throw new Error('The export directory must be an absolute path.');
+    const entries = (await this.treeEntries(sha)).filter((e) => (e.mode === '100644' || e.mode === '100755') && isSafeRelativePath(e.path));
+    await mkdir(dest, { recursive: true, mode: 0o700 });
+    const lines = new Map<string, number>();
+    for (let i = 0; i < entries.length; i += 100) {
+      const batch = entries.slice(i, i + 100);
+      const out = (await this.run(['cat-file', '--batch'], { input: `${batch.map((e) => e.blob).join('\n')}\n` })).stdout;
+      let offset = 0;
+      for (const entry of batch) {
+        const headerEnd = out.indexOf(0x0a, offset);
+        const size = Number(out.subarray(offset, headerEnd).toString('latin1').split(' ')[2]);
+        const content = out.subarray(headerEnd + 1, headerEnd + 1 + size);
+        offset = headerEnd + 1 + size + 1;
+        const target = path.resolve(dest, entry.path);
+        const inside = path.relative(dest, target);
+        if (!inside || inside.startsWith('..') || path.isAbsolute(inside)) continue;
+        await mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+        await writeFile(target, content, { mode: 0o600, flag: 'wx' });
+        let count = 0;
+        for (const byte of content) if (byte === 0x0a) count++;
+        lines.set(entry.path, content.length > 0 && content[content.length - 1] !== 0x0a ? count + 1 : count);
+      }
+    }
+    return lines;
+  }
+}
+
+/** `+` lines of a `-U0` unified diff with their path and new line number (`+++ /dev/null` and binary files skipped). */
+export function parseAddedLines(diff: string): ScanLine[] {
+  const lines: ScanLine[] = [];
+  let file: string | null = null;
+  let next = 0;
+  for (const raw of diff.split('\n')) {
+    if (raw.startsWith('+++ ')) {
+      const target = raw.slice(4);
+      file = target.startsWith('b/') ? target.slice(2) : null;
+      continue;
+    }
+    if (raw.startsWith('--- ') || raw.startsWith('diff --git ')) {
+      if (raw.startsWith('diff --git ')) file = null;
+      continue;
+    }
+    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(raw);
+    if (hunk) {
+      next = Number(hunk[1]);
+      continue;
+    }
+    if (file && raw.startsWith('+')) {
+      lines.push({ path: file, line: next, text: raw.slice(1) });
+      next++;
+    }
+  }
+  return lines;
 }
 
 /** The lines of a commit message's last paragraph (git's trailer block). */
@@ -348,9 +461,10 @@ async function findNestedGitDirs(root: string): Promise<string[]> {
 }
 
 export async function removeWorkspace(root: string, runId: string): Promise<void> {
-  const { dir, gitDir } = workspacePaths(root, runId);
+  const { dir, gitDir, reviewDir } = workspacePaths(root, runId);
   await rm(dir, { recursive: true, force: true, maxRetries: 3 });
   await rm(gitDir, { recursive: true, force: true, maxRetries: 3 });
+  await rm(reviewDir, { recursive: true, force: true, maxRetries: 3 });
 }
 
 const utf8 = new TextDecoder('utf-8', { fatal: true });

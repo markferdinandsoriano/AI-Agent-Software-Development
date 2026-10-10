@@ -230,3 +230,47 @@ describe('local git provider end to end (AC-10)', () => {
     await workspace.remove();
   });
 });
+
+describe('Phase 5 workspace helpers (REQ-18, REQ-26, REQ-35, REQ-48)', () => {
+  it('lists added lines for the scanner, exports the head’s tracked files only (no .git, node_modules or symlinks), reads blobs and fetches a branch', async () => {
+    const projectId = randomUUID();
+    await provider.ensureRepository({ projectId });
+    const { workspace, base } = await open(projectId);
+    const branch = branchNameFor('qa', 1);
+    await workspace.checkoutBranch(branch, base);
+    writeFileSync(path.join(workspace.dir, 'api/src/briefs.ts'), 'export const a = 1;\nexport const token = "x";\n');
+    writeFileSync(path.join(workspace.dir, 'api/src/app.ts'), `${readFileSync(path.join(workspace.dir, 'api/src/app.ts'), 'utf8')}// added\n`);
+    symlinkSync('/etc/passwd', path.join(workspace.dir, 'api/src/link'));
+    await workspace.collectChanges(base);
+    const added = await workspace.addedLines(base);
+    expect(added.filter((l) => l.path === 'api/src/briefs.ts')).toEqual([
+      { path: 'api/src/briefs.ts', line: 1, text: 'export const a = 1;' },
+      { path: 'api/src/briefs.ts', line: 2, text: 'export const token = "x";' },
+    ]);
+    expect(added.find((l) => l.path === 'api/src/app.ts')?.text).toBe('// added');
+    expect(added.some((l) => l.path === 'api/src/link')).toBe(true);
+    const head = await workspace.commit('change\n');
+    await workspace.pushBranch(branch, head);
+    // Untracked and build output in the working tree must not reach the export.
+    mkdirSync(path.join(workspace.dir, 'node_modules', 'x'), { recursive: true });
+    writeFileSync(path.join(workspace.dir, 'node_modules', 'x', 'index.js'), 'evil');
+    writeFileSync(path.join(workspace.dir, 'untracked.txt'), 'not committed');
+    const dest = path.join(workRoot, 'rv', randomUUID());
+    const lines = await workspace.exportTree(head, dest);
+    expect(lines.get('api/src/briefs.ts')).toBe(2);
+    expect(lines.has('api/src/link')).toBe(false);
+    expect(existsSync(path.join(dest, 'api/src/link'))).toBe(false);
+    expect(existsSync(path.join(dest, '.git'))).toBe(false);
+    expect(existsSync(path.join(dest, 'node_modules'))).toBe(false);
+    expect(existsSync(path.join(dest, 'untracked.txt'))).toBe(false);
+    expect(readFileSync(path.join(dest, 'package.json'), 'utf8')).toContain('aico-project');
+    expect((await workspace.readBlob(head, 'package-lock.json'))?.length).toBeGreaterThan(100);
+    expect(await workspace.readBlob(head, 'nope.json')).toBeNull();
+    expect((await workspace.treeEntries(head)).find((e) => e.path === 'api/src/link')?.mode).toBe('120000');
+    const other = await open(projectId);
+    expect(await other.workspace.fetchBranch(branch)).toBe(head);
+    await other.workspace.remove();
+    rmSync(dest, { recursive: true, force: true });
+    await workspace.remove();
+  });
+});

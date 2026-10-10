@@ -155,3 +155,62 @@ describe('naming and text', () => {
     expect(escaped).toContain('\\#1');
   });
 });
+
+describe('Phase 5 guardrails (REQ-14, REQ-24, AC-11, AC-19)', () => {
+  it.each(['vitest.config.ts', 'vitest.config.mts', 'eslint.config.js', 'web/eslint.config.mjs', '.eslintrc.json', '.eslintrc', '.eslintignore', '.aico/test-results.json', '.aico/x'])(
+    'protects %s',
+    (path) => {
+      expect(isProtectedPath(path)).toBe(true);
+      expect(codes([file(path)])).toContain('protected_path');
+    },
+  );
+
+  it('keeps a QA change inside tests and documentation (outside_role_scope)', () => {
+    const qa = (paths: string[]) => checkGuardrails(paths.map((p) => file(p)), { role: 'QA' });
+    expect(qa(['api/src/x.test.ts', 'web/__tests__/a.tsx', 'docs/plan.md'])).toEqual([]);
+    expect(qa(['api/src/index.ts', 'api/src/x.test.ts'])).toEqual([{ code: 'outside_role_scope', path: 'api/src/index.ts' }]);
+    expect(checkGuardrails([file('api/src/index.ts')], { role: 'BACKEND' })).toEqual([]);
+    expect(describeGuardrailReasons([{ code: 'outside_role_scope', path: 'api/src/index.ts' }])[0]).toMatch(/only tests .* api\/src\/index\.ts is neither/);
+  });
+
+  it('allows an empty diff only when asked (a no-change result) and describes secrets without values', () => {
+    expect(checkGuardrails([], { allowEmpty: true })).toEqual([]);
+    expect(checkGuardrails([])).toEqual([{ code: 'empty_diff' }]);
+    expect(describeGuardrailReasons([{ code: 'secret_detected', path: 'api/src/a.ts', line: 4, ruleId: 'github_token' }])[0]).toBe(
+      'secrets: api/src/a.ts line 4 contains a secret (rule github_token). Remove it: never write secrets into files or your text; read them from configuration at runtime. The value is not repeated here.',
+    );
+  });
+});
+
+describe('pull request body quality section (REQ-31, A-21)', () => {
+  it('lists gates, verdicts, counts and the round, and never finding text', () => {
+    const body = renderPullRequestBody({
+      taskTitle: 'API',
+      taskId: 't',
+      delegationKey: 'api',
+      traceIds: ['FR-1'],
+      runId: 'r',
+      traceId: 'x',
+      summary: 'S',
+      approach: 'A',
+      testsAdded: [],
+      followUps: [],
+      checks: [],
+      quality: {
+        gates: [
+          { gate: 'install', status: 'passed', durationMs: 1200 },
+          { gate: 'security_review', status: 'changes_requested', durationMs: null },
+        ],
+        reviews: [{ kind: 'security', round: 0, verdict: 'changes_requested' }],
+        openDefects: { critical: 0, high: 1, medium: 2, low: 0 },
+        remediationRound: 1,
+        maxRemediationRounds: 2,
+      },
+    });
+    expect(body).toContain('- install: passed (1.2 s)');
+    expect(body).toContain('- security review, round 0: changes_requested');
+    expect(body).toContain('Open defects: 0 critical, 1 high, 2 medium, 0 low');
+    expect(body).toContain('Remediation round: 1 of 2');
+    expect(body).not.toContain('Checks (install');
+  });
+});

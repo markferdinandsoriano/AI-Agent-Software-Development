@@ -19,7 +19,18 @@ describe('describeTemplate (agent input: what the template provides and protects
     expect(summary.scripts['.']).toMatchObject({ build: expect.any(String), test: 'vitest run' });
     expect(summary.dependencies['.']).toEqual(expect.arrayContaining([expect.stringMatching(/^vitest@/), expect.stringMatching(/^typescript@/)]));
     expect(summary.dependencies.api).toEqual([expect.stringMatching(/^fastify@/)]);
-    expect(summary.protectedFiles).toEqual(['.aico-template', '.github/workflows/ci.yml', 'api/package.json', 'package-lock.json', 'package.json', 'web/package.json']);
+    expect(summary.protectedFiles).toEqual([
+      '.aico-template',
+      '.github/workflows/ci.yml',
+      'api/package.json',
+      'eslint.config.js',
+      'package-lock.json',
+      'package.json',
+      'vitest.config.ts',
+      'web/package.json',
+    ]);
+    expect(summary.scripts['.']).toMatchObject({ lint: 'eslint . --no-inline-config' });
+    expect(summary.dependencies['.']).toEqual(expect.arrayContaining([expect.stringMatching(/^eslint-plugin-security@/), expect.stringMatching(/^typescript-eslint@/)]));
     expect(summary.protectedPathPatterns).toEqual([...PROTECTED_PATH_PATTERNS]);
   });
 
