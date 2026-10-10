@@ -15,7 +15,7 @@ The owner can see and steer the AI organization while it works.
 
 1. Every status change reaches an open page within 2 s via SSE, without polling; when the stream drops, the page reconnects and catches up (no missed final state).
 2. Pause, resume, cancel and approval decisions are role-checked (ADMIN+), audited, idempotent, and only the orchestrator changes task status.
-3. Cancelling aborts an in-flight run within one heartbeat interval (≤ 30 s); its cost is still recorded.
+3. Cancelling aborts an in-flight run within one heartbeat interval (≤ 30 s). Every completed model call's cost is recorded; the cost of the call that was killed mid-flight is unknowable with the CLI transport and is bounded by `--max-budget-usd` (analysis A-3).
 4. The organization daily limit is enforced in the same pre-call and post-call checks as agent limits.
 5. All gates pass; e2e covers the acceptance flow on the fake transport.
 
@@ -99,6 +99,9 @@ All new routes join the isolation and viewer-write sweeps.
 - E2E: plan approval flow, pause/resume, cancel during a slow fake run (`WORKER_FAKE_DELAY_MS`), Task Board updates live without reload, Budget page totals, axe on every new page, mobile Task Board.
 
 ## Assumptions
+
+The requirements analysis (`docs/superpowers/analysis/2026-10-10-phase2b-requirements.md`, C-1–C-12, A-1–A-24) refines this spec; where they differ, the analysis wins.
+
 
 1. `requirePlanApproval` defaults to true for new and existing organizations (safer default for paid runs); e2e and the seed set it explicitly.
 2. No SSE replay; clients refetch on reconnect.

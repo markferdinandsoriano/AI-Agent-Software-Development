@@ -42,7 +42,7 @@ apps/api  ── Fastify: authentication, authorization, domain services, audit 
 ## Dependency rules
 
 - `apps/web` → `@aico/shared`, `@aico/ui`. Never the database. (`@aico/database` is a devDependency used only by the E2E reset script.)
-- `apps/api` → `@aico/shared`, `@aico/database`.
+- `apps/api` → `@aico/shared`, `@aico/database`, and `@aico/orchestration/control` only (control, approval and retry transitions it runs inside its own transactions). It never imports `@aico/agent-runtime` or the orchestration root; an ESLint `no-restricted-imports` rule enforces this (Phase 2B).
 - No package imports from `apps/*`.
 - From Phase 2: only `apps/worker` talks to model providers and sandboxes; the API enqueues work and reads state.
 
