@@ -24,10 +24,10 @@ cp .env.example .env
 pnpm db:start          # terminal 1: keeps PostgreSQL running in the foreground
 pnpm db:migrate        # terminal 2: applies the Prisma migrations to the dev database
 pnpm db:seed           # optional: owner@example.com / dev-password-change-me
-pnpm dev               # API on :4000, web on :3000
+pnpm dev               # API on :4001, web on :4000
 ```
 
-Open http://localhost:3000.
+Open http://localhost:4000.
 
 `pnpm db:migrate` runs `prisma migrate dev`, which applies pending migrations and creates a new one if the schema changed. `pnpm db:seed` is idempotent and refuses to run when `NODE_ENV=production` or when `DATABASE_URL` points at a non-local host (including through `host`, `hostaddr` or `service` query parameters), unless `SEED_ALLOW_REMOTE=1` is set.
 
@@ -68,12 +68,12 @@ The test and e2e helpers drop and recreate the `public` schema before each run. 
 | `DATABASE_URL` | api | none (required) | PostgreSQL connection string |
 | `WEB_ORIGIN` | api | none (required) | Allowed origin for CORS and the CSRF Origin check |
 | `NODE_ENV` | api, web | `development` for the API | `production` makes the API require an https `WEB_ORIGIN`; in the web process it marks the session cookie `Secure` |
-| `API_PORT` / `API_HOST` | api | `4000` / `127.0.0.1` | Listen address. Use `0.0.0.0` in containers |
+| `API_PORT` / `API_HOST` | api | `4001` / `127.0.0.1` | Listen address. Use `0.0.0.0` in containers |
 | `SESSION_COOKIE_NAME` | api, web | `aico_session` | Session cookie name. Lowercase letters and underscores only. Set the same value for both |
 | `TRUST_PROXY` | api | `false` | Which proxies in front of the API to trust. See below |
 | `AUTH_RATE_LIMIT_MAX` | api | `10` | Sign-up, sign-in and invitation attempts per client IP per minute |
 | `LOG_LEVEL` | api | `info` | Pino log level (`fatal` to `trace`, or `silent`) |
-| `API_URL` | web | `http://127.0.0.1:4000` | Where the web server reaches the API |
+| `API_URL` | web | `http://127.0.0.1:4001` | Where the web server reaches the API |
 | `WEB_TRUST_PROXY` | web | unset (false) | Whether the web server forwards a client IP to the API. See below |
 
 ### Proxy and client IP settings

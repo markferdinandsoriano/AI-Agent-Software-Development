@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { proxy } from './proxy';
 
 const call = (path: string, cookie?: string) =>
-  proxy(new NextRequest(`http://localhost:3000${path}`, cookie ? { headers: { cookie } } : undefined));
+  proxy(new NextRequest(`http://localhost:4000${path}`, cookie ? { headers: { cookie } } : undefined));
 
 describe('proxy', () => {
   it.each(['/login', '/signup', '/invite', '/invite/abc123', '/login/x'])('lets %s through without a session', (path) => {

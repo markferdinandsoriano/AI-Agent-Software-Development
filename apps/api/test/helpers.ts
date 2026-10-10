@@ -9,7 +9,7 @@ import { type Env, loadEnv } from '../src/env.ts';
 import { hashPassword } from '../src/modules/auth/password.ts';
 
 export const testPrisma = createPrismaClient(TEST_DATABASE_URL);
-export const WEB_ORIGIN = 'http://localhost:3000';
+export const WEB_ORIGIN = 'http://localhost:4000';
 export const TEST_PASSWORD = 'correct horse battery staple';
 export const CLIENT_HEADERS = { [CLIENT_HEADER_NAME]: CLIENT_HEADER_VALUE };
 
