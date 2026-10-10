@@ -42,6 +42,7 @@ describe('Phase 2A contract additions', () => {
         model: 'claude-haiku-5-5',
         systemInstructions: 'x',
         capabilities: [],
+        skills: [],
         maxTokensPerRun: null,
         dailyCostLimitUsd: '1.00',
         createdAt: now,

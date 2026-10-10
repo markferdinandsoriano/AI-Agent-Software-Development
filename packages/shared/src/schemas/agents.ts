@@ -18,6 +18,26 @@ const capabilitySchema = z
   .max(60, 'Must be at most 60 characters')
   .refine(hasNoNullCharacters, { message: NULL_CHARACTER_MESSAGE });
 
+const SKILL_LINK_MESSAGE = 'Enter an https:// link';
+
+const skillLinkSchema = z
+  .string()
+  .trim()
+  .max(2_048, 'Must be at most 2048 characters')
+  .refine(hasNoNullCharacters, { message: NULL_CHARACTER_MESSAGE })
+  .superRefine((value, ctx) => {
+    let url: URL;
+    try {
+      url = new URL(value);
+    } catch {
+      ctx.addIssue({ code: 'custom', message: SKILL_LINK_MESSAGE });
+      return;
+    }
+    if (url.protocol !== 'https:') ctx.addIssue({ code: 'custom', message: SKILL_LINK_MESSAGE });
+    else if (url.username !== '' || url.password !== '')
+      ctx.addIssue({ code: 'custom', message: 'Links must not contain credentials' });
+  });
+
 export const usdAmountSchema = z
   .string()
   .trim()
@@ -39,6 +59,11 @@ export const agentConfigInputSchema = z
       .refine((items) => new Set(items.map((c) => c.toLowerCase())).size === items.length, {
         message: 'Capabilities must be unique',
       }),
+    skills: z
+      .array(skillLinkSchema)
+      .max(20, 'At most 20 skills')
+      .refine((items) => new Set(items).size === items.length, { message: 'Skills must be unique' })
+      .default([]),
     maxTokensPerRun: z.number().int().min(1).max(2_000_000).nullable(),
     dailyCostLimitUsd: usdAmountSchema.nullable(),
   })
@@ -58,6 +83,7 @@ export const agentConfigVersionSchema = z.object({
   model: z.string(),
   systemInstructions: z.string(),
   capabilities: z.array(z.string()),
+  skills: z.array(z.string()),
   maxTokensPerRun: z.number().int().nullable(),
   dailyCostLimitUsd: z.string().nullable(),
   createdAt: isoDateTimeSchema,
