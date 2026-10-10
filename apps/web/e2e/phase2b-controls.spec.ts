@@ -1,10 +1,11 @@
 import { type Browser, expect, type Page, test } from '@playwright/test';
 import {
+  CHAIN_COST,
   countRefreshes,
   expectAccessible,
   liveRegion,
   mainNav,
-  registerCeoAndAnalyst,
+  registerPlanningTeam,
   setPlanApproval,
   signUp,
   submitProject,
@@ -23,7 +24,7 @@ async function switchTheme(page: Page, theme: 'Light' | 'Dark') {
 async function ownerWithAgents(page: Page, company: string, approval: boolean) {
   await signUp(page, { name: 'Olive Owner', email: uniqueEmail('owner'), company });
   await setPlanApproval(page, approval);
-  await registerCeoAndAnalyst(page);
+  await registerPlanningTeam(page);
 }
 
 async function inviteViewer(page: Page, browser: Browser) {
@@ -77,7 +78,7 @@ test('rejecting the CEO’s plan cancels its delegations and completes the proje
   await expect(decided).toContainText('Reason: Too broad for this quarter.');
 
   await decided.getByRole('link', { name: 'Autumn sale' }).click();
-  await expect(page.getByRole('note').filter({ hasText: 'Completed. The CEO’s plan was rejected, so its 1 delegated task didn’t run.' })).toBeVisible({
+  await expect(page.getByRole('note').filter({ hasText: 'Completed. The CEO’s plan was rejected, so its 3 delegated tasks didn’t run.' })).toBeVisible({
     timeout: 15_000,
   });
   const ba = page.getByRole('article', { name: 'Specify requirements' });
@@ -166,9 +167,9 @@ test('the Task Board, Activity and Budget pages update live without polling', as
   await submitProject(other, { name: 'Board live', brief: 'Watch the board.' });
   // The board shows the project's tasks without a reload or navigation.
   const url = page.url();
-  await expect(page.getByRole('heading', { level: 2, name: /^Done, 2 tasks$/ })).toBeVisible({ timeout: 45_000 });
+  await expect(page.getByRole('heading', { level: 2, name: /^Done, 4 tasks$/ })).toBeVisible({ timeout: 60_000 });
   await expect(page.getByRole('article', { name: 'Specify requirements' })).toBeVisible();
-  await expect(page.getByRole('heading', { level: 2, name: /^Blocked, 1 task$/ })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 2, name: /^Blocked, 6 tasks$/ })).toBeVisible();
   expect(page.url()).toBe(url);
   await other.close();
 
@@ -185,7 +186,7 @@ test('the Task Board, Activity and Budget pages update live without polling', as
   await expect(page.getByRole('heading', { level: 1, name: 'Agent Activity' })).toBeVisible();
   await expect(page.getByText('No agent is running right now.')).toBeVisible();
   const recent = page.getByRole('region', { name: 'Recent runs' });
-  await expect(recent.getByRole('row')).toHaveCount(3);
+  await expect(recent.getByRole('row')).toHaveCount(5);
   const expand = recent.getByRole('button', { name: /^Events for the run started/ }).first();
   await expand.click();
   await expect(expand).toHaveAttribute('aria-expanded', 'true');
@@ -201,12 +202,12 @@ test('the Task Board, Activity and Budget pages update live without polling', as
   await mainNav(page).getByRole('link', { name: 'Budget and Usage' }).click();
   await expect(page.getByRole('heading', { level: 1, name: 'Budget and Usage' })).toBeVisible();
   const totals = page.getByRole('region', { name: 'Totals' });
-  await expect(totals).toContainText('$0.013200');
+  await expect(totals).toContainText(CHAIN_COST);
   await expect(page.getByRole('table', { name: /^Spend by project/ })).toContainText('Board live');
-  await expect(page.getByRole('table', { name: /^Spend by project/ }).getByRole('row').last()).toContainText('$0.013200');
+  await expect(page.getByRole('table', { name: /^Spend by project/ }).getByRole('row').last()).toContainText(CHAIN_COST);
   await page.getByRole('link', { name: 'Last 30 days' }).click();
   await expect(page.getByRole('link', { name: 'Last 30 days' })).toHaveAttribute('aria-current', 'page');
-  await expect(totals).toContainText('$0.013200');
+  await expect(totals).toContainText(CHAIN_COST);
   for (const theme of ['Light', 'Dark'] as const) {
     await switchTheme(page, theme);
     await expectAccessible(page);
@@ -231,7 +232,7 @@ test('the owner sets an organization limit; spend at or over it stops new runs',
   await page.goto('/budget');
   const amount = page.getByLabel('Organization daily cost limit (USD)');
   await amount.fill('0.01');
-  await expect(page.getByText(/^Today’s spend \(\$0\.013200\) is already at or above this amount\./)).toBeVisible();
+  await expect(page.getByText(/^Today’s spend \(\$0\.038200\) is already at or above this amount\./)).toBeVisible();
   await page.getByRole('button', { name: 'Save' }).click();
   await expect(page.getByText('Limits saved.')).toBeVisible();
   await expect(page.getByText('Limit reached', { exact: true })).toBeVisible();
