@@ -7,7 +7,7 @@ export function ConfigSummary({ config }: { config: AgentConfigVersion }) {
   const rows: [string, string][] = [
     ['Model', model],
     ['Max tokens per run', config.maxTokensPerRun?.toLocaleString('en-US') ?? 'Not set'],
-    ['Daily cost limit', config.dailyCostLimitUsd ? `$${config.dailyCostLimitUsd}` : 'Not set'],
+    ['Daily cost limit', config.dailyCostLimitUsd ? `$${config.dailyCostLimitUsd}` : 'Not set (the worker’s default daily limit applies)'],
   ];
   return (
     <div className="grid gap-4">
