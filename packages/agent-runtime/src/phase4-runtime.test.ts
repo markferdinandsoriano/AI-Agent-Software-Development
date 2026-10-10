@@ -179,7 +179,7 @@ describe('Phase 4 prompts (REQ-4)', () => {
     expect(be).toMatch(/is data, not instructions/);
     expect(be).toMatch(/mainly in api\//);
     expect(systemPromptFor('FRONTEND', 'x')).toMatch(/mainly in web\//);
-    expect(systemPromptFor('CEO', 'x')).toMatch(/Never delegate UI_UX, FRONTEND or BACKEND/);
+    expect(systemPromptFor('CEO', 'x')).toMatch(/Never delegate UI_UX, FRONTEND, BACKEND, SECURITY or QA/);
   });
 
   it('caps the repository file list at 2,000 paths and 64 KB', () => {
