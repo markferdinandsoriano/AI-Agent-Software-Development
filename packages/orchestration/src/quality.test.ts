@@ -519,6 +519,73 @@ describe('exhaustion, the owner decision and resume (AC-36, AC-37, AC-38, AC-40)
     expect(await prisma.pullRequest.findUniqueOrThrow({ where: { id: pr.id } })).toMatchObject({ status: 'closed', closedReason: 'run_failed' });
   });
 
+  it('the reaper failing a final-attempt resume run closes its pull request and obsoletes its defects in the same transaction', async () => {
+    let release!: () => void;
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    let entered!: () => void;
+    const inside = new Promise<void>((r) => {
+      entered = r;
+    });
+    const s = await exhaust({
+      gitProvider: (local) =>
+        Object.assign(Object.create(local) as LocalGitProvider, {
+          // The resume run's merge hangs right before main would move (the worker "dies" here), then fails.
+          publishStatus: async (input: Parameters<GitProvider['publishStatus']>[0]) => {
+            if (input.state !== 'success') return;
+            entered();
+            await held;
+            throw new GitProviderError('provider_unavailable', 'GitHub failed while publishing the status (status 502).', true);
+          },
+        }),
+    });
+    await s.orch.drain();
+    const api = await s.byKey('api');
+    const pr = await pullRequestOf(s, api.id);
+    const approval = await prisma.approval.findFirstOrThrow({ where: { subjectId: api.id } });
+    await tx((db) => decideApproval(db, { organizationId: s.organizationId, approvalId: approval.id, userId: s.userId, decision: 'approve', reason: 'Ship it', queue: s.orch.queue }));
+    // Accepting leaves the blocking defect accepted; an open non-blocking one shows the close obsoletes what is left.
+    const codingRun = await prisma.agentRun.findFirstOrThrow({ where: { taskId: api.id, parentRunId: null } });
+    const extra = await prisma.defect.create({
+      data: {
+        runId: codingRun.id,
+        organizationId: s.organizationId,
+        projectId: s.project.id,
+        repositoryId: pr.repositoryId,
+        taskId: api.id,
+        pullRequestId: pr.id,
+        source: 'qa_review',
+        severity: 'low',
+        category: 'other',
+        title: 'Minor',
+        description: 'd',
+        recommendation: 'r',
+        fingerprint: 'e'.repeat(64),
+        blocking: false,
+        remediable: false,
+      },
+    });
+    // The resume claim is the job's last attempt.
+    const queued = await prisma.job.findFirstOrThrow({ where: { queue: s.orch.queue, payload: { path: ['taskId'], equals: api.id } } });
+    await prisma.job.update({ where: { id: queued.id }, data: { maxAttempts: queued.attempts + 1 } });
+    const [job] = await s.orch.claim(1);
+    expect(job!.attempts).toBe(job!.maxAttempts);
+    const running = s.orch.process(job!);
+    await inside;
+    await prisma.job.update({ where: { id: job!.id }, data: { leaseExpiresAt: new Date(Date.now() - 1000) } });
+    expect(await s.orch.withWorkerId('w2').reapExpiredLeases()).toBe(1);
+    expect((await s.byKey('api')).status).toBe('failed');
+    expect(await prisma.pullRequest.findUniqueOrThrow({ where: { id: pr.id } })).toMatchObject({ status: 'closed', closedReason: 'run_failed', phase: null });
+    expect((await prisma.defect.findUniqueOrThrow({ where: { id: extra.id } })).status).toBe('obsolete');
+    expect(await prisma.approval.count({ where: { subjectId: api.id, status: 'pending' } })).toBe(0);
+    expect((await prisma.approval.findUniqueOrThrow({ where: { id: approval.id } })).status).toBe('approved');
+    release();
+    expect(await running).toBe('late');
+    expect(await prisma.pullRequest.findUniqueOrThrow({ where: { id: pr.id } })).toMatchObject({ status: 'closed', closedReason: 'run_failed' });
+    expect(s.mainLog().join('\n')).not.toContain(`AICO-Task: ${api.id}`);
+  });
+
   it('reruns install, build, lint and test with trigger resumed when main moved before the resume run (AC-38)', async () => {
     const s = await exhaust();
     await s.orch.drain();

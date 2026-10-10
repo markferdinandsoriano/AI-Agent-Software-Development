@@ -1438,12 +1438,17 @@ export class EngineeringPipeline {
       data: { status: 'closed', closedReason: reason, closedAt: new Date(), phase: null },
     });
     if (count === 0) return;
-    const pr = await this.prisma.pullRequest.findUnique({ where: { id: pullRequestId }, select: { number: true, repository: { select: { name: true } } } });
-    if (pr && this.options.gitProvider.kind === 'github') {
-      await this.options.gitProvider
-        .closePullRequest({ name: pr.repository.name, number: pr.number })
-        .catch((error: unknown) => this.logger.warn({ pullRequestId, error: describeError(error) }, 'Could not close the pull request on GitHub'));
-    }
+    await this.closeOnProvider(pullRequestId);
+  }
+
+  /** Closes a pull request the database already closed on GitHub too (best effort; local: the row is the pull request). */
+  async closeOnProvider(pullRequestId: string): Promise<void> {
+    if (this.options.gitProvider.kind !== 'github') return;
+    const pr = await this.prisma.pullRequest.findUnique({ where: { id: pullRequestId }, select: { number: true, status: true, repository: { select: { name: true } } } });
+    if (!pr || pr.status !== 'closed') return;
+    await this.options.gitProvider
+      .closePullRequest({ name: pr.repository.name, number: pr.number })
+      .catch((error: unknown) => this.logger.warn({ pullRequestId, error: describeError(error) }, 'Could not close the pull request on GitHub'));
   }
 
   /**

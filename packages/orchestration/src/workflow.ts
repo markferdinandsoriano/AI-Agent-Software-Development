@@ -54,6 +54,19 @@ export async function transitionTask(
     data: { ...data, status: to, ...(terminal ? { finishedAt: new Date() } : {}) },
   });
   if (count !== 1) throw new TaskConflictError(taskId, from);
+  if (to === 'failed') await closeFailedTaskGate(tx, taskId);
+}
+
+/**
+ * A task that fails for good (any path: completion, the reaper's last attempt, a rejected gate) leaves no pull request
+ * open and no quality gate pending, in the same transaction: an open pull request (one awaiting its decision included)
+ * closes `run_failed`, which makes its open non-audit defects obsolete (database trigger, REQ-43); a pending
+ * `quality_gate` approval is cancelled. A pull request already closed for a more precise reason keeps it.
+ */
+async function closeFailedTaskGate(tx: Tx, taskId: string): Promise<void> {
+  const now = new Date();
+  await tx.pullRequest.updateMany({ where: { taskId, status: 'open' }, data: { status: 'closed', closedReason: 'run_failed', closedAt: now, phase: null } });
+  await tx.approval.updateMany({ where: { kind: 'quality_gate', subjectType: 'task', subjectId: taskId, status: 'pending' }, data: { status: 'cancelled', decidedAt: now } });
 }
 
 export function blockTask(tx: Tx, taskId: string, from: TaskStatus, reason: TaskBlockedReason, data: Prisma.TaskUpdateManyMutationInput = {}) {

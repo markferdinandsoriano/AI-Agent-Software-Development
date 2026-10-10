@@ -1401,6 +1401,8 @@ export class Orchestrator {
     let reaped = 0;
     for (const jobId of await expiredLeaseJobIds(this.prisma, this.queue, limit)) {
       const abandoned: string[] = [];
+      /** Pull requests the last attempt's failure closes in the database; closed on GitHub after the commit. */
+      const closedPullRequests: string[] = [];
       const done = await this.prisma.$transaction(async (tx) => {
         const locked = await lockJob(tx, jobId);
         if (!locked || locked.status !== 'leased' || !locked.expired) return false;
@@ -1449,6 +1451,9 @@ export class Orchestrator {
         if (isTerminalTaskStatus(task.status)) {
           await finishJob(tx, jobId, 'done');
         } else if (locked.attempts >= locked.maxAttempts) {
+          const open = await tx.pullRequest.findMany({ where: { taskId: task.id, status: 'open' }, select: { id: true } });
+          closedPullRequests.push(...open.map((pr) => pr.id));
+          // Closes the task's open pull request (one awaiting its decision included) and cancels a pending gate.
           await transitionTask(tx, task.id, task.status, 'failed');
           await finishJob(tx, jobId, 'dead', 'Lease expired on the last attempt');
           await resolveProject(tx, { projectId: task.projectId, queue: this.queue });
@@ -1463,6 +1468,7 @@ export class Orchestrator {
         this.logger.warn({ jobId }, 'Reclaimed a job whose lease expired');
         // The stopped worker's workspace, git dir and containers for those runs (QA-1), after the commit.
         for (const runId of abandoned) await this.engineering?.cleanupRun(runId);
+        for (const pullRequestId of closedPullRequests) await this.engineering?.closeOnProvider(pullRequestId);
       }
     }
     return reaped;
