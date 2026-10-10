@@ -30,7 +30,9 @@ describe('PlanDetails', () => {
     render(<PlanDetails plan={plan} projectName="Spring launch" />);
     expect(screen.getByText('3 tasks will run when the plan is approved.')).toBeInTheDocument();
     expect(screen.getByText('After: “Task ba”, “Task pm”')).toBeInTheDocument();
-    expect(screen.getByText('· runs in Phase 4')).toBeInTheDocument();
+    // Phase 4 (ux §6.8): frontend runs now, so a non-runnable one has no agent.
+    expect(screen.getByText('· no Frontend Developer agent is available, so it will be blocked')).toBeInTheDocument();
+    expect(screen.queryByText(/Phase 4/)).not.toBeInTheDocument();
     expect(screen.getByText('· runs in Phase 5')).toBeInTheDocument();
     expect(
       screen.getByText('Planning tasks always run in this order: Business Analyst, then Product Manager, then Engineering Team Lead.'),

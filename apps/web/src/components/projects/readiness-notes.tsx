@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { type Agent, AGENT_ROLE_LABELS, PLANNING_ROLES } from '@aico/shared';
+import { type Agent, AGENT_ROLE_LABELS, ENGINEERING_RUNNABLE_ROLES, PLANNING_ROLES } from '@aico/shared';
 import { Alert } from '@aico/ui';
 import { joinWords } from '@/lib/artifacts/format';
 
@@ -18,8 +18,9 @@ function RegisterLink() {
 }
 
 /**
- * "Is my organization ready?" before submitting (ux spec §6.7). Precedence: no CEO, then missing planning agents, then
- * small token limits; at most two notes. A convenience only: nothing renders when the agents can't be loaded.
+ * "Is my organization ready?" before submitting (ux spec §6.7, Phase 4 §8.2). Precedence: no CEO, then missing planning
+ * agents, then missing engineering agents, then small token limits; at most two notes. A convenience only: nothing
+ * renders when the agents can't be loaded.
  */
 export function ReadinessNotes({ agents }: { agents: readonly Agent[] | null }) {
   if (!agents) return null;
@@ -39,7 +40,8 @@ export function ReadinessNotes({ agents }: { agents: readonly Agent[] | null }) 
       agent.currentConfig.maxTokensPerRun !== null &&
       agent.currentConfig.maxTokensPerRun < SMALL_TOKEN_LIMIT,
   );
-  if (missing.length === 0 && limited.length === 0) {
+  const missingEngineering = ENGINEERING_RUNNABLE_ROLES.filter((role) => !agents.some((agent) => eligible(agent, role)));
+  if (missing.length === 0 && missingEngineering.length === 0 && limited.length === 0) {
     const limit = ceo.currentConfig.dailyCostLimitUsd;
     return (
       <p className="mb-6 text-sm text-muted-foreground [overflow-wrap:anywhere]">
@@ -49,6 +51,13 @@ export function ReadinessNotes({ agents }: { agents: readonly Agent[] | null }) 
     );
   }
   const one = missing.length === 1;
+  const oneEngineering = missingEngineering.length === 1;
+  // At most two notes: the planning note first, then the engineering note, then the token-limit note.
+  const shown = (['planning', 'engineering', 'limited'] as const)
+    .filter((note) => (note === 'planning' ? missing.length > 0 : note === 'engineering' ? missingEngineering.length > 0 : limited.length > 0))
+    .slice(0, 2);
+  const showEngineering = shown.includes('engineering');
+  const showLimited = shown.includes('limited');
   return (
     <div className="mb-6 grid gap-3">
       {missing.length > 0 ? (
@@ -60,7 +69,16 @@ export function ReadinessNotes({ agents }: { agents: readonly Agent[] | null }) 
           <RegisterLink />
         </Alert>
       ) : null}
-      {limited.length > 0 ? (
+      {showEngineering ? (
+        <Alert variant="info" title="Some engineering agents aren’t available">
+          <p>
+            No {joinWords(missingEngineering.map((role) => AGENT_ROLE_LABELS[role]))} agent is available. Planning still runs, but the engineering
+            tasks for {oneEngineering ? 'that role' : 'those roles'} will be blocked and the project will fail.
+          </p>
+          <RegisterLink />
+        </Alert>
+      ) : null}
+      {showLimited ? (
         <Alert variant="info" title="A token limit may stop planning">
           <ul className="grid gap-2">
             {limited.map((agent) => (

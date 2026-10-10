@@ -74,7 +74,7 @@ describe('HandoffTimeline', () => {
     expect(within(elEntry!).getByText('Received:')).toBeInTheDocument();
     expect(within(elEntry!).getByText('Latest run:')).toBeInTheDocument();
     expect(fe).toHaveTextContent('Frontend Developer (no agent yet)');
-    expect(within(fe!).getByText('Runs in Phase 4')).toBeInTheDocument();
+    expect(within(fe!).getByText('Recorded before its role could run')).toBeInTheDocument();
     expect(within(baEntry!).getByRole('link', { name: 'View task: “Specify requirements”' })).toHaveAttribute(
       'href',
       `/projects/${projectId}#task-${items[1]!.task.id}`,
@@ -85,7 +85,7 @@ describe('HandoffTimeline', () => {
   it('groups the Eng Lead’s engineering tasks into one closed disclosure after its entry', () => {
     const items = chain();
     render(<HandoffTimeline projectId={projectId} projectName="Spring launch" items={items} />);
-    const summary = screen.getByText('2 engineering tasks handed to roles that run in Phase 4 and 5');
+    const summary = screen.getByText('2 engineering tasks handed off, 1 for roles that run in Phase 5');
     const details = summary.closest('details')!;
     expect(details).not.toHaveAttribute('open');
     const rows = within(details).getByRole('list', { name: 'Engineering tasks from Eli' });

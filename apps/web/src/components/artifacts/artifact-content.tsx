@@ -1,5 +1,7 @@
 import { parseAgentOutput } from '@aico/shared';
 import { backlogSections } from './backlog-document';
+import { codeChangeSections } from './code-change-document';
+import { designSpecSections } from './design-spec-document';
 import { type DocSectionSpec, DocumentSections, RawDocument } from './document';
 import type { RefContext } from './ref-list';
 import { requirementsSections, requirementsV1Sections } from './requirements-document';
@@ -15,6 +17,10 @@ function sectionsFor(schemaId: string, content: unknown, context: RefContext): D
       return backlogSections(parsed.data, context);
     case 'engineering_lead.technical_plan':
       return technicalPlanSections(parsed.data, context);
+    case 'ui_ux.design_spec':
+      return designSpecSections(parsed.data, context);
+    case 'engineer.code_change':
+      return codeChangeSections(parsed.data, parsed.delivery);
     default:
       return null;
   }

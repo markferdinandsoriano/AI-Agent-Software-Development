@@ -8,8 +8,10 @@ import {
   type CeoDelegationOutput,
   type EngineeringLeadTechnicalPlanOutput,
   parseAgentOutput,
+  type EngineerCodeChangeOutput,
   type ProductManagerBacklogOutput,
   type ProjectTask,
+  type UiUxDesignSpecOutput,
 } from '@aico/shared';
 import { Badge } from '@aico/ui';
 import { backlogCountSentence, PRIORITY_LABELS } from '@/lib/artifacts/format';
@@ -193,17 +195,67 @@ function EngineeringLeadOutput({ output, artifact }: { output: EngineeringLeadTe
   );
 }
 
+/** UI/UX (Phase 4 ux §11.4): the summary, a count of screens and components, and the full design spec. */
+function DesignSpecOutput({ output, artifact }: { output: UiUxDesignSpecOutput; artifact: ArtifactRefDto | undefined }) {
+  return (
+    <div className="grid gap-1">
+      <OutputHeading>Summary</OutputHeading>
+      <p className={PROSE}>{output.summary}</p>
+      <p className="text-sm text-muted-foreground">
+        {plural(output.screens.length, 'screen', 'screens')} and {plural(output.components.length, 'component', 'components')}.
+      </p>
+      {artifact ? (
+        <Link href={`/artifacts/${artifact.id}`} className={LINK}>
+          Read the full design spec
+        </Link>
+      ) : null}
+    </div>
+  );
+}
+
+/** Frontend and backend (§11.4): the agent's summary, its pull request and the code-change document. */
+function CodeChangeOutput({
+  output,
+  artifact,
+  pullRequest,
+}: {
+  output: EngineerCodeChangeOutput;
+  artifact: ArtifactRefDto | undefined;
+  pullRequest: { id: string; number: number } | null;
+}) {
+  return (
+    <div className="grid gap-1">
+      <OutputHeading>Summary</OutputHeading>
+      <p className={PROSE}>{output.summary}</p>
+      <p className="flex flex-wrap gap-x-4">
+        {pullRequest ? (
+          <Link href={`/pull-requests/${pullRequest.id}`} className={LINK}>
+            View pull request #{pullRequest.number}
+          </Link>
+        ) : null}
+        {artifact ? (
+          <Link href={`/artifacts/${artifact.id}`} className={LINK}>
+            Read the code change
+          </Link>
+        ) : null}
+      </p>
+    </div>
+  );
+}
+
 /** A succeeded task's validated output as readable sections. Everything renders as text (no HTML, no markdown). */
 export function TaskOutput({
   outputSchemaId,
   output,
   delegatedTasks,
   artifacts = [],
+  pullRequest = null,
 }: {
   outputSchemaId: string | null;
   output: unknown;
   delegatedTasks: readonly ProjectTask[];
   artifacts?: readonly ArtifactRefDto[];
+  pullRequest?: { id: string; number: number } | null;
 }) {
   const parsed = outputSchemaId ? parseAgentOutput(outputSchemaId, output) : null;
   switch (parsed?.schemaId) {
@@ -215,6 +267,10 @@ export function TaskOutput({
       return <ProductManagerOutput output={parsed.data} artifact={latest(artifacts)} />;
     case 'engineering_lead.technical_plan':
       return <EngineeringLeadOutput output={parsed.data} artifact={latest(artifacts)} />;
+    case 'ui_ux.design_spec':
+      return <DesignSpecOutput output={parsed.data} artifact={latest(artifacts)} />;
+    case 'engineer.code_change':
+      return <CodeChangeOutput output={parsed.data} artifact={latest(artifacts)} pullRequest={pullRequest} />;
     default:
       return <RawOutput output={output} />;
   }

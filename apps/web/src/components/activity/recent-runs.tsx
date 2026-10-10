@@ -124,7 +124,7 @@ export function RecentRuns({ runs }: { runs: ActivityRun[] }) {
       <TableBody>
         {runs.map((run) => {
           const isOpen = open.has(run.id);
-          const explanation = failureExplanation(run);
+          const explanation = failureExplanation(run, { role: run.agent.role });
           const duration = formatDuration(run);
           const started = run.startedAt ? formatDateTime(run.startedAt) : null;
           const Chevron = isOpen ? ChevronDown : ChevronRight;

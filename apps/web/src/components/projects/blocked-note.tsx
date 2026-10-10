@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import type { ReactNode } from 'react';
-import { AGENT_ROLE_LABELS, isPlanningRole, type ProjectTask } from '@aico/shared';
-import { phaseForReason, phaseForRole } from '@/lib/artifacts/format';
+import { AGENT_ROLE_LABELS, isEngineeringRunnableRole, isPlanningRole, type ProjectTask } from '@aico/shared';
+import { phaseForRole } from '@/lib/artifacts/format';
 import { Alert } from '@aico/ui';
 import { TaskLink } from './task-link';
 
@@ -19,19 +19,46 @@ function quotedLink(task: ProjectTask) {
   );
 }
 
+const PHASE_5_WORDS: Partial<Record<ProjectTask['assigneeRole'], string>> = { SECURITY: 'Security', QA: 'QA' };
+
+/**
+ * `dependency_not_runnable_until_phase_5` (Phase 4 ux §8.1): the task waits on Security or QA work that runs in Phase 5.
+ * The titles link to the tasks.
+ */
+export function phase5DependencyContent(task: ProjectTask, tasksById: ReadonlyMap<string, ProjectTask>): ReactNode {
+  const later = task.dependsOnTaskIds
+    .map((id) => tasksById.get(id))
+    .filter((t): t is ProjectTask => t !== undefined && t.status === 'blocked' && (t.blockedReason === 'role_not_runnable_until_phase_5' || t.blockedReason === 'dependency_not_runnable_until_phase_5'));
+  const tail = 'It’s kept so you can see the full plan, and it doesn’t stop the project from completing.';
+  if (later.length === 1 && later[0]) {
+    const word = PHASE_5_WORDS[later[0].assigneeRole];
+    return (
+      <>
+        This task depends on {quotedLink(later[0])}, {word ? `a ${word} task that runs in Phase 5` : 'a task that runs in Phase 5'}, so it can’t start in
+        this phase. {tail}
+      </>
+    );
+  }
+  if (later.length > 1) return <>This task depends on {joinNodes(later.map(quotedLink))}, which run in Phase 5, so it can’t start in this phase. {tail}</>;
+  return `This task depends on a task that runs in Phase 5, so it can’t start in this phase. ${tail}`;
+}
+
 function reasonContent(task: ProjectTask, tasksById: ReadonlyMap<string, ProjectTask>, manage: boolean): ReactNode {
   const role = AGENT_ROLE_LABELS[task.assigneeRole];
   const agentName = task.assignee?.name ?? 'The assigned agent';
   switch (task.blockedReason) {
+    case 'dependency_not_runnable_until_phase_5':
+      return phase5DependencyContent(task, tasksById);
     case 'role_not_runnable_until_phase_4':
+      // Legacy rows (A-3): recorded before UI/UX, frontend and backend agents ran.
+      return `This task was recorded when ${role} agents couldn’t run yet. It won’t start on its own. ${role} agents run now, so a new project can include this work.`;
     case 'role_not_runnable_until_phase_5': {
-      const phase = phaseForReason(task.blockedReason);
-      return `${role} agents don’t run yet. Planning agents (Business Analyst, Product Manager and Engineering Team Lead) run now; ${role} tasks start in Phase ${phase}. The task is kept so you can see the full plan.`;
+      return `${role} agents don’t run yet. Planning and engineering agents (Business Analyst, Product Manager, Engineering Team Lead, UI/UX, Frontend and Backend) run now; ${role} tasks start in Phase 5. The task is kept so you can see the full plan.`;
     }
     case 'role_not_runnable_until_phase_3': {
       // Rows recorded in Phase 2, before these roles could run.
       const phase = phaseForRole(task.assigneeRole);
-      const next = isPlanningRole(task.assigneeRole)
+      const next = isPlanningRole(task.assigneeRole) || isEngineeringRunnableRole(task.assigneeRole)
         ? ` ${role} agents run now, so a new project can include this work.`
         : phase
           ? ` ${role} tasks start in Phase ${phase}.`

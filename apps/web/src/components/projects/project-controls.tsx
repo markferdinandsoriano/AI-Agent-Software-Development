@@ -28,7 +28,23 @@ function focusAlert(container: HTMLElement | null) {
   container?.querySelector<HTMLElement>('[data-form-alert]')?.focus();
 }
 
-function CancelProjectDialog({ projectId, projectName, running, awaiting }: { projectId: string; projectName: string; running: boolean; awaiting: boolean }) {
+interface CancelFacts {
+  running: boolean;
+  /** A plan waiting for approval: the CEO's project plan, or the Engineering Team Lead's technical plan. */
+  awaiting: boolean;
+  awaitingTechnicalPlan?: boolean;
+  /** Pull requests still open (Phase 4 ux §7.1): they close without merging. */
+  openPullRequests?: boolean;
+}
+
+function CancelProjectDialog({
+  projectId,
+  projectName,
+  running,
+  awaiting,
+  awaitingTechnicalPlan = false,
+  openPullRequests = false,
+}: { projectId: string; projectName: string } & CancelFacts) {
   const [open, setOpen] = useState(false);
   const [succeeded, setSucceeded] = useState(false);
   const [state, formAction, pending] = useActionState(
@@ -67,7 +83,14 @@ function CancelProjectDialog({ projectId, projectName, running, awaiting }: { pr
               won’t appear in the totals.
             </p>
           ) : null}
-          {awaiting ? <p className="text-sm">The plan waiting for approval is withdrawn.</p> : null}
+          {openPullRequests ? (
+            <p className="text-sm">Open pull requests are closed without merging. Changes already merged into main stay there.</p>
+          ) : null}
+          {awaitingTechnicalPlan ? (
+            <p className="text-sm">The technical plan waiting for approval is withdrawn.</p>
+          ) : awaiting ? (
+            <p className="text-sm">The plan waiting for approval is withdrawn.</p>
+          ) : null}
           <DialogFooter>
             <DialogClose asChild>
               <Button variant="outline">Keep project</Button>
@@ -90,15 +113,12 @@ export function ProjectControls({
   projectId,
   projectName,
   status,
-  running,
-  awaiting,
+  ...facts
 }: {
   projectId: string;
   projectName: string;
   status: string;
-  running: boolean;
-  awaiting: boolean;
-}) {
+} & CancelFacts) {
   const [last, setLast] = useState<'pause' | 'resume'>('pause');
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
   const [pauseState, pause, pausing] = useActionState(
@@ -139,7 +159,7 @@ export function ProjectControls({
             </SubmitButton>
           </form>
         )}
-        <CancelProjectDialog projectId={projectId} projectName={projectName} running={running} awaiting={awaiting} />
+        <CancelProjectDialog projectId={projectId} projectName={projectName} {...facts} />
       </div>
       <div className="max-w-md text-left">
         <FormMessage state={message.status === 'error' ? message : idleState} />

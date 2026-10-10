@@ -276,3 +276,90 @@ export function planningProject(): ProjectDetail {
     runs: [run(root.id, { transport: 'fake' }), run(requirements.id, { agent: ba, transport: 'fake' })],
   });
 }
+
+export const fe: ProjectAgentRef = { id: uuid(), name: 'Fern Frontend', role: 'FRONTEND', archived: false, enabled: true, suspended: false };
+export const be: ProjectAgentRef = { id: uuid(), name: 'Bo Backend', role: 'BACKEND', archived: false, enabled: true, suspended: false };
+export const ux: ProjectAgentRef = { id: uuid(), name: 'Uma Designer', role: 'UI_UX', archived: false, enabled: true, suspended: false };
+
+const passedSummary = {
+  state: 'passed' as const,
+  steps: [
+    { step: 'install' as const, status: 'passed' as const },
+    { step: 'build' as const, status: 'passed' as const },
+    { step: 'test' as const, status: 'passed' as const },
+  ],
+};
+
+/**
+ * A Phase 4 project after the technical plan was approved: the design spec is done, the API merged (after a closed
+ * first attempt), the web task is running with an open pull request, and security and QA wait for Phase 5.
+ */
+export function engineeringProject(overrides: Partial<ProjectDetail> = {}): ProjectDetail {
+  const root = task({ status: 'succeeded', attempts: 1, hasOutput: true });
+  const plan = task({ parentTaskId: root.id, title: 'Write the technical plan', assigneeRole: 'ENGINEERING_LEAD', assignee: el, status: 'succeeded', attempts: 1 });
+  plan.artifacts = [{ id: uuid(), kind: 'technical_plan', version: 1, title: 'Write the technical plan' }];
+  const engineering = (overrides: Partial<ProjectTask>) => task({ parentTaskId: plan.id, createdByAgentId: el.id, acceptanceCriteria: ['Done.'], estimate: 'm', ...overrides });
+  const design = engineering({ title: 'Design the pages', assigneeRole: 'UI_UX', assignee: ux, status: 'succeeded', attempts: 1, hasOutput: true, outputSchemaId: 'ui_ux.design_spec' });
+  design.artifacts = [{ id: uuid(), kind: 'design_spec', version: 1, title: 'Design the pages' }];
+  const repositoryId = uuid();
+  const api = engineering({
+    title: 'Build the briefs API',
+    assigneeRole: 'BACKEND',
+    assignee: be,
+    status: 'succeeded',
+    attempts: 2,
+    hasOutput: true,
+    outputSchemaId: 'engineer.code_change',
+    latestPullRequest: {
+      id: uuid(),
+      repositoryId,
+      number: 2,
+      branch: 'task/api-2',
+      status: 'merged',
+      closedReason: null,
+      mergeState: 'merged',
+      checkSummary: passedSummary,
+      externalUrl: null,
+      mergedAt: at,
+    },
+    earlierPullRequests: [{ id: uuid(), number: 1, status: 'closed', mergeState: 'closed_conflict' }],
+  });
+  api.artifacts = [{ id: uuid(), kind: 'code_change', version: 1, title: 'Build the briefs API' }];
+  const web = engineering({
+    title: 'Build the web pages',
+    assigneeRole: 'FRONTEND',
+    assignee: fe,
+    status: 'running',
+    attempts: 1,
+    dependsOnTaskIds: [design.id, api.id],
+    latestPullRequest: {
+      id: uuid(),
+      repositoryId,
+      number: 3,
+      branch: 'task/web-1',
+      status: 'open',
+      closedReason: null,
+      mergeState: 'checks_running',
+      checkSummary: { state: 'pending', steps: [{ step: 'install', status: 'passed' }, { step: 'build', status: null }, { step: 'test', status: null }] },
+      externalUrl: null,
+      mergedAt: null,
+    },
+  });
+  const security = engineering({ title: 'Review the API', assigneeRole: 'SECURITY', assignee: null, status: 'blocked', blockedReason: 'role_not_runnable_until_phase_5', outputSchemaId: null, dependsOnTaskIds: [api.id] });
+  const qa = engineering({ title: 'Test the release', assigneeRole: 'QA', assignee: null, status: 'blocked', blockedReason: 'role_not_runnable_until_phase_5', outputSchemaId: null });
+  const docs = engineering({
+    title: 'Write the docs',
+    assigneeRole: 'FRONTEND',
+    assignee: fe,
+    status: 'blocked',
+    blockedReason: 'dependency_not_runnable_until_phase_5',
+    dependsOnTaskIds: [qa.id],
+  });
+  return project({
+    tasks: [root, plan, design, api, web, security, qa, docs],
+    runs: [run(api.id, { agent: be, attempt: 1, status: 'failed', failureCategory: 'tool_error', failureDetail: 'merge_conflict', failureMessage: 'The change conflicted.' }), run(api.id, { agent: be, attempt: 2 })],
+    repositoryId,
+    repository: { id: repositoryId, name: 'launch-plan', provider: 'local', status: 'ready' },
+    ...overrides,
+  });
+}

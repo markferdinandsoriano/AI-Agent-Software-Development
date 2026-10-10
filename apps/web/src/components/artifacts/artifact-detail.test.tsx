@@ -25,6 +25,34 @@ const detail = (overrides: Partial<ArtifactDetail> = {}): ArtifactDetail => ({
   ...overrides,
 });
 
+describe('ArtifactDetailView: Phase 4 kinds', () => {
+  it('links a code change to its merged pull request, with its own caveat', () => {
+    const pr = { id: '0190a000-0000-7000-8000-0000000000e1', number: 2, repositoryId: '0190a000-0000-7000-8000-0000000000e2', repositoryName: 'launch-plan' };
+    render(
+      <ArtifactDetailView
+        artifact={detail({
+          kind: 'code_change',
+          schemaId: 'engineer.code_change',
+          title: 'Build the briefs API',
+          content: { summary: 'S', approach: 'A', testsAdded: [], followUps: [] },
+          pullRequest: pr,
+        })}
+      />,
+    );
+    expect(screen.getByRole('link', { name: '#2 in launch-plan' })).toHaveAttribute('href', `/pull-requests/${pr.id}`);
+    expect(screen.getByText('Result').nextElementSibling).toHaveTextContent('Merged');
+    expect(screen.getByText(/^Written by an AI agent\. The files changed come from the commit, not from the agent;/)).toBeInTheDocument();
+    expect(screen.getByText('File: code_change-v1.md')).toBeInTheDocument();
+  });
+  it('words the design spec caveat', () => {
+    render(<ArtifactDetailView artifact={detail({ kind: 'design_spec', schemaId: 'ui_ux.design_spec', content: {} })} />);
+    expect(
+      screen.getByText('Written by an AI agent and checked only for format and for story ids that exist in the backlog. Review it before acting on it.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Pull request')).not.toBeInTheDocument();
+  });
+});
+
 describe('ArtifactDetailView', () => {
   it('renders the header, the download link with its kind and version, and the file name', () => {
     render(<ArtifactDetailView artifact={detail()} />);

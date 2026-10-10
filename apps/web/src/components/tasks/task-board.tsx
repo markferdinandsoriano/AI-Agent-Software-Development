@@ -3,15 +3,22 @@
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useId, useState } from 'react';
-import { AGENT_ROLE_LABELS, type BoardTask, type TaskStatusCounts } from '@aico/shared';
+import { AGENT_ROLE_LABELS, type BoardTask, isEngineeringRunnableRole, type TaskStatusCounts } from '@aico/shared';
 import { Badge, cn, Label, Select } from '@aico/ui';
 import { TaskStatusBadge } from '@/components/projects/status-badges';
 import { formatDateTime } from '@/lib/format';
 import { useMediaQuery } from '@/lib/use-media-query';
 import { taskAnchorId } from '@/lib/projects/format';
+import { mergeShort } from '@/lib/repositories/format';
 import { BOARD_COLUMNS, type BoardColumn, type BoardColumnKey, blockedShortLabel, CARDS_PER_COLUMN, columnCount } from '@/lib/tasks/board';
 
+/** Engineering tasks wait for the technical plan; fallback when `approvalKind` is absent (Phase 4 ux §12). */
+function waitsForTechnicalPlan(task: BoardTask): boolean {
+  return task.approvalKind ? task.approvalKind === 'technical_plan' : isEngineeringRunnableRole(task.assigneeRole);
+}
+
 function ColumnLine({ column, task }: { column: BoardColumnKey; task: BoardTask }) {
+  const pr = task.latestPullRequest;
   switch (column) {
     case 'running': {
       const attempt = Math.max(task.attempts, 1);
@@ -19,20 +26,24 @@ function ColumnLine({ column, task }: { column: BoardColumnKey; task: BoardTask 
         <p className="text-sm tabular-nums">
           Attempt {attempt}
           {attempt <= task.maxAttempts ? ` of ${task.maxAttempts}` : ''}
+          {pr ? ` · PR #${pr.number}: ${mergeShort(pr.mergeState)}` : null}
         </p>
       );
     }
     case 'blocked':
       return <p className="text-sm">{blockedShortLabel(task.blockedReason)}</p>;
+    case 'done':
+      return pr?.mergeState === 'merged' ? <p className="text-sm tabular-nums">Merged as PR #{pr.number}</p> : null;
     case 'failed':
       return (
         <p className="flex flex-wrap items-center gap-1.5 text-sm">
           <TaskStatusBadge status={task.status} />
           {task.blockedReason === 'plan_rejected' ? <span>Plan rejected</span> : null}
+          {pr && pr.mergeState.startsWith('closed') ? <span className="tabular-nums">PR #{pr.number} closed</span> : null}
         </p>
       );
     case 'awaiting':
-      return <p className="text-sm">Plan waiting for approval</p>;
+      return <p className="text-sm">{waitsForTechnicalPlan(task) ? 'Technical plan waiting for approval' : 'Plan waiting for approval'}</p>;
     default:
       return null;
   }
