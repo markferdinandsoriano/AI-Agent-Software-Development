@@ -28,12 +28,16 @@ test('owner signs up, creates a department, registers an agent, edits it, and ev
   await page.getByLabel('Model').selectOption('claude-opus-5-5');
   await page.getByLabel('System instructions').fill('Interpret owner requests and delegate discovery.');
   await page.getByLabel('Capabilities').fill('planning\ndelegation');
+  await page.getByLabel('Skills').fill('https://github.com/anthropics/skills/tree/main/skills/pdf');
   await page.getByLabel('Daily cost limit (USD)').fill('25');
   await expectAccessible(page);
   await page.getByRole('button', { name: 'Register agent' }).click();
 
   await expect(page.getByRole('heading', { level: 1, name: 'Chief Executive' })).toBeVisible();
   await expect(page.getByText('Current configuration · version 1')).toBeVisible();
+  const skillLink = page.getByRole('link', { name: 'https://github.com/anthropics/skills/tree/main/skills/pdf' });
+  await expect(skillLink).toHaveAttribute('target', '_blank');
+  await expect(skillLink).toHaveAttribute('rel', 'noopener noreferrer nofollow');
   await expectAccessible(page);
 
   await page.getByRole('link', { name: 'Edit' }).click();
