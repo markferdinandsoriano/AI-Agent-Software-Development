@@ -29,6 +29,69 @@ enum ModelProvider {
   anthropic
 }
 
+enum AgentSuspendedReason {
+  daily_cost_limit
+  max_tokens_per_run
+}
+
+enum ProjectStatus {
+  active
+  completed
+  failed
+}
+
+enum TaskStatus {
+  pending
+  queued
+  running
+  succeeded
+  failed
+  blocked
+  cancelled
+}
+
+enum TaskBlockedReason {
+  role_not_runnable_until_phase_3
+  no_eligible_agent
+  dependency_not_satisfiable
+  agent_unavailable
+  budget_exceeded
+}
+
+enum AgentRunStatus {
+  queued
+  running
+  succeeded
+  failed
+  timed_out
+  budget_exceeded
+  cancelled
+}
+
+enum RunFailureCategory {
+  model_error
+  tool_error
+  validation_error
+  policy_violation
+  timeout
+}
+
+enum CostSource {
+  price_table
+  transport_reported
+}
+
+enum JobKind {
+  run_task
+}
+
+enum JobStatus {
+  queued
+  leased
+  done
+  dead
+}
+
 model Organization {
   id             String               @id @default(uuid(7)) @db.Uuid
   name           String
@@ -42,6 +105,13 @@ model Organization {
   agents         Agent[]
   configVersions AgentConfigVersion[]
   auditLogs      AuditLog[]
+  projects       Project[]
+  tasks          Task[]
+  taskDeps       TaskDependency[]
+  agentRuns      AgentRun[]
+  agentEvents    AgentEvent[]
+  costRecords    CostRecord[]
+  jobs           Job[]
 }
 
 model User {
@@ -57,6 +127,7 @@ model User {
   invitationsAccepted   Invitation[]         @relation("InvitationAcceptedBy")
   configVersionsCreated AgentConfigVersion[]
   auditLogs             AuditLog[]
+  projectsCreated       Project[]
 }
 
 model Membership {
@@ -127,19 +198,26 @@ model Department {
 }
 
 model Agent {
-  id                     String               @id @default(uuid(7)) @db.Uuid
-  organizationId         String               @db.Uuid
-  departmentId           String               @db.Uuid
+  id                     String                @id @default(uuid(7)) @db.Uuid
+  organizationId         String                @db.Uuid
+  departmentId           String                @db.Uuid
   name                   String
   role                   AgentRole
-  enabled                Boolean              @default(true)
-  currentConfigVersionId String?              @unique @db.Uuid
-  createdAt              DateTime             @default(now()) @db.Timestamptz(3)
-  updatedAt              DateTime             @updatedAt @db.Timestamptz(3)
-  organization           Organization         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  department             Department           @relation(fields: [departmentId], references: [id], onDelete: Restrict)
-  configVersions         AgentConfigVersion[] @relation("AgentConfigVersions")
-  currentConfigVersion   AgentConfigVersion?  @relation("AgentCurrentConfig", fields: [currentConfigVersionId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  enabled                Boolean               @default(true)
+  archivedAt             DateTime?             @db.Timestamptz(3)
+  suspendedAt            DateTime?             @db.Timestamptz(3)
+  suspendedReason        AgentSuspendedReason?
+  currentConfigVersionId String?               @unique @db.Uuid
+  createdAt              DateTime              @default(now()) @db.Timestamptz(3)
+  updatedAt              DateTime              @updatedAt @db.Timestamptz(3)
+  organization           Organization          @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  department             Department            @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  configVersions         AgentConfigVersion[]  @relation("AgentConfigVersions")
+  currentConfigVersion   AgentConfigVersion?   @relation("AgentCurrentConfig", fields: [currentConfigVersionId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  assignedTasks          Task[]                @relation("TaskAssignee")
+  createdTasks           Task[]                @relation("TaskCreatedByAgent")
+  runs                   AgentRun[]
+  costRecords            CostRecord[]
 
   @@index([organizationId, departmentId])
   @@index([organizationId, role])
@@ -163,6 +241,8 @@ model AgentConfigVersion {
   currentFor         Agent?        @relation("AgentCurrentConfig")
   organization       Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   createdBy          User          @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  runs               AgentRun[]
+  costRecords        CostRecord[]
 
   @@unique([agentId, version])
   @@index([organizationId])
@@ -182,4 +262,177 @@ model AuditLog {
   actor          User?        @relation(fields: [actorUserId], references: [id], onDelete: Restrict)
 
   @@index([organizationId, id])
+}
+
+/// A brief submitted by the owner, executed as a tree of tasks (Phase 2A).
+model Project {
+  id             String        @id @default(uuid(7)) @db.Uuid
+  organizationId String        @db.Uuid
+  name           String
+  brief          String
+  status         ProjectStatus @default(active)
+  createdById    String        @db.Uuid
+  createdAt      DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime      @updatedAt @db.Timestamptz(3)
+  completedAt    DateTime?     @db.Timestamptz(3)
+  organization   Organization  @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  createdBy      User          @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  tasks          Task[]
+  runs           AgentRun[]
+  costRecords    CostRecord[]
+
+  @@index([organizationId, id])
+}
+
+/// A unit of delegated work. Only the orchestrator (and project creation) writes task status.
+model Task {
+  id                 String             @id @default(uuid(7)) @db.Uuid
+  organizationId     String             @db.Uuid
+  projectId          String             @db.Uuid
+  parentTaskId       String?            @db.Uuid
+  title              String
+  objective          String
+  acceptanceCriteria String[]
+  assigneeRole       AgentRole
+  assigneeAgentId    String?            @db.Uuid
+  createdByAgentId   String?            @db.Uuid
+  delegationKey      String?
+  status             TaskStatus         @default(pending)
+  blockedReason      TaskBlockedReason?
+  outputSchemaId     String
+  output             Json?
+  attempts           Int                @default(0)
+  maxAttempts        Int                @default(3)
+  createdAt          DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime           @updatedAt @db.Timestamptz(3)
+  finishedAt         DateTime?          @db.Timestamptz(3)
+  organization       Organization       @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  project            Project            @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  parent             Task?              @relation("TaskTree", fields: [parentTaskId], references: [id], onDelete: Restrict)
+  children           Task[]             @relation("TaskTree")
+  assignee           Agent?             @relation("TaskAssignee", fields: [assigneeAgentId], references: [id], onDelete: Restrict)
+  createdByAgent     Agent?             @relation("TaskCreatedByAgent", fields: [createdByAgentId], references: [id], onDelete: Restrict)
+  dependencies       TaskDependency[]   @relation("TaskDependencyTask")
+  dependents         TaskDependency[]   @relation("TaskDependencyDependsOn")
+  runs               AgentRun[]
+  costRecords        CostRecord[]
+
+  @@index([projectId])
+  @@index([organizationId])
+}
+
+model TaskDependency {
+  id              String       @id @default(uuid(7)) @db.Uuid
+  organizationId  String       @db.Uuid
+  taskId          String       @db.Uuid
+  dependsOnTaskId String       @db.Uuid
+  createdAt       DateTime     @default(now()) @db.Timestamptz(3)
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  task            Task         @relation("TaskDependencyTask", fields: [taskId], references: [id], onDelete: Restrict)
+  dependsOn       Task         @relation("TaskDependencyDependsOn", fields: [dependsOnTaskId], references: [id], onDelete: Restrict)
+
+  @@unique([taskId, dependsOnTaskId])
+  @@index([dependsOnTaskId])
+}
+
+/// One attempt to execute a task, pinned to the exact configuration version it used.
+model AgentRun {
+  id                   String              @id @default(uuid(7)) @db.Uuid
+  organizationId       String              @db.Uuid
+  projectId            String              @db.Uuid
+  taskId               String              @db.Uuid
+  agentId              String              @db.Uuid
+  agentConfigVersionId String              @db.Uuid
+  attempt              Int
+  status               AgentRunStatus
+  idempotencyKey       String
+  traceId              String
+  model                String
+  transport            String
+  startedAt            DateTime?           @db.Timestamptz(3)
+  finishedAt           DateTime?           @db.Timestamptz(3)
+  failureCategory      RunFailureCategory?
+  failureMessage       String?
+  retryable            Boolean?
+  createdAt            DateTime            @default(now()) @db.Timestamptz(3)
+  updatedAt            DateTime            @updatedAt @db.Timestamptz(3)
+  organization         Organization        @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  project              Project             @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  task                 Task                @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  agent                Agent               @relation(fields: [agentId], references: [id], onDelete: Restrict)
+  agentConfigVersion   AgentConfigVersion  @relation(fields: [agentConfigVersionId], references: [id], onDelete: Restrict)
+  events               AgentEvent[]
+  costRecords          CostRecord[]
+
+  @@unique([taskId, attempt])
+  @@index([projectId])
+}
+
+/// Append-only (UPDATE, DELETE and TRUNCATE rejected by triggers).
+model AgentEvent {
+  id             String       @id @default(uuid(7)) @db.Uuid
+  organizationId String       @db.Uuid
+  runId          String       @db.Uuid
+  traceId        String
+  type           String
+  payload        Json         @default("{}")
+  createdAt      DateTime     @default(now()) @db.Timestamptz(3)
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  run            AgentRun     @relation(fields: [runId], references: [id], onDelete: Restrict)
+
+  @@index([runId, id])
+}
+
+/// Append-only (UPDATE, DELETE and TRUNCATE rejected by triggers). One row per model call.
+model CostRecord {
+  id                   String             @id @default(uuid(7)) @db.Uuid
+  organizationId       String             @db.Uuid
+  projectId            String             @db.Uuid
+  taskId               String             @db.Uuid
+  runId                String             @db.Uuid
+  agentId              String             @db.Uuid
+  agentConfigVersionId String             @db.Uuid
+  model                String
+  transport            String
+  inputTokens          Int
+  outputTokens         Int
+  cacheReadTokens      Int
+  cacheWriteTokens     Int
+  costUsd              Decimal            @db.Decimal(12, 6)
+  costSource           CostSource
+  createdAt            DateTime           @default(now()) @db.Timestamptz(3)
+  organization         Organization       @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  project              Project            @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  task                 Task               @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  run                  AgentRun           @relation(fields: [runId], references: [id], onDelete: Restrict)
+  agent                Agent              @relation(fields: [agentId], references: [id], onDelete: Restrict)
+  agentConfigVersion   AgentConfigVersion @relation(fields: [agentConfigVersionId], references: [id], onDelete: Restrict)
+
+  @@index([organizationId, agentId, createdAt])
+  @@index([projectId])
+  @@index([runId])
+}
+
+/// Durable work queue (ADR 0005). Claimed with FOR UPDATE SKIP LOCKED under a renewable lease.
+model Job {
+  id             String       @id @default(uuid(7)) @db.Uuid
+  organizationId String       @db.Uuid
+  queue          String       @default("orchestration")
+  kind           JobKind
+  payload        Json
+  status         JobStatus    @default(queued)
+  runAfter       DateTime     @default(now()) @db.Timestamptz(3)
+  leaseToken     String?      @db.Uuid
+  leasedBy       String?
+  leaseExpiresAt DateTime?    @db.Timestamptz(3)
+  attempts       Int          @default(0)
+  maxAttempts    Int          @default(3)
+  lastError      String?
+  idempotencyKey String       @unique
+  createdAt      DateTime     @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime     @updatedAt @db.Timestamptz(3)
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  @@index([queue, status, runAfter])
+  @@index([queue, status, leaseExpiresAt])
 }

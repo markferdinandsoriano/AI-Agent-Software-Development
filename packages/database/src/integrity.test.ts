@@ -15,6 +15,56 @@ async function createOrgAndUser() {
   return { organization, user };
 }
 
+async function createRunGraph() {
+  const { organization, user } = await createOrgAndUser();
+  const department = await prisma.department.create({ data: { organizationId: organization.id, name: 'D' } });
+  const agent = await prisma.agent.create({
+    data: { organizationId: organization.id, departmentId: department.id, name: 'CEO', role: 'CEO' },
+  });
+  const version = await prisma.agentConfigVersion.create({
+    data: {
+      agentId: agent.id,
+      organizationId: organization.id,
+      version: 1,
+      provider: 'anthropic',
+      model: 'claude-haiku-5-5',
+      systemInstructions: 'x',
+      capabilities: [],
+      createdById: user.id,
+    },
+  });
+  const project = await prisma.project.create({
+    data: { organizationId: organization.id, name: 'P', brief: 'B', createdById: user.id },
+  });
+  const task = await prisma.task.create({
+    data: {
+      organizationId: organization.id,
+      projectId: project.id,
+      title: 'P',
+      objective: 'B',
+      assigneeRole: 'CEO',
+      assigneeAgentId: agent.id,
+      outputSchemaId: 'ceo.delegation',
+    },
+  });
+  const run = await prisma.agentRun.create({
+    data: {
+      organizationId: organization.id,
+      projectId: project.id,
+      taskId: task.id,
+      agentId: agent.id,
+      agentConfigVersionId: version.id,
+      attempt: 1,
+      status: 'running',
+      idempotencyKey: `task:${task.id}`,
+      traceId: 'a'.repeat(32),
+      model: 'claude-haiku-5-5',
+      transport: 'fake',
+    },
+  });
+  return { organization, user, agent, version, project, task, run };
+}
+
 describe('database integrity', () => {
   it('rejects updates and deletes on AuditLog', async () => {
     const { organization } = await createOrgAndUser();
@@ -79,6 +129,67 @@ describe('database integrity', () => {
         },
       }),
     ).rejects.toThrow(/Invitation_email_lowercase/);
+  });
+
+  it('rejects UPDATE, DELETE and TRUNCATE on AgentEvent and CostRecord', async () => {
+    const { run } = await createRunGraph();
+    const event = await prisma.agentEvent.create({
+      data: { organizationId: run.organizationId, runId: run.id, traceId: 'a'.repeat(32), type: 'run.started', payload: {} },
+    });
+    const cost = await prisma.costRecord.create({
+      data: {
+        organizationId: run.organizationId,
+        projectId: run.projectId,
+        taskId: run.taskId,
+        runId: run.id,
+        agentId: run.agentId,
+        agentConfigVersionId: run.agentConfigVersionId,
+        model: 'claude-haiku-5-5',
+        transport: 'fake',
+        inputTokens: 1,
+        outputTokens: 1,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        costUsd: '0.000100',
+        costSource: 'transport_reported',
+      },
+    });
+    await expect(prisma.agentEvent.update({ where: { id: event.id }, data: { type: 'x' } })).rejects.toThrow(/append-only/);
+    await expect(prisma.agentEvent.delete({ where: { id: event.id } })).rejects.toThrow(/append-only/);
+    await expect(prisma.costRecord.update({ where: { id: cost.id }, data: { inputTokens: 2 } })).rejects.toThrow(
+      /append-only/,
+    );
+    await expect(prisma.costRecord.delete({ where: { id: cost.id } })).rejects.toThrow(/append-only/);
+    await expect(prisma.$executeRawUnsafe('TRUNCATE "AgentEvent"')).rejects.toThrow(/append-only/);
+    await expect(prisma.$executeRawUnsafe('TRUNCATE "CostRecord"')).rejects.toThrow(/append-only/);
+  });
+
+  it('rejects unknown event types and transports, and a task depending on itself', async () => {
+    const { run } = await createRunGraph();
+    await expect(
+      prisma.agentEvent.create({
+        data: { organizationId: run.organizationId, runId: run.id, traceId: 't', type: 'made.up', payload: {} },
+      }),
+    ).rejects.toThrow(/AgentEvent_type_check/);
+    await expect(
+      prisma.taskDependency.create({
+        data: { organizationId: run.organizationId, taskId: run.taskId, dependsOnTaskId: run.taskId },
+      }),
+    ).rejects.toThrow(/TaskDependency_not_self/);
+  });
+
+  it('enforces one job per idempotency key and one run per task attempt', async () => {
+    const { run } = await createRunGraph();
+    const job = {
+      organizationId: run.organizationId,
+      kind: 'run_task' as const,
+      payload: { taskId: run.taskId },
+      idempotencyKey: `task:${run.taskId}`,
+    };
+    await prisma.job.create({ data: job });
+    await expect(prisma.job.create({ data: job })).rejects.toMatchObject({ code: 'P2002' });
+    const { id: _id, createdAt: _c, updatedAt: _u, ...copy } = run;
+    await expect(prisma.agentRun.create({ data: copy })).rejects.toMatchObject({ code: 'P2002' });
   });
 
   it('refuses to reset a non-test database', async () => {

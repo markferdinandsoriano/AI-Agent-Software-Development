@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { AGENT_ROLES, isKnownModel, MODEL_PROVIDERS } from '../agents.ts';
+import { AGENT_SUSPENDED_REASONS } from '../orchestration.ts';
 import {
   hasDefinedValue,
   hasNoNullCharacters,
@@ -69,6 +70,11 @@ export const agentSchema = z.object({
   name: z.string(),
   role: z.enum(AGENT_ROLES),
   enabled: z.boolean(),
+  /** Set when the agent was archived (DELETE /agents/:id). Archived agents are read-only and receive no tasks. */
+  archivedAt: isoDateTimeSchema.nullable(),
+  /** Set by budget enforcement (which also sets enabled=false); cleared by PATCH { enabled: true }. */
+  suspendedAt: isoDateTimeSchema.nullable(),
+  suspendedReason: z.enum(AGENT_SUSPENDED_REASONS).nullable(),
   department: z.object({ id: z.uuid(), name: z.string() }),
   currentConfig: agentConfigVersionSchema,
   createdAt: isoDateTimeSchema,
