@@ -64,6 +64,13 @@ Monorepo, shared contract, PostgreSQL and Prisma with integrity constraints, ses
 ## Phase 3: Autonomous Project Planning
 Business Analyst, Product Manager and Engineering Lead workflows; requirements specification, prioritized backlog, epics and tasks with acceptance criteria, technical plan, dependency tracking; artifacts in object storage; Artifacts page.
 
+## Phase 4 follow-ups
+- A task blocked `no_eligible_agent` is not reassigned when an agent of its role is registered later; retry needs an assignee (the analysis's future work).
+- Cancelling a project closes the open pull requests of its non-running tasks in the database only; on GitHub those (crash leftovers) stay open until the next attempt supersedes them or someone closes them.
+- Install has registry network (`npm ci --ignore-scripts`): a registry mirror or a vendored cache would remove it (ADR 0010).
+- Coding runs are slow and costly compared to planning; measure the manual real run (cost, duration) and consider per-project caps.
+- Bare repositories under `WORKER_GIT_REPOS_DIR` are never deleted; add retention with project deletion when that exists.
+
 ## Phase 4: Autonomous Engineering
 Isolated execution sandboxes; GitHub App integration (repositories, branches, pushes, PRs, CI status, branch protection); frontend and backend coding agents; build and test execution; Repositories page.
 

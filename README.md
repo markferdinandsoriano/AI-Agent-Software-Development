@@ -82,12 +82,23 @@ The test and e2e helpers drop and recreate the `public` schema before each run. 
 | `WORKER_DEFAULT_DAILY_LIMIT_USD` | worker, api | `5.00` | Daily cost ceiling for agents whose configuration has no daily cost limit, enforced by the worker like an agent's own limit. The API reads it only to report effective limits on the Budget page and to refuse retries: **set the same value for both** |
 | `WORKER_DEFAULT_RUN_BUDGET_USD` | worker | `0.50` | `--max-budget-usd` for agents without a daily cost limit (with a limit, the remaining daily budget is used) |
 | `WORKER_RUN_TIMEOUT_SECONDS` | worker | `300` | Deadline for one run, including the corrective call (CEO and Business Analyst) |
-| `WORKER_PLANNING_RUN_TIMEOUT_SECONDS` | worker | `900` | The same deadline for Product Manager and Engineering Lead runs, whose outputs are large (a real Eng Lead call took 194 s) |
+| `WORKER_PLANNING_RUN_TIMEOUT_SECONDS` | worker | `900` | The same deadline for Product Manager, Engineering Lead and UI/UX runs, whose outputs are large (a real Eng Lead call took 194 s) |
 | `WORKER_HEARTBEAT_MS` | worker | `30000` | Lease renewal interval (100–30000). Each heartbeat also checks for an owner cancel, so it bounds how long a cancelled run keeps going (plus the CLI's 5 s kill grace). e2e uses 500 |
 | `WORKER_FAKE_DELAY_MS` | worker | `0` | Simulated latency per call for the `fake` transport |
 | `WORKER_HEALTH_PORT` / `WORKER_HEALTH_HOST` | worker | unset / `127.0.0.1` | When set, serves `GET /health` (200 while polling, 503 otherwise) |
 | `ARTIFACT_STORE_DRIVER` | worker, api | `filesystem` | Artifact store driver (ADR 0009). `s3` is reserved: both processes refuse to start with it |
 | `ARTIFACT_STORE_DIR` | worker, api | `<repo>/.data/artifacts` | Absolute root of the filesystem store. **Set the same value for both**: the worker writes (and creates the root, mode 0700, at startup; it exits 1 if it cannot write there), the API only reads. e2e uses `<repo>/.data/artifacts-e2e` |
+| `WORKER_SANDBOX_DRIVER` | worker | `podman` (`fake` under `NODE_ENV=test`) | Where install, build and test of agent code run (ADR 0010): `podman` (rootless; the worker checks it and pins the image by digest at startup, and exits 1 when it is unavailable) or `fake` (runs nothing; refused in production) |
+| `WORKER_SANDBOX_IMAGE` | worker | `docker.io/library/node:24-alpine` | Sandbox image, pulled once if missing and run by its digest |
+| `WORKER_SANDBOX_CONCURRENCY` | worker | `2` | Containers running at once (each up to 1 GB, 2 CPUs, 512 processes) |
+| `WORKER_SANDBOX_STEP_TIMEOUT_SECONDS` | worker | `300` | Limit of each install, build or test step; the container is killed and removed when it is exceeded |
+| `WORKER_FAKE_SANDBOX_DELAY_MS` | worker | `0` | Simulated duration of each `fake` sandbox step (e2e) |
+| `WORKER_GIT_PROVIDER` | worker | `local` | Where project repositories live (ADR 0011): `local` (bare repositories on the worker host; pushes to `main` are refused by a hook) or `github` (refused under `NODE_ENV=test`) |
+| `GITHUB_TOKEN` / `GITHUB_OWNER` | worker | unset | Required with `WORKER_GIT_PROVIDER=github`: a fine-grained token scoped to the owner's throwaway repositories (Administration, Contents, Pull requests, Commit statuses: read and write) and the user or organization that owns them. Read by the worker only; never logged, stored, given to agents, or put in a git URL or argv |
+| `WORKER_GIT_REPOS_DIR` | worker | `<repo>/.data/repos` | Absolute directory of the `local` provider's bare repositories |
+| `WORKER_WORKSPACE_DIR` | worker | `<repo>/.data/workspaces` | Absolute directory of run checkouts (`ws/<runId>`) and their git dirs (`git/<runId>`); each is deleted when its run ends, and leftovers at worker start |
+| `WORKER_CODING_RUN_TIMEOUT_SECONDS` | worker | `3600` | Whole deadline of a frontend or backend run: model calls, checks and merge |
+| `WORKER_CODING_CALL_TIMEOUT_SECONDS` | worker | `900` | Cap of one coding model call within that deadline |
 | `API_URL` | web | `http://127.0.0.1:4001` | Where the web server reaches the API |
 | `WEB_TRUST_PROXY` | web | unset (false) | Whether the web server forwards a client IP to the API. See below |
 
@@ -112,6 +123,8 @@ apps/web          Next.js dashboard (App Router, Server Components and Server Ac
 apps/worker       Polls the job queue and runs agents; the only process that calls a model
 packages/orchestration  Job queue, task state machine, budget enforcement, delegation to tasks
 packages/agent-runtime  Runs one agent task over a model transport (claude-cli, fake); validates output
+packages/execution-sandbox  Runs install, build and test of agent code in rootless Podman (or a fake); capped logs
+packages/git-provider   Git workspaces, diff guardrails, local bare repositories and GitHub; the project template
 packages/observability  Structured logging with run and trace ids, event payload capping
 packages/shared   Zod schemas and domain constants shared by api and web (the API contract)
 packages/database Prisma schema, migrations, embedded PostgreSQL runner, test DB reset
@@ -141,7 +154,11 @@ docs/             Architecture, decisions (ADRs), backlog, specs and plans
 - The organization daily limit (`dailyCostLimitUsd`, Budget page) is checked before every run and bounds each run's `--max-budget-usd`. The run that crosses it keeps its output, and every active project is then paused (audited with a system actor); nothing resumes automatically at UTC midnight, and resume is refused while the organization is still at its limit. Concurrent runs can overshoot by at most one run each.
 - Live updates (SSE) carry ids and statuses only and are not replayed: on reconnect a page refetches. Each API process keeps one PostgreSQL `LISTEN` connection; at most 10 streams per session, 20 per user, 100 per organization and 200 per API process (429 beyond, naming the cap).
 - Agent runs bill the owner's local Claude login through the `claude` CLI. The worker passes the CLI only `PATH`, `HOME`, `USER`, `LANG`, `TMPDIR` and `CLAUDE_CONFIG_DIR`; the CLI reads its credentials from `$HOME/.claude`.
-- The CEO, Business Analyst, Product Manager and Engineering Lead run (Phase 3). Delegations to UI/UX, frontend and backend roles, and the Eng Lead's engineering tasks for them, are recorded as blocked until Phase 4; security and QA until Phase 5. A plan whose PM or Eng Lead has no eligible agent fails the project; register the planning team first.
+- The CEO, Business Analyst, Product Manager and Engineering Lead plan (Phase 3); the Eng Lead's UI/UX, frontend and backend tasks run from Phase 4, behind a technical-plan approval when plan approval is on. Security and QA tasks stay blocked until Phase 5, and a task that depends on one is blocked too (it counts as done). An engineering task whose role has no eligible agent fails the project: register the UI/UX, frontend and backend agents before the Eng Lead runs. Projects that finished before Phase 4 keep their blocked engineering tasks.
+- Frontend and backend agents edit files only, through the `claude` CLI's file tools confined to their task workspace (a CLI permission policy, re-probed on CLI upgrades; ADR 0010). Everything they write runs only inside rootless Podman: install with registry network but no package scripts and no credentials, build and test with no network. Agents cannot change dependency manifests, lockfiles, CI or agent configuration files, and cannot add dependencies.
+- Pull requests merge automatically when install, build and test pass and their dependencies are merged (no human review or security gate before Phase 5). Merges into a repository happen one at a time; a branch that conflicts with a newer `main` is closed and the task runs again from the latest `main`. Cancelling a project never undoes a merge.
+- Each coding run's checkout needs about 300 MB for `node_modules` while it runs; it is deleted when the run ends. Bare repositories under `WORKER_GIT_REPOS_DIR` are kept (they are the record of the code).
+- With `WORKER_GIT_PROVIDER=github`, the worker won't start without `GITHUB_TOKEN` and `GITHUB_OWNER`, and a repository whose `main` cannot be protected (for example a private repository on a free plan) is not used: provisioning fails. The local provider needs neither.
 - Artifacts are stored on the local filesystem (ADR 0009), so the API and the worker must share a disk and the same `ARTIFACT_STORE_DIR`. The API only reads (it is given a get/exists-only reader): in a deployment, mount the store read-only for the API process and read-write only for the worker. Back the directory up with the database. A stored document that is missing or fails its sha256 check is never served. Objects of runs whose result was not accepted remain until `artifacts:gc` removes them (after 24 h). There is no retention or deletion of artifacts.
 - Downstream agents receive at most 48 KB of each upstream document and 128 KB in total (with a truncation marker; the full id index is always included), so an Eng Lead run can use about 35k input tokens. An agent with a small `maxTokensPerRun` will be suspended after such a run.
 - Re-enabling a suspended agent does not restart its blocked task by itself: an admin retries the task (`POST /tasks/:id/retry`). Cancel is final; a cancelled project cannot be resumed or retried.
