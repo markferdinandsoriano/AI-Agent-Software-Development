@@ -55,7 +55,15 @@ describe('POST /projects/:id/pause, /resume, /cancel', () => {
     const resumed = await control(owner, project.id, 'resume');
     expect(projectDetailSchema.parse(resumed.json())).toMatchObject({ status: 'active', pausedAt: null, pausedBy: null, pausedReason: null });
     expect((await control(owner, project.id, 'resume')).statusCode).toBe(200);
-    expect(await audits(owner.organizationId, 'project.resumed')).toHaveLength(1);
+    const resumeAudits = await audits(owner.organizationId, 'project.resumed');
+    expect(resumeAudits).toHaveLength(1);
+    expect(resumeAudits[0]!.metadata).toMatchObject({ from: 'paused', to: 'active' });
+
+    // The audit's `from` is the status found under the project lock (CR-7).
+    await control(owner, project.id, 'pause');
+    await control(owner, project.id, 'cancel');
+    const cancelAudits = await audits(owner.organizationId, 'project.cancelled');
+    expect(cancelAudits[0]!.metadata).toMatchObject({ from: 'paused', to: 'cancelled' });
   });
 
   it('cancels: nothing running → cancelled at once, with the canceller recorded', async () => {

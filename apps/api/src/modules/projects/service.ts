@@ -190,7 +190,6 @@ export async function controlProject(
   ip: string | null,
 ): Promise<ProjectDetail> {
   return prisma.$transaction(async (tx) => {
-    const before = await tx.project.findFirst({ where: { id, organizationId: ctx.organizationId }, select: { status: true } });
     const input = { organizationId: ctx.organizationId, projectId: id, userId: ctx.userId };
     const result = await runControl(() =>
       action === 'pause' ? pauseProject(tx, input) : action === 'resume' ? resumeProject(tx, input) : cancelProject(tx, input),
@@ -203,7 +202,7 @@ export async function controlProject(
         action: CONTROL_AUDIT[action],
         targetType: 'project',
         targetId: id,
-        metadata: { name: detail.name, from: before?.status ?? null, to: result.status },
+        metadata: { name: detail.name, from: result.from, to: result.status },
         ip,
       });
     }

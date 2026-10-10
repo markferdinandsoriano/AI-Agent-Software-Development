@@ -1,6 +1,14 @@
 import type { ServerResponse } from 'node:http';
 import type { PrismaClient } from '@aico/database';
-import { LIVE_STREAM_LIMITS, liveEventSchema, SESSION_ABSOLUTE_LIFETIME_MS, type StreamCloseReason } from '@aico/shared';
+import {
+  LIVE_STREAM_LIMITS,
+  liveEventSchema,
+  SESSION_ABSOLUTE_LIFETIME_MS,
+  type StreamCloseEvent,
+  streamCloseEventSchema,
+  type StreamCloseReason,
+  type StreamControlEvent,
+} from '@aico/shared';
 import { AppError } from '../../lib/errors.ts';
 
 /** What the hub needs from the LISTEN connection (`NotificationListener` from @aico/database). */
@@ -153,7 +161,12 @@ export class EventHub {
   }
 
   private resyncAll(): void {
-    for (const stream of this.streams) this.write(stream, `event: resync\ndata: {}\n\n`);
+    for (const stream of this.streams) this.writeControl(stream, 'resync', {});
+  }
+
+  /** Control frames (`resync`, `close`) share the stream with live events but carry no id: they are not events. */
+  private writeControl(stream: Stream, event: StreamControlEvent, data: StreamCloseEvent | Record<string, never>): void {
+    this.write(stream, `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   }
 
   private dispatch(payload: string): void {
@@ -183,7 +196,7 @@ export class EventHub {
 
   private end(stream: Stream, reason: StreamCloseReason): void {
     if (stream.closed) return;
-    this.write(stream, `event: close\ndata: ${JSON.stringify({ reason })}\n\n`);
+    this.writeControl(stream, 'close', streamCloseEventSchema.parse({ reason }));
     this.release(stream);
     stream.raw.end();
   }

@@ -220,7 +220,9 @@ describe('GET /events/stream', () => {
       expect(((await overProcess.response.json()) as { error: { details: unknown } }).error.details).toMatchObject({ cap: 'process', limit: 3 });
 
       await first.close();
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      // The server sees the socket close asynchronously: poll against a deadline.
+      const deadline = Date.now() + 3_000;
+      while (limited.hub.size !== 2 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
       expect(limited.hub.size).toBe(2);
       expect((await limited.open(owner)).response.status).toBe(200);
     } finally {
