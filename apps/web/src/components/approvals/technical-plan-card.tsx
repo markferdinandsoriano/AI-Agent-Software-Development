@@ -61,7 +61,7 @@ export function TechnicalPlanCard({
   const steps = nextSteps(payload.tasks, readiness?.policy ?? null);
   const noQaAgent = payload.tasks.some((task) => isTestPlanTask(task) && !task.runnable);
   const reviewerLine = readiness ? missingReviewerLine(readiness.missing) : null;
-  const cost = costNote(payload.tasks);
+  const cost = costNote(payload.tasks, readiness?.policy ?? null);
   const titleId = `approval-${approvalId}-title`;
   return (
     <article

@@ -131,8 +131,8 @@ describe('other vocabularies', () => {
     });
     expect(stopReasonSentence({ stoppedBecause: 'not_remediable', rounds: 0, maxRounds: 2, count: 1, role: 'BACKEND' }).lead).toBe('An agent can’t fix this.');
     expect(stopReasonSentence({ stoppedBecause: 'time_exhausted', rounds: 1, maxRounds: 2, count: 1, role: 'BACKEND' })).toEqual({
-      lead: 'The run ran out of time.',
-      rest: 'Too little of its time limit was left for another review or fix round, so 1 blocking defect is still open.',
+      lead: 'Time ran out.',
+      rest: 'Too little of the run’s time limit was left for another fix round and its reviews, so 1 blocking defect is still open.',
     });
     expect(stopReasonSentence({ stoppedBecause: 'org_budget', rounds: 0, maxRounds: 2, count: 2, role: 'BACKEND' }).rest).toBe('before a fix round, so 2 blocking defects are still open.');
   });

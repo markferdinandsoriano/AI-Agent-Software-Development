@@ -65,5 +65,8 @@ describe('technical-plan card wording (Phase 5 ux §8)', () => {
     );
     expect(costNote([t('BACKEND')])).toMatch(/^Approving starts paid runs for the backend agent\./);
     expect(costNote([t('QA', false)])).toBeNull();
+    expect(costNote([t('BACKEND')], { maxRounds: 2, reviewsOn: false })).toBe(
+      'Approving starts paid runs for the backend agent. No estimate is shown because cost depends on what each agent changes.',
+    );
   });
 });

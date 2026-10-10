@@ -108,6 +108,8 @@ export interface FailureContext {
   /** Only the task's latest run says what happens next. */
   latest?: boolean;
   taskStatus?: string;
+  /** Phase 5: a nested review run (`security_review`, `qa_review`) words its failures as a review's. */
+  purpose?: string;
   /** The task's blocked reason, when it is blocked (Phase 5 `review_unavailable` wording). */
   blockedReason?: string | null;
   /** Attempts the task has made so far, and its limit. */
@@ -136,6 +138,7 @@ function retryTail(context: FailureContext | undefined, conflict = false): strin
 function engineeringFailureText(
   run: {
     failureDetail?: string | null;
+    failureCategory?: string | null;
     failureMessage: string | null;
     guardrailReasons?: readonly GuardrailReasonInput[];
     failedStep?: string | null;
@@ -178,6 +181,9 @@ function engineeringFailureText(
         const lead = 'No enabled Security or QA agent could review the change (missing, disabled, suspended or at its daily limit), so the run stopped. Nothing was merged.';
         return context.manage ? `${lead} Register or enable one, then retry the task.` : lead;
       }
+      if (run.failureCategory === 'validation_error') {
+        return 'The change couldn’t be reviewed: it was too large to review, or a review’s output was invalid. Nothing was merged. Retrying runs the task again from the latest main.';
+      }
       return `A review agent didn’t respond or its model call failed. Nothing was merged.${retryTail(context)}`;
     case 'review_invalid':
       return 'A review agent’s output was invalid even after one correction, so the review couldn’t be used and the pull request was closed. Nothing was merged. Retrying runs the task again from the latest main.';
@@ -216,6 +222,11 @@ export function failureExplanation(
   context?: FailureContext,
 ): string | null {
   if (run.failureCategory === 'cancelled_by_owner') return run.costUnknown ? `${STOPPED_BY_CANCEL} ${STOPPED_CALL_COST}` : STOPPED_BY_CANCEL;
+  // A review run stopped by the system (its sibling review failed): the API's user-safe message says why.
+  if (run.status === 'cancelled' && run.failureCategory === null && run.failureMessage) return `Why it stopped: ${run.failureMessage}`;
+  if (isReviewPurpose(context?.purpose) && run.status === 'failed' && run.failureCategory === 'validation_error') {
+    return `Why it failed: The review couldn’t be used: the change was too large to review, or the agent’s output didn’t match the required format even after one correction.${run.failureMessage ? ` Details: ${run.failureMessage}` : ''}`;
+  }
   if (run.status === 'budget_exceeded') return 'Stopped by a budget limit. The output was not used.';
   if (run.status !== 'failed' && run.status !== 'timed_out') return null;
   const category = run.failureCategory;
@@ -233,6 +244,8 @@ export function needsInputExplanation(blocking?: number): string {
   const what = blocking === undefined ? 'blocking defects' : `${blocking} blocking ${blocking === 1 ? 'defect' : 'defects'}`;
   return `The run stopped with ${what} for an owner or admin to decide. It made no further model calls.`;
 }
+
+const isReviewPurpose = (purpose: string | undefined) => purpose === 'security_review' || purpose === 'qa_review';
 
 const LATER_PHASE = new Set<string>(LATER_PHASE_BLOCKED_REASONS);
 const LEGACY_PHASE_3 = 'role_not_runnable_until_phase_3';

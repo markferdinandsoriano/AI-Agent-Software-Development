@@ -284,7 +284,7 @@ export function stopReasonSentence(input: { stoppedBecause: QualityGateStopReaso
     case 'org_budget':
       return { lead: 'The organization hit its daily limit', rest: `before a fix round, so ${stillOpen}` };
     case 'time_exhausted':
-      return { lead: 'The run ran out of time.', rest: `Too little of its time limit was left for another review or fix round, so ${stillOpen}` };
+      return { lead: 'Time ran out.', rest: `Too little of the run’s time limit was left for another fix round and its reviews, so ${stillOpen}` };
     default:
       return { lead: '', rest: stillOpen.charAt(0).toUpperCase() + stillOpen.slice(1) };
   }

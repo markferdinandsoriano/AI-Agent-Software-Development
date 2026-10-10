@@ -126,7 +126,7 @@ export function RecentRuns({ runs, manage = false }: { runs: ActivityRun[]; mana
       <TableBody>
         {runs.map((run) => {
           const isOpen = open.has(run.id);
-          const explanation = failureExplanation(run, { role: run.agent.role }) ?? (run.status === 'needs_input' ? needsInputExplanation() : null);
+          const explanation = failureExplanation(run, { role: run.agent.role, purpose: run.purpose }) ?? (run.status === 'needs_input' ? needsInputExplanation() : null);
           const purpose = runPurposeWord(run.purpose);
           const parent = run.parentRunId ? byId.get(run.parentRunId) : undefined;
           const duration = formatDuration(run);

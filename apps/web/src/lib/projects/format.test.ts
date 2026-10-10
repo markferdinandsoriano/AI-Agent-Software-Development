@@ -215,6 +215,22 @@ describe('failureExplanation: engineering runs (Phase 4 ux §9)', () => {
       'it contains what looks like a secret (GitHub token) in src/config.ts, line 12. The value isn’t stored or shown; it contains what looks like a secret (JSON Web Token) in the agent’s summary. The value isn’t stored or shown; a QA agent may change only test files and documentation, but it changed src/app.ts. Nothing was pushed',
     );
   });
+  it('words review-run outcomes: a sibling stop, too large to review, and the coding run after it', () => {
+    expect(failureExplanation({ status: 'cancelled', failureCategory: null, failureMessage: 'Stopped because the other review of this round failed.' })).toBe(
+      'Why it stopped: Stopped because the other review of this round failed.',
+    );
+    expect(failureExplanation({ status: 'failed', failureCategory: 'validation_error', failureMessage: null }, { purpose: 'security_review' })).toBe(
+      'Why it failed: The review couldn’t be used: the change was too large to review, or the agent’s output didn’t match the required format even after one correction.',
+    );
+    expect(failureExplanation(run('review_unavailable', { failureCategory: 'validation_error' }), failed)).toBe(
+      'Why it failed: The change couldn’t be reviewed: it was too large to review, or a review’s output was invalid. Nothing was merged. Retrying runs the task again from the latest main.',
+    );
+  });
+  it('words a binary file and a secret in a file name (path only)', () => {
+    expect(failureExplanation(run('guardrail_rejected', { failureCategory: 'validation_error', guardrailReasons: [{ code: 'binary_file', path: 'a.bin' }, { code: 'secret_detected', path: 'api/src/[redacted]****.ts', ruleId: 'github_token' }] }))).toContain(
+      'it added a binary file (a.bin); only png, jpg, jpeg, gif, webp or ico images may be binary; it contains what looks like a secret (GitHub token) in api/src/[redacted]****.ts. The value isn’t stored or shown',
+    );
+  });
   it('explains a run waiting for a decision (§1.13)', () => {
     expect(runStatusBadge('needs_input')).toEqual({ label: 'Waiting for decision', variant: 'warning' });
     expect(needsInputExplanation()).toBe('The run stopped with blocking defects for an owner or admin to decide. It made no further model calls.');
