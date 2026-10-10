@@ -52,22 +52,21 @@ export function TaskOutputDisclosure({ projectId, task, delegatedTasks }: { proj
         Output
       </button>
       <div id={regionId} hidden={!open} aria-busy={load.state === 'loading' || undefined} className="pb-3">
+        {/* Mounted before any failure text, so the failure is announced (SC 4.1.3); loading stays silent. */}
+        <div role="status" className="empty:hidden">
+          {load.state === 'error' ? (
+            <p className="text-sm">{load.gone ? 'This output is no longer available.' : 'Couldn’t load this output.'}</p>
+          ) : null}
+        </div>
         {load.state === 'loading' ? (
           <div className="grid gap-2">
             <p className="text-sm text-muted-foreground">Loading output…</p>
             <Skeleton className="h-16" />
           </div>
-        ) : load.state === 'error' ? (
-          load.gone ? (
-            <p className="text-sm">This output is no longer available.</p>
-          ) : (
-            <div className="flex flex-wrap items-center gap-2">
-              <p className="text-sm">Couldn’t load this output.</p>
-              <Button variant="outline" size="sm" onClick={() => void fetchOutput()}>
-                Try again
-              </Button>
-            </div>
-          )
+        ) : load.state === 'error' && !load.gone ? (
+          <Button variant="outline" size="sm" className="mt-2" onClick={() => void fetchOutput()}>
+            Try again
+          </Button>
         ) : load.state === 'loaded' ? (
           <TaskOutput outputSchemaId={load.outputSchemaId} output={load.output} delegatedTasks={delegatedTasks} />
         ) : null}

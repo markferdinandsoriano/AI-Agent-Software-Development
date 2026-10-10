@@ -164,7 +164,7 @@ export default async function ApprovalsPage({ searchParams }: Props) {
 
   return (
     <>
-      <LiveRegion scope="approvals" snapshot={snapshot} />
+      <LiveRegion scope="approvals" snapshot={snapshot} resetKey={cursor.success ? cursor.data : ''} />
       <PageHeader title={TITLE} description={DESCRIPTION} />
       <div className="grid gap-6">
         <LiveLine className="-mt-4" />

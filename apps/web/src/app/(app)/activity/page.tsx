@@ -58,6 +58,15 @@ export default async function ActivityPage({ searchParams }: Props) {
   const filtered = Boolean(filters.agentId || filters.projectId || filters.status);
   const runningRuns = running.data.items;
   const recentRuns = recent.data.items;
+  const reset = {
+    resetKey: `${filters.agentId ?? ''}|${filters.projectId ?? ''}|${filters.status ?? ''}|${cursor.success ? cursor.data : ''}`,
+    resetMessage:
+      recentRuns.length === 0
+        ? filtered
+          ? 'No runs match these filters.'
+          : 'No runs to show.'
+        : `Showing ${recentRuns.length} ${recentRuns.length === 1 ? 'run' : 'runs'}.`,
+  };
   const snapshot = {
     running: runningRuns.map((run) => ({ id: run.id, agent: run.agent.name, task: run.taskTitle })),
     statuses: Object.fromEntries([...runningRuns, ...recentRuns].map((run) => [run.id, run.status])),
@@ -75,7 +84,7 @@ export default async function ActivityPage({ searchParams }: Props) {
 
   return (
     <>
-      <LiveRegion scope="activity" snapshot={snapshot} />
+      <LiveRegion scope="activity" snapshot={snapshot} {...reset} />
       <PageHeader title={TITLE} description={DESCRIPTION} />
       <div className="grid gap-6">
         <LiveLine className="-mt-4" />

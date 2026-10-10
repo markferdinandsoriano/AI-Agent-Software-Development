@@ -48,11 +48,16 @@ export default async function TaskBoardPage({ searchParams }: Props) {
   };
   const total = TASK_STATUSES.reduce((sum, status) => sum + counts[status], 0);
   const filtered = Boolean(filters.projectId || filters.agentId);
+  // A filter change replaces the cards on purpose: announce the result, not "new tasks".
+  const reset = {
+    resetKey: `${filters.projectId ?? ''}|${filters.agentId ?? ''}`,
+    resetMessage: total === 0 ? 'No tasks match these filters.' : `${total} ${total === 1 ? 'task' : 'tasks'}.`,
+  };
 
   if (total === 0 && !filtered) {
     return (
       <>
-        <LiveRegion scope="tasks" snapshot={snapshot} />
+        <LiveRegion scope="tasks" snapshot={snapshot} {...reset} />
         <PageHeader title={TITLE} description={DESCRIPTION} />
         <LiveLine className="-mt-4 mb-4" />
         <EmptyState
@@ -85,7 +90,7 @@ export default async function TaskBoardPage({ searchParams }: Props) {
 
   return (
     <>
-      <LiveRegion scope="tasks" snapshot={snapshot} />
+      <LiveRegion scope="tasks" snapshot={snapshot} {...reset} />
       <PageHeader title={TITLE} description={DESCRIPTION} />
       <div className="grid gap-4">
         <LiveLine className="-mt-4" />

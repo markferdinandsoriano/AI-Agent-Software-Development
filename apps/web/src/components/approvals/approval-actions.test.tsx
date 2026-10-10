@@ -68,6 +68,8 @@ describe('ApprovalActions', () => {
     expect(reason).not.toHaveAttribute('maxlength');
     await user.type(reason, 'Too broad.');
     expect(within(dialog).getByText('10 / 1,000 characters')).toBeInTheDocument();
+    expect(reason).toHaveAccessibleDescription(/10 \/ 1,000 characters$/);
+    expect(within(dialog).getByText('10 / 1,000 characters').closest('[aria-live]')).toBeNull();
     await user.keyboard('{Escape}');
     expect(trigger).toHaveFocus();
     await user.click(trigger);

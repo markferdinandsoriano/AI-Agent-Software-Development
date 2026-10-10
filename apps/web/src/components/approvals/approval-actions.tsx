@@ -86,10 +86,11 @@ function RejectDialog({
               value={reason}
               onChange={(event) => setReason(event.target.value)}
               data-reason-field={fieldId}
+              describedBy={`${fieldId}-count`}
               hint="Everyone in the organization can read this on the Approvals page. Up to 1,000 characters."
               errors={errorsFor(state, 'reason')}
             />
-            <p className={`text-xs tabular-nums ${tooLong ? 'text-destructive' : 'text-muted-foreground'}`}>
+            <p id={`${fieldId}-count`} className={`text-xs tabular-nums ${tooLong ? 'text-destructive' : 'text-muted-foreground'}`}>
               {count.format(length)} / 1,000 characters{tooLong ? ' — too long' : ''}
             </p>
           </div>

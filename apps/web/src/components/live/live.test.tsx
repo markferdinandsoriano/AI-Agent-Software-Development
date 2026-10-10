@@ -140,4 +140,43 @@ describe('LiveRegion announcements', () => {
     expect(screen.getByRole('status')).toBe(live);
     expect(live).toHaveTextContent('Updates stopped: the page couldn’t refresh.');
   });
+
+  it('merges a second change inside the clear window instead of replacing the first', async () => {
+    const { rerender } = render(<Page snap={running()} />);
+    const live = screen.getByRole('status');
+    rerender(<Page snap={snapshot('paused', [['r', 'Launch plan', 'running', null]])} />);
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    rerender(<Page snap={snapshot('paused', [['r', 'Launch plan', 'succeeded', null]])} />);
+    expect(live).toHaveTextContent('Project paused. “Launch plan” succeeded.');
+  });
+});
+
+describe('LiveRegion filter changes', () => {
+  const board = (ids: string[]) => ({ cards: ids.map((id) => ({ id, title: id, column: 'pending' })) });
+  function Board({ ids, filter }: { ids: string[]; filter: string }) {
+    return (
+      <LiveEventsProvider>
+        <LiveRegion scope="tasks" snapshot={board(ids)} resetKey={filter} resetMessage={`${ids.length} tasks.`} />
+      </LiveEventsProvider>
+    );
+  }
+
+  it('announces the filter result instead of treating the new cards as new tasks', () => {
+    const { rerender } = render(<Board ids={['a']} filter="" />);
+    const live = screen.getByRole('status');
+    rerender(<Board ids={['b', 'c']} filter="project=p" />);
+    expect(live).toHaveTextContent('2 tasks.');
+    expect(live).not.toHaveTextContent('new');
+  });
+
+  it('still diffs live changes within the same filters', () => {
+    const { rerender } = render(<Board ids={['a']} filter="project=p" />);
+    rerender(<Board ids={['a', 'b']} filter="project=p" />);
+    expect(screen.getByRole('status')).toHaveTextContent('1 new task.');
+  });
+
+  it('announces nothing for the first render of a filtered page', () => {
+    render(<Board ids={['a']} filter="project=p" />);
+    expect(screen.getByRole('status')).toHaveTextContent('');
+  });
 });

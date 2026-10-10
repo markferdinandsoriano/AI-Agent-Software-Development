@@ -7,6 +7,7 @@ import { AGENT_ROLE_LABELS, type BoardTask, type TaskStatusCounts } from '@aico/
 import { Badge, cn, Label, Select } from '@aico/ui';
 import { TaskStatusBadge } from '@/components/projects/status-badges';
 import { formatDateTime } from '@/lib/format';
+import { useMediaQuery } from '@/lib/use-media-query';
 import { taskAnchorId } from '@/lib/projects/format';
 import { BOARD_COLUMNS, type BoardColumn, type BoardColumnKey, blockedShortLabel, CARDS_PER_COLUMN, columnCount } from '@/lib/tasks/board';
 
@@ -117,6 +118,9 @@ export function TaskBoard({
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
+  // Only at md and up does the board scroll sideways; on phones it is neither a tab stop nor a region.
+  const wide = useMediaQuery('(min-width: 768px)');
+  const scrollRegion = wide ? ({ role: 'region', 'aria-label': 'Task board', tabIndex: 0 } as const) : {};
   return (
     <div className="grid gap-4">
       <div className="grid gap-1.5 md:hidden">
@@ -140,10 +144,7 @@ export function TaskBoard({
         </Select>
       </div>
       <div
-        role="region"
-        aria-label="Task board"
-        // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- the scrollable board must be keyboard reachable
-        tabIndex={0}
+        {...scrollRegion}
         className="grid gap-4 rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring md:flex md:items-start md:overflow-x-auto md:pb-2"
       >
         {BOARD_COLUMNS.map((column) => (

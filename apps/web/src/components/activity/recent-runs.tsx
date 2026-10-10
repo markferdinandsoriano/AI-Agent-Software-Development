@@ -29,13 +29,11 @@ async function fetchEvents(runId: string): Promise<Events> {
 function Timeline({ run, events, onRetry }: { run: ActivityRun; events: Events | undefined; onRetry: () => void }) {
   const loading = !events || events.state === 'loading';
   return (
-    <div
-      id={`run-${run.id}-events`}
-      role="region"
-      aria-label={`Events for ${run.agent.name}, attempt ${run.attempt}`}
-      aria-busy={loading || undefined}
-      className="grid gap-2 py-1"
-    >
+    <div id={`run-${run.id}-events`} role="group" aria-labelledby={`run-${run.id}-toggle`} aria-busy={loading || undefined} className="grid gap-2 py-1">
+      {/* Mounted before any failure text, so the failure is announced (SC 4.1.3); loading stays silent. */}
+      <div role="status" className="empty:hidden">
+        {events?.state === 'error' ? <p className="text-sm">Couldn’t load the events for this run.</p> : null}
+      </div>
       {loading ? (
         <>
           <p className="text-sm text-muted-foreground">Loading events…</p>
@@ -44,8 +42,7 @@ function Timeline({ run, events, onRetry }: { run: ActivityRun; events: Events |
           ))}
         </>
       ) : events.state === 'error' ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <p className="text-sm">Couldn’t load the events for this run.</p>
+        <div>
           <Button variant="outline" size="sm" onClick={onRetry}>
             Try again
           </Button>
@@ -137,6 +134,7 @@ export function RecentRuns({ runs }: { runs: ActivityRun[] }) {
               <TableRow className={explanation || isOpen ? 'border-b-0' : undefined}>
                 <TableRowHeader className="whitespace-nowrap">
                   <button
+                    id={`run-${run.id}-toggle`}
                     type="button"
                     aria-expanded={isOpen}
                     aria-controls={`run-${run.id}-events`}

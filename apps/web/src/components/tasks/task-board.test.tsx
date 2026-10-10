@@ -28,7 +28,12 @@ const card = (overrides: Partial<BoardTask> = {}): BoardTask => ({
 const zero: TaskStatusCounts = { pending: 0, awaiting_approval: 0, queued: 0, running: 0, succeeded: 0, failed: 0, blocked: 0, cancelled: 0 };
 const empty = { pending: [], queued: [], running: [], awaiting: [], blocked: [], done: [], failed: [] };
 
-beforeEach(() => replace.mockReset());
+let wide = true;
+beforeEach(() => {
+  replace.mockReset();
+  wide = true;
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: wide, media: query, addEventListener: () => {}, removeEventListener: () => {} }));
+});
 
 describe('TaskBoard', () => {
   it('renders seven labelled columns with API counts and cards linking to the task anchor', () => {
@@ -61,6 +66,13 @@ describe('TaskBoard', () => {
     expect(screen.getByRole('article', { name: 'Rejected one' })).toHaveTextContent('CancelledPlan rejected');
     expect(screen.getAllByText('No tasks.')).toHaveLength(4);
     expect(screen.getByText('Showing the newest 50 of 60. Filter by project or agent to see others.')).toBeInTheDocument();
+  });
+
+  it('is a focusable scroll region only at md and up', () => {
+    wide = false;
+    render(<TaskBoard columns={empty} counts={zero} initialColumn="pending" />);
+    expect(screen.queryByRole('region', { name: 'Task board' })).not.toBeInTheDocument();
+    expect(document.querySelector('[tabindex="0"]')).toBeNull();
   });
 
   it('shows one column at a time on phones through a labelled select that keeps the other filters', async () => {

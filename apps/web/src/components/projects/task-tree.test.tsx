@@ -237,9 +237,14 @@ describe('TaskTree', () => {
     const block = screen.getByRole('article', { name: 'Launch plan' });
     await expand(block);
     expect(await within(block).findByText('Couldn’t load this output.')).toBeInTheDocument();
+    const status = within(block).getByRole('status');
+    expect(status).toHaveTextContent('Couldn’t load this output.');
+    expect(within(block).getByRole('button', { name: 'Output' })).toHaveFocus();
     serveOutputs({});
     await userEvent.setup().click(within(block).getByRole('button', { name: 'Try again' }));
     expect(await within(block).findByText('This output is no longer available.')).toBeInTheDocument();
+    expect(within(block).getByRole('status')).toBe(status);
+    expect(within(block).queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
   });
 
   it('shows the plan-approval and cancellation status lines', () => {

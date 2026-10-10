@@ -189,7 +189,7 @@ test('the Task Board, Activity and Budget pages update live without polling', as
   const expand = recent.getByRole('button', { name: /^Events for the run started/ }).first();
   await expand.click();
   await expect(expand).toHaveAttribute('aria-expanded', 'true');
-  const timeline = page.getByRole('region', { name: /^Events for Bea Analyst, attempt 1$/ });
+  const timeline = page.getByRole('group', { name: /^Events for the run started/ });
   await expect(timeline).toContainText('Run started (attempt 1).');
   await expect(timeline).toContainText('Output accepted: it matches the required format.');
   for (const theme of ['Light', 'Dark'] as const) {

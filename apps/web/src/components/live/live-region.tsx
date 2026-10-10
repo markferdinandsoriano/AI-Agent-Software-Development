@@ -20,12 +20,23 @@ export const STOPPED_MESSAGE = 'Updates stopped: the page couldn’t refresh.';
 export const FALLBACK_MESSAGE = 'Live updates are unavailable. The page refreshes every 10 seconds.';
 export const RESTORED_MESSAGE = 'Live updates restored.';
 
-export type LiveRegionProps =
-  | { scope: 'project'; projectId: string; snapshot: StatusSnapshot | null }
-  | { scope: 'tasks'; snapshot: BoardSnapshot | null }
-  | { scope: 'activity'; snapshot: ActivitySnapshot | null }
-  | { scope: 'approvals'; snapshot: ApprovalsSnapshot | null }
-  | { scope: 'budget'; snapshot: BudgetSnapshot | null };
+interface Reset {
+  /**
+   * Identifies the user's filters (or page). When it changes the content was replaced on purpose, so nothing is
+   * diffed; `resetMessage` (the filter result, e.g. "12 tasks.") is announced instead.
+   */
+  resetKey?: string;
+  resetMessage?: string;
+}
+
+export type LiveRegionProps = Reset &
+  (
+    | { scope: 'project'; projectId: string; snapshot: StatusSnapshot | null }
+    | { scope: 'tasks'; snapshot: BoardSnapshot | null }
+    | { scope: 'activity'; snapshot: ActivitySnapshot | null }
+    | { scope: 'approvals'; snapshot: ApprovalsSnapshot | null }
+    | { scope: 'budget'; snapshot: BudgetSnapshot | null }
+  );
 
 function describe(props: LiveRegionProps, previous: unknown): string {
   if (!previous || !props.snapshot) return '';
@@ -51,15 +62,20 @@ function describe(props: LiveRegionProps, previous: unknown): string {
 export function LiveRegion(props: LiveRegionProps) {
   useLiveEvents(props.scope, props.scope === 'project' ? { projectId: props.projectId } : {});
   const signature = JSON.stringify(props.snapshot);
-  const [seen, setSeen] = useState({ signature, snapshot: props.snapshot as unknown });
+  const resetKey = props.resetKey ?? '';
+  const [seen, setSeen] = useState({ signature, resetKey, snapshot: props.snapshot as unknown });
   const [message, setMessage] = useState('');
-  if (seen.signature !== signature) {
-    setSeen({ signature, snapshot: props.snapshot });
-    if (seen.snapshot && props.snapshot) {
+  // A second message inside the clear window is appended, so the first one is not lost.
+  const announce = (next: string) => setMessage((current) => (current ? `${current} ${next}` : next));
+  if (seen.signature !== signature || seen.resetKey !== resetKey) {
+    setSeen({ signature, resetKey, snapshot: props.snapshot });
+    if (seen.resetKey !== resetKey) {
+      if (props.snapshot && props.resetMessage) announce(props.resetMessage);
+    } else if (seen.snapshot && props.snapshot) {
       const changes = describe(props, seen.snapshot);
-      if (changes) setMessage(changes);
+      if (changes) announce(changes);
     } else if (seen.snapshot && !props.snapshot && props.scope === 'project') {
-      setMessage(STOPPED_MESSAGE);
+      announce(STOPPED_MESSAGE);
     }
   }
 
@@ -67,8 +83,8 @@ export function LiveRegion(props: LiveRegionProps) {
   const [seenState, setSeenState] = useState(state);
   if (seenState !== state) {
     setSeenState(state);
-    if (state === 'fallback') setMessage(FALLBACK_MESSAGE);
-    else if (state === 'live' && seenState === 'fallback') setMessage(RESTORED_MESSAGE);
+    if (state === 'fallback') announce(FALLBACK_MESSAGE);
+    else if (state === 'live' && seenState === 'fallback') announce(RESTORED_MESSAGE);
   }
 
   useEffect(() => {
