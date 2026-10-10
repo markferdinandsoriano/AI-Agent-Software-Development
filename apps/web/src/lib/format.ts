@@ -110,8 +110,10 @@ export function describeAuditEntry(entry: AuditLogEntry): string {
     case AUDIT_ACTIONS.PROJECT_CANCELLED:
       return `${actor} cancelled ${projectTarget(text(m, 'name'))}`;
     case AUDIT_ACTIONS.TASK_RETRIED: {
-      const title = text(m, 'title');
-      return title ? `${actor} retried task “${title}”` : `${actor} retried a task`;
+      const title = text(m, 'taskTitle');
+      const project = text(m, 'projectName');
+      if (!title) return `${actor} retried a task`;
+      return project ? `${actor} retried task “${title}” in project “${project}”` : `${actor} retried task “${title}”`;
     }
     case AUDIT_ACTIONS.APPROVAL_APPROVED: {
       const project = text(m, 'projectName');

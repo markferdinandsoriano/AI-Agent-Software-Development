@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 import type { UsageTotals } from '@aico/shared';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableRowHeader } from '@aico/ui';
+import { Badge, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableRowHeader } from '@aico/ui';
 import { formatTokens, formatUsd, usdMicros } from '@/lib/projects/format';
 
 export interface BreakdownRow extends UsageTotals {
@@ -9,6 +9,7 @@ export interface BreakdownRow extends UsageTotals {
   name: string;
   href?: string;
   mono?: boolean;
+  archived?: boolean;
 }
 
 const NARROW_HIDDEN = 'hidden sm:table-cell';
@@ -40,9 +41,12 @@ export function BreakdownTable({ noun, rangeLabel, rows, totals, note }: { noun:
             <TableRow key={row.key}>
               <TableRowHeader className="[overflow-wrap:anywhere]">
                 {row.href ? (
-                  <Link href={row.href} className="underline underline-offset-4">
-                    {row.name}
-                  </Link>
+                  <span className="inline-flex flex-wrap items-center gap-1.5">
+                    <Link href={row.href} className="underline underline-offset-4">
+                      {row.name}
+                    </Link>
+                    {row.archived ? <Badge variant="neutral">Archived</Badge> : null}
+                  </span>
                 ) : row.mono ? (
                   <code className="text-xs">{row.name}</code>
                 ) : (

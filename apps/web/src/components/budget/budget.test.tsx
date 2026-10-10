@@ -92,6 +92,12 @@ describe('BreakdownTable', () => {
     expect(within(table).getAllByRole('rowheader').map((cell) => cell.textContent)).toEqual(['Gamma', 'Alpha', 'Beta', 'Total']);
     expect(within(table).getAllByRole('row').at(-1)).toHaveTextContent('Total400$1.200000');
   });
+  it('marks archived agents', () => {
+    render(
+      <BreakdownTable noun="agent" rangeLabel="today" rows={[{ ...zero, key: 'a', name: 'Old Bea', href: '/organization/agents/a', archived: true }]} totals={zero} />,
+    );
+    expect(screen.getByRole('rowheader', { name: /Old Bea/ })).toHaveTextContent('Old BeaArchived');
+  });
   it('replaces an empty table with one line', () => {
     render(<BreakdownTable noun="model" rangeLabel="today" rows={[]} totals={zero} />);
     expect(screen.getByText('No spend in this period.')).toBeInTheDocument();
