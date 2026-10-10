@@ -15,6 +15,7 @@ import {
   codeChangeArtifactSchema,
   engineerCodeChangeOutputSchema,
   findOutputAcceptanceIssues,
+  isDocumentationPath,
   outputJsonSchema,
   parseAgentOutput,
   uiUxDesignSpecOutputSchema,
@@ -105,6 +106,37 @@ describe('engineer.code_change v1', () => {
   it('requires a test when the task has acceptance criteria', () => {
     expect(findOutputAcceptanceIssues('engineer.code_change', { ...codeChange, testsAdded: [] }, { requireTests: true })).toHaveLength(1);
     expect(findOutputAcceptanceIssues('engineer.code_change', codeChange, { requireTests: true })).toEqual([]);
+  });
+
+  it('accepts no test when every changed path is documentation, and stays strict for any code change (R-3)', () => {
+    const noTests = { ...codeChange, testsAdded: [] };
+    const issues = (changedPaths?: string[]) => findOutputAcceptanceIssues('engineer.code_change', noTests, { requireTests: true, changedPaths });
+    expect(issues(['README.md'])).toEqual([]);
+    expect(issues(['api/README.md', 'docs/setup/guide.txt', 'web/CHANGELOG.md', 'README'])).toEqual([]);
+    expect(issues(['README.md', 'api/src/app.ts'])).toHaveLength(1);
+    expect(issues(['api/src/app.ts'])).toHaveLength(1);
+    // Without the real diff (or with an empty one) nothing proves the change is documentation only.
+    expect(issues(undefined)).toHaveLength(1);
+    expect(issues([])).toHaveLength(1);
+    expect(findOutputAcceptanceIssues('engineer.code_change', noTests, { requireTests: false, changedPaths: ['api/src/app.ts'] })).toEqual([]);
+  });
+
+  it.each([
+    ['README.md', true],
+    ['readme', true],
+    ['web/README.txt', true],
+    ['docs/architecture.png', true],
+    ['docs/a/b.ts', true],
+    ['NOTES.md', true],
+    ['api/src/notes.MD', true],
+    ['api/src/app.ts', false],
+    ['api/docs/x.ts', false],
+    ['api/src/readme.ts', false],
+    ['web/src/App.tsx', false],
+    ['mydocs/x.md', true],
+    ['mydocs/x.txt', false],
+  ])('isDocumentationPath(%s) is %s', (path, expected) => {
+    expect(isDocumentationPath(path)).toBe(expected);
   });
 
   it('parses the stored artifact with its delivery record, and the bare output', () => {

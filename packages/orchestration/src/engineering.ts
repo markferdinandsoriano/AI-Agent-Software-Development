@@ -32,6 +32,7 @@ import {
   type CheckRunTrigger,
   type DiffStat,
   type EngineerCodeChangeOutput,
+  findOutputAcceptanceIssues,
   type OutputAcceptanceContext,
   type PullRequestClosedReason,
   type PullRequestPhase,
@@ -222,6 +223,20 @@ export class EngineeringPipeline {
             };
           }
           outcome.guardrailReasons = [];
+          // With acceptance criteria the change names a test, unless git shows only documentation changed (R-3).
+          const testIssues = findOutputAcceptanceIssues('engineer.code_change', codeChange, {
+            requireTests: handoff.acceptanceCriteria.length > 0,
+            changedPaths: changes.map((c) => c.path ?? c.rawPath),
+          });
+          if (testIssues.length > 0) {
+            outcome.failureDetail = null;
+            outcome.failedStep = null;
+            return {
+              ok: false,
+              issues: testIssues,
+              failure: { category: 'validation_error', message: 'The change names no test file although it changes code.', retryable: false },
+            };
+          }
           const diffStats: DiffStat[] = changes.map((c) => ({
             path: c.path ?? c.rawPath,
             change: c.change,

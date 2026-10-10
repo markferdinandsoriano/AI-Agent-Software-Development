@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { FAKE_OUTPUTS, FakeTransport, type FakeResponder, objectiveFromPrompt } from '@aico/agent-runtime';
+import { FAKE_OUTPUTS, type FakeReply, FakeTransport, type FakeResponder, objectiveFromPrompt } from '@aico/agent-runtime';
 import { createPrismaClient, type Prisma } from '@aico/database';
 import { TEST_DATABASE_URL } from '@aico/database/testing';
 import { FakeSandboxRunner, type FakeSandboxResponder, limitSandboxConcurrency, type SandboxRunner, type SandboxRunRequest } from '@aico/execution-sandbox';
@@ -339,6 +339,40 @@ describe('corrections and failures of coding runs (AC-3, AC-11, REQ-22)', () => 
     const events = await prisma.agentEvent.findMany({ where: { runId: run.id, type: 'diff.rejected' } });
     expect(events.map((e) => (e.payload as { second: boolean }).second)).toEqual([false, true]);
     expect(s.mainLog()).toHaveLength(1);
+  });
+
+  it('a documentation-only change needs no test file: one call, merged (R-3)', async () => {
+    const s = await setup({
+      plan: onlyApi(),
+      respond: (r) =>
+        r.outputSchemaId === 'engineer.code_change'
+          ? { kind: 'files', files: { 'README.md': '# Project\n\nHow to run the briefs API.\n', 'docs/briefs.md': 'Briefs.\n' }, output: { summary: 's', approach: 'a', testsAdded: [], followUps: [] } }
+          : { kind: 'fixture' },
+    });
+    await s.orch.drain();
+    const task = await s.byKey('api');
+    expect(task.acceptanceCriteria.length).toBeGreaterThan(0);
+    expect(task.status).toBe('succeeded');
+    expect(s.transport.requests.filter((r) => r.outputSchemaId === 'engineer.code_change')).toHaveLength(1);
+    expect(await prisma.pullRequest.findFirstOrThrow({ where: { taskId: task.id } })).toMatchObject({ status: 'merged' });
+  });
+
+  it('a code change naming no test file gets one corrective call, checked against the real diff (R-3)', async () => {
+    const s = await setup({
+      plan: onlyApi(),
+      respond: (r): FakeReply =>
+        r.outputSchemaId === 'engineer.code_change'
+          ? !r.prompt.includes('<validation_errors>')
+            ? { kind: 'files', files: { 'README.md': '# Project\n', 'api/src/briefs.ts': 'export const briefs = [];\n' }, output: { summary: 's', approach: 'a', testsAdded: [], followUps: [] } }
+            : { kind: 'files', files: { 'api/src/briefs.test.ts': "import { it } from 'vitest';\nit('ok', () => {});\n" }, output: { summary: 's', approach: 'a', testsAdded: ['api/src/briefs.test.ts'], followUps: [] } }
+          : { kind: 'fixture' },
+    });
+    await s.orch.drain();
+    const task = await s.byKey('api');
+    const coding = s.transport.requests.filter((r) => r.outputSchemaId === 'engineer.code_change');
+    expect(coding).toHaveLength(2);
+    expect(coding[1]!.prompt).toContain('Name at least one test file you added or changed');
+    expect(task.status).toBe('succeeded');
   });
 
   it('a step that spent its whole limit waiting for a sandbox slot is check_infrastructure, retried, with no corrective call (CR-2)', async () => {

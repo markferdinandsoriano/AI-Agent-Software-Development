@@ -507,9 +507,25 @@ export interface OutputAcceptanceContext {
   referenceIds?: readonly string[];
   /**
    * Coding runs (Phase 4): the task has acceptance criteria, so `testsAdded` must name at least one test file (which
-   * the orchestrator then checks against the real diff).
+   * the orchestrator then checks against the real diff), unless `changedPaths` shows a documentation-only change.
    */
   requireTests?: boolean;
+  /**
+   * The paths the change really touches, from git (never the agent's claim). When every one is documentation
+   * (`isDocumentationPath`), no test is required. Absent or empty: nothing proves that, so the rule stays strict.
+   */
+  changedPaths?: readonly string[];
+}
+
+/**
+ * A documentation file, for the tests rule of coding runs: Markdown anywhere (`*.md`, `*.markdown`), a README with no
+ * extension or a plain-text one, or anything under the root `docs/`. Case-insensitive. Code files are never
+ * documentation, JSDoc-only edits included: they can break the build.
+ */
+export function isDocumentationPath(path: string): boolean {
+  const lower = path.toLowerCase();
+  const base = lower.split('/').at(-1) ?? '';
+  return /\.(md|markdown)$/.test(base) || /^readme(\.(txt|rst|adoc))?$/.test(base) || lower.startsWith('docs/');
 }
 
 const MISSING_REFERENCE_CONTEXT = '(root): The input artifacts this output must cite were not supplied, so its references cannot be checked.';
@@ -561,7 +577,8 @@ export function findOutputAcceptanceIssues(schemaId: AgentOutputSchemaId, output
       return issues;
     }
     case 'engineer.code_change': {
-      if (context.requireTests && (output as EngineerCodeChangeOutput).testsAdded.length === 0) {
+      const documentationOnly = (context.changedPaths?.length ?? 0) > 0 && (context.changedPaths ?? []).every(isDocumentationPath);
+      if (context.requireTests && !documentationOnly && (output as EngineerCodeChangeOutput).testsAdded.length === 0) {
         return ['testsAdded: Name at least one test file you added or changed for the acceptance criteria.'];
       }
       return [];

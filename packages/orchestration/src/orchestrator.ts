@@ -403,10 +403,10 @@ export class Orchestrator {
     started: StartedRun,
   ): Promise<{ ok: true; handoff: TaskHandoff; acceptanceContext: OutputAcceptanceContext } | { ok: false; result: AgentRunResult }> {
     const citesInputs = started.role === 'PRODUCT_MANAGER' || started.role === 'ENGINEERING_LEAD' || started.role === 'UI_UX';
-    // Coding runs: with acceptance criteria, the change must name a test (checked against the real diff, REQ-19).
-    const coding: OutputAcceptanceContext = isCodingRole(started.role) ? { requireTests: started.handoff.acceptanceCriteria.length > 0 } : {};
+    // Coding runs get no context here: their tests rule (with acceptance criteria, name a test unless the change is
+    // documentation only) needs the real diff, so the engineering pipeline applies it after collecting the change (R-3).
     if (started.inputArtifacts.length === 0) {
-      return { ok: true, handoff: started.handoff, acceptanceContext: citesInputs ? { referenceIds: [] } : coding };
+      return { ok: true, handoff: started.handoff, acceptanceContext: citesInputs ? { referenceIds: [] } : {} };
     }
     const loaded: ArtifactSource[] = [];
     for (const ref of started.inputArtifacts) {
@@ -448,7 +448,7 @@ export class Orchestrator {
     return {
       ok: true,
       handoff: { ...started.handoff, requiredInputs: { ...started.handoff.requiredInputs, artifacts } },
-      acceptanceContext: citesInputs ? { referenceIds: allowedReferenceIds(started.role, loaded) } : coding,
+      acceptanceContext: citesInputs ? { referenceIds: allowedReferenceIds(started.role, loaded) } : {},
     };
   }
 
