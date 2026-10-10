@@ -2,10 +2,11 @@ import { chmodSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { FAKE_OUTPUTS, FakeTransport, type FakeResponder } from '@aico/agent-runtime';
-import { type ArtifactStore, artifactStorageKey, type FilesystemArtifactStore, uuidv7 } from '@aico/artifact-store';
+import { type ArtifactStore, artifactStorageKey, type FilesystemArtifactStore, MAX_ARTIFACT_OBJECT_BYTES, uuidv7 } from '@aico/artifact-store';
 import { createPrismaClient } from '@aico/database';
 import { TEST_DATABASE_URL } from '@aico/database/testing';
 import { createLogger } from '@aico/observability';
+import { MAX_PLANNING_OUTPUT_BYTES } from '@aico/shared';
 import { createCompany, createProject, testArtifactStore, uniqueQueue } from '../test/fixtures.ts';
 import { cancelProject, decideApproval } from './control.ts';
 import { Orchestrator } from './orchestrator.ts';
@@ -221,12 +222,50 @@ describe('cross-artifact references (AC-7, REQ-14)', () => {
     if (started.kind !== 'started') throw new Error(started.kind);
     expect(started.role).toBe('PRODUCT_MANAGER');
     const honest = await orch.execute(started);
-    expect(honest.status).toBe('succeeded');
-    expect(await orch.completeRun(job!, started, { ...honest, output: fabricated })).toBe('failed');
+    expect(honest.result.status).toBe('succeeded');
+    expect(await orch.completeRun(job!, started, { ...honest, result: { ...honest.result, output: fabricated } })).toBe('failed');
     const pmTask = await taskFor('PRODUCT_MANAGER');
     expect(pmTask).toMatchObject({ status: 'failed', output: null });
     expect(await prisma.agentRun.findFirstOrThrow({ where: { taskId: pmTask.id } })).toMatchObject({ failureCategory: 'validation_error', retryable: false });
     expect(await prisma.artifact.count({ where: { taskId: pmTask.id } })).toBe(0);
+  });
+});
+
+describe('explicit completion inputs (CR-1)', () => {
+  it('fails a PM completion loudly when it is given no reference context, even for a valid output', async () => {
+    const { orch, taskFor } = await setup();
+    await orch.drain(2);
+    const [job] = await orch.claim(1);
+    const started = await orch.startRun(job!);
+    if (started.kind !== 'started') throw new Error(started.kind);
+    const executed = await orch.execute(started);
+    expect(executed.acceptanceContext.referenceIds).toEqual(['US-1', 'US-2', 'FR-1', 'FR-2', 'NFR-1']);
+    expect(executed.preflightBudget).toBeNull();
+    expect(await orch.completeRun(job!, started, { ...executed, acceptanceContext: {} })).toBe('failed');
+    const pmTask = await taskFor('PRODUCT_MANAGER');
+    expect(await prisma.agentRun.findFirstOrThrow({ where: { taskId: pmTask.id } })).toMatchObject({ failureCategory: 'validation_error', retryable: false });
+    expect(await prisma.artifact.count({ where: { taskId: pmTask.id } })).toBe(0);
+  });
+});
+
+describe('planning run deadline', () => {
+  it('gives PM and Eng Lead runs the longer planning deadline and every other role the default', async () => {
+    const store = testArtifactStore();
+    const orch = new Orchestrator({ prisma, transport: new FakeTransport(), artifactStore: store, logger, queue: uniqueQueue(), workerId: 'w', runTimeoutMs: 300_000, planningRunTimeoutMs: 900_000 });
+    expect(['CEO', 'BUSINESS_ANALYST', 'PRODUCT_MANAGER', 'ENGINEERING_LEAD'].map((role) => orch.runTimeoutMsFor(role as Role))).toEqual([300_000, 300_000, 900_000, 900_000]);
+    const company = await createCompany(prisma);
+    await createProject(prisma, { organizationId: company.organizationId, userId: company.userId, ceoId: company.ceo.id, queue: orch.queue });
+    await orch.drain(2);
+    const [job] = await orch.claim(1);
+    const started = await orch.startRun(job!);
+    if (started.kind !== 'started') throw new Error(started.kind);
+    expect(started.role).toBe('PRODUCT_MANAGER');
+    expect(started.handoff.limits.timeoutSeconds).toBe(900);
+    expect(new Orchestrator({ prisma, transport: new FakeTransport(), artifactStore: store, logger, queue: 'q', workerId: 'w' }).runTimeoutMsFor('ENGINEERING_LEAD')).toBe(900_000);
+  });
+
+  it('keeps the store read cap equal to the planning output cap (CR-6)', () => {
+    expect(MAX_ARTIFACT_OBJECT_BYTES).toBe(MAX_PLANNING_OUTPUT_BYTES);
   });
 });
 
@@ -265,6 +304,12 @@ describe('write ordering and orphans (AC-9)', () => {
     expect(pmTask).toMatchObject({ status: 'blocked', blockedReason: 'budget_exceeded' });
     expect(await prisma.artifact.count({ where: { taskId: pmTask.id } })).toBe(0);
     expect(await objectCount()).toBe(2);
+    // CR-2: the after-call check is labelled post.
+    const run = await prisma.agentRun.findFirstOrThrow({ where: { taskId: pmTask.id } });
+    expect((await prisma.agentEvent.findFirstOrThrow({ where: { runId: run.id, type: 'budget.blocked' } })).payload).toMatchObject({
+      phase: 'post',
+      reason: 'max_tokens_per_run',
+    });
   });
 });
 

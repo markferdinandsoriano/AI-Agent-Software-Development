@@ -79,6 +79,11 @@ export interface OrchestratorOptions {
   heartbeatMs?: number;
   /** Deadline for one run (both model calls). Default 300 s (A-6). */
   runTimeoutMs?: number;
+  /**
+   * Deadline for Product Manager and Engineering Lead runs, whose outputs are large (default 900 s): a real Eng Lead
+   * call took 194 s on haiku.
+   */
+  planningRunTimeoutMs?: number;
   /** Transport cap for agents without a daily limit (A-6). */
   defaultRunBudgetUsd?: string;
   /** Daily limit applied to agents without their own (WORKER_DEFAULT_DAILY_LIMIT_USD); null disables it. */
@@ -88,6 +93,7 @@ export interface OrchestratorOptions {
 export const DEFAULT_LEASE_MS = 120_000;
 export const DEFAULT_HEARTBEAT_MS = 30_000;
 export const DEFAULT_RUN_TIMEOUT_MS = 300_000;
+export const DEFAULT_PLANNING_RUN_TIMEOUT_MS = 900_000;
 /** Re-exported from @aico/shared (A-7: the API reports the same default limit the worker enforces). */
 export { DEFAULT_DAILY_LIMIT_USD, DEFAULT_RUN_BUDGET_USD };
 /**
@@ -144,16 +150,21 @@ export interface StartedRun {
   handoff: TaskHandoff;
   /** Latest artifact of each succeeded dependency, in planning precedence order (REQ-9). */
   inputArtifacts: InputArtifactRef[];
+}
+
+/** What `execute` hands to `completeRun` (CR-1): the runtime result plus what completion must re-check against. */
+export interface ExecutedRun {
+  result: AgentRunResult;
   /**
-   * Set by `execute` once the input artifacts are loaded: the ids this output may cite (REQ-5). Completion re-runs the
-   * acceptance checks with it (REQ-14).
+   * The ids this output may cite, from the loaded input artifacts (REQ-5); `{}` for roles that cite nothing. Completion
+   * re-runs the acceptance checks with it (REQ-14): a PM or Eng Lead output without reference ids fails closed.
    */
-  acceptanceContext?: OutputAcceptanceContext;
+  acceptanceContext: OutputAcceptanceContext;
   /**
-   * Set by `execute` when the assembled prompt alone is estimated over the agent's maxTokensPerRun (P1): the run ends
+   * Set when the assembled prompt alone was estimated over the agent's maxTokensPerRun (P1): the run ends
    * budget_exceeded (max_tokens_per_run) with no model call, and the agent is suspended like after an over-limit call.
    */
-  preflightBudget?: { estimatedTokens: number };
+  preflightBudget: { estimatedTokens: number } | null;
 }
 
 export type StartOutcome = StartedRun | { kind: 'finished' | 'skipped' | 'lost' | 'deferred' | 'cancelled' };
@@ -184,6 +195,7 @@ export class Orchestrator {
   private readonly leaseMs: number;
   private readonly heartbeatMs: number;
   private readonly runTimeoutMs: number;
+  private readonly planningRunTimeoutMs: number;
   private readonly defaultRunBudgetUsd: string;
   private readonly defaultDailyLimitUsd: string | null;
 
@@ -197,6 +209,7 @@ export class Orchestrator {
     this.leaseMs = options.leaseMs ?? DEFAULT_LEASE_MS;
     this.heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
     this.runTimeoutMs = options.runTimeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
+    this.planningRunTimeoutMs = options.planningRunTimeoutMs ?? DEFAULT_PLANNING_RUN_TIMEOUT_MS;
     this.defaultRunBudgetUsd = options.defaultRunBudgetUsd ?? DEFAULT_RUN_BUDGET_USD;
     this.defaultDailyLimitUsd = options.defaultDailyLimitUsd === undefined ? DEFAULT_DAILY_LIMIT_USD : options.defaultDailyLimitUsd;
   }
@@ -253,14 +266,19 @@ export class Orchestrator {
           }
         });
     }, this.heartbeatMs);
-    let result: AgentRunResult;
+    let executed: ExecutedRun;
     try {
-      result = await this.execute(started, controller.signal);
+      executed = await this.execute(started, controller.signal);
     } finally {
       clearInterval(heartbeat);
       shutdown?.removeEventListener('abort', onShutdown);
     }
-    return this.completeRun(job, started, result);
+    return this.completeRun(job, started, executed);
+  }
+
+  /** The run deadline for a role: PM and Eng Lead runs get the longer planning deadline. */
+  runTimeoutMsFor(role: AgentRole): number {
+    return role === 'PRODUCT_MANAGER' || role === 'ENGINEERING_LEAD' ? this.planningRunTimeoutMs : this.runTimeoutMs;
   }
 
   /**
@@ -268,24 +286,27 @@ export class Orchestrator {
    * transaction. An input that is missing, tampered or unreadable fails the run `storage_error` (not retryable)
    * before any model call (REQ-13).
    */
-  async execute(started: StartedRun, signal: AbortSignal = new AbortController().signal): Promise<AgentRunResult> {
+  async execute(started: StartedRun, signal: AbortSignal = new AbortController().signal): Promise<ExecutedRun> {
     const loaded = await this.loadInputs(started);
-    if (!loaded.ok) return loaded.result;
-    started.acceptanceContext = loaded.acceptanceContext;
+    if (!loaded.ok) return { result: loaded.result, acceptanceContext: {}, preflightBudget: null };
+    const { acceptanceContext } = loaded;
     if (started.maxTokensPerRun !== null) {
       const estimatedTokens = estimatePromptTokens({ role: started.role, systemInstructions: started.systemInstructions, handoff: loaded.handoff });
       if (estimatedTokens > started.maxTokensPerRun) {
-        started.preflightBudget = { estimatedTokens };
         return {
-          status: 'failed',
-          failure: { category: 'policy_violation', message: 'The prompt is larger than the agent allows per run.', retryable: false },
-          calls: [],
-          events: [],
-          costUnknown: false,
+          result: {
+            status: 'failed',
+            failure: { category: 'policy_violation', message: 'The prompt is larger than the agent allows per run.', retryable: false },
+            calls: [],
+            events: [],
+            costUnknown: false,
+          },
+          acceptanceContext,
+          preflightBudget: { estimatedTokens },
         };
       }
     }
-    return runAgentTask({
+    const result = await runAgentTask({
       handoff: loaded.handoff,
       acceptanceContext: loaded.acceptanceContext,
       role: started.role,
@@ -293,9 +314,10 @@ export class Orchestrator {
       model: started.model,
       transport: this.transport,
       maxBudgetUsd: started.budgetUsd,
-      timeoutMs: this.runTimeoutMs,
+      timeoutMs: this.runTimeoutMsFor(started.role),
       signal,
     });
+    return { result, acceptanceContext, preflightBudget: null };
   }
 
   private async loadInputs(
@@ -637,7 +659,7 @@ export class Orchestrator {
       acceptanceCriteria: task.acceptanceCriteria,
       limits: {
         maxIterations: MAX_MODEL_CALLS,
-        timeoutSeconds: Math.round(this.runTimeoutMs / 1000),
+        timeoutSeconds: Math.round(this.runTimeoutMsFor(task.assigneeRole) / 1000),
         maxTokens: input.maxTokens,
         maxCostUsd: input.budgetUsd,
       },
@@ -650,9 +672,10 @@ export class Orchestrator {
    * Records the run's cost and events, applies the post-call budget check, and accepts, retries or fails the
    * task. Without the lease, or for a task already terminal, only cost and events are recorded (idempotent).
    */
-  async completeRun(job: ClaimedJob, started: StartedRun, result: AgentRunResult): Promise<ProcessOutcome> {
-    const { result: checked, stored } = await this.prepareAcceptance(started, result);
-    const outcome = await this.recordCompletion(job, started, checked, stored);
+  async completeRun(job: ClaimedJob, started: StartedRun, executed: ExecutedRun): Promise<ProcessOutcome> {
+    const { result } = executed;
+    const { result: checked, stored } = await this.prepareAcceptance(started, result, executed.acceptanceContext);
+    const outcome = await this.recordCompletion(job, started, checked, stored, executed.preflightBudget);
     if (result.calls.length > 0) await this.enforceOrganizationLimit(started.organizationId, result);
     return outcome;
   }
@@ -667,11 +690,12 @@ export class Orchestrator {
   private async prepareAcceptance(
     started: StartedRun,
     result: AgentRunResult,
+    acceptanceContext: OutputAcceptanceContext,
   ): Promise<{ result: AgentRunResult; stored: StoredArtifact | null }> {
     if (result.status !== 'succeeded') return { result, stored: null };
     const schemaId = started.handoff.expectedOutput.schemaId;
     const log = runLogger(this.logger, { organizationId: started.organizationId, runId: started.runId, traceId: started.traceId });
-    const check = validateAgentOutput(schemaId, result.output, started.acceptanceContext ?? {});
+    const check = validateAgentOutput(schemaId, result.output, acceptanceContext);
     if (!check.ok) {
       log.warn({ issueCount: check.issues.length }, 'Output failed the orchestrator re-check');
       return {
@@ -712,7 +736,13 @@ export class Orchestrator {
     }
   }
 
-  private async recordCompletion(job: ClaimedJob, started: StartedRun, result: AgentRunResult, stored: StoredArtifact | null): Promise<ProcessOutcome> {
+  private async recordCompletion(
+    job: ClaimedJob,
+    started: StartedRun,
+    result: AgentRunResult,
+    stored: StoredArtifact | null,
+    preflightBudget: ExecutedRun['preflightBudget'],
+  ): Promise<ProcessOutcome> {
     const log = runLogger(this.logger, { organizationId: started.organizationId, runId: started.runId, traceId: started.traceId });
     const outcome = await this.prisma.$transaction(async (tx): Promise<ProcessOutcome> => {
       const locked = await lockJob(tx, job.id);
@@ -759,13 +789,13 @@ export class Orchestrator {
         const limit = started.dailyLimitUsd === null ? null : new Prisma.Decimal(started.dailyLimitUsd);
         budgetReason = checkPostCall({ runTokens, maxTokensPerRun: started.maxTokensPerRun, spentTodayUsd: spent, dailyLimitUsd: limit });
         budgetPayload = { runTokens, maxTokensPerRun: started.maxTokensPerRun, spentTodayUsd: spent.toFixed(6), dailyLimitUsd: started.dailyLimitUsd };
-      } else if (started.preflightBudget) {
+      } else if (preflightBudget) {
         budgetReason = 'max_tokens_per_run';
-        budgetPayload = { phase: 'pre', estimatedTokens: started.preflightBudget.estimatedTokens, maxTokensPerRun: started.maxTokensPerRun };
+        budgetPayload = { estimatedTokens: preflightBudget.estimatedTokens, maxTokensPerRun: started.maxTokensPerRun };
       }
       const suspendForBudget = async () => {
         if (!budgetReason) return;
-        await writeEvents(tx, eventCtx, [{ type: 'budget.blocked', payload: { phase: 'post', scope: 'agent', reason: budgetReason, ...budgetPayload } }]);
+        await writeEvents(tx, eventCtx, [{ type: 'budget.blocked', payload: { scope: 'agent', reason: budgetReason, ...budgetPayload, phase: preflightBudget ? 'pre' : 'post' } }]);
         await suspendAgent(tx, { organizationId: started.organizationId, agentId: started.agentId, reason: budgetReason, runId: started.runId, projectId: started.projectId });
       };
 
@@ -802,8 +832,8 @@ export class Orchestrator {
       if (budgetReason) {
         await finishRun({
           status: 'budget_exceeded',
-          failureMessage: started.preflightBudget
-            ? `The prompt is about ${started.preflightBudget.estimatedTokens} tokens, over the agent's limit of ${started.maxTokensPerRun} per run; no model call was made.`
+          failureMessage: preflightBudget
+            ? `The prompt is about ${preflightBudget.estimatedTokens} tokens, over the agent's limit of ${started.maxTokensPerRun} per run; no model call was made.`
             : budgetReason === 'max_tokens_per_run'
               ? `The run used ${String(budgetPayload.runTokens)} tokens, over the agent's limit of ${started.maxTokensPerRun}.`
               : 'The run pushed the agent over its daily cost limit.',
