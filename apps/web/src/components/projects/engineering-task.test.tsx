@@ -95,7 +95,7 @@ describe('StatusBanner: technical plans (Phase 4 ux §7.1)', () => {
   it('shows no banner when the card renders on the page', () => {
     const payload = { summary: 'S', technicalPlanArtifactId: approvalId, engineeringLead: { id: approvalId, name: 'Eli Lead' }, tasks: [] };
     const { container } = render(
-      <StatusBanner project={project({ pendingApprovalId: approvalId, pendingApproval: { id: approvalId, kind: 'technical_plan', payload }, tasks: awaiting() })} manage />,
+      <StatusBanner project={project({ pendingApprovalId: approvalId, pendingApproval: { id: approvalId, kind: 'technical_plan', createdAt: '2026-10-10T09:00:00.000Z', payload }, tasks: awaiting() })} manage />,
     );
     expect(container).toBeEmptyDOMElement();
   });

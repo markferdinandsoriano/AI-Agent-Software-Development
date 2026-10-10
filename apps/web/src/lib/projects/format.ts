@@ -1,6 +1,6 @@
 import { isCodingRole, LATER_PHASE_BLOCKED_REASONS, type AgentRole, type ProjectStatus, type RunFailureCategory, type RunStatus, type TaskStatus } from '@aico/shared';
-import { formatLimit } from '../repositories/format';
-import { failedStepFromMessage, guardrailReasonText } from '../runs/engineering';
+import { formatLimit, stepLabel } from '../repositories/format';
+import { guardrailReasonText } from '../runs/engineering';
 
 export type StatusVariant = 'neutral' | 'outline' | 'success' | 'warning' | 'destructive';
 export interface StatusBadge {
@@ -131,19 +131,25 @@ function retryTail(context: FailureContext | undefined, conflict = false): strin
 
 /** Engineering failures told apart by `failureDetail` (Phase 4 ux §9.1–9.2); null for other details. */
 function engineeringFailureText(
-  run: { failureDetail?: string | null; failureMessage: string | null; guardrailReasons?: readonly { code: string; path?: string | undefined }[] },
+  run: {
+    failureDetail?: string | null;
+    failureMessage: string | null;
+    guardrailReasons?: readonly { code: string; path?: string | undefined }[];
+    failedStep?: string | null;
+  },
   context: FailureContext | undefined,
 ): string | null {
-  const step = failedStepFromMessage(run.failureMessage);
+  // The step comes from the contract's `failedStep`; the message is shown only as "Details".
+  const step = run.failedStep ? stepLabel(run.failedStep) : null;
   switch (run.failureDetail) {
     case 'guardrail_rejected':
       return `The agent’s change was rejected before it was committed, even after one correction: ${guardrailReasonText(run.guardrailReasons ?? [])}. Nothing was pushed, so main is unchanged. Retrying runs the task again from the latest main.`;
     case 'checks_failed': {
-      const lead = step ? `${step.step} ${step.verb === 'timed out' ? 'timed out' : 'failed'}` : 'A check failed';
+      const lead = step ? `${step} failed` : 'A check failed';
       return `${lead} on the agent’s change, and failed again after one correction. Nothing was merged.${retryTail(context)}`;
     }
     case 'check_infrastructure':
-      return `${step ? step.step : 'A check'} couldn’t run (the package registry or container runtime was unavailable). Nothing was merged.${retryTail(context)}`;
+      return `${step ?? 'A check'} couldn’t run (the package registry or container runtime was unavailable). Nothing was merged.${retryTail(context)}`;
     case 'merge_conflict':
       return `The change conflicted with work merged into main while this task ran, so its pull request was closed.${retryTail(context, true)}`;
     case 'provider_unavailable':
@@ -186,6 +192,7 @@ export function failureExplanation(
     failureDetail?: string | null;
     guardrailReasons?: readonly { code: string; path?: string | undefined }[];
     runTimeoutSeconds?: number | null;
+    failedStep?: string | null;
   },
   context?: FailureContext,
 ): string | null {

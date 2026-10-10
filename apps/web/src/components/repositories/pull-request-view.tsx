@@ -137,7 +137,12 @@ export function MergeStateSection({ pr, manage }: { pr: PullRequestDetail; manag
       <p className={PROSE}>
         <span className="font-medium">Status:</span> {mergeShort(pr.mergeState)}. <MergeSentence pr={pr} manage={manage} />
       </p>
-      <ol aria-label="Steps to merge" className="grid gap-1.5 text-sm">
+      {pr.status === 'merged' && (pr.project.status === 'cancelled' || pr.project.status === 'cancelling') ? (
+        <p className="text-sm">This change stays in main: cancelling a project doesn’t undo merges.</p>
+      ) : null}
+      {/* role="list": Safari drops list semantics from styled lists. */}
+      {/* eslint-disable-next-line jsx-a11y/no-redundant-roles */}
+      <ol role="list" aria-label="Steps to merge" className="grid gap-1.5 text-sm">
         {steps.map((step) => (
           <li key={step.label} className="flex items-start gap-2">
             <StepIcon state={step.state} />
@@ -275,8 +280,12 @@ export function AgentSummary({ pr }: { pr: PullRequestDetail }) {
         )}
       </div>
       {pr.codeChangeArtifactId ? (
-        <Link href={`/artifacts/${pr.codeChangeArtifactId}`} aria-label={`Read the code change for “${pr.task.title}”`} className={`w-fit text-sm ${LINK}`}>
-          Read the code change
+        <Link
+          href={`/artifacts/${pr.codeChangeArtifactId}`}
+          aria-label={pr.codeChangeArtifactVersion ? `Code change, version ${pr.codeChangeArtifactVersion}, for “${pr.task.title}”` : `Code change for “${pr.task.title}”`}
+          className={`w-fit text-sm ${LINK}`}
+        >
+          {pr.codeChangeArtifactVersion ? `Code change, version ${pr.codeChangeArtifactVersion}` : 'Code change'}
         </Link>
       ) : null}
     </section>

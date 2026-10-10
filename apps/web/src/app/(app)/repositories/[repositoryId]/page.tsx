@@ -139,7 +139,7 @@ export default async function RepositoryPage(props: Props) {
           </span>
         }
         actions={
-          <OpenOnGitHub provider={repository.provider} url={repository.externalUrl} label={`Open ${repository.name} on GitHub`} className="w-full sm:w-auto" />
+          <OpenOnGitHub provider={repository.provider} url={repository.externalUrl} subject={repository.name} className="w-full sm:w-auto" />
         }
       />
       <div className="grid min-w-0 gap-6">

@@ -1,5 +1,3 @@
-import { stepLabel } from '../repositories/format';
-
 /**
  * Engineering-run wording shared by run events (Phase 4 ux §10) and failure explanations (§9). Paths are
  * agent-chosen: they are only ever interpolated as text.
@@ -27,10 +25,3 @@ export function guardrailReasonText(reasons: readonly { code: string; path?: str
   return reasons.length === 0 ? 'it broke a change rule' : reasons.map(guardrailPhrase).join('; ');
 }
 
-/** "Install", "Build" or "Test" and how it ended, read from the orchestrator's message ("Build failed …"); null when absent. */
-export function failedStepFromMessage(message: string | null): { step: string; verb: string } | null {
-  const match = /^(Install|Build|Test) (failed|timed out|could not run)\b/.exec(message ?? '');
-  if (!match) return null;
-  const verb = match[2] === 'could not run' ? 'couldn’t run' : (match[2] as string);
-  return { step: stepLabel((match[1] as string).toLowerCase()), verb };
-}

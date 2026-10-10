@@ -64,6 +64,7 @@ export function run(taskId: string, overrides: Partial<ProjectRun> = {}): Projec
     failureDetail: null,
     guardrailReasons: [],
     runTimeoutSeconds: null,
+    failedStep: null,
     createdAt: at,
     ...overrides,
   };

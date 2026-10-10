@@ -67,13 +67,17 @@ describe('PullRequestTable and BranchList (ux §4.2–4.3)', () => {
 });
 
 describe('OpenOnGitHub (ux §0.4)', () => {
-  it('appears only for the github provider with an API URL, opening a new tab', () => {
-    const { rerender } = render(<OpenOnGitHub provider="local" url={null} label="Open repo on GitHub" />);
+  it('appears only for the github provider with an https github.com URL, its name starting with the visible text', () => {
+    const { rerender } = render(<OpenOnGitHub provider="local" url={null} subject="pull request #5" />);
     expect(screen.queryByRole('link')).not.toBeInTheDocument();
-    rerender(<OpenOnGitHub provider="local" url="https://github.com/o/r" label="Open repo on GitHub" />);
+    rerender(<OpenOnGitHub provider="local" url="https://github.com/o/r" subject="pull request #5" />);
     expect(screen.queryByRole('link')).not.toBeInTheDocument();
-    rerender(<OpenOnGitHub provider="github" url="https://github.com/o/r" label="Open repo on GitHub" />);
-    const link = screen.getByRole('link', { name: 'Open repo on GitHub (opens in a new tab)' });
+    for (const url of ['javascript:alert(1)', 'http://github.com/o/r', 'https://evil.example/o/r', 'https://github.com.evil.example/o/r', 'not a url']) {
+      rerender(<OpenOnGitHub provider="github" url={url} subject="pull request #5" />);
+      expect(screen.queryByRole('link'), url).not.toBeInTheDocument();
+    }
+    rerender(<OpenOnGitHub provider="github" url="https://github.com/o/r/pull/5" subject="pull request #5" />);
+    const link = screen.getByRole('link', { name: 'Open on GitHub (opens in a new tab): pull request #5' });
     expect(link).toHaveAttribute('target', '_blank');
     expect(link).toHaveAttribute('rel', 'noopener noreferrer');
     expect(link).toHaveTextContent('Open on GitHub');
@@ -86,7 +90,9 @@ describe('ChecksSection (ux §5.4)', () => {
     const first = [checkRun({ step: 'install', createdAt: '2026-10-10T09:00:00.000Z' }), checkRun({ step: 'build', status: 'failed', exitCode: 2, summary: 'tsc failed.', createdAt: '2026-10-10T09:01:00.000Z' })];
     const fixed = passedChecks(sha('c'), 'corrected').map((run) => ({ ...run, createdAt: run.createdAt.replace('T09', 'T10') }));
     render(<ChecksSection checkRuns={[...first, ...fixed]} pullRequestId={pr} prStatus="open" running={false} />);
-    expect(screen.getByRole('heading', { level: 3, name: /^Checks on commit ccccccc \(full SHA c+\) \(current, after the agent’s fix\)$/ })).toBeInTheDocument();
+    const heading = screen.getByRole('heading', { level: 3, name: 'Checks on commit ccccccc (current, after the agent’s fix)' });
+    expect(within(heading).getByText('ccccccc')).toHaveAttribute('title', sha('c'));
+    expect(screen.getByText(`Full commit SHA: ${sha('c')}`)).toHaveClass('sr-only');
     const current = screen.getByRole('region', { name: 'Checks on commit ccccccc' });
     expect(within(current).getAllByRole('row')).toHaveLength(4);
     const download = within(current).getByRole('link', { name: 'Download log: Install, passed, commit ccccccc' });
@@ -104,6 +110,9 @@ describe('ChecksSection (ux §5.4)', () => {
   it('says which step is running, and that there are no checks yet', () => {
     const { rerender } = render(<ChecksSection checkRuns={[checkRun({ logSizeBytes: 262_000 })]} pullRequestId={uuid()} prStatus="open" running />);
     expect(screen.getByText('Build is running.')).toBeInTheDocument();
+    // Only the contract's flag says a log was cut, never its size.
+    expect(screen.queryByText(/Logs over 256 KB/)).not.toBeInTheDocument();
+    rerender(<ChecksSection checkRuns={[checkRun({ logSizeBytes: 1000, logTruncated: true })]} pullRequestId={uuid()} prStatus="open" running />);
     expect(screen.getByText('Logs over 256 KB keep their first and last parts; the file marks where text was removed.')).toBeInTheDocument();
     rerender(<ChecksSection checkRuns={[]} pullRequestId={uuid()} prStatus="open" running={false} />);
     expect(screen.getByText('No checks have run on this pull request yet.')).toBeInTheDocument();
@@ -154,6 +163,7 @@ describe('MergeStateSection (ux §5.3)', () => {
       'Status: Waiting for dependencies. Checks passed. This pull request merges after “Build the briefs API” is merged.',
     );
     expect(screen.getByRole('link', { name: '“Build the briefs API”' })).toHaveAttribute('href', `/projects/${pr.project.id}#task-${dependency.id}`);
+    expect(screen.getByRole('list', { name: 'Steps to merge' })).toHaveAttribute('role', 'list');
     const steps = within(screen.getByRole('list', { name: 'Steps to merge' })).getAllByRole('listitem');
     expect(steps.map((step) => step.textContent)).toEqual([
       'Checks pass on the branch — Done',
@@ -167,7 +177,12 @@ describe('MergeStateSection (ux §5.3)', () => {
     const merged = pullRequestDetail({ status: 'merged', mergeState: 'merged', mergedSha: sha('e'), mergedAt: '2026-10-10T10:00:00.000Z', checkRuns: passedChecks() });
     const { unmount } = render(<MergeStateSection pr={merged} manage={false} />);
     expect(screen.getByText('Status:').parentElement).toHaveTextContent('Status: Merged. Merged into main Oct 10, 2026, 10:00 AM UTC as commit eeeeeee.');
+    expect(screen.queryByText(/This change stays in main/)).not.toBeInTheDocument();
     unmount();
+    const cancelled = { ...merged, project: { ...merged.project, status: 'cancelled' as const } };
+    const again = render(<MergeStateSection pr={cancelled} manage={false} />);
+    expect(screen.getByText('This change stays in main: cancelling a project doesn’t undo merges.')).toBeInTheDocument();
+    again.unmount();
     const newer = { id: uuid(), number: 6, status: 'open' as const, attempt: 2 };
     render(<MergeStateSection pr={pullRequestDetail({ status: 'closed', mergeState: 'closed_conflict', otherAttempts: [newer] })} manage />);
     expect(screen.getByText('Status:').parentElement).toHaveTextContent(
@@ -200,7 +215,7 @@ describe('PullRequestAbout and AgentSummary (ux §5.1, §5.6)', () => {
   });
 
   it('renders the agent’s account as text with the caveat, and checks its test list against the commit', () => {
-    const pr = pullRequestDetail({ codeChangeArtifactId: uuid() });
+    const pr = pullRequestDetail({ codeChangeArtifactId: uuid(), codeChangeArtifactVersion: 2 });
     const { container } = render(<AgentSummary pr={pr} />);
     expect(
       screen.getByText(
@@ -215,6 +230,8 @@ describe('PullRequestAbout and AgentSummary (ux §5.1, §5.6)', () => {
     expect(tests[0]).not.toHaveTextContent('not in this commit');
     expect(tests[1]).toHaveTextContent('api/src/ghost.test.ts — not in this commit');
     expect(screen.getByText('None listed.')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Read the code change for “Build the briefs API”' })).toHaveAttribute('href', `/artifacts/${pr.codeChangeArtifactId}`);
+    const link = screen.getByRole('link', { name: 'Code change, version 2, for “Build the briefs API”' });
+    expect(link).toHaveAttribute('href', `/artifacts/${pr.codeChangeArtifactId}`);
+    expect(link).toHaveTextContent(/^Code change, version 2$/);
   });
 });

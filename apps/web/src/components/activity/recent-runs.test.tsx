@@ -38,6 +38,7 @@ const activity = (overrides: Partial<ActivityRun> = {}): ActivityRun => ({
   failureDetail: null,
   guardrailReasons: [],
   runTimeoutSeconds: null,
+  failedStep: null,
   createdAt: '2026-10-10T09:00:00.000Z',
   ...overrides,
 });

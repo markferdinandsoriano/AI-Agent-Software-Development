@@ -105,11 +105,11 @@ export default async function ProjectPage({ params }: Props) {
         <LiveLine className="-mt-4" />
         <StatusBanner project={project} manage={manage} />
         {technicalPlan ? (
-          <section aria-label="Technical plan waiting for approval">
+          <section>
             <TechnicalPlanCard
               approvalId={technicalPlan.id}
               project={project}
-              createdAt={null}
+              createdAt={technicalPlan.createdAt}
               payload={technicalPlan.payload}
               manage={manage}
               spend={limits ? { spentTodayUsd: limits.organizationSpentTodayUsd, limitUsd: limits.organizationDailyLimitUsd } : null}

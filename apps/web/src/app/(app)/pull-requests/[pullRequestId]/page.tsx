@@ -75,7 +75,7 @@ export default async function PullRequestPage({ params }: Props) {
             </span>
           </span>
         }
-        actions={<OpenOnGitHub provider={pr.repository.provider} url={pr.externalUrl} label={`Open pull request #${pr.number} on GitHub`} className="w-full sm:w-auto" />}
+        actions={<OpenOnGitHub provider={pr.repository.provider} url={pr.externalUrl} subject={`pull request #${pr.number}`} className="w-full sm:w-auto" />}
       />
       <div className="grid min-w-0 gap-8">
         <LiveLine className="-mt-6" />

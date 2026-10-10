@@ -128,6 +128,7 @@ describe('failureExplanation: engineering runs (Phase 4 ux §9)', () => {
     failureDetail,
     guardrailReasons: [] as { code: string; path?: string }[],
     runTimeoutSeconds: 3600,
+    failedStep: null as string | null,
     ...extra,
   });
   const queued = { latest: true, taskStatus: 'queued', attempts: 1, maxAttempts: 3, manage: true, role: 'BACKEND' as const };
@@ -141,16 +142,17 @@ describe('failureExplanation: engineering runs (Phase 4 ux §9)', () => {
   });
   it('names the failed step and what happens next, for owners and viewers', () => {
     const message = "Build failed (exit code 2) on the agent's change, also after the correction.";
-    expect(failureExplanation(run('checks_failed', { failureMessage: message }), queued)).toBe(
+    expect(failureExplanation(run('checks_failed', { failureMessage: message, failedStep: 'build' }), queued)).toBe(
       `Why it failed: Build failed on the agent’s change, and failed again after one correction. Nothing was merged. The task runs again automatically (attempt 2 of 3). Details: ${message}`,
     );
-    expect(failureExplanation(run('checks_failed', { failureMessage: 'Test timed out on the agent.' }), failed)).toBe(
-      'Why it failed: Test timed out on the agent’s change, and failed again after one correction. Nothing was merged. No attempts are left. An owner or admin can retry the task. Details: Test timed out on the agent.',
+    // The step comes from the contract's `failedStep`, never from the message text.
+    expect(failureExplanation(run('checks_failed', { failureMessage: 'Build failed on the agent.', failedStep: 'test' }), failed)).toBe(
+      'Why it failed: Test failed on the agent’s change, and failed again after one correction. Nothing was merged. No attempts are left. An owner or admin can retry the task. Details: Build failed on the agent.',
     );
-    expect(failureExplanation(run('checks_failed'), { ...failed, manage: false })).toBe(
+    expect(failureExplanation(run('checks_failed', { failureMessage: null, failedStep: null }), { ...failed, manage: false })).toBe(
       'Why it failed: A check failed on the agent’s change, and failed again after one correction. Nothing was merged. No attempts are left.',
     );
-    expect(failureExplanation(run('check_infrastructure', { failureMessage: 'Install could not run in the sandbox.' }))).toBe(
+    expect(failureExplanation(run('check_infrastructure', { failureMessage: 'Install could not run in the sandbox.', failedStep: 'install' }))).toBe(
       'Why it failed: Install couldn’t run (the package registry or container runtime was unavailable). Nothing was merged. Details: Install could not run in the sandbox.',
     );
   });

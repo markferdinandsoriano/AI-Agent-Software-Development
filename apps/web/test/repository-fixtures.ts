@@ -37,6 +37,7 @@ export function checkRun(overrides: Partial<CheckRun> = {}): CheckRun {
     trigger: 'initial',
     timeoutSeconds: 300,
     logSizeBytes: 12 * 1024,
+    logTruncated: false,
     createdAt: at,
     ...overrides,
   };
@@ -80,7 +81,7 @@ export function pullRequestDetail(overrides: Partial<PullRequestDetail> = {}): P
   return {
     ...base,
     repository: { id: base.repositoryId, name: 'spring-launch', provider: 'local', defaultBranch: 'main', externalUrl: null },
-    project: { id: uuid(), name: 'Spring launch' },
+    project: { id: uuid(), name: 'Spring launch', status: 'active' },
     runId: uuid(),
     maxAttempts: 3,
     traceIds: ['FR-1', 'ST-1'],
@@ -88,6 +89,7 @@ export function pullRequestDetail(overrides: Partial<PullRequestDetail> = {}): P
     dependencies: [],
     otherAttempts: [],
     codeChangeArtifactId: null,
+    codeChangeArtifactVersion: null,
     stepTimeoutSeconds: 300,
     baseSha: sha('d'),
     body: 'Task: Build the briefs API',

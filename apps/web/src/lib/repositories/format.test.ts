@@ -36,6 +36,7 @@ const check = (overrides: Partial<CheckRun> = {}): CheckRun => ({
   trigger: 'initial',
   timeoutSeconds: 300,
   logSizeBytes: 2048,
+  logTruncated: false,
   createdAt: `2026-10-10T09:00:${String(n).padStart(2, '0')}.000Z`,
   ...overrides,
 });

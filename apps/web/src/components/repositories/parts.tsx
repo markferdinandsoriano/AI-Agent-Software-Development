@@ -53,16 +53,27 @@ export function Sha({ sha, full = false, prefix = true }: { sha: string; full?: 
   );
 }
 
+/** Only https links to github.com are ever rendered, whatever the API sent (defence in depth). */
+export function isGitHubUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' && parsed.hostname === 'github.com';
+  } catch {
+    return false;
+  }
+}
+
 /**
- * "Open on GitHub" (§0.4): only for the github provider with an API-given URL, never from agent text. Opens a new tab
- * and says so to screen readers.
+ * "Open on GitHub" (§0.4): only for the github provider with an API-given https github.com URL, never from agent
+ * text. Its accessible name starts with the visible text (SC 2.5.3), then says it opens a new tab and what it opens.
  */
-export function OpenOnGitHub({ provider, url, label, className }: { provider: string; url: string | null; label: string; className?: string }): ReactNode {
-  if (provider !== 'github' || !url) return null;
+export function OpenOnGitHub({ provider, url, subject, className }: { provider: string; url: string | null; subject: string; className?: string }): ReactNode {
+  if (provider !== 'github' || !url || !isGitHubUrl(url)) return null;
   return (
     <Button variant="outline" asChild className={className}>
-      <a href={url} target="_blank" rel="noopener noreferrer" aria-label={`${label} (opens in a new tab)`}>
-        Open on GitHub
+      <a href={url} target="_blank" rel="noopener noreferrer">
+        Open on GitHub{' '}
+        <span className="sr-only">(opens in a new tab): {subject}</span>
         <ExternalLink aria-hidden="true" className="size-4" />
       </a>
     </Button>
