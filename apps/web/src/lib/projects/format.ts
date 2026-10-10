@@ -122,3 +122,6 @@ export function outcomeNote(
   }
   return null;
 }
+
+/** The id of a task block on the project page (target of in-page task links). */
+export const taskAnchorId = (taskId: string) => `task-${taskId}`;

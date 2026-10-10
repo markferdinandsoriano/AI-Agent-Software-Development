@@ -1,8 +1,7 @@
 'use client';
 
 import type { MouseEvent, ReactNode } from 'react';
-
-export const taskAnchorId = (taskId: string) => `task-${taskId}`;
+import { taskAnchorId } from '@/lib/projects/format';
 
 /** In-page link to a task block: moves focus to the block (tabIndex=-1) and scrolls it into view. */
 export function TaskLink({ taskId, children }: { taskId: string; children: ReactNode }) {

@@ -2,11 +2,11 @@ import Link from 'next/link';
 import { Fragment, type ReactNode } from 'react';
 import { AGENT_ROLE_LABELS, isTerminalTaskStatus, type ProjectDetail, type ProjectRun, type ProjectTask } from '@aico/shared';
 import { Badge } from '@aico/ui';
-import { formatUsd, sumUsd } from '@/lib/projects/format';
+import { formatUsd, sumUsd, taskAnchorId } from '@/lib/projects/format';
 import { BlockedNote } from './blocked-note';
 import { RunHistory } from './run-history';
 import { TaskStatusBadge } from './status-badges';
-import { taskAnchorId, TaskLink } from './task-link';
+import { TaskLink } from './task-link';
 import { TaskOutput } from './task-output';
 
 const PROSE = 'max-w-prose whitespace-pre-wrap text-sm [overflow-wrap:anywhere]';
