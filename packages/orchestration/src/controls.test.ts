@@ -552,6 +552,36 @@ describe('organization daily limit', () => {
     expect((await starting).kind).toBe('started');
   });
 
+  it('defers a start whose organization gained a limit after the unlocked peek, spending no attempt (sec S1)', async () => {
+    const transport = new FakeTransport();
+    const { orch, project: p, task: t, job, organizationId } = await setup({}, orchestrator(transport));
+    const [claimed] = await orch.claim(1);
+    // Hold the project row so startRun stops at lockProject, after its peek saw no limit.
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let locked!: () => void;
+    const isLocked = new Promise<void>((resolve) => (locked = resolve));
+    const holder = prisma.$transaction(async (db) => {
+      await db.$queryRaw`SELECT id FROM "Project" WHERE id = ${p.id}::uuid FOR NO KEY UPDATE`;
+      locked();
+      await released;
+    });
+    await isLocked;
+    const starting = orch.startRun(claimed!);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await prisma.organization.update({ where: { id: organizationId }, data: { dailyCostLimitUsd: '10.00' } });
+    release();
+    await holder;
+    expect((await starting).kind).toBe('deferred');
+    expect(await prisma.job.findUniqueOrThrow({ where: { id: job.id } })).toMatchObject({ status: 'queued', attempts: 0 });
+    expect(await prisma.agentRun.count({ where: { taskId: t.id } })).toBe(0);
+    expect(transport.requests).toHaveLength(0);
+    // The next claim takes the organization lock in order and starts normally.
+    await makeDue(orch.queue);
+    const [again] = await orch.claim(1);
+    expect((await orch.startRun(again!)).kind).toBe('started');
+  });
+
   it('keeps the crossing run’s output and pauses every active project (AC-14)', async () => {
     const transport = new FakeTransport({ respond: replies({ kind: 'fixture', costUsd: '0.020000' }) });
     const { orch, project: p, task: t, organizationId, userId, ceo } = await setup(

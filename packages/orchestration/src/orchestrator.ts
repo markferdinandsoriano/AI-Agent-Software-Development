@@ -76,6 +76,8 @@ export const DEFAULT_RUN_TIMEOUT_MS = 300_000;
 export { DEFAULT_DAILY_LIMIT_USD, DEFAULT_RUN_BUDGET_USD };
 /** A job claimed for a paused project goes back in line this far ahead, its attempt refunded (REQ-4). */
 export const PAUSED_DEFER_MS = 30_000;
+/** A start that raced an organization limit being set is retried this soon (sec S1). */
+export const LIMIT_RACE_DEFER_MS = 2_000;
 
 const TX_OPTIONS = { timeout: 15_000, maxWait: 10_000 } as const;
 const LEASE_EXPIRED_MESSAGE = 'The worker running this attempt stopped responding (lease expired); the task will be retried.';
@@ -231,8 +233,19 @@ export class Orchestrator {
       // keeping organization → project order), so each sees the others' spend and running runs (sec M3). Without
       // one, no organization lock is taken (perf F2).
       const orgPeek = await tx.organization.findUniqueOrThrow({ where: { id: job.organizationId }, select: { dailyCostLimitUsd: true } });
-      if (orgPeek.dailyCostLimitUsd !== null) await lockOrganizationRow(tx, job.organizationId);
+      const orgLocked = orgPeek.dailyCostLimitUsd !== null;
+      if (orgLocked) await lockOrganizationRow(tx, job.organizationId);
       await lockProject(tx, ref.projectId);
+      // A limit set between the unlocked peek and here would let this start skip the serialization above, and the
+      // organization lock cannot be taken now (after the project). Put the job back briefly, attempt refunded; the
+      // next claim takes the locks in order (sec S1).
+      if (!orgLocked) {
+        const recheck = await tx.organization.findUniqueOrThrow({ where: { id: job.organizationId }, select: { dailyCostLimitUsd: true } });
+        if (recheck.dailyCostLimitUsd !== null) {
+          await requeueJob(tx, job.id, { delayMs: LIMIT_RACE_DEFER_MS, refundAttempt: true });
+          return { kind: 'deferred' as const };
+        }
+      }
       const task = await tx.task.findUniqueOrThrow({
         where: { id: job.taskId },
         include: { project: true, assignee: { include: { currentConfigVersion: true } } },
