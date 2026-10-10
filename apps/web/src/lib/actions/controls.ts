@@ -105,12 +105,16 @@ function retryErrorState(error: ApiError, agent: { id: string | null; name: stri
       if (state === 'archived') {
         return withLink('This agent is archived. Assign the work to another agent.', { href: '/organization', label: 'Open Organization' });
       }
+      if (state === 'unassigned') {
+        return withLink('No agent can take this task. Assign the work to an enabled agent.', { href: '/organization', label: 'Open Organization' });
+      }
       const message =
         state === 'disabled'
           ? 'The assigned agent is disabled. Enable it first.'
           : state === 'suspended'
             ? 'The assigned agent is suspended. Re-enable it first.'
-            : `Can’t retry: ${agent.name} is disabled, suspended or archived. Re-enable it, then try again.`;
+            : // Missing or unknown state (an older or newer API): the generic wording.
+              `Can’t retry: ${agent.name} is disabled, suspended or archived. Re-enable it, then try again.`;
       return agent.id ? withLink(message, { href: `/organization/agents/${agent.id}`, label: `Open ${agent.name}` }) : formErrorState(message, {});
     }
     case 'AGENT_BUDGET_EXCEEDED': {

@@ -121,6 +121,12 @@ describe('retryTaskAction', () => {
     ['archived', 'This agent is archived. Assign the work to another agent.', { href: '/organization', label: 'Open Organization' }],
     ['disabled', 'The assigned agent is disabled. Enable it first.', { href: `/organization/agents/${agentId}`, label: 'Open Bea Analyst' }],
     ['suspended', 'The assigned agent is suspended. Re-enable it first.', { href: `/organization/agents/${agentId}`, label: 'Open Bea Analyst' }],
+    ['unassigned', 'No agent can take this task. Assign the work to an enabled agent.', { href: '/organization', label: 'Open Organization' }],
+    [
+      'something_new',
+      'Can’t retry: Bea Analyst is disabled, suspended or archived. Re-enable it, then try again.',
+      { href: `/organization/agents/${agentId}`, label: 'Open Bea Analyst' },
+    ],
   ])('words an unavailable agent that is %s', async (agentState, message, link) => {
     failWith('AGENT_UNAVAILABLE', { reason: 'agent_unavailable', agentState });
     expect(await retryTaskAction(idleState, retryForm())).toEqual({ status: 'error', message, fieldErrors: {}, values: {}, link });
