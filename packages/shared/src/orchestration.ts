@@ -9,6 +9,13 @@ import type { AgentRole } from './agents.ts';
 export const PROJECT_STATUSES = ['active', 'paused', 'cancelling', 'cancelled', 'completed', 'failed'] as const;
 export type ProjectStatus = (typeof PROJECT_STATUSES)[number];
 
+/**
+ * Why a retry's agent cannot run: 409 AGENT_UNAVAILABLE `details.agentState`. `unassigned`: the task has no
+ * agent, or the agent has no current configuration.
+ */
+export const UNAVAILABLE_AGENT_STATES = ['unassigned', 'archived', 'disabled', 'suspended'] as const;
+export type UnavailableAgentState = (typeof UNAVAILABLE_AGENT_STATES)[number];
+
 /** Why a project is paused: an owner/admin paused it, or the orchestrator did when the organization limit was reached. */
 export const PROJECT_PAUSED_REASONS = ['owner', 'org_budget_exceeded'] as const;
 export type ProjectPausedReason = (typeof PROJECT_PAUSED_REASONS)[number];

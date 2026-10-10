@@ -485,6 +485,18 @@ describe('retry', () => {
     expect(disabledError).toMatchObject({ details: { agentState: 'disabled' } });
     expect(disabledError.message).toBe('The assigned agent is disabled. Enable the agent first.');
 
+    // No assignee (startRun blocks such a task agent_unavailable): not "archived" (CR-11).
+    const unassigned = await failedProject();
+    await prisma.task.update({ where: { id: unassigned.ba.id }, data: { assigneeAgentId: null } });
+    const unassignedError = await retry(unassigned.organizationId, unassigned.ba.id);
+    expect(unassignedError).toMatchObject({ code: 'AGENT_UNAVAILABLE', details: { reason: 'agent_unavailable', agentState: 'unassigned' } });
+    expect(unassignedError.message).toBe('No agent can take this task. Assign the work to an enabled agent.');
+
+    // An agent without a current configuration version cannot run either.
+    const unconfigured = await failedProject();
+    await prisma.agent.update({ where: { id: unconfigured.ba.assigneeAgentId! }, data: { currentConfigVersionId: null } });
+    expect((await retry(unconfigured.organizationId, unconfigured.ba.id)).details).toMatchObject({ agentState: 'unassigned' });
+
     // The BA spent 0.018 on its two calls; lowering its limit below that leaves it over without a suspension.
     const overAgent = await failedProject();
     await prisma.agentConfigVersion.updateMany({ where: { agentId: overAgent.ba.assigneeAgentId! }, data: { dailyCostLimitUsd: '0.01' } });

@@ -8,6 +8,7 @@ import {
   type ProjectStatus,
   TASK_MAX_ATTEMPTS,
   type TaskStatus,
+  type UnavailableAgentState,
 } from '@aico/shared';
 import { checkPreCall, effectiveDailyLimit, orgLimitReached } from './budget.ts';
 import { lockOrganizationRow, orgSpentTodayUsd, PAUSED_JOB_DEFER_MS, setQueuedJobsRunAfter, spentTodayUsd } from './queue.ts';
@@ -57,6 +58,13 @@ export interface ControlResult {
 
 /** A project control's outcome: `from` is the status read under the project lock (for the audit row). */
 export type ProjectControlResult = ControlResult & { from: ProjectStatus; status: ProjectStatus };
+
+const UNAVAILABLE_AGENT_MESSAGES: Record<UnavailableAgentState, string> = {
+  unassigned: 'No agent can take this task. Assign the work to an enabled agent.',
+  archived: 'This agent is archived. Assign the work to another agent.',
+  disabled: 'The assigned agent is disabled. Enable the agent first.',
+  suspended: 'The assigned agent is suspended. Enable the agent first.',
+};
 
 const notFound = (resource: string) => new ControlError('NOT_FOUND', `${resource} not found.`, { reason: 'not_found' });
 
@@ -204,13 +212,21 @@ export async function retryTask(
   }
   const agent = task.assignee;
   const config = agent?.currentConfigVersion ?? null;
-  const agentState = !agent || agent.archivedAt !== null ? 'archived' : agent.suspendedAt !== null ? 'suspended' : !agent.enabled || !config ? 'disabled' : null;
+  const agentState: UnavailableAgentState | null =
+    agent === null || config === null
+      ? 'unassigned'
+      : agent.archivedAt !== null
+        ? 'archived'
+        : agent.suspendedAt !== null
+          ? 'suspended'
+          : !agent.enabled
+            ? 'disabled'
+            : null;
   if (agent === null || config === null || agentState !== null) {
-    throw new ControlError(
-      'AGENT_UNAVAILABLE',
-      agentState === 'archived' ? 'This agent is archived. Assign the work to another agent.' : `The assigned agent is ${agentState ?? 'disabled'}. Enable the agent first.`,
-      { reason: 'agent_unavailable', agentState: agentState ?? 'disabled' },
-    );
+    throw new ControlError('AGENT_UNAVAILABLE', UNAVAILABLE_AGENT_MESSAGES[agentState ?? 'unassigned'], {
+      reason: 'agent_unavailable',
+      agentState: agentState ?? 'unassigned',
+    });
   }
   const spent = await spentTodayUsd(tx, input.organizationId, agent.id);
   const limit = effectiveDailyLimit(config.dailyCostLimitUsd, input.defaultDailyLimitUsd);

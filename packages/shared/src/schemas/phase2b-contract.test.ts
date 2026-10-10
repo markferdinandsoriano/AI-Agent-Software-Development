@@ -12,6 +12,7 @@ import {
   liveEventSchema,
   OPEN_PROJECT_STATUSES,
   PROJECT_PAUSED_REASONS,
+  UNAVAILABLE_AGENT_STATES,
   RUN_EVENT_PREVIEW_FIELDS,
   organizationSettingsSchema,
   rejectApprovalBodySchema,
@@ -56,6 +57,10 @@ describe('Phase 2B vocabulary', () => {
       ORGANIZATION_SETTINGS_UPDATED: 'organization.settings_updated',
     });
     expect(AUDIT_TARGET_TYPES).toEqual(expect.arrayContaining(['task', 'approval']));
+  });
+
+  it('names why a retry’s agent cannot run (details.agentState of AGENT_UNAVAILABLE)', () => {
+    expect(UNAVAILABLE_AGENT_STATES).toEqual(['unassigned', 'archived', 'disabled', 'suspended']);
   });
 
   it('names why a project is paused', () => {
