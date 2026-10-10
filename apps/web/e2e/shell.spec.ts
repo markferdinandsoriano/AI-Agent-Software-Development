@@ -10,9 +10,9 @@ test('unauthenticated visitors are sent to sign in', async ({ page }) => {
 test('upcoming sections are labelled honestly and the theme switches to dark', async ({ page }) => {
   await signUp(page, { name: 'Olive Owner', email: uniqueEmail('owner'), company: 'Shell Co' });
   await expect(mainNav(page).getByRole('link', { name: 'Projects', exact: true })).toBeVisible();
-  await mainNav(page).getByRole('link', { name: 'Task Board, available in Phase 2B' }).click();
-  await expect(page.getByRole('heading', { level: 1, name: 'Task Board' })).toBeVisible();
-  await expect(page.getByText('Available in Phase 2B', { exact: true })).toBeVisible();
+  await mainNav(page).getByRole('link', { name: 'Agent Conversations, available in Phase 3' }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Agent Conversations' })).toBeVisible();
+  await expect(page.getByText('Available in Phase 3', { exact: true })).toBeVisible();
   await expectAccessible(page);
 
   await page.getByRole('button', { name: 'Change theme' }).click();

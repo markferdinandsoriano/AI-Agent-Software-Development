@@ -4,7 +4,7 @@ import { expectAccessible, mainNav, signUp, uniqueEmail } from './helpers';
 test('owner signs up, creates a department, registers an agent, edits it, and everything persists', async ({ page }) => {
   await signUp(page, { name: 'Olive Owner', email: uniqueEmail('owner'), company: 'Acceptance Co' });
   await expect(page.getByRole('main')).toContainText('Departments');
-  await expect(page.getByRole('heading', { name: 'Company-wide agent activity' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Agent execution' })).toBeVisible();
   await expectAccessible(page);
 
   await mainNav(page).getByRole('link', { name: 'Organization' }).click();

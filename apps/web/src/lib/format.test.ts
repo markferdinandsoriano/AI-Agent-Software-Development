@@ -17,6 +17,30 @@ describe('describeAuditEntry', () => {
   const A = AUDIT_ACTIONS;
   const cases: Array<[string, Record<string, unknown>, string]> = [
     [A.USER_SIGNED_UP, {}, 'Ada created their account'],
+    [A.PROJECT_PAUSED, { name: 'Launch', from: 'active', to: 'paused' }, 'Ada paused project “Launch”'],
+    [A.PROJECT_RESUMED, { name: 'Launch' }, 'Ada resumed project “Launch”'],
+    [A.PROJECT_CANCELLED, { name: 'Launch' }, 'Ada cancelled project “Launch”'],
+    [A.PROJECT_CANCELLED, {}, 'Ada cancelled a project'],
+    [A.TASK_RETRIED, { title: 'Spec' }, 'Ada retried task “Spec”'],
+    [A.TASK_RETRIED, { projectId: 'x' }, 'Ada retried a task'],
+    [A.APPROVAL_APPROVED, { projectName: 'Launch' }, 'Ada approved the plan for “Launch”'],
+    [A.APPROVAL_APPROVED, { projectId: 'x' }, 'Ada approved a plan'],
+    [A.APPROVAL_REJECTED, { projectId: 'x', reason: 'secret words' }, 'Ada rejected a plan'],
+    [A.ORGANIZATION_SETTINGS_UPDATED, {}, 'Ada changed the organization’s limits'],
+    [
+      A.ORGANIZATION_SETTINGS_UPDATED,
+      {
+        changedFields: ['dailyCostLimitUsd', 'requirePlanApproval'],
+        from: { dailyCostLimitUsd: '10.00', requirePlanApproval: true },
+        to: { dailyCostLimitUsd: '20.00', requirePlanApproval: false },
+      },
+      'Ada changed the organization’s limits: daily cost limit $10.00 → $20.00, turned plan approval off',
+    ],
+    [
+      A.ORGANIZATION_SETTINGS_UPDATED,
+      { changedFields: ['dailyCostLimitUsd'], from: { dailyCostLimitUsd: null }, to: { dailyCostLimitUsd: '5.00' } },
+      'Ada changed the organization’s limits: daily cost limit no limit → $5.00',
+    ],
     [A.USER_LOGGED_IN, {}, 'Ada signed in'],
     [A.USER_LOGGED_OUT, {}, 'Ada signed out'],
     [A.ORGANIZATION_CREATED, { name: 'Acme' }, 'Ada created the organization “Acme”'],
@@ -51,6 +75,12 @@ describe('describeAuditEntry', () => {
 
   it.each(cases)('describes %s %j', (action, metadata, expected) => {
     expect(describeAuditEntry(entry(action, metadata))).toBe(expected);
+  });
+
+  it('describes a pause by the organization limit as the system', () => {
+    expect(describeAuditEntry({ ...entry(AUDIT_ACTIONS.PROJECT_PAUSED, { name: 'Launch', reason: 'org_daily_limit' }), actor: null })).toBe(
+      'System paused project “Launch”: organization daily cost limit reached',
+    );
   });
 
   it('covers every known action in the table', () => {

@@ -44,8 +44,10 @@ export default defineConfig({
         WORKER_MODEL_TRANSPORT: 'fake',
         CLAUDE_CLI_PATH: '/nonexistent/claude-must-not-run-in-e2e',
         WORKER_POLL_INTERVAL_MS: '200',
-        // Slow enough that the project page is seen in progress and then updated by polling.
+        // Slow enough that the project page is seen in progress, paused or cancelled mid-run, and updated live.
         WORKER_FAKE_DELAY_MS: '2500',
+        // Each heartbeat checks for an owner cancel: a short one lets the cancel e2e stop a run within a second.
+        WORKER_HEARTBEAT_MS: '500',
         WORKER_HEALTH_PORT: '4200',
         WORKER_HEALTH_HOST: '127.0.0.1',
         LOG_LEVEL: 'warn',

@@ -1,0 +1,77 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { revalidatePath } from 'next/cache';
+import { NULL_CHARACTER_MESSAGE } from '@aico/shared';
+import { apiSend } from '../api/client';
+import { approvePlanAction, rejectPlanAction } from './approvals';
+import { idleState } from './state';
+
+vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
+vi.mock('../api/client', () => ({ apiSend: vi.fn() }));
+
+const approvalId = '0190a000-0000-7000-8000-0000000000aa';
+const projectId = '0190a000-0000-7000-8000-0000000000bb';
+
+function form(fields: Record<string, string>) {
+  const data = new FormData();
+  for (const [key, value] of Object.entries(fields)) data.set(key, value);
+  return data;
+}
+const failWith = (code: string, status = 409) =>
+  vi.mocked(apiSend).mockResolvedValue({ ok: false, error: { status, code, message: 'API says no' } } as never);
+
+beforeEach(() => {
+  vi.mocked(apiSend).mockReset();
+  vi.mocked(revalidatePath).mockReset();
+});
+
+describe('approvePlanAction', () => {
+  it('approves and revalidates the approvals, project and board', async () => {
+    vi.mocked(apiSend).mockResolvedValue({ ok: true, data: {} } as never);
+    expect(await approvePlanAction(idleState, form({ approvalId, projectId }))).toMatchObject({ status: 'success', announced: true });
+    expect(apiSend).toHaveBeenCalledWith('POST', `/api/v1/approvals/${approvalId}/approve`, undefined, expect.anything());
+    expect(revalidatePath).toHaveBeenCalledWith('/approvals');
+    expect(revalidatePath).toHaveBeenCalledWith(`/projects/${projectId}`);
+    expect(revalidatePath).toHaveBeenCalledWith('/tasks');
+  });
+
+  it.each([
+    ['APPROVAL_ALREADY_DECIDED', 409, 'This plan was already decided, or its project was cancelled. The page has been refreshed.'],
+    ['FORBIDDEN', 403, 'Only owners and admins can decide plans. Your role may have changed; reload the page.'],
+    ['API_UNREACHABLE', 0, 'Can’t reach the API. Nothing was decided; try again.'],
+    ['NOT_FOUND', 404, 'This approval no longer exists. The page has been refreshed.'],
+  ])('words %s', async (code, status, message) => {
+    failWith(code, status);
+    expect(await approvePlanAction(idleState, form({ approvalId, projectId }))).toMatchObject({ status: 'error', message });
+  });
+});
+
+describe('rejectPlanAction', () => {
+  it('validates the reason with the shared schema and keeps it', async () => {
+    expect(await rejectPlanAction(idleState, form({ approvalId, projectId, reason: '   ' }))).toMatchObject({
+      status: 'error',
+      fieldErrors: { reason: ['Required'] },
+      values: { reason: '   ' },
+    });
+    expect(await rejectPlanAction(idleState, form({ approvalId, projectId, reason: 'x'.repeat(1001) }))).toMatchObject({
+      fieldErrors: { reason: ['Must be at most 1000 characters'] },
+    });
+    expect(await rejectPlanAction(idleState, form({ approvalId, projectId, reason: 'a\u0000b' }))).toMatchObject({
+      fieldErrors: { reason: [NULL_CHARACTER_MESSAGE] },
+    });
+    expect(apiSend).not.toHaveBeenCalled();
+  });
+
+  it('rejects with the trimmed reason', async () => {
+    vi.mocked(apiSend).mockResolvedValue({ ok: true, data: {} } as never);
+    expect(await rejectPlanAction(idleState, form({ approvalId, projectId, reason: '  Too broad.  ' }))).toMatchObject({ status: 'success' });
+    expect(apiSend).toHaveBeenCalledWith('POST', `/api/v1/approvals/${approvalId}/reject`, { reason: 'Too broad.' }, expect.anything());
+  });
+
+  it('keeps the reason when the API cannot be reached', async () => {
+    failWith('API_UNREACHABLE', 0);
+    expect(await rejectPlanAction(idleState, form({ approvalId, projectId, reason: 'Too broad.' }))).toMatchObject({
+      message: 'Can’t reach the API. Nothing was decided; try again.',
+      values: { reason: 'Too broad.' },
+    });
+  });
+});

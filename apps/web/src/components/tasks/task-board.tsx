@@ -1,0 +1,155 @@
+'use client';
+
+import Link from 'next/link';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { useId, useState } from 'react';
+import { AGENT_ROLE_LABELS, type BoardTask, type TaskStatusCounts } from '@aico/shared';
+import { Badge, cn, Label, Select } from '@aico/ui';
+import { TaskStatusBadge } from '@/components/projects/status-badges';
+import { formatDateTime } from '@/lib/format';
+import { taskAnchorId } from '@/lib/projects/format';
+import { BOARD_COLUMNS, type BoardColumn, type BoardColumnKey, blockedShortLabel, CARDS_PER_COLUMN, columnCount } from '@/lib/tasks/board';
+
+function ColumnLine({ column, task }: { column: BoardColumnKey; task: BoardTask }) {
+  switch (column) {
+    case 'running': {
+      const attempt = Math.max(task.attempts, 1);
+      return (
+        <p className="text-sm tabular-nums">
+          Attempt {attempt}
+          {attempt <= task.maxAttempts ? ` of ${task.maxAttempts}` : ''}
+        </p>
+      );
+    }
+    case 'blocked':
+      return <p className="text-sm">{blockedShortLabel(task.blockedReason)}</p>;
+    case 'failed':
+      return (
+        <p className="flex flex-wrap items-center gap-1.5 text-sm">
+          <TaskStatusBadge status={task.status} />
+          {task.blockedReason === 'plan_rejected' ? <span>Plan rejected</span> : null}
+        </p>
+      );
+    case 'awaiting':
+      return <p className="text-sm">Plan waiting for approval</p>;
+    default:
+      return null;
+  }
+}
+
+function Card({ task, column }: { task: BoardTask; column: BoardColumnKey }) {
+  const titleId = `board-${task.id}-title`;
+  return (
+    <li>
+      <article aria-labelledby={titleId} className="grid gap-1.5 rounded-md border border-border bg-card p-3">
+        <h3 id={titleId} className="text-sm font-medium">
+          <Link
+            href={`/projects/${task.projectId}#${taskAnchorId(task.id)}`}
+            className="line-clamp-3 block rounded-sm py-0.5 underline-offset-4 [overflow-wrap:anywhere] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          >
+            {task.title}
+          </Link>
+        </h3>
+        <p className="truncate text-xs text-muted-foreground" title={task.projectName}>
+          {task.projectName}
+        </p>
+        <p className="flex flex-wrap gap-x-1.5 text-xs text-muted-foreground">
+          <span>{AGENT_ROLE_LABELS[task.assigneeRole]}</span>
+          <span aria-hidden="true">·</span>
+          <span className="[overflow-wrap:anywhere]">{task.assignee?.name ?? 'Unassigned'}</span>
+        </p>
+        <ColumnLine column={column} task={task} />
+        <p className="text-xs text-muted-foreground">
+          Updated <time dateTime={task.updatedAt}>{formatDateTime(task.updatedAt)}</time>
+        </p>
+      </article>
+    </li>
+  );
+}
+
+function Column({ column, tasks, count, shown }: { column: BoardColumn; tasks: BoardTask[]; count: number; shown: boolean }) {
+  const headingId = `board-column-${column.key}`;
+  return (
+    <section
+      aria-labelledby={headingId}
+      className={cn('min-w-0 flex-col gap-3 rounded-lg border border-border p-3 md:flex md:w-72 md:shrink-0', shown ? 'flex' : 'hidden')}
+    >
+      <h2 id={headingId} aria-label={`${column.label}, ${count} ${count === 1 ? 'task' : 'tasks'}`} className="flex items-center gap-2 text-sm font-semibold">
+        <span>{column.label}</span>
+        <Badge variant="neutral" className="tabular-nums">
+          {count}
+        </Badge>
+      </h2>
+      {tasks.length === 0 ? (
+        <p className="text-sm text-muted-foreground">No tasks.</p>
+      ) : (
+        <ol className="grid gap-2">
+          {tasks.map((task) => (
+            <Card key={task.id} task={task} column={column.key} />
+          ))}
+        </ol>
+      )}
+      {count > CARDS_PER_COLUMN ? (
+        <p className="text-xs text-muted-foreground">
+          Showing the newest {CARDS_PER_COLUMN} of {count}. Filter by project or agent to see others.
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+/**
+ * The seven status columns. At `md` and up they sit in a horizontally scrollable, focusable region; below `md` a
+ * "Column" select shows one column at a time (REQ-32). The chosen column is kept in `?column=` and never changed by a
+ * live refresh (U-4).
+ */
+export function TaskBoard({
+  columns,
+  counts,
+  initialColumn,
+}: {
+  columns: Record<BoardColumnKey, BoardTask[]>;
+  counts: TaskStatusCounts;
+  initialColumn: BoardColumnKey;
+}) {
+  const [chosen, setChosen] = useState(initialColumn);
+  const selectId = useId();
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  return (
+    <div className="grid gap-4">
+      <div className="grid gap-1.5 md:hidden">
+        <Label htmlFor={selectId}>Column</Label>
+        <Select
+          id={selectId}
+          value={chosen}
+          onChange={(event) => {
+            const key = event.target.value as BoardColumnKey;
+            setChosen(key);
+            const next = new URLSearchParams(searchParams.toString());
+            next.set('column', key);
+            router.replace(`${pathname}?${next.toString()}`, { scroll: false });
+          }}
+        >
+          {BOARD_COLUMNS.map((column) => (
+            <option key={column.key} value={column.key}>
+              {column.label} ({columnCount(counts, column)})
+            </option>
+          ))}
+        </Select>
+      </div>
+      <div
+        role="region"
+        aria-label="Task board"
+        // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- the scrollable board must be keyboard reachable
+        tabIndex={0}
+        className="grid gap-4 rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring md:flex md:items-start md:overflow-x-auto md:pb-2"
+      >
+        {BOARD_COLUMNS.map((column) => (
+          <Column key={column.key} column={column} tasks={columns[column.key]} count={columnCount(counts, column)} shown={column.key === chosen} />
+        ))}
+      </div>
+    </div>
+  );
+}

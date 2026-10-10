@@ -18,24 +18,39 @@ describe('navigation', () => {
     ]);
   });
 
-  it('marks Overview, Organization, Projects and Settings as available', () => {
-    expect(NAV_ITEMS.filter((i) => i.availableInPhase === null).map((i) => i.slug)).toEqual(['', 'organization', 'projects', 'settings']);
+  it('marks the Phase 1, 2A and 2B sections as available', () => {
+    expect(NAV_ITEMS.filter((i) => i.availableInPhase === null).map((i) => i.slug)).toEqual([
+      '',
+      'organization',
+      'projects',
+      'tasks',
+      'activity',
+      'approvals',
+      'budget',
+      'settings',
+    ]);
+  });
+
+  it('summarises the new pages without promising tool calls, logs or channels', () => {
+    const summary = (slug: string) => NAV_ITEMS.find((i) => i.slug === slug)?.summary;
+    expect(summary('tasks')).toBe('Every task by status, across projects.');
+    expect(summary('activity')).toBe('Runs in progress and recent runs, with tokens, cost and each run’s events.');
+    expect(summary('approvals')).toBe('The CEO agent’s plans, waiting for your decision before delegated work runs.');
+    expect(summary('budget')).toBe('AI spend by project, agent, department and model, with the organization’s daily limit.');
+    expect(summary('conversations')).toBe('Structured handoffs between agents, once more roles work together.');
   });
 
   it('labels each upcoming section with the phase that delivers it', () => {
     expect(Object.fromEntries(UPCOMING_SECTIONS.map((i) => [i.slug, i.availableInPhase]))).toEqual({
-      tasks: '2B',
-      activity: '2B',
-      conversations: '2B',
+      conversations: '3',
       repositories: '4',
       artifacts: '3',
-      approvals: '2B',
-      budget: '2B',
     });
   });
 
   it('finds upcoming sections by slug', () => {
-    expect(findUpcomingSection('tasks')?.label).toBe('Task Board');
+    expect(findUpcomingSection('conversations')?.label).toBe('Agent Conversations');
+    expect(findUpcomingSection('tasks')).toBeUndefined();
     expect(findUpcomingSection('projects')).toBeUndefined();
     expect(findUpcomingSection('organization')).toBeUndefined();
   });

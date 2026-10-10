@@ -2,6 +2,7 @@ import { expect, type Page, test } from '@playwright/test';
 import {
   expectAccessible,
   invitationLink,
+  liveRegion,
   mainNav,
   PASSWORD,
   registerAgent,
@@ -18,7 +19,7 @@ async function useDarkTheme(page: Page) {
   await expect(page.locator('html')).toHaveClass(/dark/);
 }
 
-test('owner submits a brief and watches the CEO and Business Analyst complete it (fake transport)', async ({ page }) => {
+test('owner submits a brief, approves the CEO’s plan and watches the Business Analyst complete it (fake transport)', async ({ page }) => {
   test.setTimeout(120_000);
   await signUp(page, { name: 'Olive Owner', email: uniqueEmail('owner'), company: 'Projects Co' });
 
@@ -48,12 +49,33 @@ test('owner submits a brief and watches the CEO and Business Analyst complete it
   await submitProject(page, { name: 'Spring launch', brief: 'Plan a spring launch for our booking app.\nKeep it small.' });
 
   await expect(page.getByText('Project created. The CEO agent will pick it up shortly.')).toBeVisible();
-  await expect(page.getByText(/^Updates automatically every 3 seconds\. Last checked \d\d:\d\d:\d\d UTC\.$/)).toBeVisible();
+  await expect(page.getByText('Updates appear here as they happen.')).toBeVisible();
   await expect(page.getByRole('region', { name: 'Project brief' })).toHaveText('Plan a spring launch for our booking app.\nKeep it small.');
   await expectAccessible(page);
 
+  // Plan approval is on by default: the CEO's delegations wait for a decision (REQ-10).
+  const banner = page.getByRole('note').filter({ hasText: 'Plan waiting for approval' });
+  await expect(banner).toBeVisible({ timeout: 30_000 });
+  await expect(banner).toContainText('The CEO’s plan delegates 1 task. It doesn’t run until an owner or admin approves the plan.');
+  await expect(page.getByRole('article', { name: 'Specify requirements' })).toContainText('Waiting for the plan to be approved.');
+  await expect(mainNav(page).getByRole('link', { name: 'Approvals, 1 pending' })).toBeVisible();
+  await expectAccessible(page);
+  await banner.getByRole('link', { name: 'Review the plan' }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Approvals' })).toBeVisible();
+  const card = page.getByRole('article', { name: 'Plan for “Spring launch”' });
+  await expect(card.getByRole('region', { name: 'CEO’s summary for Spring launch' })).toBeVisible();
+  await expect(card).toContainText('1 task will run when the plan is approved.');
+  await expectAccessible(page);
+  await card.getByRole('button', { name: 'Approve plan for “Spring launch”' }).click();
+  await expect(page.getByRole('heading', { name: 'Waiting for a decision' })).toBeFocused();
+  await expect(page.getByText('No plans are waiting for a decision.', { exact: false })).toBeVisible();
+  await expect(page.getByRole('article', { name: /Spring launch/ })).toContainText('Approved by Olive Owner');
+  await expect(mainNav(page).getByRole('link', { name: 'Approvals', exact: true })).toBeVisible();
+
+  await page.getByRole('link', { name: 'Spring launch' }).first().click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Spring launch' })).toBeVisible();
   await waitForProjectToFinish(page);
-  const live = page.locator('[role="status"][aria-live="polite"][aria-atomic="true"]');
+  const live = liveRegion(page);
   await expect(live).toContainText('Project completed.');
   await expect(page.getByRole('note').filter({ hasText: 'Completed. 1 delegated task is waiting for roles that run in Phase 3' })).toBeVisible();
 
@@ -63,6 +85,8 @@ test('owner submits a brief and watches the CEO and Business Analyst complete it
 
   const ceoTask = page.getByRole('article', { name: 'Spring launch' });
   await expect(ceoTask).toContainText('Succeeded');
+  // Outputs load on demand (REQ-21).
+  await ceoTask.getByRole('button', { name: 'Output' }).click();
   await expect(ceoTask.getByRole('heading', { level: 4, name: 'Plan' })).toBeVisible();
   await expect(ceoTask).toContainText('Cost $0.004200');
   await ceoTask.getByText('Runs (1)').click();
@@ -71,6 +95,7 @@ test('owner submits a brief and watches the CEO and Business Analyst complete it
   const baTask = page.getByRole('article', { name: 'Specify requirements' });
   await expect(baTask).toContainText('Succeeded');
   await expect(baTask).toContainText('Cost $0.009000');
+  await baTask.getByRole('button', { name: 'Output' }).click();
   await expect(baTask.getByRole('heading', { level: 4, name: 'Summary' })).toBeVisible();
   await baTask.getByText('Functional requirements (2)').click();
   await expect(baTask).toContainText('The system stores each submitted brief.');
@@ -83,7 +108,7 @@ test('owner submits a brief and watches the CEO and Business Analyst complete it
   await pmTask.getByRole('link', { name: '“Specify requirements”' }).click();
   await expect(baTask).toBeFocused();
 
-  // Polling has stopped: no further refreshes of a finished project.
+  // Live updates, not polling: an idle project page makes no refresh requests while the stream is healthy.
   let refreshes = 0;
   page.on('request', (request) => {
     if (request.headers().rsc === '1' && new URL(request.url()).pathname.startsWith('/projects/')) refreshes += 1;
