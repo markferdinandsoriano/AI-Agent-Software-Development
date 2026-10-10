@@ -62,6 +62,7 @@ export default async function ProjectsPage({ searchParams }: { searchParams: Pro
             )
           ) : (
             <Table containerLabel="Projects">
+              <caption className="sr-only">Projects</caption>
               <TableHeader>
                 <TableRow>
                   <TableHead>Project</TableHead>

@@ -119,12 +119,16 @@ function TaskBlock({ task, ctx }: { task: ProjectTask; ctx: TreeContext }) {
       ) : null}
       {isChild && dependencies.length > 0 ? (
         <div className="flex flex-col gap-x-2 text-sm sm:flex-row sm:flex-wrap">
-          <span className="text-muted-foreground">Depends on:{' '}</span>
-          {dependencies.map((dependency) => (
-            <span key={dependency.id}>
-              <TaskLink taskId={dependency.id}>“{dependency.title}”</TaskLink>
-            </span>
-          ))}
+          <span id={`${anchor}-depends`} className="text-muted-foreground">
+            Depends on:{' '}
+          </span>
+          <ul aria-labelledby={`${anchor}-depends`} className="flex flex-col gap-x-2 sm:flex-row sm:flex-wrap">
+            {dependencies.map((dependency) => (
+              <li key={dependency.id}>
+                <TaskLink taskId={dependency.id}>“{dependency.title}”</TaskLink>
+              </li>
+            ))}
+          </ul>
         </div>
       ) : null}
       {task.status === 'succeeded' ? <TaskOutput task={task} delegatedTasks={delegated} /> : null}

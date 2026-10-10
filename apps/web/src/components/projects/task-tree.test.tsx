@@ -63,7 +63,7 @@ describe('TaskTree', () => {
     const runs = within(block).getByText('Runs (1)').closest('details');
     expect(runs).not.toHaveAttribute('open');
     const table = within(runs!).getByRole('table');
-    expect(within(table).getByRole('rowheader', { name: 'Attempt 1' })).toBeInTheDocument();
+    expect(within(table).getByRole('rowheader', { name: /^Attempt 1/ })).toBeInTheDocument();
     expect(within(table).getByText('1,200 in / 350 out')).toBeInTheDocument();
     expect(within(table).getByText('42 s')).toBeInTheDocument();
     const cost = within(table).getByText('$0.004200').closest('td');
@@ -79,13 +79,24 @@ describe('TaskTree', () => {
     expect(screen.getByText('Failed after 3 attempts. It won’t run again in this version; retrying arrives in Phase 2B.')).toBeInTheDocument();
     expect(screen.getByText('Runs (3)').closest('details')).toHaveAttribute('open');
     expect(screen.getAllByText('Why it failed: The model call failed. Details: The model CLI exited with code 1.')).toHaveLength(3);
+    expect(screen.getByRole('rowheader', { name: /^Attempt 2/ })).toHaveAccessibleDescription(
+      'Why it failed: The model call failed. Details: The model CLI exited with code 1.',
+    );
+  });
+
+  it('captions the run table and shows the start time in the attempt cell for narrow screens', () => {
+    render(<TaskTree project={completedProject()} manage />);
+    const table = screen.getAllByRole('table')[0]!;
+    expect(table).toHaveAccessibleName('Runs for Launch plan');
+    const header = within(table).getByRole('rowheader', { name: /^Attempt 1/ });
+    expect(header.querySelector('time.sm\\:hidden')).not.toBeNull();
   });
 
   it('names a run agent that differs from the assignee', () => {
     const root = task({ status: 'running', attempts: 2, assignee: ceo });
     render(<TaskTree project={project({ tasks: [root], runs: [run(root.id, { agent: { ...ba, name: 'Old CEO' }, status: 'failed' }), run(root.id, { attempt: 2, status: 'running', finishedAt: null })] })} manage />);
-    expect(screen.getByRole('rowheader', { name: 'Attempt 1 · Old CEO' })).toBeInTheDocument();
-    expect(screen.getByRole('rowheader', { name: 'Attempt 2' })).toBeInTheDocument();
+    expect(screen.getByRole('rowheader', { name: /^Attempt 1 · Old CEO/ })).toBeInTheDocument();
+    expect(screen.getByRole('rowheader', { name: /^Attempt 2(?! ·)/ })).toBeInTheDocument();
     expect(screen.getByText('Running — attempt 2 of 3.')).toBeInTheDocument();
     expect(screen.getByText('Runs (2)').closest('details')).toHaveAttribute('open');
   });
@@ -115,6 +126,7 @@ describe('TaskTree', () => {
     const block = screen.getByRole('article', { name: 'Second' });
     expect(block).toHaveTextContent('Waiting for: “First”.');
     expect(block).toHaveTextContent('Depends on: “First”');
+    expect(within(block).getByRole('list', { name: 'Depends on:' })).toBeInTheDocument();
     await userEvent.setup().click(within(block).getAllByRole('link', { name: '“First”' })[0]!);
     expect(screen.getByRole('article', { name: 'First' })).toHaveFocus();
   });

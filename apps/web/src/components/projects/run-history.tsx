@@ -21,6 +21,7 @@ export function RunHistory({ task, runs }: { task: ProjectTask; runs: readonly P
       </summary>
       <div className="pb-3">
         <Table containerLabel={`Runs for ${task.title}`}>
+          <caption className="sr-only">Runs for {task.title}</caption>
           <TableHeader>
             <TableRow>
               <TableHead>Attempt</TableHead>
@@ -36,11 +37,18 @@ export function RunHistory({ task, runs }: { task: ProjectTask; runs: readonly P
               const duration = formatDuration(run);
               const explanation = failureExplanation(run);
               const otherAgent = task.assignee !== null && run.agent.id !== task.assignee.id;
+              const explanationId = `run-${run.id}-why`;
               return [
                 <TableRow key={run.id} className={explanation ? 'border-b-0' : undefined}>
-                  <TableRowHeader className="whitespace-nowrap">
+                  <TableRowHeader className="whitespace-nowrap" aria-describedby={explanation ? explanationId : undefined}>
                     Attempt {run.attempt}
                     {otherAgent ? ` · ${run.agent.name}` : null}
+                    {/* The Started column is hidden on phones, so the start time moves under the attempt there. */}
+                    {run.startedAt ? (
+                      <time dateTime={run.startedAt} className="block text-xs text-muted-foreground sm:hidden">
+                        {formatDateTime(run.startedAt)}
+                      </time>
+                    ) : null}
                   </TableRowHeader>
                   <TableCell>
                     <RunStatusBadge status={run.status} />
@@ -68,7 +76,7 @@ export function RunHistory({ task, runs }: { task: ProjectTask; runs: readonly P
                 </TableRow>,
                 explanation ? (
                   <TableRow key={`${run.id}-why`}>
-                    <TableCell colSpan={6} className="pt-0 text-xs whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">
+                    <TableCell id={explanationId} colSpan={6} className="pt-0 text-xs whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">
                       {explanation}
                     </TableCell>
                   </TableRow>
