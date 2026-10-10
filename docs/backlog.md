@@ -43,6 +43,12 @@ Monorepo, shared contract, PostgreSQL and Prisma with integrity constraints, ses
 - Concurrency tests for a control racing `startRun` / `completeRun`; lock order is verified by review only.
 - Agent Conversations page moves to Phase 3 (structured handoffs between more than two roles).
 
+## Phase 3 follow-ups
+- The latest-per-task artifact list (`GET /artifacts`) uses a NOT EXISTS over newer versions; its cost grows with superseded versions. Past about 5 versions per task, add a `latest` marker (a separate table or a partial index) instead.
+- The API sends no response compression. Add it at the reverse proxy if the API is ever exposed beyond the web server.
+- `GET /projects/:id/handoffs` carries every task's full objective (up to 4,000 characters, ≤ 51 tasks). Truncate objectives in the list if projects grow.
+- The filesystem artifact store checks intermediate directories by path, not by file descriptor (ADR 0009 Consequences); a hardened driver would use descriptor-relative operations.
+
 ## Phase 2: Functional Agent Orchestration (2A and 2B done)
 1. Spike and ADR: durable workflow engine (Temporal vs a PostgreSQL job table with an outbox).
 2. Spike and ADR: agent loop (Anthropic SDK tool runner vs a thin in-house loop).
