@@ -92,5 +92,10 @@ Spec: [`docs/superpowers/specs/2026-10-11-phase5-security-quality-design.md`](su
 5. QA test plan before coding; planned SECURITY tasks are hardening changes and QA tasks write tests; retry runs tasks blocked for Phase 5 or for a missing agent (closes the Phase 4 `no_eligible_agent` follow-up).
 6. Pull request gate panel, Defects page, quality-gate approval card, test plan artifact, Quality settings. UX spec next (`2026-10-11-phase5-ux.md`).
 
+## Phase 5 follow-ups
+- The approvals list carries each `quality_gate` card's full payload with up to 100 listed defects (plus their current statuses), page after page (performance P-7): send a summary in the list and load the defects with `GET /approvals/:id` or `GET /defects?pullRequestId=…` when the card opens.
+- A coding run that fails because one review failed reruns everything on retry (coding call, gates, both reviews): a resume path that reruns only the reviews of the unchanged head would save the coding call and the gates (performance P-2 follow-up).
+- The secret scanner is line-based: split, concatenated and encoded secrets are not detected (ADR 0012); the security review is the second line.
+
 ## Phase 6: Autonomous Delivery
 Release orchestration, staging deployment and verification, approval policies, production deployment controls, release reports, multi-project execution.
