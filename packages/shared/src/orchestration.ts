@@ -50,6 +50,11 @@ export const TASK_BLOCKED_REASONS = [
   'org_budget_exceeded',
   'plan_rejected',
   'dependency_not_runnable_until_phase_5',
+  /**
+   * ADR 0018 (C-20, A-4): the release task of a project whose repository is linked; releases need a template
+   * repository. Counts as complete for the project.
+   */
+  'release_needs_template_repository',
 ] as const;
 export type TaskBlockedReason = (typeof TASK_BLOCKED_REASONS)[number];
 
@@ -59,6 +64,7 @@ export const LATER_PHASE_BLOCKED_REASONS: readonly TaskBlockedReason[] = [
   'role_not_runnable_until_phase_4',
   'role_not_runnable_until_phase_5',
   'dependency_not_runnable_until_phase_5',
+  'release_needs_template_repository',
 ];
 
 /**
@@ -282,6 +288,36 @@ export const REPOSITORY_PROVIDERS = ['local', 'github'] as const;
 export type RepositoryProvider = (typeof REPOSITORY_PROVIDERS)[number];
 export const REPOSITORY_STATUSES = ['provisioning', 'ready', 'failed'] as const;
 export type RepositoryStatus = (typeof REPOSITORY_STATUSES)[number];
+/** ADR 0018: `created` from the project template, or `linked` (an existing GitHub repository an Owner or Admin chose). */
+export const REPOSITORY_ORIGINS = ['created', 'linked'] as const;
+export type RepositoryOrigin = (typeof REPOSITORY_ORIGINS)[number];
+/** ADR 0018 (C-6): why a linked repository failed its npm compatibility check (`failureDetail` link_incompatible). */
+export const INCOMPATIBLE_REASONS = ['no_package_json', 'package_json_invalid', 'no_lockfile', 'not_npm', 'missing_script_build', 'missing_script_test'] as const;
+export type IncompatibleReason = (typeof INCOMPATIBLE_REASONS)[number];
+/**
+ * ADR 0018 (A-2, REQ-24): why a target branch change failed; the repository stays `ready` on its previous target.
+ * `target_branch_busy`: an agent pull request opened meanwhile; `target_branch_protected`: protected by rules the
+ * platform did not set (C-23).
+ */
+export const RETARGET_FAILURE_DETAILS = [
+  'provider_unavailable',
+  'provider_refused',
+  'provider_not_found',
+  'branch_protection_unavailable',
+  'github_not_connected',
+  'github_connection_invalid',
+  'github_permission_missing',
+  'target_branch_missing',
+  'target_branch_busy',
+  'target_branch_protected',
+] as const;
+export type RetargetFailureDetail = (typeof RETARGET_FAILURE_DETAILS)[number];
+/** The token permissions the platform needs beyond Metadata (read), named in `permission_missing` details. */
+export const GITHUB_PERMISSIONS = ['administration', 'contents', 'pull_requests', 'statuses'] as const;
+export type GitHubPermission = (typeof GITHUB_PERMISSIONS)[number];
+/** ADR 0018 (C-18): a finer reason under a run's `failureDetail` (`branch_exists` under provider_refused). */
+export const RUN_FAILURE_REASONS = ['branch_exists'] as const;
+export type RunFailureReason = (typeof RUN_FAILURE_REASONS)[number];
 
 /** `open` → `merged | closed`. Only the orchestrator merges or closes. */
 export const PULL_REQUEST_STATUSES = ['open', 'merged', 'closed'] as const;
@@ -420,6 +456,19 @@ export const RUN_FAILURE_DETAILS = [
   'deploy_infrastructure',
   /** Phase 6: the release image is no longer in the image store. Not retryable. */
   'release_image_missing',
+  /**
+   * ADR 0018: the repository is on GitHub and no connection (nor the deprecated env configuration) covers its owner.
+   * Not retried automatically (C-21); an admin retries after connecting.
+   */
+  'github_not_connected',
+  /** ADR 0018: the organization's GitHub connection is invalid (token rejected, owner gone, key unavailable). Not retried automatically. */
+  'github_connection_invalid',
+  /** ADR 0018: GitHub refused for a missing token permission (the run's `failurePermission`). Not retried automatically. */
+  'github_permission_missing',
+  /** ADR 0018: the repository's target branch no longer exists on the remote. Not retried automatically. */
+  'target_branch_missing',
+  /** ADR 0018: the linked repository failed its compatibility check (`incompatibleReason`). Not retried automatically. */
+  'link_incompatible',
 ] as const;
 export type RunFailureDetail = (typeof RUN_FAILURE_DETAILS)[number];
 
@@ -688,6 +737,13 @@ export const RELEASE_REVIEW_SKIP_REASONS = ['policy_off'] as const;
 
 /** Deployment operations run on their own queue and worker lane (ADR 0017). */
 export const DEPLOYMENTS_QUEUE = 'deployments';
+
+/** ADR 0018 (C-3): link and retarget jobs (JobKind `repository`) run on their own queue and worker lane. */
+export const REPOSITORIES_QUEUE = 'repositories';
+export const REPOSITORY_JOB_OPERATIONS = ['link', 'retarget'] as const;
+export type RepositoryJobOperation = (typeof REPOSITORY_JOB_OPERATIONS)[number];
+/** Attempts of one repository job; the last failed or reaped attempt applies the failure to the repository (REQ-36). */
+export const REPOSITORY_JOB_MAX_ATTEMPTS = 3;
 
 /** Production approval modes (ADR 0016); `risk_accepted` is the default. */
 export const PRODUCTION_APPROVAL_MODES = ['always', 'risk_accepted', 'never'] as const;

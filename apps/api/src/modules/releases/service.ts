@@ -143,7 +143,7 @@ function verificationOf(
 export async function getRelease(prisma: PrismaClient, ctx: OrgContext, id: string): Promise<ReleaseDetail> {
   const row = await prisma.release.findFirst({
     where: { id, organizationId: ctx.organizationId },
-    include: { ...summaryInclude, repository: { select: { id: true, name: true, provider: true, externalUrl: true } } },
+    include: { ...summaryInclude, repository: { select: { id: true, name: true, provider: true, externalUrl: true, targetBranch: true } } },
   });
   if (!row) throw notFound('Release');
   const [checkRuns, reviews, defectCells, defects, deployments, approval, reports] = await Promise.all([
@@ -184,7 +184,7 @@ export async function getRelease(prisma: PrismaClient, ctx: OrgContext, id: stri
   const askedBecause = (approval?.payload as { askedBecause?: ProductionAskedBecause } | null)?.askedBecause ?? 'always';
   return {
     ...toSummary(row),
-    repository: { id: row.repository.id, name: row.repository.name, provider: row.repository.provider, externalUrl: row.repository.externalUrl?.startsWith('https://') ? row.repository.externalUrl : null },
+    repository: { id: row.repository.id, name: row.repository.name, provider: row.repository.provider, externalUrl: row.repository.externalUrl?.startsWith('https://') ? row.repository.externalUrl : null, targetBranch: row.repository.targetBranch },
     baseReleaseId: row.baseReleaseId,
     changelog: changelog.success ? changelog.data : { entries: [], totalCount: 0 },
     policy: policy.success ? policy.data : null,

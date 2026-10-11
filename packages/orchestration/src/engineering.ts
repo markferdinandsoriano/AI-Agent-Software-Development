@@ -75,6 +75,7 @@ import { severityCounts } from './quality/defects.ts';
 import { recordSecrets } from './quality/secrets.ts';
 import { capText, LOG_TAIL_FOR_QA_BYTES, parseTestResults, REVIEW_DIFF_MAX_BYTES, type TestEvidence, TEST_RESULTS_MAX_BYTES } from './quality/evidence.ts';
 import { type ReviewOutcome, type ReviewerPick, ReviewRunner } from './quality/reviews.ts';
+import { templateVersionOf } from './template-version.ts';
 import { suspendAgent, writeEvents } from './workflow.ts';
 
 /** Worker configuration of engineering (coding) runs: Phase 4 (ADRs 0010, 0011) and Phase 5 (ADRs 0012, 0013). */
@@ -544,7 +545,7 @@ export class EngineeringPipeline {
             deadline,
             signal,
             emit: ctx.emit,
-            templateVersion: repository.templateVersion,
+            templateVersion: templateVersionOf(repository.templateVersion),
           });
           state.testEvidence = checks.testEvidence;
           state.testLogTail = checks.testLogTail;
@@ -1093,7 +1094,7 @@ export class EngineeringPipeline {
     const diffStats = Array.isArray(pr.diffStats) ? (pr.diffStats as unknown as DiffStat[]) : [];
     return deriveGate({
       policy: policy.success ? policy.data : { v: 1, lint: true, audit: true, securityReview: true, qaReview: true, blockSeverity: 'high', maxRemediationRounds: 0 },
-      templateVersion: pr.repository.templateVersion,
+      templateVersion: templateVersionOf(pr.repository.templateVersion),
       headSha: pr.headSha,
       reviewedHeadSha: pr.reviewedHeadSha,
       checkRuns: pr.checkRuns,
@@ -1616,7 +1617,7 @@ export class EngineeringPipeline {
   private async merge(
     input: CodingRunInput,
     ws: GitWorkspace,
-    repository: { id: string; name: string; defaultBranch: string; templateVersion: number },
+    repository: { id: string; name: string; defaultBranch: string; templateVersion: number | null },
     pr: {
       pullRequestId: string;
       branch: string;
@@ -1688,7 +1689,7 @@ export class EngineeringPipeline {
             signal,
             emit: pr.emit,
             priority: 'high',
-            templateVersion: repository.templateVersion,
+            templateVersion: templateVersionOf(repository.templateVersion),
           });
         } catch (error) {
           if (held.lost.aborted && !pr.signal.aborted) throw leaseLost();

@@ -72,6 +72,8 @@ enum TaskBlockedReason {
   org_budget_exceeded
   plan_rejected
   dependency_not_runnable_until_phase_5
+  /// GitHub connection (ADR 0018, C-20): the release task of a project whose repository is linked (no releases yet).
+  release_needs_template_repository
 }
 
 enum AgentRunStatus {
@@ -137,6 +139,23 @@ enum RepositoryStatus {
   provisioning
   ready
   failed
+}
+
+/// ADR 0018: created from the project template, or an existing GitHub repository linked by an Owner or Admin.
+enum RepositoryOrigin {
+  created
+  linked
+}
+
+/// ADR 0018: an organization's GitHub connection.
+enum GitHubConnectionStatus {
+  active
+  invalid
+}
+
+enum GitHubOwnerType {
+  User
+  Organization
 }
 
 enum PullRequestStatus {
@@ -229,6 +248,8 @@ enum ApprovalStatus {
 enum JobKind {
   run_task
   deploy
+  /// ADR 0018 (C-3): link or retarget a repository, on the `repositories` queue (payload { repositoryId, operation, branch? }).
+  repository
 }
 
 /// Phase 6 (ADRs 0015–0017).
@@ -331,6 +352,7 @@ model Organization {
   releaseReports              ReleaseReport[]
   environments                Environment[]
   deployments                 Deployment[]
+  githubConnection            GitHubConnection?
 }
 
 model User {
@@ -352,6 +374,33 @@ model User {
   approvalsDecided      Approval[]
   defectsResolved       Defect[]
   deploymentsRequested  Deployment[]
+  githubConnections     GitHubConnection[]
+}
+
+/// One per organization (ADR 0018). The fine-grained token is encrypted with AES-256-GCM (AAD = organizationId, key
+/// GIT_CREDENTIALS_KEY of version `keyVersion`); the token columns are never selected by API read paths.
+model GitHubConnection {
+  id              String                 @id @default(uuid(7)) @db.Uuid
+  organizationId  String                 @unique @db.Uuid
+  /// GitHub's canonical login of the user or organization that owns the repositories.
+  ownerLogin      String
+  ownerType       GitHubOwnerType
+  tokenCiphertext Bytes
+  tokenIv         Bytes
+  tokenTag        Bytes
+  keyVersion      Int
+  tokenLast4      String
+  /// From the `github-authentication-token-expiration` header; null = no expiry.
+  tokenExpiresAt  DateTime?              @db.Timestamptz(3)
+  status          GitHubConnectionStatus @default(active)
+  /// Why it is invalid (`token_rejected`, `owner_not_found`, `key_unavailable`, `permission_missing:<name>`); null when active.
+  statusDetail    String?
+  verifiedAt      DateTime               @db.Timestamptz(3)
+  connectedById   String                 @db.Uuid
+  createdAt       DateTime               @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime               @updatedAt @db.Timestamptz(3)
+  organization    Organization           @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  connectedBy     User                   @relation(fields: [connectedById], references: [id], onDelete: Restrict)
 }
 
 model Membership {
@@ -629,6 +678,10 @@ model AgentRun {
   runTimeoutSeconds      Int?
   /// The check step whose failure ended an engineering run (Phase 4).
   failedStep             CheckStep?
+  /// ADR 0018: a finer reason under `failureDetail` (`branch_exists` under provider_refused, C-18).
+  failureReason          String?
+  /// ADR 0018: the token permission GitHub refused (`github_permission_missing` runs).
+  failurePermission      String?
   /// Phase 5 (ADR 0013): the coding run a review run belongs to; null for top-level runs.
   parentRunId            String?             @db.Uuid
   purpose                AgentRunPurpose     @default(task)
@@ -767,13 +820,13 @@ model Job {
   updatedAt      DateTime     @updatedAt @db.Timestamptz(3)
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   project        Project?     @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  /// The fair claim (ADR 0017) ranks due jobs over the claim index above; a per-project LATERAL rewrite with its own
+  /// index is in docs/backlog.md (F8).
 
   /// Partial indexes: done/dead jobs accumulate but are never polled, so they stay out of the claim and reaper indexes.
   /// Predicates are written in PostgreSQL's normalized form (IN becomes = ANY) so `migrate dev` sees no drift.
   @@index([queue, status, runAfter], where: raw("status = ANY (ARRAY['queued'::\"JobStatus\", 'leased'::\"JobStatus\"])"))
   @@index([queue, status, leaseExpiresAt], where: raw("status = 'leased'::\"JobStatus\""))
-  /// The fair claim (ADR 0017) ranks due jobs over the claim index above; a per-project LATERAL rewrite with its own
-  /// index is in docs/backlog.md (F8).
 }
 
 /// An accepted planning output stored in the artifact store (ADR 0009). Content is never in this row: `storageKey`
@@ -813,34 +866,58 @@ model Artifact {
 /// One Git repository per project (Phase 4, ADR 0011), provisioned lazily by the first coding run (A-8). Git is the
 /// record of the code; these rows are what the API reads. The merge lease serializes merges per repository (A-10).
 model Repository {
-  id                  String             @id @default(uuid(7)) @db.Uuid
-  organizationId      String             @db.Uuid
-  projectId           String             @unique @db.Uuid
-  provider            RepositoryProvider
-  name                String
-  defaultBranch       String             @default("main")
-  externalUrl         String?
-  status              RepositoryStatus   @default(provisioning)
+  id                    String             @id @default(uuid(7)) @db.Uuid
+  organizationId        String             @db.Uuid
+  projectId             String             @unique @db.Uuid
+  provider              RepositoryProvider
+  name                  String
+  defaultBranch         String             @default("main")
+  externalUrl           String?
+  status                RepositoryStatus   @default(provisioning)
   /// RUN_FAILURE_DETAILS value when provisioning failed.
-  failureDetail       String?
+  failureDetail         String?
   /// The task whose run provisioned (or tried to) the repository.
-  provisioningTaskId  String?            @db.Uuid
-  templateVersion     Int
-  /// The default branch's commit as last recorded by the orchestrator.
-  mainSha             String?
-  mergeLeaseToken     String?            @db.Uuid
-  mergeLeaseExpiresAt DateTime?          @db.Timestamptz(3)
+  provisioningTaskId    String?            @db.Uuid
+  /// The template version a `created` repository started from; null for `linked` repositories (ADR 0018).
+  templateVersion       Int?
+  /// The target branch's commit as last recorded by the orchestrator (the column name predates target branches).
+  mainSha               String?
+  mergeLeaseToken       String?            @db.Uuid
+  mergeLeaseExpiresAt   DateTime?          @db.Timestamptz(3)
   /// S5-6: the HMAC key of this repository's secret fingerprints (64 hex, random). Worker-only: never in an API response.
-  secretSalt          String             @default(dbgenerated("encode(sha256((((gen_random_uuid())::text || (gen_random_uuid())::text))::bytea), 'hex'::text)"))
-  createdAt           DateTime           @default(now()) @db.Timestamptz(3)
-  updatedAt           DateTime           @updatedAt @db.Timestamptz(3)
-  organization        Organization       @relation(fields: [organizationId], references: [id], onDelete: Restrict)
-  project             Project            @relation(fields: [projectId], references: [id], onDelete: Restrict)
-  pullRequests        PullRequest[]
-  defects             Defect[]
-  dependencyAudits    DependencyAudit[]
-  releases            Release[]
+  secretSalt            String             @default(dbgenerated("encode(sha256((((gen_random_uuid())::text || (gen_random_uuid())::text))::bytea), 'hex'::text)"))
+  /// ADR 0018: `created` from the template or `linked` by an Owner or Admin.
+  origin                RepositoryOrigin   @default(created)
+  /// GitHub's numeric repository id (stable across renames); null for local and for GitHub rows created before it was recorded.
+  githubRepositoryId    BigInt?
+  /// GitHub's login of the repository's owner (C-17): picks the connection (or the env fallback) whose owner matches.
+  githubOwner           String?
+  /// The branch agents branch from, open pull requests against and merge into (ADR 0018). `main` for created repositories.
+  targetBranch          String             @default("main")
+  /// A target branch change waiting for its `retarget` job (status `provisioning` meanwhile).
+  pendingTargetBranch   String?
+  /// Why the last target branch change failed (the target stayed unchanged); cleared by the next change.
+  retargetFailureDetail String?
+  /// The branch the last failed target change asked for, and when it failed (cleared by the next successful change).
+  retargetFailedBranch  String?
+  retargetFailedAt      DateTime?          @db.Timestamptz(3)
+  /// Linked repositories: whether the link created the target branch on GitHub (Remove link copy).
+  createdTargetBranch   Boolean            @default(false)
+  /// `link_incompatible` repositories: which compatibility rule failed (INCOMPATIBLE_REASONS).
+  incompatibleReason    String?
+  /// Linked repositories: optional check steps found by the compatibility check, `{ "lint": bool, "smoke": bool }`.
+  checkCapabilities     Json?
+  createdAt             DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt             DateTime           @updatedAt @db.Timestamptz(3)
+  organization          Organization       @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  project               Project            @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  pullRequests          PullRequest[]
+  defects               Defect[]
+  dependencyAudits      DependencyAudit[]
+  releases              Release[]
 
+  /// A GitHub repository is linked at most once per organization (A-14); the unique index decides concurrent links.
+  @@unique([organizationId, githubRepositoryId])
   @@index([organizationId, id])
 }
 
@@ -883,6 +960,8 @@ model PullRequest {
   remediationRounds Int                 @default(0)
   /// Phase 5: the agent-authored head the audit, the secret scan and the reviews ran on (a rebase keeps it).
   reviewedHeadSha   String?
+  /// ADR 0018 (C-27): the branch it targets, written at open (backfilled from the repository's default branch).
+  baseBranch        String?
   organization      Organization        @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   project           Project             @relation(fields: [projectId], references: [id], onDelete: Restrict)
   repository        Repository          @relation(fields: [repositoryId], references: [id], onDelete: Restrict)
@@ -1058,63 +1137,63 @@ model DependencyAudit {
 /// A release candidate (Phase 6, ADR 0016): one attempt to ship `version` at `commitSha`, tagged `tag` at cut, with the
 /// image the orchestrator built. Written by the orchestrator only; a terminal status never changes (trigger).
 model Release {
-  id                String          @id @default(uuid(7)) @db.Uuid
-  organizationId    String          @db.Uuid
-  projectId         String          @db.Uuid
-  repositoryId      String          @db.Uuid
-  taskId            String          @db.Uuid
-  runId             String          @db.Uuid
-  version           String
-  candidate         Int
-  tag               String
-  finalTag          String?
-  commitSha         String
-  baseReleaseId     String?         @db.Uuid
-  status            ReleaseStatus   @default(building)
+  id                  String          @id @default(uuid(7)) @db.Uuid
+  organizationId      String          @db.Uuid
+  projectId           String          @db.Uuid
+  repositoryId        String          @db.Uuid
+  taskId              String          @db.Uuid
+  runId               String          @db.Uuid
+  version             String
+  candidate           Int
+  tag                 String
+  finalTag            String?
+  commitSha           String
+  baseReleaseId       String?         @db.Uuid
+  status              ReleaseStatus   @default(building)
   /// RELEASE_PHASES value while not terminal.
-  phase             String?
+  phase               String?
   /// releasePolicySnapshotSchema: the release policy and the quality policy's blockSeverity at cut.
-  policy            Json
+  policy              Json
   /// `{ entries: [...], totalCount }` (at most 200 entries).
-  changelog         Json
-  imageId           String?
-  imageRef          String?
-  imageSizeBytes    Int?
-  imageRemovedAt    DateTime?       @db.Timestamptz(3)
-  manifestKey       String?         @unique
-  manifestSha256    String?
-  manifestSizeBytes Int?
-  verdict           String?
+  changelog           Json
+  imageId             String?
+  imageRef            String?
+  imageSizeBytes      Int?
+  imageRemovedAt      DateTime?       @db.Timestamptz(3)
+  manifestKey         String?         @unique
+  manifestSha256      String?
+  manifestSizeBytes   Int?
+  verdict             String?
   /// Phase 6: fingerprints of the advisories this release's audit reported (REQ-65).
-  auditFingerprints Json            @default("[]")
+  auditFingerprints   Json            @default("[]")
   /// Fix rounds of this release cycle used before this candidate (A-3).
-  fixRound          Int             @default(0)
+  fixRound            Int             @default(0)
   /// RUN_FAILURE_DETAILS value of a failed candidate.
-  failureDetail     String?
-  releasedAt        DateTime?       @db.Timestamptz(3)
+  failureDetail       String?
+  releasedAt          DateTime?       @db.Timestamptz(3)
   /// F9: set with the final ReleaseReport row (same transaction); a terminal release without it still needs its report.
-  finalReportAt       DateTime?     @db.Timestamptz(3)
+  finalReportAt       DateTime?       @db.Timestamptz(3)
   /// F9: failed attempts at writing the final report; pending reports are tried fewest failures first, so a release
   /// that keeps failing never holds back the others.
-  finalReportAttempts Int           @default(0)
-  finalReportFailedAt DateTime?     @db.Timestamptz(3)
-  createdAt         DateTime        @default(now()) @db.Timestamptz(3)
-  updatedAt         DateTime        @updatedAt @db.Timestamptz(3)
-  organization      Organization    @relation(fields: [organizationId], references: [id], onDelete: Restrict)
-  project           Project         @relation(fields: [projectId], references: [id], onDelete: Restrict)
-  repository        Repository      @relation(fields: [repositoryId], references: [id], onDelete: Restrict)
-  task              Task            @relation(fields: [taskId], references: [id], onDelete: Restrict)
-  run               AgentRun        @relation(fields: [runId], references: [id], onDelete: Restrict)
-  baseRelease       Release?        @relation("ReleaseBase", fields: [baseReleaseId], references: [id], onDelete: Restrict)
-  laterReleases     Release[]       @relation("ReleaseBase")
-  checkRuns         CheckRun[]
-  defects           Defect[]
-  reviews           ReleaseReview[]
-  reports           ReleaseReport[]
-  deployments       Deployment[]    @relation("DeploymentRelease")
-  deploymentsFrom   Deployment[]    @relation("DeploymentFromRelease")
-  currentIn         Environment[]   @relation("EnvironmentCurrentRelease")
-  previousIn        Environment[]   @relation("EnvironmentPreviousRelease")
+  finalReportAttempts Int             @default(0)
+  finalReportFailedAt DateTime?       @db.Timestamptz(3)
+  createdAt           DateTime        @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime        @updatedAt @db.Timestamptz(3)
+  organization        Organization    @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  project             Project         @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  repository          Repository      @relation(fields: [repositoryId], references: [id], onDelete: Restrict)
+  task                Task            @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  run                 AgentRun        @relation(fields: [runId], references: [id], onDelete: Restrict)
+  baseRelease         Release?        @relation("ReleaseBase", fields: [baseReleaseId], references: [id], onDelete: Restrict)
+  laterReleases       Release[]       @relation("ReleaseBase")
+  checkRuns           CheckRun[]
+  defects             Defect[]
+  reviews             ReleaseReview[]
+  reports             ReleaseReport[]
+  deployments         Deployment[]    @relation("DeploymentRelease")
+  deploymentsFrom     Deployment[]    @relation("DeploymentFromRelease")
+  currentIn           Environment[]   @relation("EnvironmentCurrentRelease")
+  previousIn          Environment[]   @relation("EnvironmentPreviousRelease")
 
   @@unique([projectId, version, candidate])
   @@unique([repositoryId, tag])

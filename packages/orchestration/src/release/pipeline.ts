@@ -48,6 +48,7 @@ import { createFixTasks, eligibleFixAgents, fixRoleFor } from './fix-rounds.ts';
 import { insertReleaseReport, prepareReleaseReport } from './report.ts';
 import { REVIEWER_ROLE, ReleaseReviewRunner, type ReleaseReviewOutcome } from './reviews.ts';
 import type { EngineeringOptions, PipelineBudget } from '../engineering.ts';
+import { templateVersionOf } from '../template-version.ts';
 
 /**
  * The release run (Phase 6, ADR 0016, analysis section 7): the release task's run, with no model call of its own.
@@ -301,7 +302,7 @@ export class ReleasePipeline {
     // ---- Staging deploy and verification (REQ-42, REQ-48–REQ-52) ----
     await this.phase(candidate.id, 'deploying_staging');
     this.checkTime(deadline, signal);
-    const smokeOn = repository.templateVersion >= SMOKE_TEMPLATE_VERSION;
+    const smokeOn = templateVersionOf(repository.templateVersion) >= SMOKE_TEMPLATE_VERSION;
     const deploy = await this.deploy(input, candidate, staging.id, signal, deadline, emit, smokeOn ? { workspaceDir: ws.dir, resultsDir: path.join(imgDir, 'smoke'), timeoutMs: this.stepTimeout(deadline) } : null, false);
     reserve(null);
     const smokeTests = await this.recordSmoke(input, candidate, deploy, smokeOn);
@@ -493,7 +494,7 @@ export class ReleasePipeline {
     input: ReleaseRunInput,
     ws: GitWorkspace,
     release: ReleaseRow,
-    repository: { id: string; templateVersion: number },
+    repository: { id: string; templateVersion: number | null },
     snapshot: ReleasePolicySnapshot,
     deadline: number,
     signal: AbortSignal,
@@ -502,7 +503,7 @@ export class ReleasePipeline {
     const results: { step: CheckStep; status: CheckRunStatus }[] = [];
     for (const step of ['install', 'build', 'lint', 'test'] as const) {
       this.checkTime(deadline, signal);
-      if (step === 'lint' && repository.templateVersion < 2) {
+      if (step === 'lint' && templateVersionOf(repository.templateVersion) < 2) {
         const summary = 'Template v1: this repository has no linter.';
         await this.storeCheckRun(input, { pullRequestId: null, releaseId: release.id, head: release.commitSha, step, status: 'skipped', trigger: 'release', durationMs: 0, exitCode: null, timeoutSeconds: null, log: Buffer.from(`${summary}\n`), logTruncated: false, summary }, null, emit);
         results.push({ step, status: 'skipped' });

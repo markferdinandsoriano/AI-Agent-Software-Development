@@ -217,7 +217,14 @@ export type ReleaseReportRef = z.infer<typeof releaseReportRefSchema>;
 
 /** GET /releases/:id. */
 export const releaseDetailSchema = releaseSummarySchema.extend({
-  repository: z.object({ id: z.uuid(), name: z.string(), provider: z.enum(REPOSITORY_PROVIDERS), externalUrl: z.url({ protocol: /^https$/ }).nullable() }),
+  repository: z.object({
+    id: z.uuid(),
+    name: z.string(),
+    provider: z.enum(REPOSITORY_PROVIDERS),
+    externalUrl: z.url({ protocol: /^https$/ }).nullable(),
+    /** ADR 0018: the branch releases are cut from. */
+    targetBranch: z.string(),
+  }),
   baseReleaseId: z.uuid().nullable(),
   changelog: releaseChangelogSchema,
   /** The snapshot taken at cut; null when unreadable. */

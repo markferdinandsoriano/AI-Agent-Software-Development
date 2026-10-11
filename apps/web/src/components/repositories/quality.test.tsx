@@ -16,7 +16,7 @@ const defect = (overrides: Partial<Defect> = {}): Defect => ({
   project: { id: uuid(), name: 'Spring launch' },
   repositoryId: uuid(),
   task: { id: uuid(), title: 'Build the briefs API', key: 'api', role: 'BACKEND' },
-  pullRequest: { id: uuid(), number: 1, status: 'open' },
+  pullRequest: { id: uuid(), number: 1, status: 'open', baseBranch: 'main' },
   reviewId: null,
   release: null,
   releaseReviewId: null,

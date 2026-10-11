@@ -28,7 +28,7 @@ type Db = PrismaClient | Prisma.TransactionClient;
 const defectInclude = {
   project: { select: { id: true, name: true } },
   task: { select: { id: true, title: true, delegationKey: true, assigneeRole: true } },
-  pullRequest: { select: { id: true, number: true, status: true } },
+  pullRequest: { select: { id: true, number: true, status: true, baseBranch: true } },
   release: { select: { id: true, version: true, candidate: true, tag: true } },
 } as const;
 type DefectRow = Prisma.DefectGetPayload<{ include: typeof defectInclude }>;

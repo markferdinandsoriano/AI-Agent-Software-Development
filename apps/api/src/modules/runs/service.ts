@@ -32,6 +32,8 @@ const runSelect = {
   guardrailReasons: true,
   runTimeoutSeconds: true,
   failedStep: true,
+  failureReason: true,
+  failurePermission: true,
   purpose: true,
   parentRunId: true,
   round: true,

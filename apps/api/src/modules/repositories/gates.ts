@@ -92,7 +92,7 @@ export async function pullRequestGates(db: Db, organizationId: string, prs: read
     { id: string; pullRequestId: string; step: CheckStep; status: CheckRunStatus; headSha: string; durationMs: number; createdAt: Date }[],
     { id: string; pullRequestId: string; kind: ReviewKind; round: number; headSha: string; verdict: ReviewVerdict; skipReason: ReviewSkipReason | null; createdAt: Date }[],
     { pullRequestId: string | null; blocking: boolean; source: string; _count: { _all: number } }[],
-    { id: string; templateVersion: number }[],
+    { id: string; templateVersion: number | null }[],
     { payload: Prisma.JsonValue }[],
   ];
   const template = new Map(repositories.map((r) => [r.id, r.templateVersion]));

@@ -18,7 +18,7 @@ const base = (overrides: Partial<Defect> = {}): Defect => ({
   project: { id: uuid(), name: 'Spring launch' },
   repositoryId: uuid(),
   task: { id: uuid(), title: 'Build the briefs API', key: 'api', role: 'BACKEND' },
-  pullRequest: { id: prId, number: 7, status: 'open' },
+  pullRequest: { id: prId, number: 7, status: 'open', baseBranch: 'main' },
   reviewId: uuid(),
   release: null,
   releaseReviewId: null,
@@ -95,7 +95,7 @@ describe('Defect detail (Phase 5 ux §6.4–6.5)', () => {
   it('words the status sentences', () => {
     const sentence = (d: DefectDetail) => render(<StatusSentence defect={d} />).container.textContent;
     expect(sentence(detail({ blocking: true }))).toBe('Open and blocking: pull request #7 can’t merge while this is open.');
-    expect(sentence(detail({ pullRequest: { id: prId, number: 7, status: 'merged' } }))).toBe(
+    expect(sentence(detail({ pullRequest: { id: prId, number: 7, status: 'merged', baseBranch: 'main' } }))).toBe(
       'Open, not blocking: it was below the blocking severity when it was found, so it is tracked but doesn’t stop a merge. Its pull request merged, so this stays open as known debt until someone resolves it.',
     );
     expect(sentence(detail({ status: 'fixed', fixedByReview: { id: uuid(), round: 2 } }))).toBe('Fixed: a later review reported it fixed in round 2.');

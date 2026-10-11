@@ -28,8 +28,12 @@ import {
   PULL_REQUEST_STATUSES,
   REPOSITORY_PROVIDERS,
   REPOSITORY_STATUSES,
+  REPOSITORY_ORIGINS,
+  INCOMPATIBLE_REASONS,
+  RETARGET_FAILURE_DETAILS,
   TASK_STATUSES,
 } from '../orchestration.ts';
+import { TARGET_CHANGE_BLOCKED_REASONS } from './github.ts';
 import { engineerCodeChangeOutputSchema } from './agent-outputs.ts';
 import { isoDateTimeSchema, paginationQuerySchema } from './common.ts';
 import { diffStatsSchema } from './diff-stats.ts';
@@ -64,16 +68,36 @@ export const repositorySummarySchema = z.object({
   project: z.object({ id: z.uuid(), name: z.string(), status: z.enum(PROJECT_STATUSES) }),
   /** `local` (bare repository on the worker host, the default) or `github`. */
   provider: z.enum(REPOSITORY_PROVIDERS),
+  /** ADR 0018: `created` from the project template or `linked` by an Owner or Admin. */
+  origin: z.enum(REPOSITORY_ORIGINS),
   name: z.string(),
+  /** GitHub's default branch (display only); `main` for created repositories. */
   defaultBranch: z.string(),
+  /** ADR 0018: the branch agents branch from, open pull requests against and merge into. `main` for created repositories. */
+  targetBranch: z.string(),
+  /** A target branch change waiting for the worker (status `provisioning` meanwhile); null otherwise. */
+  pendingTargetBranch: z.string().nullable(),
+  /** GitHub login of the repository's owner; null for local repositories. */
+  githubOwner: z.string().nullable(),
+  /** Why the last target change failed (the target stayed unchanged); null when none failed since the last success. */
+  retargetFailureDetail: z.enum(RETARGET_FAILURE_DETAILS).nullable(),
+  /** The branch that last failed target change asked for, and when (with `retargetFailureDetail`). */
+  retargetFailedBranch: z.string().nullable(),
+  retargetFailedAt: isoDateTimeSchema.nullable(),
+  /** `failureDetail` link_incompatible: which compatibility rule failed. */
+  incompatibleReason: z.enum(INCOMPATIBLE_REASONS).nullable(),
+  /** Linked repositories: whether the link created the target branch on GitHub. False for created repositories. */
+  createdTargetBranch: z.boolean(),
+  /** Linked repositories after their check: optional steps the repository has scripts for; null before and for created ones. */
+  checkCapabilities: z.object({ lint: z.boolean(), smoke: z.boolean() }).nullable(),
   /** `provisioning` while the first coding run creates it; `failed` when that failed (the run is retried). */
   status: z.enum(REPOSITORY_STATUSES),
   /** The repository on GitHub; null for the local provider. */
   externalUrl: externalUrlSchema.nullable(),
-  /** Version of the project template the repository started from. */
-  templateVersion: z.number().int().positive(),
+  /** Version of the project template a created repository started from; null for linked repositories. */
+  templateVersion: z.number().int().positive().nullable(),
   pullRequestCounts: pullRequestCountsSchema,
-  /** The default branch's current commit as last recorded by the orchestrator (null before provisioning finished). */
+  /** The target branch's current commit as last recorded by the orchestrator (null before provisioning finished). */
   mainSha: shaSchema.nullable(),
   /** `failed` repositories: why (provider_refused, provider_not_found, branch_protection_unavailable, provider_unavailable). */
   failureDetail: z.enum(RUN_FAILURE_DETAILS).nullable(),
@@ -161,6 +185,8 @@ export const pullRequestSummarySchema = z.object({
   checks: checkSummarySchema,
   /** Number of changed files (diff stats). */
   changedFiles: z.number().int().nonnegative(),
+  /** ADR 0018 (C-27): the branch it targets; null when not recorded (use the repository's `targetBranch`). */
+  baseBranch: z.string().nullable(),
   createdAt: isoDateTimeSchema,
   updatedAt: isoDateTimeSchema,
   mergedAt: isoDateTimeSchema.nullable(),
@@ -183,6 +209,12 @@ export const repositoryDetailQuerySchema = repositoryListQuerySchema;
 export type RepositoryDetailQuery = z.infer<typeof repositoryDetailQuerySchema>;
 
 export const repositoryDetailSchema = repositorySummarySchema.extend({
+  /**
+   * Why a target branch change can't be requested now (G-11): `open_pull_request`, `run_in_progress` (a coding or
+   * release run, or its queued job), `updating` (status provisioning), `link_failed` (a failed linked repository).
+   * Null when it can (GitHub repositories only; always null for local ones, which have no target changes).
+   */
+  targetChangeBlockedReason: z.enum(TARGET_CHANGE_BLOCKED_REASONS).nullable(),
   /** The branches of this page's pull requests. */
   branches: z.array(repositoryBranchSchema),
   pullRequests: z.array(pullRequestSummarySchema),
@@ -352,9 +384,13 @@ export const pullRequestDetailSchema = pullRequestSummarySchema.extend({
     id: z.uuid(),
     name: z.string(),
     provider: z.enum(REPOSITORY_PROVIDERS),
+    origin: z.enum(REPOSITORY_ORIGINS),
     defaultBranch: z.string(),
+    targetBranch: z.string(),
     externalUrl: externalUrlSchema.nullable(),
   }),
+  /** The branch it targets ("into <baseBranch>"); the repository's target branch when not recorded (REQ-40). */
+  baseBranch: z.string(),
   project: z.object({ id: z.uuid(), name: z.string(), status: z.enum(PROJECT_STATUSES) }),
   runId: z.uuid(),
   /** The task's attempt limit, for "attempt n of max". */
@@ -437,6 +473,8 @@ export const taskPullRequestSchema = z.object({
   gateState: z.enum(TASK_GATE_STATES),
   /** Phase 5: open defects of this pull request. */
   openDefectCount: z.number().int().nonnegative(),
+  /** ADR 0018: the branch it targets; null when not recorded (use the repository's target branch). */
+  baseBranch: z.string().nullable(),
 });
 export type TaskPullRequest = z.infer<typeof taskPullRequestSchema>;
 

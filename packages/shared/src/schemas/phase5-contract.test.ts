@@ -408,7 +408,7 @@ describe('defects and reviews API (REQ-57–60)', () => {
     project: { id, name: 'P' },
     repositoryId: id,
     task: { id, title: 'API', key: 'api', role: 'BACKEND' },
-    pullRequest: { id, number: 1, status: 'open' },
+    pullRequest: { id, number: 1, status: 'open', baseBranch: 'main' },
     reviewId: id,
     source: 'security_review',
     severity: 'high',

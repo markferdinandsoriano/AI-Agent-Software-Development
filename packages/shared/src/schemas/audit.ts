@@ -46,6 +46,22 @@ export const AUDIT_ACTIONS = {
   ORGANIZATION_RELEASE_POLICY_UPDATED: 'organization.release_policy_updated',
   /** Phase 6: a run cap changed (metadata `from`, `to`). */
   ORGANIZATION_SCHEDULING_UPDATED: 'organization.scheduling_updated',
+  /** ADR 0018: GitHub connection (metadata `ownerLogin`, `ownerType`, `tokenLast4`; hidden from viewers). Never the token. */
+  GITHUB_CONNECTED: 'github.connected',
+  GITHUB_RECONNECTED: 'github.reconnected',
+  /** Metadata `result` (active | invalid), `statusDetail`. */
+  GITHUB_VERIFIED: 'github.verified',
+  /** Metadata `ownerLogin`. */
+  GITHUB_DISCONNECTED: 'github.disconnected',
+  /** Metadata `projectId`, `projectName`, `fullName`, `targetBranch`, `createdBranch`. */
+  REPOSITORY_LINKED: 'repository.linked',
+  /** Metadata `projectId`, `projectName`, `fullName`. */
+  REPOSITORY_LINK_RETRIED: 'repository.link_retried',
+  REPOSITORY_LINK_REMOVED: 'repository.link_removed',
+  /** Metadata `branch` (hidden from viewers), `from` (source branch or commit sha). */
+  REPOSITORY_BRANCH_CREATED: 'repository.branch_created',
+  /** Metadata `from`, `to` (branch names, visible to viewers). */
+  REPOSITORY_TARGET_BRANCH_CHANGED: 'repository.target_branch_changed',
   INVITATION_CREATED: 'invitation.created',
   INVITATION_REVOKED: 'invitation.revoked',
   INVITATION_ACCEPTED: 'invitation.accepted',
@@ -70,6 +86,8 @@ export const AUDIT_TARGET_TYPES = [
   'release',
   'environment',
   'deployment',
+  'github_connection',
+  'repository',
 ] as const;
 export type AuditTargetType = (typeof AUDIT_TARGET_TYPES)[number];
 

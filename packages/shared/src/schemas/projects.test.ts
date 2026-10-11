@@ -59,6 +59,7 @@ describe('project response schemas', () => {
       pendingApproval: null,
       repositoryId: null,
       repository: null,
+      linkable: true,
       releaseTaskId: null,
       tasks: [
         {

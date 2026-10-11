@@ -23,3 +23,4 @@ export * from './defects.ts';
 export * from './reviews.ts';
 export * from './releases.ts';
 export * from './environments.ts';
+export * from './github.ts';

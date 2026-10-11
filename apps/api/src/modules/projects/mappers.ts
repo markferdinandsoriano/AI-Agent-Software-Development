@@ -1,5 +1,9 @@
 import { Prisma } from '@aico/database';
 import {
+  GITHUB_PERMISSIONS,
+  type GitHubPermission,
+  RUN_FAILURE_REASONS,
+  type RunFailureReason,
   type ApprovalKind,
   type EngineeringRunFields,
   type GuardrailReasonCode,
@@ -66,6 +70,8 @@ export function engineeringRunFields(
     guardrailReasons: Prisma.JsonValue;
     runTimeoutSeconds: number | null;
     failedStep: EngineeringRunFields['failedStep'];
+    failureReason: string | null;
+    failurePermission: string | null;
     purpose: EngineeringRunFields['purpose'];
     parentRunId: string | null;
     round: number;
@@ -93,6 +99,8 @@ export function engineeringRunFields(
     }),
     runTimeoutSeconds: row.runTimeoutSeconds,
     failedStep: row.failedStep,
+    failureReason: (RUN_FAILURE_REASONS as readonly string[]).includes(row.failureReason ?? '') ? (row.failureReason as RunFailureReason) : null,
+    failurePermission: (GITHUB_PERMISSIONS as readonly string[]).includes(row.failurePermission ?? '') ? (row.failurePermission as GitHubPermission) : null,
     purpose: row.purpose,
     parentRunId: row.parentRunId,
     round: row.round,
@@ -240,6 +248,7 @@ export function toProjectDetail(
   pendingApproval: PendingApproval | null,
   engineering: TaskEngineering,
   repository: ProjectDetail['repository'],
+  linkable: boolean,
 ): ProjectDetail {
   // Totals cover every run of the project, review runs included (their cost records share the project).
   const totals = { ...EMPTY_USAGE };
@@ -266,6 +275,7 @@ export function toProjectDetail(
     pendingApproval,
     repositoryId: repository?.id ?? null,
     repository,
+    linkable,
     releaseTaskId: tasks.find((task) => task.kind === 'release')?.id ?? null,
     tasks: orderTasks(tasks).map((task) => toTask(task, engineering)),
     runs: mappedRuns,

@@ -9,6 +9,9 @@ import {
   PROJECT_STATUSES,
   REPOSITORY_PROVIDERS,
   REPOSITORY_STATUSES,
+  REPOSITORY_ORIGINS,
+  GITHUB_PERMISSIONS,
+  RUN_FAILURE_REASONS,
   RUN_FAILURE_CATEGORIES,
   RUN_PURPOSES,
   RUN_STATUSES,
@@ -170,6 +173,10 @@ export const engineeringRunFieldsSchema = z.object({
   runTimeoutSeconds: z.number().int().positive().nullable(),
   /** The check step whose failure ended the run (`checks_failed`, `check_infrastructure`); null otherwise. */
   failedStep: z.enum(CHECK_STEPS).nullable(),
+  /** ADR 0018: a finer reason under `failureDetail` (`branch_exists` under provider_refused: a branch the run didn't create). */
+  failureReason: z.enum(RUN_FAILURE_REASONS).nullable(),
+  /** ADR 0018: `github_permission_missing` runs: the token permission GitHub refused. */
+  failurePermission: z.enum(GITHUB_PERMISSIONS).nullable(),
   /** Phase 5 (ADR 0013): `task` for a top-level run, `security_review` or `qa_review` for a nested review run. */
   purpose: z.enum(RUN_PURPOSES),
   /** The coding run a review run belongs to; null for top-level runs. */
@@ -243,8 +250,22 @@ export const projectDetailSchema = projectSummarySchema.extend({
   repositoryId: z.uuid().nullable(),
   /** The project's repository (Phase 4), once the first coding run created it. */
   repository: z
-    .object({ id: z.uuid(), name: z.string(), provider: z.enum(REPOSITORY_PROVIDERS), status: z.enum(REPOSITORY_STATUSES) })
+    .object({
+      id: z.uuid(),
+      name: z.string(),
+      provider: z.enum(REPOSITORY_PROVIDERS),
+      status: z.enum(REPOSITORY_STATUSES),
+      /** ADR 0018. */
+      origin: z.enum(REPOSITORY_ORIGINS),
+      targetBranch: z.string(),
+      githubOwner: z.string().nullable(),
+    })
     .nullable(),
+  /**
+   * ADR 0018 (REQ-39): an Owner or Admin may link a GitHub repository to this project now (active or paused, no
+   * repository, no coding or release run yet). The web shows the link entry point to Owners and Admins only.
+   */
+  linkable: z.boolean(),
   /** Phase 6: the release task, once it exists (null for projects without one: POST /projects/:id/releases). */
   releaseTaskId: z.uuid().nullable(),
   /** Root task first, then children in creation order. */

@@ -38,7 +38,15 @@ export const defectSchema = z.object({
   repositoryId: z.uuid(),
   task: z.object({ id: z.uuid(), title: z.string(), key: z.string().nullable(), role: z.enum(AGENT_ROLES) }),
   /** The pull request that found it (audit defects: the first that reported the advisory). */
-  pullRequest: z.object({ id: z.uuid(), number: z.number().int().positive(), status: z.enum(PULL_REQUEST_STATUSES) }).nullable(),
+  pullRequest: z
+    .object({
+      id: z.uuid(),
+      number: z.number().int().positive(),
+      status: z.enum(PULL_REQUEST_STATUSES),
+      /** ADR 0018: the branch it targets; null when not recorded. */
+      baseBranch: z.string().nullable(),
+    })
+    .nullable(),
   reviewId: z.uuid().nullable(),
   /** Phase 6: the release candidate a release defect (smoke, release reviews) was found on; null otherwise. */
   release: z.object({ id: z.uuid(), version: z.string(), candidate: z.number().int().positive(), tag: z.string() }).nullable(),

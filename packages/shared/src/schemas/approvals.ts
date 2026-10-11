@@ -105,6 +105,8 @@ export const qualityGatePayloadSchema = z.object({
     branch: z.string(),
     externalUrl: z.url({ protocol: /^https$/ }).nullable(),
   }),
+  /** ADR 0018: the repository's target branch the pull request would merge into (absent in older approvals). */
+  targetBranch: z.string().optional(),
   /** Remediation rounds that ran, and the snapshot's maximum. */
   rounds: z.number().int().nonnegative(),
   maxRounds: z.number().int().nonnegative(),
