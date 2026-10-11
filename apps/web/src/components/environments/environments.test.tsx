@@ -68,7 +68,10 @@ describe('LoopbackWarning (§3)', () => {
   it('warns on 127.0.0.1 when an environment on the page is served from 127.0.0.1 too, and links the same page on localhost', () => {
     at('http://127.0.0.1:3100/environments?projectId=x#a');
     render(<LoopbackWarning urls={[null, 'http://127.0.0.1:20001']} />);
-    expect(screen.getByText('Open this dashboard at localhost, not 127.0.0.1')).toBeInTheDocument();
+    const note = screen.getByRole('note');
+    expect(note).toHaveTextContent('Open this dashboard at localhost, not 127.0.0.1');
+    expect(note).not.toHaveAttribute('aria-live');
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Open this page on localhost' })).toHaveAttribute('href', 'http://localhost:3100/environments?projectId=x#a');
   });
 
