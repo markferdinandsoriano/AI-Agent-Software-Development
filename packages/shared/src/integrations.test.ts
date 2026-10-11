@@ -78,6 +78,14 @@ describe('createMcpConnectionBodySchema', () => {
     expect(createMcpConnectionBodySchema.safeParse(bearer({ clientSecret: 'x' })).success).toBe(false);
   });
 
+  it('CR-1: an OAuth client secret requires its client id (a secret alone would be discarded)', () => {
+    const alone = createMcpConnectionBodySchema.safeParse(oauth({ clientSecret: 's3cr3t-value' }));
+    expect(alone.success).toBe(false);
+    expect(alone.error?.issues).toEqual([expect.objectContaining({ path: ['clientId'], message: 'Enter the client id that goes with this client secret' })]);
+    expect(createMcpConnectionBodySchema.safeParse(oauth({ clientId: 'abc' })).success).toBe(true);
+    expect(createMcpConnectionBodySchema.safeParse(oauth({})).success).toBe(true);
+  });
+
   it('bounds the token to 8–4,000 visible characters (it becomes an HTTP header)', () => {
     expect(createMcpConnectionBodySchema.safeParse(bearer({ token: 'short' })).success).toBe(false);
     expect(createMcpConnectionBodySchema.safeParse(bearer({ token: 'x'.repeat(INTEGRATION_LIMITS.tokenMax + 1) })).success).toBe(false);
@@ -232,7 +240,7 @@ describe('constants', () => {
   it('caps the brief at the hand-written brief limit (C-2)', () => {
     expect(INTEGRATION_LIMITS.briefMaxChars).toBe(20_000);
     expect(INTEGRATION_LIMITS.briefMaxChars).toBe(PROJECT_BRIEF_MAX_LENGTH);
-    expect(INTEGRATION_LIMITS).toMatchObject({ connectionsPerOrg: 20, toolsPerConnection: 500, boardsPerConnection: 50, itemsPerBoardSync: 1000, importMaxItems: 50, importNoteMax: 4000 });
+    expect(INTEGRATION_LIMITS).toMatchObject({ connectionsPerOrg: 20, boardsPerConnection: 50, itemsPerBoardSync: 1000, importMaxItems: 50, importNoteMax: 4000 });
   });
 
   it('has a label and a preset for every provider; "none" is Tools only', () => {

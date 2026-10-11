@@ -50,6 +50,11 @@ export const MCP_STATUS_DETAIL_TEXT: Record<McpStatusDetail, string> = {
   key_unavailable: 'The stored credential cannot be read with the current encryption key. Replace the token or sign in again.',
 };
 
+/**
+ * Limits of the integrations contract. Several mirror the database CHECK constraints of the MCP migration (names,
+ * URLs, item fields). The limits of what a tool sync stores (tools per connection, tool description length, input
+ * schema bytes) are not here: `MCP_LIMITS` in `@aico/mcp-client` is their single source, applied by the worker.
+ */
 export const INTEGRATION_LIMITS = {
   connectionsPerOrg: 20,
   connectionNameMax: 60,
@@ -63,12 +68,8 @@ export const INTEGRATION_LIMITS = {
   oauthCodeMax: 4_096,
   oauthErrorMax: 200,
   oauthStateTtlMs: 10 * 60_000,
-  toolsPerConnection: 500,
-  toolDescriptionMax: 2_000,
   /** Tool descriptions in the connection detail are clipped to this (C-30); the tool route returns the full text. */
   toolDescriptionPreviewMax: 300,
-  /** Serialized bytes; a larger schema is stored as `{ type: 'object', truncated: true }`. */
-  toolInputSchemaMaxBytes: 16_384,
   boardsPerConnection: 50,
   itemsPerBoardSync: 1_000,
   itemsPageSize: 50,
@@ -185,7 +186,13 @@ export const createMcpConnectionBodySchema = z.discriminatedUnion('authType', [
     /** A pre-registered client (A-1); without one the worker registers dynamically (RFC 7591). */
     clientId: z.string().trim().min(1).max(INTEGRATION_LIMITS.oauthClientIdMax).regex(VISIBLE_ASCII, 'Use the client id exactly as issued').optional(),
     clientSecret: z.string().trim().min(8).max(INTEGRATION_LIMITS.oauthClientSecretMax).regex(VISIBLE_ASCII, 'Use the client secret exactly as issued').optional(),
-  }),
+  })
+    // A secret belongs to a pre-registered client: without the client id the worker would register a new client and
+    // the secret would be discarded silently.
+    .refine((body) => body.clientSecret === undefined || body.clientId !== undefined, {
+      message: 'Enter the client id that goes with this client secret',
+      path: ['clientId'],
+    }),
 ]);
 export type CreateMcpConnectionBody = z.infer<typeof createMcpConnectionBodySchema>;
 

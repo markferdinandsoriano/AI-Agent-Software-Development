@@ -10,10 +10,10 @@ import {
 } from '@aico/shared';
 import { recordAudit } from '../../lib/audit.ts';
 import { notFound } from '../../lib/errors.ts';
-import { lockOrganization } from '../../lib/locks.ts';
+import { lockMcpConnection, lockOrganization } from '../../lib/locks.ts';
 import type { OrgContext } from '../../plugins/auth.ts';
 import { createProjectInTx, loadDetail } from '../projects/service.ts';
-import { itemsNotFound, missingItemIds } from './boards.ts';
+import { itemsNotFound } from './boards.ts';
 import { buildImportBrief, type BuiltBrief } from './brief.ts';
 import { refusal, sha256Hex } from './common.ts';
 
@@ -40,8 +40,6 @@ async function loadSelection(db: Tx | PrismaClient, ctx: OrgContext, body: Previ
   if (!board) throw notFound('Board');
   const provider = board.connection.boardProvider;
   if (provider === 'none') throw refusal(409, 'no_board_provider', 'This server is not a task board this platform imports from.');
-  const missing = await missingItemIds(db, ctx.organizationId, board.id, body.itemIds);
-  if (missing.length > 0) throw itemsNotFound(missing);
   const rows = await db.externalItem.findMany({
     where: { id: { in: body.itemIds }, boardId: board.id, organizationId: ctx.organizationId, removedAt: null },
     select: { id: true, key: true, title: true, url: true, status: true, labels: true, description: true, descriptionTruncated: true, detailsFetchedAt: true },
@@ -52,6 +50,7 @@ async function loadSelection(db: Tx | PrismaClient, ctx: OrgContext, body: Previ
     const row = byId.get(id);
     return row ? [row] : [];
   });
+  // Gone, removed, or not this board's: only the caller's own ids are echoed (selection order).
   if (items.length !== body.itemIds.length) throw itemsNotFound(body.itemIds.filter((id) => !byId.has(id)));
   const pending = items.filter((item) => item.detailsFetchedAt === null);
   if (pending.length > 0) {
@@ -115,6 +114,10 @@ export async function createImport(
       }
       return { status: 200, project: await loadDetail(tx, ctx, existing.projectId) };
     }
+    // Organization, then connection (the documented lock order): board discovery deletes a board (and its items)
+    // under this connection lock, so the selection read below stays valid until the import's rows are written.
+    const located = await tx.externalBoard.findFirst({ where: { id: body.boardId, organizationId: ctx.organizationId }, select: { connectionId: true } });
+    if (!located || !(await lockMcpConnection(tx, ctx.organizationId, located.connectionId))) throw notFound('Board');
     const { board, items, built } = await loadSelection(tx, ctx, body);
     if (built.tooLarge) {
       throw refusal(

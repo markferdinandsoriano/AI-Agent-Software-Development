@@ -1,14 +1,14 @@
 /** Normalization of external text, dates and URLs (REQ-20). */
 
 /** NUL removed (PostgreSQL text refuses it) and lone surrogates replaced (jsonb refuses them). */
-export function stripNul(value: string): string {
+export function cleanText(value: string): string {
   const text = value.includes('\u0000') ? value.replaceAll('\u0000', '') : value;
   return (text as string & { toWellFormed(): string }).toWellFormed();
 }
 
 /** At most `max` UTF-16 units (so at most `max` characters for PostgreSQL), never splitting a surrogate pair. */
 export function clip(value: string, max: number): { text: string; truncated: boolean } {
-  const text = stripNul(value);
+  const text = cleanText(value);
   if (text.length <= max) return { text, truncated: false };
   let end = max;
   const last = text.charCodeAt(end - 1);
@@ -19,7 +19,7 @@ export function clip(value: string, max: number): { text: string; truncated: boo
 /** A single-line field: NUL removed, whitespace runs (line breaks, tabs) collapsed to one space, trimmed, clipped; null when empty. */
 export function lineOrNull(value: unknown, max: number): string | null {
   if (typeof value !== 'string' && typeof value !== 'number') return null;
-  const text = clip(stripNul(String(value)).replace(/\s+/g, ' ').trim(), max).text.trim();
+  const text = clip(cleanText(String(value)).replace(/\s+/g, ' ').trim(), max).text.trim();
   return text === '' ? null : text;
 }
 

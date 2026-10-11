@@ -49,7 +49,7 @@ export function testContext(prisma: PrismaClient, overrides: Partial<Integration
   };
 }
 
-export function testLane(context: IntegrationsContext, options: { deadlineMs?: number; leaseMs?: number } = {}): IntegrationsLane {
+export function testLane(context: IntegrationsContext, options: { deadlineMs?: number; leaseMs?: number; heartbeatMs?: number } = {}): IntegrationsLane {
   return new IntegrationsLane({ context, workerId: 'test-integrations', concurrency: 2, pollIntervalMs: 50, ...options });
 }
 

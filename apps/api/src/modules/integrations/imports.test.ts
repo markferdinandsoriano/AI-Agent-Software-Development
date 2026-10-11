@@ -192,6 +192,59 @@ describe('import refusals (analysis section 6)', () => {
     expect(await counts(owner.organizationId)).toEqual(before);
   });
 
+  it('CR-2: takes the connection lock before reading the selection, so a board sync deleting items or the board meanwhile is a 404, never a 500', async () => {
+    const { owner, connection, board, itemIds } = await importable();
+    const before = await counts(owner.organizationId);
+    /** Holds the connection row lock the way the worker's board discovery and item sync do, runs `change`, commits. */
+    async function underConnectionLock(change: (tx: Parameters<Parameters<typeof testPrisma.$transaction>[0]>[0]) => Promise<unknown>) {
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let locked!: () => void;
+      const lockTaken = new Promise<void>((resolve) => {
+        locked = resolve;
+      });
+      const holder = testPrisma.$transaction(
+        async (tx) => {
+          await tx.$queryRaw`SELECT id FROM "McpConnection" WHERE id = ${connection.id}::uuid FOR NO KEY UPDATE`;
+          locked();
+          await released;
+          await change(tx);
+        },
+        { timeout: 20_000 },
+      );
+      await lockTaken;
+      let settled = false;
+      const request = post(owner, '/api/v1/imports', { boardId: board.id, itemIds, projectName: 'Raced', idempotencyKey: randomUUID() }).finally(() => {
+        settled = true;
+      });
+      // The import waits on the connection row lock (its organization lock is not contended).
+      let waiting = false;
+      for (let i = 0; i < 100 && !waiting; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        const rows = await testPrisma.$queryRaw<{ n: number }[]>`
+          SELECT count(*)::int AS n FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%FROM "McpConnection"%FOR NO KEY UPDATE%'`;
+        waiting = rows[0]!.n > 0;
+      }
+      expect(waiting).toBe(true);
+      expect(settled).toBe(false);
+      release();
+      await holder;
+      return request;
+    }
+
+    const itemsGone = await underConnectionLock((tx) => tx.externalItem.deleteMany({ where: { id: itemIds[1] } }));
+    expect(itemsGone.statusCode, itemsGone.body).toBe(404);
+    expect(errorOf(itemsGone.json())).toMatchObject({ code: 'NOT_FOUND', details: { reason: 'items_not_found', missingCount: 1, missingItemIds: [itemIds[1]] } });
+
+    const boardGone = await underConnectionLock((tx) => tx.externalBoard.delete({ where: { id: board.id } }));
+    expect(boardGone.statusCode, boardGone.body).toBe(404);
+    expect(errorOf(boardGone.json()).code).toBe('NOT_FOUND');
+    expect(await counts(owner.organizationId)).toEqual(before);
+  });
+
   it('waits for ticket details (409 details_pending) on preview and import', async () => {
     const { owner, board, itemIds } = await importable([{}, { detailsFetchedAt: null }]);
     for (const [url, extra] of [['/api/v1/imports/preview', {}], ['/api/v1/imports', { projectName: 'P', idempotencyKey: randomUUID() }]] as const) {

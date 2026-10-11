@@ -152,8 +152,6 @@ const defaultLookup: LookupFn = async (hostname) => {
   return answers.map((answer) => ({ address: answer.address, family: answer.family === 6 ? 6 : 4 }));
 };
 
-const DNS_UNREACHABLE = new Set(['ENOTFOUND', 'EAI_AGAIN', 'EAI_FAIL', 'EAI_NODATA', 'ENODATA', 'ESERVFAIL', 'ETIMEOUT', 'ECONNREFUSED']);
-
 /** Scheme, credentials and every resolved address of `url`; the checked addresses the connection is pinned to. */
 async function checkedAddresses(url: URL, options: GuardOptions): Promise<ResolvedAddress[]> {
   const plainHttp = url.protocol === 'http:';
@@ -167,9 +165,8 @@ async function checkedAddresses(url: URL, options: GuardOptions): Promise<Resolv
   } else {
     try {
       addresses = await (options.lookup ?? defaultLookup)(host);
-    } catch (error) {
-      const code = (error as { code?: unknown }).code;
-      if (typeof code === 'string' && DNS_UNREACHABLE.has(code)) throw new McpError('unreachable', 'The server name could not be resolved');
+    } catch {
+      // Every resolver failure (no such name, no answer, resolver down) is the same `unreachable`; the cause is dropped.
       throw new McpError('unreachable', 'The server name could not be resolved');
     }
   }

@@ -8,9 +8,10 @@ import {
   finishJob,
   INTEGRATION_TIMEOUT_MAX_ATTEMPTS,
   type IntegrationJob,
+  IntegrationQueueError,
   type IntegrationJobKind,
   lockJob,
-  renewDeployLease,
+  renewJobLease,
   requeueJob,
 } from '@aico/orchestration';
 import type { McpStatusDetail } from '@aico/shared';
@@ -165,7 +166,7 @@ export class IntegrationsLane {
     const started = Date.now();
     const run: JobRun = { claimed, signal: abort.signal, revision: null };
     const heartbeat = setInterval(
-      () => void renewDeployLease(this.prisma, claimed, this.leaseMs).catch(() => undefined),
+      () => void this.renew(claimed),
       Math.max(1_000, this.options.heartbeatMs ?? Math.floor(this.leaseMs / 4)),
     );
     let deadlineTimer: NodeJS.Timeout | undefined;
@@ -192,7 +193,13 @@ export class IntegrationsLane {
         const held = await this.settle(claimed, async (tx) => {
           await finishJob(tx, claimed.id, 'done', 'Credential changed while running');
           const exists = await tx.mcpConnection.findFirst({ where: { id: claimed.job.connectionId, organizationId: claimed.organizationId, status: { not: 'disabled' } }, select: { id: true } });
-          if (exists) await enqueueIntegrationJob(tx, { organizationId: claimed.organizationId, queue: context.queue, job: claimed.job, excludeJobId: claimed.id }).catch(() => undefined);
+          // Only "the connection or board is gone" is expected here; any other error (a database error aborts this
+          // transaction) propagates.
+          if (exists) {
+            await enqueueIntegrationJob(tx, { organizationId: claimed.organizationId, queue: context.queue, job: claimed.job, excludeJobId: claimed.id }).catch((error: unknown) => {
+              if (!(error instanceof IntegrationQueueError)) throw error;
+            });
+          }
         });
         log('stale');
         return held ? 'stale' : 'lost';
@@ -214,6 +221,16 @@ export class IntegrationsLane {
       clearInterval(heartbeat);
       clearTimeout(deadlineTimer);
       abort.abort();
+    }
+  }
+
+  /** The heartbeat: extends the lease; a lost lease or a failed renewal is logged (ids only, no secrets). */
+  private async renew(claimed: ClaimedIntegrationJob): Promise<void> {
+    const fields = { jobId: claimed.id, kind: claimed.job.kind, organizationId: claimed.organizationId, connectionId: claimed.job.connectionId };
+    try {
+      if (!(await renewJobLease(this.prisma, claimed, this.leaseMs))) this.options.context.logger.warn(fields, 'Integration job lease lost');
+    } catch (error) {
+      this.options.context.logger.warn({ ...fields, err: errorName(error) }, 'Integration job lease renewal failed');
     }
   }
 

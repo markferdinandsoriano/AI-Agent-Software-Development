@@ -144,6 +144,11 @@ describe('MCP connections: create and read (REQ-3, REQ-36, AC-3)', () => {
     expect((await inject(owner, 'POST', base, { name: 'S', url: 'https://x.example', authType: 'bearer' })).statusCode).toBe(400);
     expect((await inject(owner, 'POST', base, { name: 'S', url: 'https://x.example', authType: 'bearer', token: 'short' })).statusCode).toBe(400);
     expect((await inject(owner, 'POST', base, { name: 'S', url: 'https://x.example', authType: 'oauth', token: TEST_TOKEN })).statusCode).toBe(400);
+    // CR-1: a client secret without its client id is refused, never silently dropped for a dynamic registration.
+    const secretAlone = await inject(owner, 'POST', base, { name: 'S', url: 'https://x.example', authType: 'oauth', clientSecret: CLIENT_SECRET });
+    expect(secretAlone.statusCode).toBe(400);
+    expect(errorOf(secretAlone.json())).toMatchObject({ code: 'VALIDATION_FAILED' });
+    expect(JSON.stringify(secretAlone.json())).toContain('clientId');
     expect((await inject(owner, 'POST', base, { name: ' ', url: 'https://x.example', authType: 'bearer', token: TEST_TOKEN })).statusCode).toBe(400);
     expect(await testPrisma.mcpConnection.count({ where: { organizationId: owner.organizationId } })).toBe(0);
   });

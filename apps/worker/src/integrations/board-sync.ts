@@ -1,7 +1,7 @@
 import { uuidv7 } from '@aico/artifact-store';
 import type { ExternalBoard, McpConnection } from '@aico/database';
 import { INTEGRATION_LIMITS, type McpStatusDetail } from '@aico/shared';
-import { clip, httpsUrlOrNull, lineOrNull, stripNul } from '../boards/normalize.ts';
+import { cleanText, clip, httpsUrlOrNull, lineOrNull } from '../boards/normalize.ts';
 import type { BoardAdapter, ExternalItemInput } from '../boards/types.ts';
 import { type IntegrationsContext, type JobResult, type JobRun, TX_OPTIONS } from './context.ts';
 import { CREDENTIAL_CODES } from './failures.ts';
@@ -34,7 +34,7 @@ export const TOMBSTONE_PURGE_MAX = 1_000;
 const ITEM_TX_OPTIONS = { timeout: 30_000, maxWait: 10_000 } as const;
 
 function externalIdOf(value: string): string | null {
-  const id = stripNul(value);
+  const id = cleanText(value);
   return id === '' || id.length > EXTERNAL_ID_MAX ? null : id;
 }
 
