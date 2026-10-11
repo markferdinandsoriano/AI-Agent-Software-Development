@@ -20,6 +20,17 @@ export const PROVIDER_TRANSPORTS: Record<ModelProvider, Exclude<ModelTransportNa
 };
 
 /** The CLI versions the window parsers and the Codex argv were verified against (REQ-29, REQ-58). */
+/**
+ * Environment variables removed with the dollar limits (Phase 7, ADR 0018): still accepted and ignored, with one startup
+ * warning each, by the API and the worker alike (REQ-3, A-8).
+ */
+export const REMOVED_DOLLAR_LIMIT_VARIABLES = ['WORKER_DEFAULT_DAILY_LIMIT_USD', 'WORKER_DEFAULT_RUN_BUDGET_USD'] as const;
+
+/** The warning for one removed dollar-limit variable. */
+export function removedDollarVariableWarning(name: (typeof REMOVED_DOLLAR_LIMIT_VARIABLES)[number]): string {
+  return `${name} is no longer used: dollar limits were removed (ADR 0018). Remove it from the environment.`;
+}
+
 export const VERIFIED_CLI_VERSIONS = { claude: '2.1.296', codex: '0.154.0' } as const;
 
 /** The fields the exhaustion rule reads from a stored window. */

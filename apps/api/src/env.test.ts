@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { REMOVED_DOLLAR_LIMIT_VARIABLES, removedDollarVariableWarning } from '@aico/shared';
 import { loadEnv, removedEnvWarnings } from './env.ts';
 
 const minimal = {
@@ -23,6 +24,18 @@ describe('loadEnv', () => {
     expect(() => loadEnv({ ...minimal, WORKER_DEFAULT_DAILY_LIMIT_USD: 'lots' })).not.toThrow();
     expect(removedEnvWarnings({ WORKER_DEFAULT_DAILY_LIMIT_USD: '5.00' })).toEqual([expect.stringMatching(/no longer used/)]);
     expect(removedEnvWarnings({})).toEqual([]);
+  });
+
+  it('warns for every removed dollar variable, the same set as the worker (QA-2)', () => {
+    expect(() => loadEnv({ ...minimal, WORKER_DEFAULT_RUN_BUDGET_USD: '0.50' })).not.toThrow();
+    expect(removedEnvWarnings({ WORKER_DEFAULT_RUN_BUDGET_USD: '0.50' })).toEqual([
+      'WORKER_DEFAULT_RUN_BUDGET_USD is no longer used: dollar limits were removed (ADR 0018). Remove it from the environment.',
+    ]);
+    const both = removedEnvWarnings({ WORKER_DEFAULT_DAILY_LIMIT_USD: '5', WORKER_DEFAULT_RUN_BUDGET_USD: '0.50', OTHER: 'x' });
+    expect(both).toHaveLength(REMOVED_DOLLAR_LIMIT_VARIABLES.length);
+    // The worker warns from the same shared list (apps/worker deprecatedConfigWarnings).
+    expect(both).toEqual(REMOVED_DOLLAR_LIMIT_VARIABLES.map(removedDollarVariableWarning));
+    expect(removedEnvWarnings({ WORKER_DEFAULT_RUN_BUDGET_USD: '' })).toEqual([]);
   });
 
   it('parses booleans and numbers from strings', () => {

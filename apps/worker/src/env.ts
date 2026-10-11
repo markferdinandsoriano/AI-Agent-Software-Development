@@ -5,7 +5,7 @@ import { ARTIFACT_STORE_DRIVERS } from '@aico/artifact-store';
 import { parseFakeScenarios, parseFakeUsage } from '@aico/agent-runtime';
 import { parsePortRange, PLATFORM_PORTS, portRangeProblem } from '@aico/execution-sandbox';
 import { DEFAULT_DEPLOY_CONCURRENCY } from '@aico/orchestration';
-import { defaultEnvironmentsPerOrganization, DEPLOYMENTS_QUEUE, ORCHESTRATION_QUEUE } from '@aico/shared';
+import { defaultEnvironmentsPerOrganization, DEPLOYMENTS_QUEUE, ORCHESTRATION_QUEUE, REMOVED_DOLLAR_LIMIT_VARIABLES, removedDollarVariableWarning } from '@aico/shared';
 import { engineeringDirectories } from './engineering.ts';
 
 /**
@@ -16,13 +16,11 @@ import { engineeringDirectories } from './engineering.ts';
 export const WORKER_MODEL_TRANSPORTS = ['cli', 'fake', 'claude-cli', 'anthropic-api'] as const;
 
 /** Removed in Phase 7 (dollar limits, ADR 0018): still accepted, ignored, with one warning each (REQ-3, A-8). */
-export const REMOVED_WORKER_VARIABLES = ['WORKER_DEFAULT_DAILY_LIMIT_USD', 'WORKER_DEFAULT_RUN_BUDGET_USD'] as const;
+export const REMOVED_WORKER_VARIABLES = REMOVED_DOLLAR_LIMIT_VARIABLES;
 
 /** Startup warnings about configuration that is accepted but no longer used (REQ-3, REQ-17). */
 export function deprecatedConfigWarnings(source: Record<string, string | undefined>): string[] {
-  const warnings = REMOVED_WORKER_VARIABLES.filter((name) => source[name] !== undefined && source[name] !== '').map(
-    (name) => `${name} is no longer used: dollar limits were removed (ADR 0018). Remove it from the environment.`,
-  );
+  const warnings = REMOVED_WORKER_VARIABLES.filter((name) => source[name] !== undefined && source[name] !== '').map(removedDollarVariableWarning);
   if (source.WORKER_MODEL_TRANSPORT === 'claude-cli') {
     warnings.push('WORKER_MODEL_TRANSPORT=claude-cli is an alias of cli: each agent now runs through its provider’s CLI. Set WORKER_MODEL_TRANSPORT=cli.');
   }
