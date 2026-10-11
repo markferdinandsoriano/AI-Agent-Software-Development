@@ -114,3 +114,12 @@ Spec: [`docs/superpowers/specs/2026-10-11-phase6-autonomous-delivery-design.md`]
 4. Staging verification before the switch (health, platform probes, template v3 smoke tests), then read-only Security release review and QA release verification; blocking findings become release defects, bounded fix rounds (default 1) create gated fix tasks and a new candidate.
 5. Release policy (production approval risk_accepted (default) / always / never, approver role, separation of duties, freeze and UTC windows) and the `production_release` approval; production deploy, rollback, stop, start with one operation per environment.
 6. Release report (JSON, Markdown on request, Viewer redaction), never sent to GitHub; fair job claims with per-project and per-organization caps and a separate `deployments` lane; Releases and Environments pages, release approval card, Release and Scheduling settings. UX spec next (`2026-10-11-phase6-ux.md`).
+
+## GitHub repository connection follow-ups
+Spec: [`docs/superpowers/specs/2026-10-11-github-repository-connection-design.md`](superpowers/specs/2026-10-11-github-repository-connection-design.md), ADR 0018.
+- Remove the deprecated env GitHub configuration (`WORKER_GIT_PROVIDER=github`, `GITHUB_TOKEN`, `GITHUB_OWNER`) once deployments use Settings → Integrations.
+- GitHub App installation (short-lived installation tokens, webhooks) behind the same connection row and `GitProvider` interface; GitHub Enterprise Server.
+- Releases and environments for linked repositories (today release and deployment depend on the project template's runtime).
+- Unlinking a ready repository, deleting and renaming branches from the UI, more than one repository per project.
+- Taking over a branch whose protection was set by someone else (today it is refused rather than overwritten).
+- The API's GitHub read limiter (120 per minute per organization) and the connect limiter are in memory, per API process.
