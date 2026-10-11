@@ -21,7 +21,10 @@ export function RunHistory({ task, runs, manage = false }: { task: ProjectTask; 
   const ordered = [...runs].sort((a, b) => a.attempt - b.attempt || a.createdAt.localeCompare(b.createdAt));
   const latestId = ordered.at(-1)?.id;
   return (
-    <details open={runsOpenByDefault(task, runs.length)} className="rounded-md border border-border px-3">
+    // min-w-0: the disclosure is a grid item of the task card, so without it the table's minimum width would widen the card
+    // and every grid around it, and the page would scroll sideways on a phone (SC 1.4.10); the table scrolls in its own
+    // labelled region instead.
+    <details open={runsOpenByDefault(task, runs.length)} className="min-w-0 rounded-md border border-border px-3">
       <summary className="cursor-pointer rounded-sm py-2 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
         Runs ({runs.length})
       </summary>

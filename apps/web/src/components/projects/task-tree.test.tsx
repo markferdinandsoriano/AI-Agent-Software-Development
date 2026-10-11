@@ -138,6 +138,10 @@ describe('TaskTree', () => {
     expect(block).not.toHaveTextContent('Why it failed');
     expect(within(block).getByRole('link', { name: 'See usage' })).toBeInTheDocument();
     expect(within(block).getByText('Not reported')).toBeInTheDocument();
+    // On a phone the wide table scrolls inside its own named, focusable region; min-w-0 keeps its width from widening the
+    // card's grid and scrolling the page sideways (SC 1.4.10; measured in Chromium at 375 px: 533 px before, 375 after).
+    expect(block.querySelector('details')).toHaveClass('min-w-0');
+    expect(within(block).getByRole('region', { name: 'Runs for Launch plan' })).toHaveAttribute('tabindex', '0');
   });
 
   it('shows each run with tokens, cost and the test-transport label', () => {
