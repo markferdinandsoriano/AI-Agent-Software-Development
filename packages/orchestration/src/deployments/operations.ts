@@ -215,7 +215,7 @@ export class DeploymentOperations {
     let port = env.port ?? (await this.allocatePort(environmentId, null));
     const upstream = await this.currentUpstream(env.id, env.currentDeploymentId, env.desiredState);
     for (let attempt = 0; attempt < 2; attempt++) {
-      const ensured = await this.runner.ensureEnvironment({ environmentId, port, upstream });
+      const ensured = await this.runner.ensureEnvironment({ environmentId, port, upstream, environment: env.name });
       if (ensured.status === 'ok') {
         if (ensured.recreated.edge || ensured.recreated.network) log.write(`environment: ${ensured.recreated.network ? 'network created; ' : ''}${ensured.recreated.edge ? 'edge started' : ''} on 127.0.0.1:${port}\n`);
         return port;

@@ -95,7 +95,7 @@ export class FakeDeploymentRunner implements DeploymentRunner {
     this.images.delete(imageId);
   }
 
-  async ensureEnvironment(request: { environmentId: string; port: number; upstream: string | null }): Promise<EnsureEnvironmentResult> {
+  async ensureEnvironment(request: { environmentId: string; port: number; upstream: string | null; environment?: 'staging' | 'production' }): Promise<EnsureEnvironmentResult> {
     this.calls.push({ op: 'ensureEnvironment', environmentId: request.environmentId, address: request.upstream });
     const custom = this.override<EnsureEnvironmentResult>('ensure', request);
     if (custom) return custom;

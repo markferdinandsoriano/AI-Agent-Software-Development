@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { availableParallelism, totalmem } from 'node:os';
-import { mkdir, readdir } from 'node:fs/promises';
+import { mkdir, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { PrismaClient } from '@aico/database';
@@ -144,12 +144,12 @@ async function runningRunIds(prisma: PrismaClient, ids: readonly string[]): Prom
 }
 
 /**
- * Deletes leftover workspaces, git dirs and review exports (`ws/<runId>`, `git/<runId>`, `rv/<runId>`, Phase 5 REQ-54)
+ * Deletes leftover workspaces, git dirs, review exports and image contexts (`ws/`, `git/`, `rv/` (Phase 5 REQ-54), `img/<runId>` (Phase 6))
  * whose run is not running (REQ-14, AC-20): a crash or a hard exit can leave them. Returns the run ids removed.
  */
 export async function sweepWorkspaces(prisma: PrismaClient, workspaceRoot: string): Promise<string[]> {
   const names = new Set<string>();
-  for (const sub of ['ws', 'git', 'rv']) {
+  for (const sub of ['ws', 'git', 'rv', 'img']) {
     const entries = await readdir(path.join(workspaceRoot, sub)).catch(() => [] as string[]);
     for (const name of entries) if (UUID.test(name)) names.add(name);
   }
@@ -158,6 +158,8 @@ export async function sweepWorkspaces(prisma: PrismaClient, workspaceRoot: strin
   for (const runId of names) {
     if (running.has(runId)) continue;
     await removeWorkspace(workspaceRoot, runId);
+    // Phase 6: a release run's image context and smoke results.
+    await rm(path.join(workspaceRoot, 'img', runId), { recursive: true, force: true }).catch(() => undefined);
     removed.push(runId);
   }
   return removed;

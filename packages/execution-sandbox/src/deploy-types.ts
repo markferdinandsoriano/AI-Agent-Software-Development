@@ -110,7 +110,7 @@ export interface DeploymentRunner {
    * Idempotent, at the start of every operation: the environment's `--internal` network, its config and upstream files
    * (from the database: `upstream` is the current gateway or null), and its edge publishing 127.0.0.1:<port>.
    */
-  ensureEnvironment(request: { environmentId: string; port: number; upstream: string | null }): Promise<EnsureEnvironmentResult>;
+  ensureEnvironment(request: { environmentId: string; port: number; upstream: string | null; environment?: EnvironmentKind }): Promise<EnsureEnvironmentResult>;
   /** Creates the deployment's pod (app + gateway) on the environment network; returns its gateway address. */
   startPod(request: StartPodRequest): Promise<{ podName: string; address: string }>;
   /** Starts a stopped pod again (rollback, start, reconcile); returns its (possibly new) gateway address. */
@@ -131,7 +131,7 @@ export interface DeploymentRunner {
   listOwned(): Promise<OwnedResources>;
   inspectEdge(environmentId: string): Promise<{ exists: boolean; running: boolean }>;
   /** Recreates a dead edge (A-18) on the same port; false when it could not. */
-  recreateEdge?(environmentId: string, port: number): Promise<boolean>;
+  recreateEdge?(environmentId: string, port: number, environment?: EnvironmentKind): Promise<boolean>;
 }
 
 export class DeployError extends Error {

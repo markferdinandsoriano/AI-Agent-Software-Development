@@ -3,7 +3,8 @@ import { hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createPrismaClient } from '@aico/database';
 import { createLogger } from '@aico/observability';
-import { Orchestrator } from '@aico/orchestration';
+import { DeploymentLane, HealthMonitor, Orchestrator, reconcileEnvironments } from '@aico/orchestration';
+import { prepareDelivery } from './delivery.ts';
 import { engineeringDirectories, prepareEngineering, sandboxCapacityWarning, startLeftoverSweep, sweepContainers, sweepWorkspaces } from './engineering.ts';
 import { type WorkerEnv, loadWorkerEnv, workerPoolSize } from './env.ts';
 import { type HealthServer, startHealthServer } from './health.ts';
@@ -44,6 +45,17 @@ try {
 }
 
 const prisma = createPrismaClient(env.DATABASE_URL, { poolSize: workerPoolSize(env) });
+
+// Phase 6 (REQ-34, REQ-39): the deployment runner, the platform scripts and the environments directory.
+let delivery: Awaited<ReturnType<typeof prepareDelivery>>;
+try {
+  delivery = await prepareDelivery(env, { prisma, store: artifactStore, logger, sandboxImage: engineering.sandboxImage, instanceId: engineering.instanceId });
+} catch (error) {
+  process.stderr.write(`Releases unavailable: ${error instanceof Error ? error.message : String(error)}\n`);
+  await prisma.$disconnect().catch(() => undefined);
+  process.exit(1);
+}
+const workerId = `${hostname()}:${process.pid}`;
 const transport = createTransport(env);
 const orchestrator = new Orchestrator({
   prisma,
@@ -51,7 +63,7 @@ const orchestrator = new Orchestrator({
   artifactStore,
   logger,
   queue: env.WORKER_QUEUE,
-  workerId: `${hostname()}:${process.pid}`,
+  workerId,
   runTimeoutMs: env.WORKER_RUN_TIMEOUT_SECONDS * 1000,
   planningRunTimeoutMs: env.WORKER_PLANNING_RUN_TIMEOUT_SECONDS * 1000,
   codingRunTimeoutMs: env.WORKER_CODING_RUN_TIMEOUT_SECONDS * 1000,
@@ -61,8 +73,22 @@ const orchestrator = new Orchestrator({
   heartbeatMs: env.WORKER_HEARTBEAT_MS,
   defaultRunBudgetUsd: env.WORKER_DEFAULT_RUN_BUDGET_USD,
   defaultDailyLimitUsd: env.WORKER_DEFAULT_DAILY_LIMIT_USD,
+  release: delivery.release,
+  releaseRunTimeoutMs: env.WORKER_RELEASE_RUN_TIMEOUT_SECONDS * 1000,
 });
 const worker = new Worker({ orchestrator, concurrency: env.WORKER_CONCURRENCY, pollIntervalMs: env.WORKER_POLL_INTERVAL_MS, logger });
+// REQ-79: the deployments lane, a second poll loop outside the run caps; REQ-82: the health monitor.
+const lane = new DeploymentLane({
+  prisma,
+  operations: delivery.operations,
+  logger,
+  queue: env.WORKER_DEPLOY_QUEUE,
+  workerId,
+  concurrency: env.WORKER_DEPLOY_CONCURRENCY,
+  pollIntervalMs: env.WORKER_POLL_INTERVAL_MS,
+  maxRunningEnvironments: env.WORKER_MAX_RUNNING_ENVIRONMENTS,
+});
+const monitor = new HealthMonitor({ prisma, operations: delivery.operations, logger, intervalMs: env.WORKER_ENV_HEALTH_INTERVAL_MS, store: artifactStore });
 let health: HealthServer | undefined;
 let leftoverSweep: ReturnType<typeof startLeftoverSweep> | undefined;
 let stopping = false;
@@ -76,7 +102,9 @@ async function shutdown(signal: string): Promise<void> {
   try {
     // Aborting in-flight runs kills their containers (podman kill, rm -f) and deletes their workspaces.
     await leftoverSweep?.stop();
-    await worker.stop();
+    await monitor.stop();
+    // An operation in flight finishes (REQ-85): the lane stops claiming and waits for it.
+    await Promise.all([worker.stop(), lane.stop()]);
     if (env.WORKER_SANDBOX_DRIVER === 'podman') await sweepContainers(prisma, engineering.instanceId).catch(() => undefined);
     await health?.close();
   } catch (error) {
@@ -97,7 +125,11 @@ try {
   const containers = env.WORKER_SANDBOX_DRIVER === 'podman' ? await sweepContainers(prisma, engineering.instanceId) : [];
   const workspaces = await sweepWorkspaces(prisma, engineering.options.workspaceRoot);
   if (containers.length + workspaces.length > 0) logger.warn({ containers: containers.length, workspaces: workspaces.length }, 'Removed leftovers of stopped runs');
+  // REQ-81: before both loops start, environments are reconciled with the database (podman: real pods and edges).
+  if (env.WORKER_DEPLOY_DRIVER === 'podman') await reconcileEnvironments({ prisma, operations: delivery.operations, logger, deployQueue: env.WORKER_DEPLOY_QUEUE });
   worker.start();
+  lane.start();
+  monitor.start();
   // While running (QA-1): leftovers of runs reaped after their worker stopped, every 10 minutes.
   leftoverSweep = startLeftoverSweep({
     prisma,
@@ -121,6 +153,11 @@ try {
       sandbox: env.WORKER_SANDBOX_DRIVER,
       sandboxImage: engineering.sandboxImage,
       gitProvider: env.WORKER_GIT_PROVIDER,
+      deployDriver: env.WORKER_DEPLOY_DRIVER,
+      deployQueue: env.WORKER_DEPLOY_QUEUE,
+      deployConcurrency: env.WORKER_DEPLOY_CONCURRENCY,
+      envPortRange: env.WORKER_ENV_PORT_RANGE,
+      maxRunningEnvironments: env.WORKER_MAX_RUNNING_ENVIRONMENTS,
     },
     'Worker started',
   );

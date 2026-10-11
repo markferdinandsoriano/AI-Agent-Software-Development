@@ -20,6 +20,9 @@ function baseEnv(overrides: Record<string, string>): NodeJS.ProcessEnv {
     DATABASE_URL: TEST_DATABASE_URL,
     // A private, empty queue: the smoke run can never claim another test's job.
     WORKER_QUEUE: `smoke-${randomUUID()}`,
+    // Phase 6: a private deployments queue and the fake driver's environments directory.
+    WORKER_DEPLOY_QUEUE: `smoke-deploy-${randomUUID()}`,
+    WORKER_ENV_DIR: path.join(scratch, 'environments'),
     WORKER_CONCURRENCY: '1',
     LOG_LEVEL: 'info',
     // Phase 4: private repository and workspace roots (never the repo's .data).
@@ -103,6 +106,12 @@ describe('built worker bundle', () => {
     const production = await runToExit(baseEnv({ NODE_ENV: 'production', WORKER_SANDBOX_DRIVER: 'fake', WORKER_MODEL_TRANSPORT: 'claude-cli' }));
     expect(production.code).toBe(1);
     expect(production.stderr).toMatch(/WORKER_SANDBOX_DRIVER/);
+    const deploy = await runToExit(baseEnv({ NODE_ENV: 'production', WORKER_SANDBOX_DRIVER: 'podman', WORKER_DEPLOY_DRIVER: 'fake', WORKER_MODEL_TRANSPORT: 'claude-cli' }));
+    expect(deploy.code).toBe(1);
+    expect(deploy.stderr).toMatch(/WORKER_DEPLOY_DRIVER/);
+    const ports = await runToExit(baseEnv({ WORKER_ENV_PORT_RANGE: '3990-4010' }));
+    expect(ports.code).toBe(1);
+    expect(ports.stderr).toMatch(/contains 4000/);
   });
 
   it('exits 1 when the reserved s3 driver is selected or the root is relative', async () => {

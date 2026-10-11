@@ -194,7 +194,7 @@ export class PodmanDeploymentRunner implements DeploymentRunner {
     }
   }
 
-  async ensureEnvironment(request: { environmentId: string; port: number; upstream: string | null }): Promise<EnsureEnvironmentResult> {
+  async ensureEnvironment(request: { environmentId: string; port: number; upstream: string | null; environment?: EnvironmentKind }): Promise<EnsureEnvironmentResult> {
     const recreated = { network: false, edge: false };
     try {
       const dir = this.envDir(request.environmentId);
@@ -211,7 +211,7 @@ export class PodmanDeploymentRunner implements DeploymentRunner {
         return { status: 'ok', recreated };
       }
       if (edge.exists) await this.exec(['rm', '-f', '--ignore', edgeNameFor(request.environmentId)]);
-      const started = await this.startEdge(request.environmentId, request.port);
+      const started = await this.startEdge(request.environmentId, request.port, request.environment);
       if (started !== 'ok') return started === 'port_in_use' ? { status: 'port_in_use' } : { status: 'error', message: 'The environment edge could not start.' };
       recreated.edge = true;
       return { status: 'ok', recreated };
@@ -220,10 +220,10 @@ export class PodmanDeploymentRunner implements DeploymentRunner {
     }
   }
 
-  private async startEdge(environmentId: string, port: number): Promise<'ok' | 'port_in_use' | 'error'> {
+  private async startEdge(environmentId: string, port: number, environment?: EnvironmentKind): Promise<'ok' | 'port_in_use' | 'error'> {
     const args = edgeRunArgs({
       environmentId,
-      environment: this.options.environmentOf?.(environmentId) ?? 'staging',
+      environment: environment ?? this.options.environmentOf?.(environmentId) ?? 'staging',
       port,
       image: this.options.image,
       edgeScript: path.join(this.options.scriptsDir, 'edge.mjs'),
@@ -240,9 +240,9 @@ export class PodmanDeploymentRunner implements DeploymentRunner {
     }
   }
 
-  async recreateEdge(environmentId: string, port: number): Promise<boolean> {
+  async recreateEdge(environmentId: string, port: number, environment?: EnvironmentKind): Promise<boolean> {
     await this.exec(['rm', '-f', '--ignore', edgeNameFor(environmentId)]).catch(() => undefined);
-    return (await this.startEdge(environmentId, port)) === 'ok';
+    return (await this.startEdge(environmentId, port, environment)) === 'ok';
   }
 
   // ---- Pods ----

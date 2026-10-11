@@ -226,7 +226,7 @@ export async function reconcileEnvironments(input: { prisma: PrismaClient; opera
     const current = env.currentDeploymentId ? `aico-${env.currentDeploymentId}` : null;
     const state = current ? await runner.podState(current) : 'missing';
     const address = current && state === 'running' && env.desiredState === 'running' ? await runner.addressOf(current, env.id) : null;
-    const ensured = await runner.ensureEnvironment({ environmentId: env.id, port: env.port, upstream: address });
+    const ensured = await runner.ensureEnvironment({ environmentId: env.id, port: env.port, upstream: address, environment: env.name });
     if (ensured.status === 'ok' && (ensured.recreated.edge || ensured.recreated.network)) result.repaired++;
     if (env.desiredState === 'running' && env.currentReleaseId && state !== 'running') {
       const active = await prisma.deployment.count({ where: { environmentId: env.id, status: { in: ['queued', 'running'] } } });
@@ -289,14 +289,14 @@ export class HealthMonitor {
 
   async tick(): Promise<void> {
     const { prisma, operations } = this.options;
-    const envs = await prisma.environment.findMany({ where: { desiredState: 'running', status: 'running', port: { not: null } }, select: { id: true, port: true, health: true, consecutiveHealthFailures: true } });
+    const envs = await prisma.environment.findMany({ where: { desiredState: 'running', status: 'running', port: { not: null } }, select: { id: true, name: true, port: true, health: true, consecutiveHealthFailures: true } });
     const queue = [...envs];
     const worker = async () => {
       for (let env = queue.shift(); env; env = queue.shift()) {
         const port = env.port as number;
         const edge = await operations.runner.inspectEdge(env.id).catch(() => ({ exists: true, running: true }));
         if ((!edge.exists || !edge.running) && operations.runner.recreateEdge) {
-          const ok = await operations.runner.recreateEdge(env.id, port).catch(() => false);
+          const ok = await operations.runner.recreateEdge(env.id, port, env.name).catch(() => false);
           this.options.logger.warn({ environmentId: env.id, recreated: ok }, 'The environment edge was not running');
         }
         const probe = await operations.runner.probeEdge({ port, mode: 'health', timeoutMs: 2_000 }).catch(() => ({ ok: false }));
