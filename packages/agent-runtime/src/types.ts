@@ -234,4 +234,9 @@ export interface AgentRunResult {
   costUnknown: boolean;
   /** Phase 7: set when status is `deferred` (the provider's rate-limit signal; REQ-45). */
   deferral?: RateLimitInfo;
+  /**
+   * QA-1 (REQ-50): true when the deferral came from a preflight exhaustion check (no model call hit the signal, e.g. a
+   * nested reviewer's provider was already exhausted). Such deferrals never count toward the consecutive-deferral cap.
+   */
+  deferralPreflight?: boolean;
 }

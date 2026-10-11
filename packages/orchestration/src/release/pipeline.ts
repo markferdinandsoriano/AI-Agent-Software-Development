@@ -94,10 +94,11 @@ export interface ReleaseOptions {
 export type ReleaseOutcome =
   | { kind: 'done'; apply?: (tx: Prisma.TransactionClient) => Promise<void>; message: string }
   /**
-   * `deferral` (CR-2): the wait comes from a reviewer's rate-limit signal; completion counts it against the REQ-50 cap on
-   * consecutive deferrals, like a deferred coding run. Other waits (capacity, freeze, deploy window) are not deferrals.
+   * `deferral` (CR-2): the wait comes from a reviewer's usage window. With `signal` (a call hit the rate-limit signal)
+   * completion counts it against the REQ-50 cap on consecutive deferrals, like a deferred coding run; a preflight
+   * exhaustion (no call) never counts (QA-1). Other waits (capacity, freeze, deploy window) are not deferrals.
    */
-  | { kind: 'wait'; delayMs: number; message: string; deferral?: { provider: ModelProvider } }
+  | { kind: 'wait'; delayMs: number; message: string; deferral?: { provider: ModelProvider; signal: boolean } }
   | { kind: 'fix_round'; apply: (tx: Prisma.TransactionClient) => Promise<void> }
   | { kind: 'approval'; apply: (tx: Prisma.TransactionClient) => Promise<void> }
   | { kind: 'failed'; failure: RunFailure; detail: RunFailureDetail | null; status: 'failed' | 'timed_out' | 'cancelled'; block: 'agent_unavailable' | null };
@@ -324,13 +325,13 @@ export class ReleasePipeline {
       const deferral = await this.runReviews(input, transport, ws, candidate, repository.id, cycleIds, snapshot, reviewers, checks, smokeTests, signal, deadline);
       if (deferral) {
         // REQ-47: a reviewer's usage window is exhausted: the release waits for the reset (attempt refunded), never fails.
-        await this.setRelease(candidate.id, { phase: 'waiting_for_usage_window', waitingProvider: deferral.provider });
+        await this.setRelease(candidate.id, { phase: 'waiting_for_usage_window', waitingProvider: deferral.info.provider });
         const now = new Date();
         return {
           kind: 'wait',
-          delayMs: deferralRunAfter(deferral.resetsAt, now).getTime() - now.getTime(),
-          message: `The reviews wait for the ${MODEL_PROVIDER_LABELS[deferral.provider]} usage window to reset.`,
-          deferral: { provider: deferral.provider },
+          delayMs: deferralRunAfter(deferral.info.resetsAt, now).getTime() - now.getTime(),
+          message: `The reviews wait for the ${MODEL_PROVIDER_LABELS[deferral.info.provider]} usage window to reset.`,
+          deferral: { provider: deferral.info.provider, signal: deferral.signal },
         };
       }
     }
@@ -759,7 +760,7 @@ export class ReleasePipeline {
     smokeTests: { name: string; status: string }[],
     signal: AbortSignal,
     deadline: number,
-  ): Promise<RateLimitInfo | null> {
+  ): Promise<{ info: RateLimitInfo; signal: boolean } | null> {
     const kinds: ReleaseReviewKind[] = ['security_readiness', 'qa_verification'];
     const enabled = (kind: ReleaseReviewKind) => (kind === 'security_readiness' ? snapshot.securityReview : snapshot.qaVerification);
     for (const kind of kinds) if (!enabled(kind)) await this.reviews.skip(kind, { organizationId: input.organizationId, projectId: input.projectId, releaseId: release.id, releaseRunId: input.runId, candidate: release.candidate });
@@ -818,8 +819,9 @@ export class ReleasePipeline {
           'provider_unsupported_for_purpose',
         );
       }
-      const deferred = outcomes.find((o): o is Extract<ReleaseReviewOutcome, { kind: 'deferred' }> => o.kind === 'deferred');
-      if (deferred) return deferred.deferral;
+      const deferrals = outcomes.filter((o): o is Extract<ReleaseReviewOutcome, { kind: 'deferred' }> => o.kind === 'deferred');
+      const deferred = deferrals.find((o) => o.signal) ?? deferrals[0];
+      if (deferred) return { info: deferred.deferral, signal: deferred.signal };
       const blocked = outcomes.find((o): o is Extract<ReleaseReviewOutcome, { kind: 'unavailable' }> => o.kind === 'unavailable');
       if (blocked) {
         throw new Fatal({ category: 'tool_error', message: 'A release reviewer was unavailable (disabled, archived or suspended).', retryable: false }, 'review_unavailable', 'failed', null, blocked.block);

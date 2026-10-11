@@ -13,6 +13,8 @@ export class Fatal extends Error {
     readonly failedStep: CheckStep | null = null,
     readonly block: 'agent_unavailable' | null = null,
     readonly deferral: RateLimitInfo | null = null,
+    /** QA-1: the deferral came from a preflight exhaustion check, not a call's rate-limit signal. */
+    readonly deferralPreflight = false,
   ) {
     super(failure.message);
   }

@@ -740,7 +740,7 @@ export class EngineeringPipeline {
       if (fatal.block) outcome.block = fatal.block;
       outcome.decision = null;
       ended = fatal;
-      return finish({ ...result, status: fatal.status, output: undefined, failure: fatal.failure, ...(fatal.deferral ? { deferral: fatal.deferral } : {}) });
+      return finish({ ...result, status: fatal.status, output: undefined, failure: fatal.failure, ...(fatal.deferral ? { deferral: fatal.deferral, ...(fatal.deferralPreflight ? { deferralPreflight: true } : {}) } : {}) });
     } finally {
       // A pull request waiting for an owner decision stays open (REQ-46), and so does an accepted one whose resume run
       // failed retryably (CR-2): back to awaiting_decision, the retry merges it without a model call. Every other
@@ -924,7 +924,8 @@ export class EngineeringPipeline {
           'provider_unsupported_for_purpose',
         );
       }
-      const deferred = outcomes.find((o): o is Extract<ReviewOutcome, { kind: 'deferred' }> => o.kind === 'deferred');
+      const deferrals = outcomes.filter((o): o is Extract<ReviewOutcome, { kind: 'deferred' }> => o.kind === 'deferred');
+      const deferred = deferrals.find((o) => o.signal) ?? deferrals[0];
       if (deferred) {
         // REQ-46: the reviewer's usage window is exhausted: the coding run defers with it (never a failure).
         throw new Fatal(
@@ -934,6 +935,7 @@ export class EngineeringPipeline {
           null,
           null,
           deferred.deferral,
+          !deferred.signal,
         );
       }
       const blocked = outcomes.find((o): o is Extract<ReviewOutcome, { kind: 'unavailable' }> => o.kind === 'unavailable');

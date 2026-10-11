@@ -92,8 +92,11 @@ export type ReviewOutcome =
   | { kind: 'invalid'; reviewId: string; runId: string }
   /** The reviewer is not usable (disabled, archived, suspended, unconfigured): the task is blocked (REQ-41, A-33). */
   | { kind: 'unavailable'; block: 'agent_unavailable' }
-  /** Phase 7 (REQ-46): the reviewer's provider is exhausted or rate limited: the coding run is deferred. */
-  | { kind: 'deferred'; deferral: RateLimitInfo }
+  /**
+   * Phase 7 (REQ-46): the reviewer's provider is exhausted or rate limited: the coding run is deferred. `signal` (QA-1):
+   * true when a call hit the rate-limit signal, false for the preflight exhaustion check (no call).
+   */
+  | { kind: 'deferred'; deferral: RateLimitInfo; signal: boolean }
   /** Phase 7 (A-1): the reviewer's provider cannot be given a read-only workspace (Codex): no model call. */
   | { kind: 'unsupported'; provider: ModelProvider }
   /** A model, transport or timeout failure of the review call: the coding run fails retryable. */
@@ -135,7 +138,7 @@ export class ReviewRunner {
   async run(kind: ReviewKind, reviewer: ReviewerPick, ctx: ReviewContext, transports: TransportSet): Promise<ReviewOutcome> {
     const start = await this.start(kind, reviewer, ctx, transports);
     if ('unavailable' in start) return { kind: 'unavailable', block: start.unavailable };
-    if ('deferred' in start) return { kind: 'deferred', deferral: start.deferred };
+    if ('deferred' in start) return { kind: 'deferred', deferral: start.deferred, signal: false };
     if ('unsupported' in start) return { kind: 'unsupported', provider: start.unsupported };
     const started = start.started;
     const transport = transports.forProvider(started.provider);
@@ -474,7 +477,7 @@ export class ReviewRunner {
           { status: 'deferred', failureCategory: 'provider_rate_limited', failureMessage: result.failure?.message ?? 'The usage window was exhausted.', retryable: true, ...deferralFields(result.deferral) },
           { status: 'deferred', accepted: false, provider: result.deferral.provider, window: result.deferral.window },
         );
-        return { kind: 'deferred', deferral: result.deferral };
+        return { kind: 'deferred', deferral: result.deferral, signal: true };
       }
       if (result.status !== 'succeeded') {
         const failure = result.failure ?? { category: 'model_error' as const, message: 'The review failed.', retryable: true };

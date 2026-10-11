@@ -29,6 +29,29 @@ import { DeploymentOperations, type DeploymentRuntimeOptions, SimulatedCrash } f
 import { Orchestrator } from './orchestrator.ts';
 import { claimDeployJobs } from './queue.ts';
 import { writePendingFinalReports } from './release/report.ts';
+import type * as UsageWindows from './usage-windows.ts';
+
+/**
+ * QA-1: the host window table is shared by every test file running in parallel, so exhausting Claude for real would stall
+ * other files. This file's module instance of `exhaustedProviders` can be told to report Claude exhausted instead, only
+ * while `preflightExhaustion.when()` holds (a release run of one test's project); otherwise it reads the table.
+ */
+const preflightExhaustion = vi.hoisted(() => ({ when: null as null | (() => Promise<boolean>), resetsAt: new Date(0) }));
+vi.mock('./usage-windows.ts', async (importOriginal) => {
+  const original = await importOriginal<typeof UsageWindows>();
+  return {
+    ...original,
+    exhaustedProviders: async (db: Parameters<typeof original.exhaustedProviders>[0]) => {
+      const real = await original.exhaustedProviders(db);
+      if (preflightExhaustion.when && (await preflightExhaustion.when())) {
+        const map = new Map(real);
+        map.set('anthropic', { window: 'five_hour', resetsAt: preflightExhaustion.resetsAt });
+        return map;
+      }
+      return real;
+    },
+  };
+});
 
 /**
  * Phase 6 release pipeline on fake infrastructure (TS-3, TS-5, TS-6, TS-9, TS-13–TS-19, TS-22): the fake transport, the
@@ -521,7 +544,10 @@ describe('release failures and waits (REQ-27, REQ-33, REQ-43, REQ-69, A-5, A-11)
 
   it('fails the release run as a retryable model_error at the consecutive-deferral cap of a reviewer signal (CR-2, REQ-50)', async () => {
     const resetsAt = new Date(Date.now() + 2 * 3_600_000);
-    const s = await setup({ respond: (r) => (r.outputSchemaId === 'qa.release_verification' ? { kind: 'rate_limited', window: 'five_hour', resetsAt } : { kind: 'fixture' }) });
+    // Both reviewers hit the signal, so no reviewer call completes (a completed one would reset the count, QA-1).
+    const s = await setup({
+      respond: (r) => (r.outputSchemaId === 'qa.release_verification' || r.outputSchemaId === 'security.release_review' ? { kind: 'rate_limited', window: 'five_hour', resetsAt } : { kind: 'fixture' }),
+    });
     await s.orch.drain();
     const [waiting] = await releases(s.project.id);
     expect(waiting).toMatchObject({ phase: 'waiting_for_usage_window', waitingProvider: 'anthropic' });
@@ -541,6 +567,59 @@ describe('release failures and waits (REQ-27, REQ-33, REQ-43, REQ-69, A-5, A-11)
     expect(all.length).toBeGreaterThan(1);
     expect(all.at(-1)).toMatchObject({ phase: 'reviewing', waitingProvider: null });
     expect(all.filter((r) => r.phase === 'waiting_for_usage_window' || r.waitingProvider !== null)).toEqual([]);
+  });
+
+  it('resets the deferral count when a reviewer call completes: 9 earlier deferrals, then one more signal gives 1 (QA-1, REQ-50)', async () => {
+    const resetsAt = new Date(Date.now() + 2 * 3_600_000);
+    let qaCalls = 0;
+    // First release run: the QA reviewer's call hits the signal. Second run: its first call completes (an invalid
+    // answer), the correction hits the signal.
+    const s = await setup({
+      respond: (r) => {
+        if (r.outputSchemaId !== 'qa.release_verification') return { kind: 'fixture' };
+        qaCalls++;
+        if (qaCalls === 1) return { kind: 'rate_limited', window: 'five_hour', resetsAt };
+        if (qaCalls === 2) return { kind: 'invalid' };
+        if (qaCalls === 3) return { kind: 'rate_limited', window: 'five_hour', resetsAt };
+        return { kind: 'fixture' };
+      },
+    });
+    await s.orch.drain();
+    const [waiting] = await releases(s.project.id);
+    const job = await prisma.job.findFirstOrThrow({ where: { queue: s.queue, payload: { path: ['taskId'], equals: waiting!.taskId } }, orderBy: { createdAt: 'desc' } });
+    expect(job.deferrals).toBe(1);
+    await prisma.job.update({ where: { id: job.id }, data: { deferrals: 9 } });
+    await s.makeDue();
+    await s.orch.drain();
+    expect(qaCalls).toBe(3);
+    // Without the reset this would be 10 (and the next signal would fail the run).
+    expect((await prisma.job.findUniqueOrThrow({ where: { id: job.id } })).deferrals).toBe(1);
+    expect((await releases(s.project.id)).at(-1)).toMatchObject({ phase: 'waiting_for_usage_window', waitingProvider: 'anthropic' });
+  });
+
+  it('keeps waiting on a reviewer provider exhausted at preflight, never counting it or failing (QA-1, REQ-50)', { timeout: 240_000 }, async () => {
+    const s = await setup();
+    preflightExhaustion.resetsAt = new Date(Date.now() + 2 * 3_600_000);
+    preflightExhaustion.when = async () => (await prisma.task.count({ where: { projectId: s.project.id, kind: 'release', status: 'running' } })) > 0;
+    try {
+      await s.orch.drain();
+      const [first] = await releases(s.project.id);
+      expect(first).toMatchObject({ phase: 'waiting_for_usage_window', waitingProvider: 'anthropic' });
+      const job = await prisma.job.findFirstOrThrow({ where: { queue: s.queue, payload: { path: ['taskId'], equals: first!.taskId } }, orderBy: { createdAt: 'desc' } });
+      for (let round = 0; round < USAGE_DEFERRAL.maxConsecutiveDeferrals; round++) {
+        await s.makeDue();
+        await s.orch.drain();
+      }
+      const after = await prisma.job.findUniqueOrThrow({ where: { id: job.id } });
+      // 11 preflight waits: none counted, no attempt spent, the release still waits.
+      expect(after).toMatchObject({ status: 'queued', deferrals: 0, attempts: 0 });
+      expect((await releases(s.project.id)).at(-1)).toMatchObject({ phase: 'waiting_for_usage_window', waitingProvider: 'anthropic' });
+      expect(await prisma.agentRun.count({ where: { taskId: first!.taskId, parentRunId: null, status: 'failed' } })).toBe(0);
+      // No reviewer run was started: the preflight makes no call.
+      expect(await prisma.agentRun.count({ where: { taskId: first!.taskId, parentRunId: { not: null } } })).toBe(0);
+    } finally {
+      preflightExhaustion.when = null;
+    }
   });
 
   it('rolls production back when the post-switch check fails, then succeeds on the retry (REQ-43)', async () => {

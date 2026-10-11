@@ -487,7 +487,8 @@ export class Orchestrator {
           // CR-2 (REQ-50): a reviewer's rate-limit deferral counts like a deferred coding run; after
           // USAGE_DEFERRAL.maxConsecutiveDeferrals with no completed call, the next one fails retryable so a misclassified
           // signal cannot requeue the release forever.
-          if (outcome.deferral) {
+          // QA-1: a preflight exhaustion (no call) neither counts nor fails.
+          if (outcome.deferral?.signal) {
             const prior = await jobDeferrals(tx, job.id);
             if (prior >= USAGE_DEFERRAL.maxConsecutiveDeferrals) {
               const message = `${MODEL_PROVIDER_LABELS[outcome.deferral.provider]} kept reporting its usage limit as reached; the release run failed so it cannot wait forever.`;
@@ -511,7 +512,7 @@ export class Orchestrator {
           // refunded (REQ-27, REQ-74, REQ-47).
           await finishRun({ status: 'succeeded', failureMessage: outcome.message.slice(0, 500) });
           await transitionTask(tx, task.id, 'running', 'queued');
-          await requeueJob(tx, job.id, { delayMs: outcome.delayMs, refundAttempt: true, lastError: outcome.message, ...(outcome.deferral ? { deferrals: 'increment' as const } : {}) });
+          await requeueJob(tx, job.id, { delayMs: outcome.delayMs, refundAttempt: true, lastError: outcome.message, ...(outcome.deferral?.signal ? { deferrals: 'increment' as const } : {}) });
           await finished({ status: 'succeeded', accepted: true, outcome: 'waiting' });
           return 'requeued';
         }
@@ -1506,8 +1507,10 @@ export class Orchestrator {
       // completed call, the next one fails retryable (REQ-50: a misclassified signal cannot loop forever).
       if (result.status === 'deferred') {
         const deferral = result.deferral ?? { provider: started.provider, window: null, resetsAt: null, limitType: null };
-        const prior = await jobDeferrals(tx, job.id);
-        if (prior >= USAGE_DEFERRAL.maxConsecutiveDeferrals) {
+        // QA-1: a preflight exhaustion (no call hit the signal) neither counts nor fails.
+        const counted = !result.deferralPreflight;
+        const prior = counted ? await jobDeferrals(tx, job.id) : 0;
+        if (counted && prior >= USAGE_DEFERRAL.maxConsecutiveDeferrals) {
           const message = `${MODEL_PROVIDER_LABELS[deferral.provider]} kept reporting its usage limit as reached; the run failed so it cannot wait forever.`;
           const retry = locked !== null && locked.attempts < locked.maxAttempts;
           await finishRun({ status: 'failed', failureCategory: 'model_error', failureMessage: message, retryable: true });
@@ -1541,7 +1544,7 @@ export class Orchestrator {
         ]);
         // Q-3: a deferred run spends no attempt: the task's counter goes back, and so does the job's.
         await transitionTask(tx, task.id, 'running', 'queued', { attempts: Math.max(0, started.attempt - 1) });
-        await requeueJob(tx, job.id, { delayMs: 0, runAfter, refundAttempt: true, lastError: 'Waiting for a usage window to reset', deferrals: 'increment' });
+        await requeueJob(tx, job.id, { delayMs: 0, runAfter, refundAttempt: true, lastError: 'Waiting for a usage window to reset', ...(counted ? { deferrals: 'increment' as const } : {}) });
         await finished({ status: 'deferred', accepted: false, provider: deferral.provider, window: deferral.window });
         return 'deferred';
       }

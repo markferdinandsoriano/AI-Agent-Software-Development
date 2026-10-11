@@ -3,7 +3,7 @@ import { FakeTransport, type FakeReply, type ModelTransport, type TransportSet, 
 import { createPrismaClient } from '@aico/database';
 import { TEST_DATABASE_URL } from '@aico/database/testing';
 import { createLogger } from '@aico/observability';
-import { taskIdempotencyKey, USAGE_DEFERRAL } from '@aico/shared';
+import { DEFAULT_QUALITY_POLICY, taskIdempotencyKey, USAGE_DEFERRAL } from '@aico/shared';
 import { createAgent, createCompany, createProject, planningOnly, testArtifactStore, uniqueQueue } from '../test/fixtures.ts';
 import { Orchestrator } from './orchestrator.ts';
 import { claimJobs } from './queue.ts';
@@ -251,6 +251,27 @@ describe('deferral on exhausted windows (REQ-42–REQ-50)', () => {
     const after = orchestrator(new FakeTransport(), orch.queue);
     await after.drain();
     expect((await prisma.job.findUniqueOrThrow({ where: { id: job.id } })).deferrals).toBe(0);
+  });
+
+  it('waits for the reviewers’ earliest reset when every eligible reviewer of a required review is exhausted (REQ-44)', async () => {
+    // End to end this cannot be reached today: coding agents and reviewers can only be on Claude (Codex does neither,
+    // A-1), so an exhaustion that rules out every reviewer also defers the assignee first (REQ-43, AC-33 above). The rule
+    // itself is exercised directly with an exhaustion map.
+    const orch = orchestrator();
+    const company = await createCompany(prisma, { ba: null, pm: null, el: null });
+    const ctx = { organizationId: company.organizationId, userId: company.userId, departmentId: company.departmentId };
+    const backend = await createAgent(prisma, ctx, { role: 'BACKEND' });
+    const security = await createAgent(prisma, ctx, { role: 'SECURITY' });
+    await createAgent(prisma, ctx, { role: 'QA' });
+    type Pick = (tx: unknown, input: Record<string, unknown>) => Promise<{ kind: string; until?: Date; reviewers?: Record<string, { agentId: string }> }>;
+    const pick = (orch as unknown as { pickReviewers: Pick }).pickReviewers.bind(orch);
+    const policy = { ...DEFAULT_QUALITY_POLICY, securityReview: true, qaReview: true };
+    const soon = inHours(1);
+    const exhausted = new Map([['anthropic', { window: 'five_hour' as const, resetsAt: soon }]]);
+    expect(await prisma.$transaction((tx) => pick(tx, { organizationId: company.organizationId, assigneeAgentId: backend.id, policy, exhausted }))).toEqual({ kind: 'exhausted', until: soon });
+    // With the window fine, both reviewers are picked.
+    const picked = await prisma.$transaction((tx) => pick(tx, { organizationId: company.organizationId, assigneeAgentId: backend.id, policy, exhausted: new Map() }));
+    expect(picked).toMatchObject({ kind: 'picked', reviewers: { security: { agentId: security.id } } });
   });
 
   it('keeps pause and cancel working on a waiting task (REQ-52, AC-41)', async () => {

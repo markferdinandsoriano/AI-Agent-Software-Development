@@ -18,7 +18,7 @@ import {
 } from '@aico/shared';
 import { checkPostCall } from '../budget.ts';
 import { isBlocking, isRemediable, reviewFingerprint, severityCounts } from '../quality/defects.ts';
-import { lockAgentRow, lockProject } from '../queue.ts';
+import { lockAgentRow, lockProject, resetTaskJobDeferrals } from '../queue.ts';
 import { exhaustedProviders } from '../usage-windows.ts';
 import { deferralFields, runtimeEvents, suspendAgent, writeEvents } from '../workflow.ts';
 
@@ -73,8 +73,12 @@ export type ReleaseReviewOutcome =
   | { kind: 'done'; reviewId: string; verdict: ReviewVerdict }
   | { kind: 'invalid'; reviewId: string }
   | { kind: 'unavailable'; block: 'agent_unavailable' }
-  /** Phase 7 (REQ-47): the reviewer's provider is exhausted or rate limited: the release waits for the reset. */
-  | { kind: 'deferred'; deferral: RateLimitInfo }
+  /**
+   * Phase 7 (REQ-47): the reviewer's provider is exhausted or rate limited: the release waits for the reset. `signal`
+   * (QA-1, REQ-50): true when a model call hit the rate-limit signal, false for the preflight exhaustion check (no run,
+   * no call); only signal deferrals count toward the consecutive-deferral cap.
+   */
+  | { kind: 'deferred'; deferral: RateLimitInfo; signal: boolean }
   /** Phase 7 (A-1): the reviewer's provider cannot review (Codex): no model call. */
   | { kind: 'unsupported'; provider: ModelProvider }
   | { kind: 'failed' }
@@ -165,7 +169,7 @@ export class ReleaseReviewRunner {
   async run(kind: ReleaseReviewKind, reviewer: { agentId: string }, ctx: ReleaseReviewContext, transports: TransportSet): Promise<ReleaseReviewOutcome> {
     const start = await this.start(kind, reviewer, ctx, transports);
     if ('unavailable' in start) return { kind: 'unavailable', block: start.unavailable };
-    if ('deferred' in start) return { kind: 'deferred', deferral: start.deferred };
+    if ('deferred' in start) return { kind: 'deferred', deferral: start.deferred, signal: false };
     if ('unsupported' in start) return { kind: 'unsupported', provider: start.unsupported };
     const started = start.started;
     const transport = transports.forProvider(started.provider);
@@ -403,6 +407,8 @@ export class ReleaseReviewRunner {
             costSource: call.costSource,
           })),
         });
+        // QA-1 (REQ-50): a completed reviewer call ends the release job's run of usage-window deferrals.
+        await resetTaskJobDeferrals(tx, taskIdempotencyKey(ctx.taskId));
       }
       await writeEvents(tx, eventCtx, runtimeEvents(redactedEvents.value));
       const finish = async (data: Prisma.AgentRunUpdateInput, payload: Record<string, unknown>) => {
@@ -436,7 +442,7 @@ export class ReleaseReviewRunner {
           { status: 'deferred', failureCategory: 'provider_rate_limited', failureMessage: result.failure?.message ?? 'The usage window was exhausted.', retryable: true, ...deferralFields(result.deferral) },
           { status: 'deferred', accepted: false, provider: result.deferral.provider, window: result.deferral.window },
         );
-        return { kind: 'deferred', deferral: result.deferral };
+        return { kind: 'deferred', deferral: result.deferral, signal: true };
       }
       if (result.status !== 'succeeded') {
         const failure = result.failure ?? { category: 'model_error' as const, message: 'The review failed.', retryable: true };
