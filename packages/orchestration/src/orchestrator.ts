@@ -56,7 +56,7 @@ import { backoffMs } from './backoff.ts';
 import { type CodingOutcome, type EngineeringOptions, EngineeringPipeline } from './engineering.ts';
 import { testCasesFor } from './quality/evidence.ts';
 import { fixDefectsForTask } from './release/fix-rounds.ts';
-import { ReleasePipeline, type ReleaseOptions, type ReleaseOutcome } from './release/pipeline.ts';
+import { ReleasePipeline, type ReleaseOptions, type ReleaseOutcome, type ReviewRound } from './release/pipeline.ts';
 import { writePendingFinalReports } from './release/report.ts';
 import { describeError } from './describe-error.ts';
 import type { RuntimeEvent } from '@aico/agent-runtime';
@@ -415,7 +415,7 @@ export class Orchestrator {
           }
         });
     }, this.heartbeatMs);
-    let result: { outcome: ReleaseOutcome; events: RuntimeEvent[] };
+    let result: { outcome: ReleaseOutcome; events: RuntimeEvent[]; reviewRound: ReviewRound | null };
     try {
       result = this.releases
         ? await this.releases.run(
@@ -426,12 +426,13 @@ export class Orchestrator {
         : {
             outcome: { kind: 'failed', failure: { category: 'tool_error', message: 'This worker is not configured for releases (deployment runtime).', retryable: false }, detail: null, status: 'failed', block: null },
             events: [],
+            reviewRound: null,
           };
     } finally {
       clearInterval(heartbeat);
       shutdown?.removeEventListener('abort', onShutdown);
     }
-    const outcome = await this.completeReleaseRun(job, started, result.outcome, result.events, controller.signal);
+    const outcome = await this.completeReleaseRun(job, started, result.outcome, result.events, controller.signal, result.reviewRound);
     // F5: a release that ended without a successful deploy keeps no image beyond the retention (current, previous, newest).
     if (result.outcome.kind === 'failed' && this.options.release) {
       await this.options.release.operations.retain(started.projectId).catch((error: unknown) => this.logger.warn({ projectId: started.projectId, error: describeError(error) }, 'Image retention failed'));
@@ -442,7 +443,14 @@ export class Orchestrator {
   }
 
   /** The release run's completion (REQ-22, REQ-61, REQ-66): one transaction, like recordCompletion. */
-  private async completeReleaseRun(job: ClaimedJob, started: StartedRun, outcome: ReleaseOutcome, events: RuntimeEvent[], signal: AbortSignal): Promise<ProcessOutcome> {
+  private async completeReleaseRun(
+    job: ClaimedJob,
+    started: StartedRun,
+    outcome: ReleaseOutcome,
+    events: RuntimeEvent[],
+    signal: AbortSignal,
+    reviewRound: ReviewRound | null = null,
+  ): Promise<ProcessOutcome> {
     const log = runLogger(this.logger, { organizationId: started.organizationId, runId: started.runId, traceId: started.traceId });
     const result = await this.prisma.$transaction(async (tx): Promise<ProcessOutcome> => {
       const locked = await lockJob(tx, job.id);
@@ -474,6 +482,11 @@ export class Orchestrator {
         await resolve();
         return 'cancelled';
       }
+      // REQ-50, round-based on the release path: a round with a reviewer's rate-limit signal counts below (whatever the
+      // other reviewer completed); a round without one resets the count when it finished (the reviews passed, failed or
+      // moved on) or when at least one reviewer completed a call (a wait for preflight exhaustion alone keeps it).
+      const signalRound = outcome.kind === 'wait' && outcome.deferral?.signal === true;
+      if (!signalRound && reviewRound && !reviewRound.signal && (!reviewRound.deferred || reviewRound.completedCall)) await resetJobDeferrals(tx, job.id);
       switch (outcome.kind) {
         case 'done':
           await outcome.apply?.(tx);

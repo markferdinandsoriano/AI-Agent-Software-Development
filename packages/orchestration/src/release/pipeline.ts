@@ -103,6 +103,18 @@ export type ReleaseOutcome =
   | { kind: 'approval'; apply: (tx: Prisma.TransactionClient) => Promise<void> }
   | { kind: 'failed'; failure: RunFailure; detail: RunFailureDetail | null; status: 'failed' | 'timed_out' | 'cancelled'; block: 'agent_unavailable' | null };
 
+/**
+ * REQ-50 (round-based deferral count): what the release run's reviews round did, when one ran. `deferred`: a reviewer
+ * was deferred (preflight exhaustion or a call's rate-limit signal); `signal`: at least one deferral was a call's signal;
+ * `completedCall`: at least one reviewer completed a model call. Completion counts a signal round, and resets the count
+ * after a round with no signal that either finished (passed, failed or moved on) or completed a call.
+ */
+export interface ReviewRound {
+  deferred: boolean;
+  signal: boolean;
+  completedCall: boolean;
+}
+
 export interface ReleaseRunInput {
   runId: string;
   traceId: string;
@@ -145,7 +157,7 @@ export class ReleasePipeline {
     return this.engineering.gitProvider;
   }
 
-  async run(input: ReleaseRunInput, transport: TransportSet, signal: AbortSignal): Promise<{ outcome: ReleaseOutcome; events: RuntimeEvent[] }> {
+  async run(input: ReleaseRunInput, transport: TransportSet, signal: AbortSignal): Promise<{ outcome: ReleaseOutcome; events: RuntimeEvent[]; reviewRound: ReviewRound | null }> {
     const events: RuntimeEvent[] = [];
     const emit = (type: RuntimeEvent['type'], payload: Record<string, unknown>) => events.push({ type, payload: capEventPayload(payload), at: new Date().toISOString() });
     const deadline = Date.now() + input.timeoutMs;
@@ -153,9 +165,10 @@ export class ReleasePipeline {
     const imgDir = path.join(this.engineering.workspaceRoot, 'img', input.runId);
     let ws: GitWorkspace | null = null;
     let reservation: string | null = null;
+    const round: { value: ReviewRound | null } = { value: null };
     try {
-      const outcome = await this.pipeline(input, transport, signal, deadline, emit, (w) => (ws = w), imgDir, (id) => (reservation = id));
-      return { outcome, events };
+      const outcome = await this.pipeline(input, transport, signal, deadline, emit, (w) => (ws = w), imgDir, (id) => (reservation = id), round);
+      return { outcome, events, reviewRound: round.value };
     } catch (error) {
       const fatal =
         error instanceof Fatal
@@ -166,7 +179,7 @@ export class ReleasePipeline {
               ? new Fatal({ category: 'tool_error', message: error.message, retryable: error.retryable }, error.failure)
               : new Fatal({ category: 'tool_error', message: 'A release step failed.', retryable: true }, null);
       if (!(error instanceof Fatal) && !(error instanceof GitProviderError) && !signal.aborted) log.error({ error: describeError(error) }, 'Release run failed');
-      return { outcome: { kind: 'failed', failure: fatal.failure, detail: fatal.detail, status: fatal.status === 'deferred' ? 'failed' : fatal.status, block: fatal.block }, events };
+      return { outcome: { kind: 'failed', failure: fatal.failure, detail: fatal.detail, status: fatal.status === 'deferred' ? 'failed' : fatal.status, block: fatal.block }, events, reviewRound: round.value };
     } finally {
       // A slot reserved for a staging deploy that never happened is given back.
       const reserved = reservation as string | null;
@@ -207,6 +220,7 @@ export class ReleasePipeline {
     setWorkspace: (ws: GitWorkspace) => void,
     imgDir: string,
     reserve: (environmentId: string | null) => void,
+    round: { value: ReviewRound | null },
   ): Promise<ReleaseOutcome> {
     const policy = await readReleasePolicyOf(this.prisma, input.organizationId);
     // REQ-18, A-20: with the policy off, the release task succeeds without a release.
@@ -322,7 +336,7 @@ export class ReleasePipeline {
       await this.prisma.defect.updateMany({ where: { releaseId: { in: cycleIds }, source: 'smoke', status: 'open' }, data: { status: 'fixed', resolvedAt: new Date(), resolvedByRunId: input.runId } });
       // ---- Reviews (REQ-53–REQ-58) ----
       await this.phase(candidate.id, 'reviewing');
-      const deferral = await this.runReviews(input, transport, ws, candidate, repository.id, cycleIds, snapshot, reviewers, checks, smokeTests, signal, deadline);
+      const deferral = await this.runReviews(input, transport, ws, candidate, repository.id, cycleIds, snapshot, reviewers, checks, smokeTests, signal, deadline, round);
       if (deferral) {
         // REQ-47: a reviewer's usage window is exhausted: the release waits for the reset (attempt refunded), never fails.
         await this.setRelease(candidate.id, { phase: 'waiting_for_usage_window', waitingProvider: deferral.info.provider });
@@ -760,6 +774,7 @@ export class ReleasePipeline {
     smokeTests: { name: string; status: string }[],
     signal: AbortSignal,
     deadline: number,
+    round: { value: ReviewRound | null },
   ): Promise<{ info: RateLimitInfo; signal: boolean } | null> {
     const kinds: ReleaseReviewKind[] = ['security_readiness', 'qa_verification'];
     const enabled = (kind: ReleaseReviewKind) => (kind === 'security_readiness' ? snapshot.securityReview : snapshot.qaVerification);
@@ -777,7 +792,7 @@ export class ReleasePipeline {
       const inputs = await this.reviewInputs(input, release, snapshot, checks, smokeTests, [...trackedFiles.keys()]);
       const siblings = new AbortController();
       const reviewSignal = AbortSignal.any([signal, siblings.signal]);
-      const outcomes: ReleaseReviewOutcome[] = await Promise.all(
+      const outcomes: (ReleaseReviewOutcome & { completedCall?: boolean })[] = await Promise.all(
         active.map(async (kind) => {
           const outcome = await this.reviews.run(
             kind,
@@ -813,6 +828,12 @@ export class ReleasePipeline {
         }),
       );
       if (signal.aborted) throw cancelled();
+      // REQ-50: recorded before any outcome below throws, so a failed round counts as finished.
+      round.value = {
+        deferred: outcomes.some((o) => o.kind === 'deferred'),
+        signal: outcomes.some((o) => o.kind === 'deferred' && o.signal),
+        completedCall: outcomes.some((o) => o.completedCall === true),
+      };
       if (outcomes.some((o) => o.kind === 'unsupported')) {
         throw new Fatal(
           { category: 'policy_violation', message: 'Codex agents can’t review code yet on this computer, so no model call was made. Move the reviewer to a Claude model, then retry.', retryable: false },

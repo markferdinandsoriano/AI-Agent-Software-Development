@@ -352,11 +352,6 @@ export async function resetJobDeferrals(tx: Prisma.TransactionClient, jobId: str
   await tx.$executeRaw`UPDATE "Job" SET deferrals = 0 WHERE id = ${jobId}::uuid AND deferrals <> 0`;
 }
 
-/** REQ-50 (QA-1): the same, for the job found by its idempotency key (a nested run that does not hold the job id). */
-export async function resetTaskJobDeferrals(tx: Prisma.TransactionClient, idempotencyKey: string): Promise<void> {
-  await tx.$executeRaw`UPDATE "Job" SET deferrals = 0 WHERE "idempotencyKey" = ${idempotencyKey} AND deferrals <> 0`;
-}
-
 export async function expiredLeaseJobIds(prisma: PrismaClient, queue: string, limit: number): Promise<string[]> {
   const rows = await prisma.$queryRaw<{ id: string }[]>`
     SELECT id FROM "Job" WHERE queue = ${queue} AND status = 'leased' AND "leaseExpiresAt" < now()

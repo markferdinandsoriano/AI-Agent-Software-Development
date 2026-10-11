@@ -18,7 +18,7 @@ import {
 } from '@aico/shared';
 import { checkPostCall } from '../budget.ts';
 import { isBlocking, isRemediable, reviewFingerprint, severityCounts } from '../quality/defects.ts';
-import { lockAgentRow, lockProject, resetTaskJobDeferrals } from '../queue.ts';
+import { lockAgentRow, lockProject } from '../queue.ts';
 import { exhaustedProviders } from '../usage-windows.ts';
 import { deferralFields, runtimeEvents, suspendAgent, writeEvents } from '../workflow.ts';
 
@@ -166,7 +166,11 @@ export class ReleaseReviewRunner {
     });
   }
 
-  async run(kind: ReleaseReviewKind, reviewer: { agentId: string }, ctx: ReleaseReviewContext, transports: TransportSet): Promise<ReleaseReviewOutcome> {
+  /**
+   * One release review. `completedCall` (REQ-50): the review completed at least one model call (whatever its outcome);
+   * the release run's completion uses it for the round-based deferral count.
+   */
+  async run(kind: ReleaseReviewKind, reviewer: { agentId: string }, ctx: ReleaseReviewContext, transports: TransportSet): Promise<ReleaseReviewOutcome & { completedCall?: boolean }> {
     const start = await this.start(kind, reviewer, ctx, transports);
     if ('unavailable' in start) return { kind: 'unavailable', block: start.unavailable };
     if ('deferred' in start) return { kind: 'deferred', deferral: start.deferred, signal: false };
@@ -244,7 +248,7 @@ export class ReleaseReviewRunner {
         };
       },
     });
-    return this.complete(kind, started, ctx, result, openDefects);
+    return { ...(await this.complete(kind, started, ctx, result, openDefects)), completedCall: result.calls.length > 0 };
   }
 
   private start(
@@ -407,8 +411,6 @@ export class ReleaseReviewRunner {
             costSource: call.costSource,
           })),
         });
-        // QA-1 (REQ-50): a completed reviewer call ends the release job's run of usage-window deferrals.
-        await resetTaskJobDeferrals(tx, taskIdempotencyKey(ctx.taskId));
       }
       await writeEvents(tx, eventCtx, runtimeEvents(redactedEvents.value));
       const finish = async (data: Prisma.AgentRunUpdateInput, payload: Record<string, unknown>) => {

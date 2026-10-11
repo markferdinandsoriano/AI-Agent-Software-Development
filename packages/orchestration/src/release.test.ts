@@ -569,19 +569,16 @@ describe('release failures and waits (REQ-27, REQ-33, REQ-43, REQ-69, A-5, A-11)
     expect(all.filter((r) => r.phase === 'waiting_for_usage_window' || r.waitingProvider !== null)).toEqual([]);
   });
 
-  it('resets the deferral count when a reviewer call completes: 9 earlier deferrals, then one more signal gives 1 (QA-1, REQ-50)', async () => {
+  it('counts a signal round even when a reviewer call completed in it: 9 earlier deferrals give 10, the next signal round fails (REQ-50)', async () => {
     const resetsAt = new Date(Date.now() + 2 * 3_600_000);
     let qaCalls = 0;
-    // First release run: the QA reviewer's call hits the signal. Second run: its first call completes (an invalid
-    // answer), the correction hits the signal.
+    // Round 1: the QA reviewer's call hits the signal. Round 2: its first call completes (an invalid answer) and the
+    // correction hits the signal. Round 3: the signal again.
     const s = await setup({
       respond: (r) => {
         if (r.outputSchemaId !== 'qa.release_verification') return { kind: 'fixture' };
         qaCalls++;
-        if (qaCalls === 1) return { kind: 'rate_limited', window: 'five_hour', resetsAt };
-        if (qaCalls === 2) return { kind: 'invalid' };
-        if (qaCalls === 3) return { kind: 'rate_limited', window: 'five_hour', resetsAt };
-        return { kind: 'fixture' };
+        return qaCalls === 2 ? { kind: 'invalid' } : { kind: 'rate_limited', window: 'five_hour', resetsAt };
       },
     });
     await s.orch.drain();
@@ -592,9 +589,64 @@ describe('release failures and waits (REQ-27, REQ-33, REQ-43, REQ-69, A-5, A-11)
     await s.makeDue();
     await s.orch.drain();
     expect(qaCalls).toBe(3);
-    // Without the reset this would be 10 (and the next signal would fail the run).
-    expect((await prisma.job.findUniqueOrThrow({ where: { id: job.id } })).deferrals).toBe(1);
+    // The cap is checked before counting (as on the coding path): 9 prior deferrals still wait, and count 10.
+    expect((await prisma.job.findUniqueOrThrow({ where: { id: job.id } })).deferrals).toBe(10);
     expect((await releases(s.project.id)).at(-1)).toMatchObject({ phase: 'waiting_for_usage_window', waitingProvider: 'anthropic' });
+    // The 11th consecutive signal round fails the release run, retryable.
+    await s.makeDue();
+    await s.orch.drain();
+    const run = await prisma.agentRun.findFirstOrThrow({ where: { taskId: waiting!.taskId, parentRunId: null }, orderBy: { createdAt: 'desc' } });
+    expect(run).toMatchObject({ status: 'failed', failureCategory: 'model_error', retryable: true });
+    expect((await prisma.job.findUniqueOrThrow({ where: { id: job.id } })).deferrals).toBe(0);
+  });
+
+  it('resets the count after a reviews round with no signal, then counts the next signal round from 1 (REQ-50)', async () => {
+    const resetsAt = new Date(Date.now() + 2 * 3_600_000);
+    let qaCalls = 0;
+    // Round 1: signal. Round 2: the QA call fails (a transport error, no signal): the round finished and the run is
+    // retried. Round 3: signal.
+    const s = await setup({
+      respond: (r) => {
+        if (r.outputSchemaId !== 'qa.release_verification') return { kind: 'fixture' };
+        qaCalls++;
+        return qaCalls === 2 ? { kind: 'error' } : { kind: 'rate_limited', window: 'five_hour', resetsAt };
+      },
+    });
+    await s.orch.drain();
+    const [waiting] = await releases(s.project.id);
+    const job = await prisma.job.findFirstOrThrow({ where: { queue: s.queue, payload: { path: ['taskId'], equals: waiting!.taskId } }, orderBy: { createdAt: 'desc' } });
+    await prisma.job.update({ where: { id: job.id }, data: { deferrals: 9 } });
+    await s.makeDue();
+    await s.orch.drain();
+    expect(qaCalls).toBe(2);
+    const failedRound = await prisma.agentRun.findFirstOrThrow({ where: { taskId: waiting!.taskId, parentRunId: null }, orderBy: { createdAt: 'desc' } });
+    expect(failedRound).toMatchObject({ status: 'failed', failureDetail: 'review_unavailable', retryable: true });
+    expect((await prisma.job.findUniqueOrThrow({ where: { id: job.id } })).deferrals).toBe(0);
+    await s.makeDue();
+    await s.orch.drain();
+    expect(qaCalls).toBe(3);
+    expect((await prisma.job.findUniqueOrThrow({ where: { id: job.id } })).deferrals).toBe(1);
+    expect((await releases(s.project.id)).at(-1)).toMatchObject({ phase: 'waiting_for_usage_window' });
+  });
+
+  it('reaches the cap when one reviewer always completes and the other always signals (REQ-50)', { timeout: 240_000 }, async () => {
+    const resetsAt = new Date(Date.now() + 2 * 3_600_000);
+    const s = await setup({ respond: (r) => (r.outputSchemaId === 'qa.release_verification' ? { kind: 'rate_limited', window: 'five_hour', resetsAt } : { kind: 'fixture' }) });
+    await s.orch.drain();
+    const [first] = await releases(s.project.id);
+    const job = await prisma.job.findFirstOrThrow({ where: { queue: s.queue, payload: { path: ['taskId'], equals: first!.taskId } }, orderBy: { createdAt: 'desc' } });
+    for (let round = 1; round < USAGE_DEFERRAL.maxConsecutiveDeferrals; round++) {
+      expect((await prisma.job.findUniqueOrThrow({ where: { id: job.id } })).deferrals).toBe(round);
+      await s.makeDue();
+      await s.orch.drain();
+    }
+    expect((await prisma.job.findUniqueOrThrow({ where: { id: job.id } })).deferrals).toBe(USAGE_DEFERRAL.maxConsecutiveDeferrals);
+    await s.makeDue();
+    await s.orch.drain();
+    const run = await prisma.agentRun.findFirstOrThrow({ where: { taskId: first!.taskId, parentRunId: null }, orderBy: { createdAt: 'desc' } });
+    expect(run).toMatchObject({ status: 'failed', failureCategory: 'model_error', retryable: true, failureMessage: expect.stringMatching(/kept reporting its usage limit/) });
+    // The security reviewer did complete calls in those rounds; they no longer keep the release looping.
+    expect(await prisma.agentRun.count({ where: { taskId: first!.taskId, purpose: 'release_security_review', status: 'succeeded' } })).toBeGreaterThan(0);
   });
 
   it('keeps waiting on a reviewer provider exhausted at preflight, never counting it or failing (QA-1, REQ-50)', { timeout: 240_000 }, async () => {
