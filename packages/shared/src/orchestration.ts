@@ -693,13 +693,14 @@ export const WEEKDAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as con
 export type Weekday = (typeof WEEKDAYS)[number];
 
 /** A UTC deploy window: `start` inclusive, `end` exclusive; `end < start` wraps past midnight and `days` name the start day. */
-export interface ReleaseWindow {
+// Type aliases (not interfaces) so policies are assignable to Prisma JSON inputs.
+export type ReleaseWindow = {
   days: Weekday[];
   start: string;
   end: string;
-}
+};
 
-export interface ReleasePolicy {
+export type ReleasePolicy = {
   v: 1;
   enabled: boolean;
   productionApproval: ProductionApprovalMode;
@@ -710,7 +711,7 @@ export interface ReleasePolicy {
   maxFixRounds: number;
   freeze: { active: boolean; reason: string | null };
   windows: ReleaseWindow[];
-}
+};
 
 export const DEFAULT_RELEASE_POLICY: ReleasePolicy = {
   v: 1,
