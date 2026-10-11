@@ -1022,7 +1022,9 @@ export class ReleasePipeline {
       // CR-2: as staging's reservation, a slot this run newly reserved is given back unless the deploy succeeded (a
       // production that already served an earlier release keeps its slot; releaseEnvironmentSlot never frees a serving one).
       if (before.desiredState !== 'running' && result?.status !== 'succeeded') {
-        await this.prisma.$transaction((tx) => releaseEnvironmentSlot(tx, production.id), TX_OPTIONS).catch(() => undefined);
+        await this.prisma
+          .$transaction((tx) => releaseEnvironmentSlot(tx, production.id), TX_OPTIONS)
+          .catch((error: unknown) => this.logger.warn({ organizationId: input.organizationId, runId: input.runId, traceId: input.traceId, environmentId: production.id, error: describeError(error) }, 'Could not release the production slot'));
       }
     }
     if (result.status !== 'succeeded') {
