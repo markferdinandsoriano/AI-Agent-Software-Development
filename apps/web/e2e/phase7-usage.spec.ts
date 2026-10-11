@@ -140,7 +140,8 @@ test('subscriptions on Usage, Codex registration, an exhausted Codex window and 
   // Agent Activity shows the deferred run as waiting.
   await page.goto('/activity');
   const recent = page.getByRole('region', { name: 'Recent runs' });
-  await expect(recent.getByText('Waiting for usage window').first()).toBeVisible();
+  // The run's status cell, not the Status filter's option of the same name (which comes first in the DOM).
+  await expect(recent.getByRole('cell', { name: 'Waiting for usage window' }).first()).toBeVisible();
   await expect(recent).toContainText('Why it stopped:');
   await expect(recent.getByRole('link', { name: 'See usage' }).first()).toHaveAttribute('href', '/usage#subscriptions-heading');
   await accessibleEverywhere(page);

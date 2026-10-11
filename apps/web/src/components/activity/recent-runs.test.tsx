@@ -128,7 +128,8 @@ describe('RecentRuns: deferred and refused runs (Phase 7 ux §4.4, §7.2, §7.3)
       deferral: { provider: 'openai', window: null, resetsAt: null },
     });
     const { rerender } = render(<RecentRuns runs={[deferred]} manage />);
-    expect(screen.getByText('Waiting for usage window')).toBeInTheDocument();
+    // The status cell carries the label (the e2e finds the run by this cell, not the filter's option of the same name).
+    expect(screen.getByRole('cell', { name: 'Waiting for usage window' })).toBeInTheDocument();
     expect(screen.queryByText(/Why it failed/)).not.toBeInTheDocument();
     expect(screen.getByText(/^Why it stopped: an AI subscription’s usage limit was reached\. Nothing failed/)).toBeInTheDocument();
     expect(screen.getAllByText('No model call').length).toBeGreaterThan(0);
