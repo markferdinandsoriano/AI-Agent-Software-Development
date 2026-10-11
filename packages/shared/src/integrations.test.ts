@@ -10,6 +10,9 @@ import {
   enqueueResponseSchema,
   externalItemSchema,
   externalItemsQuerySchema,
+  importPreviewResponseSchema,
+  itemsNotFoundDetailsSchema,
+  mcpConnectionListResponseSchema,
   INTEGRATION_ERROR_REASONS,
   INTEGRATION_LIMITS,
   INTEGRATIONS_QUEUE,
@@ -125,7 +128,8 @@ describe('connection DTOs', () => {
   it('have no field that could carry a secret (REQ-36); hasSecret and secretLast4 are the only hints', () => {
     for (const schema of [mcpConnectionSchema, mcpConnectionDetailSchema, mcpToolSummarySchema, mcpToolDetailSchema]) {
       const keys = schemaKeys(schema).filter((key) => SECRET_KEY.test(key));
-      expect(keys.filter((key) => !['hasSecret', 'secretLast4'].includes(key))).toEqual([]);
+      // Named non-secrets: presence/last-4 hints, the status machine code and the sign-in link's expiry time.
+      expect(keys.filter((key) => !['hasSecret', 'secretLast4', 'statusCode', 'oauthStateExpiresAt'].includes(key))).toEqual([]);
     }
   });
 
@@ -136,9 +140,9 @@ describe('connection DTOs', () => {
 
   it('url is nullable (ADMIN+ only, C-24) and host is always present', () => {
     const base = {
-      id: id(), name: 'n', url: null, host: 'mcp.clickup.com', authType: 'bearer', status: 'connected', statusDetail: null,
+      id: id(), name: 'n', url: null, host: 'mcp.clickup.com', authType: 'bearer', status: 'connected', statusCode: null, statusDetail: null,
       boardProvider: 'clickup', boardProviderSetByAdmin: false, toolCount: 3, toolsTruncated: false, boardCount: 1,
-      hasSecret: true, secretLast4: '6789', serverName: null, serverVersion: null, pendingAuth: null,
+      hasSecret: true, secretLast4: '6789', serverName: null, serverVersion: null,
       lastCheckedAt: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     };
     expect(mcpConnectionSchema.parse(base).url).toBeNull();
@@ -162,8 +166,17 @@ describe('boards and items', () => {
     expect(externalItemsQuerySchema.safeParse({ q: 'x'.repeat(201) }).success).toBe(false);
   });
 
-  it('items carry detailsFetched (Amendment 2)', () => {
-    expect(schemaKeys(externalItemSchema)).toContain('detailsFetched');
+  it('items carry detailsFetched and detailsFailed (Amendment 2, UX §18)', () => {
+    expect(schemaKeys(externalItemSchema)).toEqual(expect.arrayContaining(['detailsFetched', 'detailsFailed']));
+  });
+
+  it('accepts ids as a comma list or repeated, at most 50 unique uuids (UX §10.4)', () => {
+    const [a, b] = [id(), id()];
+    expect(externalItemsQuerySchema.parse({ ids: `${a},${b}` }).ids).toEqual([a, b]);
+    expect(externalItemsQuerySchema.parse({ ids: [a, b, a] }).ids).toEqual([a, b]);
+    expect(externalItemsQuerySchema.parse({}).ids).toBeUndefined();
+    expect(externalItemsQuerySchema.safeParse({ ids: 'nope' }).success).toBe(false);
+    expect(externalItemsQuerySchema.safeParse({ ids: Array.from({ length: 51 }, id).join(',') }).success).toBe(false);
   });
 
   it('board sync statuses are the five of REQ-18', () => {
@@ -238,6 +251,25 @@ describe('constants', () => {
   });
 });
 
+describe('UX §18 contract additions', () => {
+  it('the list says whether credentials are configured; the detail carries the sign-in and owner fields', () => {
+    expect(schemaKeys(mcpConnectionListResponseSchema)).toContain('credentialsConfigured');
+    expect(schemaKeys(mcpConnectionDetailSchema)).toEqual(
+      expect.arrayContaining(['statusCode', 'statusDetail', 'oauthStartedBy', 'oauthStateExpiresAt', 'oauthClientId', 'boardProviderSetByAdmin', 'createdBy']),
+    );
+  });
+
+  it('only ClickUp imports in this release (recorded fixtures)', () => {
+    expect(BOARD_PROVIDERS.filter((p) => BOARD_PROVIDER_META[p].importSupported)).toEqual(['clickup']);
+  });
+
+  it('the preview reports clipped descriptions; items_not_found lists the missing ids', () => {
+    expect(importPreviewResponseSchema.parse({ brief: 'b', length: 1, max: 20_000, tooLarge: false, clippedCount: 2 }).clippedCount).toBe(2);
+    const missing = id();
+    expect(itemsNotFoundDetailsSchema.parse({ reason: 'items_not_found', missingCount: 1, missingItemIds: [missing] }).missingItemIds).toEqual([missing]);
+  });
+});
+
 describe('audit and live events', () => {
   it('registers the integration audit actions and target types (C-18)', () => {
     expect(Object.values(AUDIT_ACTIONS)).toEqual(
@@ -261,7 +293,10 @@ describe('audit and live events', () => {
 
 describe('projectSourceSchema', () => {
   it('describes an import without secrets or descriptions', () => {
-    const source = { provider: 'clickup', connectionName: 'ClickUp', boardName: 'Sprint', importedAt: new Date().toISOString(), items: [{ key: 'CU-1', title: 'T', url: null }] };
+    const source = {
+      provider: 'clickup', connectionName: 'ClickUp', boardName: 'Sprint', importedAt: new Date().toISOString(),
+      importedBy: { id: id(), name: 'Ada' }, connectionRemoved: false, items: [{ key: 'CU-1', title: 'T', url: null }],
+    };
     expect(projectSourceSchema.parse(source)).toEqual(source);
     expect(schemaKeys(projectSourceSchema).filter((key) => SECRET_KEY.test(key) || /description/.test(key))).toEqual([]);
   });

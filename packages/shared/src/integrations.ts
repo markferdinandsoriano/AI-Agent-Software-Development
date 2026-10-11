@@ -21,7 +21,10 @@ export type BoardProvider = (typeof BOARD_PROVIDERS)[number];
 export const BOARD_SYNC_STATUSES = ['never', 'syncing', 'ok', 'partial', 'error'] as const;
 export type BoardSyncStatus = (typeof BOARD_SYNC_STATUSES)[number];
 
-/** Why a connection is in `error` (REQ-6). Stored in `McpConnection.statusDetail`; the UI shows the text. */
+/**
+ * Why a connection is in `error` (REQ-6): the machine code, stored in `McpConnection.statusCode` and returned as
+ * `statusCode`; `statusDetail` is its fixed sentence (MCP_STATUS_DETAIL_TEXT), never text from the server.
+ */
 export const MCP_STATUS_DETAILS = [
   'auth_rejected',
   'auth_expired',
@@ -244,7 +247,10 @@ export const mcpConnectionSchema = z.object({
   host: z.string(),
   authType: z.enum(MCP_AUTH_TYPES),
   status: z.enum(MCP_CONNECTION_STATUSES),
-  statusDetail: z.enum(MCP_STATUS_DETAILS).nullable(),
+  /** Machine code of an `error` status (UX §1.2 keys copy on it); null otherwise. */
+  statusCode: z.enum(MCP_STATUS_DETAILS).nullable(),
+  /** The code's fixed sentence (MCP_STATUS_DETAIL_TEXT); null when statusCode is null. */
+  statusDetail: z.string().nullable(),
   boardProvider: z.enum(BOARD_PROVIDERS),
   boardProviderSetByAdmin: z.boolean(),
   toolCount: z.number().int().nonnegative(),
@@ -256,8 +262,6 @@ export const mcpConnectionSchema = z.object({
   secretLast4: z.string().nullable(),
   serverName: z.string().nullable(),
   serverVersion: z.string().nullable(),
-  /** OAuth sign-in in progress: who started it and until when the link is valid (REQ-4, edge case 7). */
-  pendingAuth: z.object({ startedBy: userRefSchema.nullable(), expiresAt: isoDateTimeSchema.nullable() }).nullable(),
   lastCheckedAt: isoDateTimeSchema.nullable(),
   createdAt: isoDateTimeSchema,
   updatedAt: isoDateTimeSchema,
@@ -269,10 +273,22 @@ export const mcpConnectionDetailSchema = mcpConnectionSchema.extend({
   boards: z.array(externalBoardSchema),
   /** Only for the admin who started sign-in, while the state is unexpired (C-33); null for everyone else. */
   authorizeUrl: z.string().nullable(),
+  /** OAuth sign-in in progress: who started it (Owner/Admin only; null for Viewers and when none is pending). */
+  oauthStartedBy: userRefSchema.nullable(),
+  /** When the sign-in link expires: only for the admin who started it (UX §5.2); null for everyone else. */
+  oauthStateExpiresAt: isoDateTimeSchema.nullable(),
+  /** The OAuth client id (registered or pre-registered): Owner/Admin only; null for Viewers and bearer connections. */
+  oauthClientId: z.string().nullable(),
+  /** Who added the connection: Owner/Admin only; null for Viewers. */
+  createdBy: userRefSchema.nullable(),
 });
 export type McpConnectionDetail = z.infer<typeof mcpConnectionDetailSchema>;
 
-export const mcpConnectionListResponseSchema = z.object({ items: z.array(mcpConnectionSchema) });
+export const mcpConnectionListResponseSchema = z.object({
+  items: z.array(mcpConnectionSchema),
+  /** False when INTEGRATION_CREDENTIALS_KEY is not set (outside production): adding a server returns 503 (REQ-41). */
+  credentialsConfigured: z.boolean(),
+});
 
 /** 202 of test, sync, reauthorize and details requests: false when an equal job was already pending (REQ-43). */
 export const enqueueResponseSchema = z.object({ enqueued: z.boolean() });
@@ -289,6 +305,8 @@ export const externalItemSchema = z.object({
   descriptionTruncated: z.boolean(),
   /** Amendment 2: false until the item's description was fetched (providers whose list omits it). */
   detailsFetched: z.boolean(),
+  /** The details fetch failed for this item: it imports without a description (UX §18). Implies detailsFetched. */
+  detailsFailed: z.boolean(),
   status: z.string().nullable(),
   /** https only, else null. */
   url: z.string().nullable(),
@@ -302,12 +320,21 @@ export type ExternalItem = z.infer<typeof externalItemSchema>;
 
 const booleanQueryParam = z.enum(['true', 'false']).transform((value) => value === 'true');
 
+/** `?ids=a,b` or `?ids=a&ids=b`: at most 50 unique uuids. */
+const idListQueryParam = z
+  .union([z.string().max(50 * 37), z.array(z.string().max(36)).max(INTEGRATION_LIMITS.importMaxItems)])
+  .transform((value) => (Array.isArray(value) ? value : value.split(',')).map((part) => part.trim()).filter((part) => part !== ''))
+  .pipe(z.array(z.uuid()).max(INTEGRATION_LIMITS.importMaxItems, `At most ${INTEGRATION_LIMITS.importMaxItems} ids`))
+  .transform((ids) => [...new Set(ids)]);
+
 /** GET /external-boards/:id/items: 50 per page, keyset on (externalUpdatedAt DESC NULLS LAST, id DESC) (REQ-19). */
 export const externalItemsQuerySchema = z.object({
   /** Case-insensitive match on title or key; `%`, `_` and `\` match literally. */
   q: z.string().trim().max(INTEGRATION_LIMITS.itemSearchMax).refine(hasNoNullCharacters, NULL_CHARACTER_MESSAGE).optional(),
   status: z.string().max(INTEGRATION_LIMITS.itemSearchMax).refine(hasNoNullCharacters, NULL_CHARACTER_MESSAGE).optional(),
   includeRemoved: booleanQueryParam.default(false),
+  /** Only these items (the Select step re-checks its selection after a board event, UX §10.4). */
+  ids: idListQueryParam.optional(),
   /** Opaque, from the previous page's nextCursor. */
   cursor: z.string().max(200).optional(),
 });
@@ -351,6 +378,8 @@ export const importPreviewResponseSchema = z.object({
   max: z.number().int().positive(),
   /** Headers, titles and note alone exceed the limit even with every description clipped. */
   tooLarge: z.boolean(),
+  /** How many descriptions were clipped to fit the limit. */
+  clippedCount: z.number().int().nonnegative(),
 });
 export type ImportPreviewResponse = z.infer<typeof importPreviewResponseSchema>;
 
@@ -365,6 +394,21 @@ export const createImportBodySchema = previewImportBodySchema.extend({
 });
 export type CreateImportBody = z.infer<typeof createImportBodySchema>;
 
+/** 404 NOT_FOUND details when selected items are gone or removed (the caller's own ids on that board only). */
+export const itemsNotFoundDetailsSchema = z.object({
+  reason: z.literal('items_not_found'),
+  missingCount: z.number().int().positive(),
+  missingItemIds: z.array(z.uuid()),
+});
+export type ItemsNotFoundDetails = z.infer<typeof itemsNotFoundDetailsSchema>;
+
+/** 400 VALIDATION_FAILED details when headers, titles and note alone exceed the brief limit. */
+export const briefTooLargeDetailsSchema = z.object({
+  reason: z.literal('brief_too_large'),
+  length: z.number().int().positive(),
+  max: z.number().int().positive(),
+});
+
 /** An imported project's provenance (REQ-31): snapshots that survive the connection's deletion and resyncs. */
 export const projectSourceItemSchema = z.object({
   key: z.string().nullable(),
@@ -377,6 +421,9 @@ export const projectSourceSchema = z.object({
   connectionName: z.string(),
   boardName: z.string(),
   importedAt: isoDateTimeSchema,
+  importedBy: userRefSchema,
+  /** The connection was deleted since the import (the snapshot stays). */
+  connectionRemoved: z.boolean(),
   items: z.array(projectSourceItemSchema),
 });
 export type ProjectSource = z.infer<typeof projectSourceSchema>;
