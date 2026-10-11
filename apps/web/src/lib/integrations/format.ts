@@ -132,16 +132,26 @@ export function syncWord(status: string): Word {
   return Object.hasOwn(SYNC_WORDS, status) ? SYNC_WORDS[status as BoardSyncStatus] : { label: status, variant: 'neutral' };
 }
 
-/** §1.4 partial detail mapping: "{n} entries skipped" and "Showing the 1,000 most recently updated". */
+/**
+ * §1.4 partial detail mapping: "{n} entries skipped" and "Showing the 1,000 most recently updated", alone or combined
+ * with ";" (the worker's form).
+ */
 export function partialDetail(detail: string | null): string | null {
   if (!detail) return null;
-  const skipped = /(\d[\d,]*)\s+entr(?:y|ies)\s+skipped/i.exec(detail);
-  if (skipped?.[1]) {
-    const n = Number(skipped[1].replaceAll(',', ''));
-    return `${n.toLocaleString('en-US')} ${n === 1 ? 'task' : 'tasks'} couldn’t be read and ${n === 1 ? 'is' : 'are'} missing`;
-  }
-  if (/most recently updated/i.test(detail)) return 'only the 1,000 most recently updated tasks were read';
-  return detail.replace(/\.$/, '');
+  const parts = detail
+    .split(';')
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((part) => {
+      const skipped = /(\d[\d,]*)\s+entr(?:y|ies)\s+skipped/i.exec(part);
+      if (skipped?.[1]) {
+        const n = Number(skipped[1].replaceAll(',', ''));
+        return `${n.toLocaleString('en-US')} ${n === 1 ? 'task' : 'tasks'} couldn’t be read and ${n === 1 ? 'is' : 'are'} missing`;
+      }
+      if (/most recently updated/i.test(part)) return 'only the 1,000 most recently updated tasks were read';
+      return part.replace(/\.$/, '');
+    });
+  return parts.length > 0 ? parts.join(', and ') : null;
 }
 
 /**

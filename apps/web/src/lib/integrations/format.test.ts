@@ -66,6 +66,12 @@ describe('integration words', () => {
     expect(partialDetail('3 entries skipped')).toBe('3 tasks couldn’t be read and are missing');
     expect(partialDetail('1 entry skipped')).toBe('1 task couldn’t be read and is missing');
     expect(partialDetail('Showing the 1,000 most recently updated')).toBe('only the 1,000 most recently updated tasks were read');
+    expect(partialDetail('4 entries skipped; Showing the 1,000 most recently updated')).toBe(
+      '4 tasks couldn’t be read and are missing, and only the 1,000 most recently updated tasks were read',
+    );
+    expect(syncLineParts({ syncStatus: 'error', syncDetail: 'auth_rejected', lastSyncedAt: '2026-10-11T10:00:00.000Z' }, ctx).before).toBe(
+      'The last sync failed. The server refused the token. Replace the token, then the connection is checked again. Tasks from the sync before it are shown.',
+    );
     expect(syncLineParts({ syncStatus: 'syncing', syncDetail: null, lastSyncedAt: null }, ctx).before).toBe('Reading tasks from ClickUp…');
     expect(syncLineParts({ syncStatus: 'partial', syncDetail: '2 entries skipped', lastSyncedAt: '2026-10-11T10:00:00.000Z' }, ctx)).toEqual({
       before: 'Synced ',

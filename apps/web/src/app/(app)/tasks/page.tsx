@@ -69,14 +69,19 @@ export default async function TaskBoardPage({ searchParams }: Props) {
           title="No tasks yet"
           description={
             manage
-              ? 'Tasks appear here when the CEO agent plans a project.'
+              ? 'Tasks appear here when the CEO agent plans a project. Start one from a brief, or import tasks you already track in ClickUp, Linear, Jira or GitHub Issues.'
               : 'Tasks appear here when an owner or admin starts a project and the CEO agent plans it.'
           }
           action={
             manage ? (
-              <Button asChild>
-                <Link href="/projects/new">New project</Link>
-              </Button>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <Button asChild>
+                  <Link href="/projects/new">New project</Link>
+                </Button>
+                <Button asChild variant="outline">
+                  <Link href="/tasks/import">Import from a task board</Link>
+                </Button>
+              </div>
             ) : undefined
           }
         />
@@ -96,7 +101,17 @@ export default async function TaskBoardPage({ searchParams }: Props) {
   return (
     <>
       <LiveRegion scope="tasks" snapshot={snapshot} {...reset} />
-      <PageHeader title={TITLE} description={DESCRIPTION} />
+      <PageHeader
+        title={TITLE}
+        description={DESCRIPTION}
+        actions={
+          manage ? (
+            <Button asChild variant="outline">
+              <Link href="/tasks/import">Import tasks</Link>
+            </Button>
+          ) : undefined
+        }
+      />
       <div className="grid gap-4">
         <LiveLine className="-mt-4" />
         <BoardFilters projects={projectOptions} agentGroups={groups} projectId={filters.projectId ?? ''}
