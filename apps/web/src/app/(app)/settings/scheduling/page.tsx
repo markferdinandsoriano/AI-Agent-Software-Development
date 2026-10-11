@@ -4,6 +4,7 @@ import { SchedulingForm } from '@/components/settings/scheduling';
 import { ApiErrorState } from '@/components/states/api-error-state';
 import { getOrganizationSettings } from '@/lib/data/organization';
 import { getActiveRole, isOwner } from '@/lib/permissions';
+import { DEFAULT_ORG_CAP_LABEL } from '@/lib/scheduling-copy';
 import { getMe } from '@/lib/session';
 
 export const metadata: Metadata = { title: 'Scheduling' };
@@ -33,7 +34,7 @@ export default async function SchedulingSettingsPage() {
               <dt className="text-muted-foreground">Agent runs at a time per project</dt>
               <dd>{maxConcurrentRunsPerProject}</dd>
               <dt className="text-muted-foreground">Agent runs at a time for the organization</dt>
-              <dd>{maxConcurrentRuns ?? 'No limit'}</dd>
+              <dd>{maxConcurrentRuns ?? DEFAULT_ORG_CAP_LABEL}</dd>
             </dl>
             <p className="text-sm">Only the owner can change scheduling.</p>
           </div>

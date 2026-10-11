@@ -134,7 +134,7 @@ export async function saveWindowsAction(_previous: ActionState, formData: FormDa
   return savePolicy({ ...read.policy, windows }, values, 'Deploy windows saved.');
 }
 
-/** Scheduling (§15): two native selects; an empty organization cap is "No limit" (null). */
+/** Scheduling (§15): two native selects; an empty organization cap is null: the worker's default cap (half its slots, rounded up). */
 export async function saveSchedulingAction(_previous: ActionState, formData: FormData): Promise<ActionState> {
   if (!(formData instanceof FormData)) return formErrorState(BAD_SUBMISSION, {});
   const values = formValues(formData);

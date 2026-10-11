@@ -104,6 +104,8 @@ describe('Release settings (Phase 6 ux §14)', () => {
     expect(screen.getByRole('combobox', { name: 'Agent runs at a time per project' })).toHaveValue('2');
     expect(screen.getByRole('option', { name: '2 (default)' })).toBeInTheDocument();
     expect(screen.getByRole('combobox', { name: 'Agent runs at a time for the organization' })).toHaveValue('');
-    expect(screen.getByRole('option', { name: 'No limit (default)' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'Default (half of the worker’s slots, rounded up)' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: /No limit/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Agent runs at a time for the organization' })).toHaveAccessibleDescription(/at most half of the worker’s agent-run slots, rounded up/);
   });
 });

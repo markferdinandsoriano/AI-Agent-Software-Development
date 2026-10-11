@@ -9,6 +9,7 @@ import { SubmitButton } from '@/components/forms/submit-button';
 import { withSuccessToast } from '@/components/org/toast-action';
 import { saveSchedulingAction } from '@/lib/actions/release-settings';
 import { errorsFor, idleState } from '@/lib/actions/state';
+import { DEFAULT_ORG_CAP_LABEL, ORG_CAP_HINT } from '@/lib/scheduling-copy';
 
 const action = withSuccessToast(saveSchedulingAction);
 const CAPS = Array.from({ length: MAX_RUN_CAP }, (_, i) => String(i + 1));
@@ -39,12 +40,12 @@ export function SchedulingForm({ perProject, organization }: { perProject: numbe
       <Field
         name="maxConcurrentRuns"
         label="Agent runs at a time for the organization"
-        hint="Limits this organization’s share of the worker. The worker’s own concurrency is the real maximum."
+        hint={ORG_CAP_HINT}
         errors={errorsFor(state, 'maxConcurrentRuns')}
       >
         {(control) => (
           <Select {...control} value={org} onChange={(event) => setOrg(event.target.value)} className="w-full sm:w-64">
-            <option value="">No limit (default)</option>
+            <option value="">{DEFAULT_ORG_CAP_LABEL}</option>
             {CAPS.map((value) => (
               <option key={value} value={value}>
                 {value}
