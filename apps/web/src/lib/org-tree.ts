@@ -76,11 +76,27 @@ export function departmentOptions(
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
-/** Why a department cannot be deleted, or null. Uses the API's agentCount, which stays correct when the loaded agent list is truncated. */
-export function blockedReasonFor(department: Pick<Department, 'agentCount'>, childCount: number): string | null {
+function joinParts(parts: string[]): string {
+  return parts.length <= 1 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`;
+}
+
+/**
+ * Why a department cannot be deleted, or null. Uses the API's counts, which stay correct when the loaded agent list is
+ * truncated. Archived agents keep their department (history), so they block deletion too and are explained separately.
+ */
+export function blockedReasonFor(department: Pick<Department, 'agentCount' | 'archivedAgentCount'>, childCount: number): string | null {
+  const { agentCount, archivedAgentCount } = department;
+  if (archivedAgentCount > 0 && agentCount === 0 && childCount === 0) {
+    return `This department still holds ${plural(archivedAgentCount, 'archived agent', 'archived agents')}. Archived agents keep their department for history, so it can’t be deleted in this version.`;
+  }
   const parts = [
-    department.agentCount > 0 ? plural(department.agentCount, 'agent', 'agents') : null,
+    agentCount > 0 ? plural(agentCount, 'agent', 'agents') : null,
+    archivedAgentCount > 0 ? plural(archivedAgentCount, 'archived agent', 'archived agents') : null,
     childCount > 0 ? plural(childCount, 'sub-department', 'sub-departments') : null,
   ].filter((part) => part !== null);
-  return parts.length > 0 ? `This department still has ${parts.join(' and ')}. Move or delete them before deleting it.` : null;
+  if (parts.length === 0) return null;
+  if (archivedAgentCount > 0) {
+    return `This department still has ${joinParts(parts)}. Move or delete the active ones; archived agents keep their department, so it can’t be deleted in this version.`;
+  }
+  return `This department still has ${parts.join(' and ')}. Move or delete them before deleting it.`;
 }

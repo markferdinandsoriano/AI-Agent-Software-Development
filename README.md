@@ -24,10 +24,10 @@ cp .env.example .env
 pnpm db:start          # terminal 1: keeps PostgreSQL running in the foreground
 pnpm db:migrate        # terminal 2: applies the Prisma migrations to the dev database
 pnpm db:seed           # optional: owner@example.com / dev-password-change-me
-pnpm dev               # API on :4000, web on :3000
+pnpm dev               # API on :4001, web on :4000, and the worker
 ```
 
-Open http://localhost:3000.
+Open http://localhost:4000.
 
 `pnpm db:migrate` runs `prisma migrate dev`, which applies pending migrations and creates a new one if the schema changed. `pnpm db:seed` is idempotent and refuses to run when `NODE_ENV=production` or when `DATABASE_URL` points at a non-local host (including through `host`, `hostaddr` or `service` query parameters), unless `SEED_ALLOW_REMOTE=1` is set.
 
@@ -39,7 +39,7 @@ Open http://localhost:3000.
 | `pnpm db:migrate` | Apply (and, if the schema changed, create) Prisma migrations on the dev database |
 | `pnpm db:generate` | Regenerate the Prisma client. Turbo also does this before typecheck, lint, test, build and dev |
 | `pnpm db:seed` | Create a development owner, organization and two agents (a CEO and a Business Analyst). Idempotent |
-| `pnpm dev` | Run API and web in watch mode |
+| `pnpm dev` | Run the API, web and worker in watch mode. The worker uses the `claude-cli` transport by default, so creating a project runs real (billed) model calls and the worker logs a warning at startup; set `WORKER_MODEL_TRANSPORT=fake` to avoid that |
 | `pnpm typecheck` / `pnpm lint` | Strict TypeScript and ESLint (including jsx-a11y) across the monorepo |
 | `pnpm test` | Unit and integration tests. Integration tests use the real `ai_company_test` database, so `pnpm db:start` must be running |
 | `pnpm build` | Production builds (API bundle with tsup, web with Next.js) |
@@ -61,19 +61,28 @@ The test and e2e helpers drop and recreate the `public` schema before each run. 
 
 ## Environment variables
 
-`pnpm dev` loads the repository-root `.env` for the API only. The web app does not read that file, so a web variable such as `API_URL`, `SESSION_COOKIE_NAME` or `WEB_TRUST_PROXY` must be set in the web process environment. The defaults match `.env.example`.
+`pnpm dev` loads the repository-root `.env` for the API and the worker. The web app does not read that file, so a web variable such as `API_URL`, `SESSION_COOKIE_NAME` or `WEB_TRUST_PROXY` must be set in the web process environment. The defaults match `.env.example`.
 
 | Variable | Used by | Default | Purpose |
 |---|---|---|---|
 | `DATABASE_URL` | api | none (required) | PostgreSQL connection string |
 | `WEB_ORIGIN` | api | none (required) | Allowed origin for CORS and the CSRF Origin check |
 | `NODE_ENV` | api, web | `development` for the API | `production` makes the API require an https `WEB_ORIGIN`; in the web process it marks the session cookie `Secure` |
-| `API_PORT` / `API_HOST` | api | `4000` / `127.0.0.1` | Listen address. Use `0.0.0.0` in containers |
+| `API_PORT` / `API_HOST` | api | `4001` / `127.0.0.1` | Listen address. Use `0.0.0.0` in containers |
 | `SESSION_COOKIE_NAME` | api, web | `aico_session` | Session cookie name. Lowercase letters and underscores only. Set the same value for both |
 | `TRUST_PROXY` | api | `false` | Which proxies in front of the API to trust. See below |
 | `AUTH_RATE_LIMIT_MAX` | api | `10` | Sign-up, sign-in and invitation attempts per client IP per minute |
-| `LOG_LEVEL` | api | `info` | Pino log level (`fatal` to `trace`, or `silent`) |
-| `API_URL` | web | `http://127.0.0.1:4000` | Where the web server reaches the API |
+| `LOG_LEVEL` | api, worker | `info` | Pino log level (`fatal` to `trace`, or `silent`) |
+| `WORKER_MODEL_TRANSPORT` | worker | `fake` when `NODE_ENV=test`, otherwise `claude-cli` | How agents reach the model: `claude-cli` (the local `claude` login, ADR 0007) or `fake` (deterministic fixtures for tests and e2e; refused when `NODE_ENV=production`). `anthropic-api` is reserved and refused |
+| `CLAUDE_CLI_PATH` | worker | `claude` | The `claude` executable (resolved through `PATH` when bare) |
+| `WORKER_CONCURRENCY` | worker | `2` | Jobs processed at once (1–8). The worker's database pool is sized to this plus 3 |
+| `WORKER_POLL_INTERVAL_MS` | worker | `1000` | Idle delay between queue polls |
+| `WORKER_DEFAULT_DAILY_LIMIT_USD` | worker | `5.00` | Daily cost ceiling for agents whose configuration has no daily cost limit, enforced like an agent's own limit |
+| `WORKER_DEFAULT_RUN_BUDGET_USD` | worker | `0.50` | `--max-budget-usd` for agents without a daily cost limit (with a limit, the remaining daily budget is used) |
+| `WORKER_RUN_TIMEOUT_SECONDS` | worker | `300` | Deadline for one run, including the corrective call |
+| `WORKER_FAKE_DELAY_MS` | worker | `0` | Simulated latency per call for the `fake` transport |
+| `WORKER_HEALTH_PORT` / `WORKER_HEALTH_HOST` | worker | unset / `127.0.0.1` | When set, serves `GET /health` (200 while polling, 503 otherwise) |
+| `API_URL` | web | `http://127.0.0.1:4001` | Where the web server reaches the API |
 | `WEB_TRUST_PROXY` | web | unset (false) | Whether the web server forwards a client IP to the API. See below |
 
 ### Proxy and client IP settings
@@ -94,6 +103,10 @@ Sessions use a 7-day sliding window (extended at most once an hour) with a 30-da
 ```text
 apps/api          Fastify API: auth, org-scoped authorization, departments, agents, members, invitations, audit
 apps/web          Next.js dashboard (App Router, Server Components and Server Actions)
+apps/worker       Polls the job queue and runs agents; the only process that calls a model
+packages/orchestration  Job queue, task state machine, budget enforcement, delegation to tasks
+packages/agent-runtime  Runs one agent task over a model transport (claude-cli, fake); validates output
+packages/observability  Structured logging with run and trace ids, event payload capping
 packages/shared   Zod schemas and domain constants shared by api and web (the API contract)
 packages/database Prisma schema, migrations, embedded PostgreSQL runner, test DB reset
 packages/ui       Design tokens (light and dark) and accessible primitives
@@ -115,7 +128,15 @@ docs/             Architecture, decisions (ADRs), backlog, specs and plans
 - Email delivery is not configured. Invitations are not emailed: the inviter copies a single-use link that is shown once in the UI and shares it manually.
 - There is no password reset yet (it needs email delivery).
 - **Agent prompts are visible to every member.** Viewers can read agent configurations, including system instructions. Never put secrets in prompts.
-- Agent limits (max tokens per run, daily cost) are stored per configuration version but not enforced until Phase 2.
+- Agent limits are enforced by the orchestrator on every run: today's (UTC) spend at or over `dailyCostLimitUsd` (or `WORKER_DEFAULT_DAILY_LIMIT_USD` when the agent has none) blocks a run before any model call, and a run that pushes the day over the limit ends `budget_exceeded`. Either way the agent is suspended until an admin re-enables it. Concurrent runs of one agent can overshoot by at most one run each (no reservation).
+- `maxTokensPerRun` is enforced **after** the call: the `claude` CLI has no output-token cap flag, so the run that crosses the limit (input, output and cache tokens) completes, is paid for, ends `budget_exceeded` with its output discarded, and suspends the agent.
+- An organization can have at most 5 active projects; `POST /projects` returns 409 `TOO_MANY_ACTIVE_PROJECTS` beyond that.
+- Agent runs bill the owner's local Claude login through the `claude` CLI. The worker passes the CLI only `PATH`, `HOME`, `USER`, `LANG`, `TMPDIR` and `CLAUDE_CONFIG_DIR`; the CLI reads its credentials from `$HOME/.claude`.
+- In Phase 2A only the CEO and Business Analyst run. Delegations to other roles are recorded as blocked tasks until Phase 3.
+- The project page refreshes itself every 3 seconds while a project is in progress (paused while the browser tab is hidden); live streaming arrives in Phase 2B. The project list is a snapshot and does not refresh on its own.
+- Projects and tasks can't be paused, cancelled, retried or resumed yet: a failed or blocked task stays that way, and re-enabling a suspended agent does not restart its blocked task (Phase 2B). Task Board, Agent Activity, Agent Conversations, Approvals and Budget and Usage are Phase 2B placeholders with no data.
+- Archiving an agent can't be undone in the UI. Archived agents keep their department, so a department that holds one can't be deleted.
+- Costs from the `fake` test transport (tests and e2e only) are labelled "Test transport" in the UI; they are fixtures, not real spend.
 - `embedded-postgres` is for development and CI. Production should use a managed or containerized PostgreSQL through `DATABASE_URL`.
 - Rate limiting is in memory, per API process.
 - The development database accumulates test users, because the API has no account deletion.

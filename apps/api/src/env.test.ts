@@ -3,7 +3,7 @@ import { loadEnv } from './env.ts';
 
 const minimal = {
   DATABASE_URL: 'postgresql://u:p@localhost:5432/db',
-  WEB_ORIGIN: 'http://localhost:3000',
+  WEB_ORIGIN: 'http://localhost:4000',
 };
 
 describe('loadEnv', () => {
@@ -11,7 +11,7 @@ describe('loadEnv', () => {
     const env = loadEnv(minimal);
     expect(env).toMatchObject({
       NODE_ENV: 'development',
-      API_PORT: 4000,
+      API_PORT: 4001,
       SESSION_COOKIE_NAME: 'aico_session',
       TRUST_PROXY: false,
       AUTH_RATE_LIMIT_MAX: 10,

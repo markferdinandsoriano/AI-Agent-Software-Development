@@ -23,20 +23,25 @@ try {
 const databaseUrl = process.env.DATABASE_URL ?? 'postgresql://postgres:postgres@127.0.0.1:54329/ai_company';
 const prisma = createPrismaClient(databaseUrl);
 
-const baseConfig = { provider: 'anthropic' as const, capabilities: [], maxTokensPerRun: null, dailyCostLimitUsd: null };
+// Cheap and capped: with the claude-cli transport a dev run bills the owner's Claude login (A-12).
+const baseConfig = {
+  provider: 'anthropic' as const,
+  model: 'claude-haiku-5-5',
+  capabilities: [],
+  maxTokensPerRun: null,
+  dailyCostLimitUsd: '1.00',
+};
 const AGENTS = [
   {
     name: 'CEO',
     role: 'CEO' as const,
     department: 'Executive Office',
-    model: 'claude-opus-5-5',
     systemInstructions: 'Interpret owner requests, set goals and delegate discovery to the Business Analyst.',
   },
   {
     name: 'Business Analyst',
     role: 'BUSINESS_ANALYST' as const,
     department: 'Business Analysis',
-    model: 'claude-sonnet-5-5',
     systemInstructions: 'Turn project briefs into requirements, user stories and acceptance criteria.',
   },
 ];
@@ -82,7 +87,7 @@ try {
         role: agent.role,
         departmentId: department.id,
         enabled: true,
-        config: { ...baseConfig, model: agent.model, systemInstructions: agent.systemInstructions },
+        config: { ...baseConfig, systemInstructions: agent.systemInstructions },
       },
       null,
     );

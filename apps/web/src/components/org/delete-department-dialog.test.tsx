@@ -12,7 +12,7 @@ vi.mock('@/lib/actions/departments', () => ({
 vi.mock('sonner', () => ({ toast: { success: vi.fn() } }));
 
 const at = '2026-10-09T00:00:00.000Z';
-const department: Department = { id: '6f1d3a52-79c1-4c52-9d3e-0e8f4c8a1b11', name: 'Engineering', parentDepartmentId: null, description: null, agentCount: 0, createdAt: at, updatedAt: at };
+const department: Department = { id: '6f1d3a52-79c1-4c52-9d3e-0e8f4c8a1b11', name: 'Engineering', parentDepartmentId: null, description: null, agentCount: 0, archivedAgentCount: 0, createdAt: at, updatedAt: at };
 
 beforeEach(() => {
   vi.mocked(deleteDepartmentAction).mockClear();

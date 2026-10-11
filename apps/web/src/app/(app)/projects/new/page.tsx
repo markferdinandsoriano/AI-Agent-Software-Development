@@ -1,0 +1,46 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { Alert, Card, CardContent } from '@aico/ui';
+import { NewProjectForm } from '@/components/projects/new-project-form';
+import { ReadinessNotes } from '@/components/projects/readiness-notes';
+import { ApiErrorState } from '@/components/states/api-error-state';
+import { PageHeader } from '@/components/states/page-header';
+import { loadAllAgents } from '@/lib/data/organization';
+import { canManage, getActiveRole } from '@/lib/permissions';
+import { getMe } from '@/lib/session';
+
+export const metadata: Metadata = { title: 'New project' };
+
+const TITLE = 'New project';
+
+export default async function NewProjectPage() {
+  const me = await getMe();
+  // An outage is not a permission answer: never fall through to "Not allowed" when the session can't be read.
+  if (!me.ok) return <ApiErrorState as="h1" error={me.error} />;
+  const role = getActiveRole(me);
+  if (!role || !canManage(role)) {
+    return (
+      <>
+        <PageHeader title={TITLE} />
+        <Alert variant="warning" title="Not allowed">
+          <p>Only owners and admins can create projects.</p>
+          <Link href="/projects" className="mt-1 inline-block py-0.5 underline underline-offset-4">
+            Back to projects
+          </Link>
+        </Alert>
+      </>
+    );
+  }
+  const agents = await loadAllAgents();
+  return (
+    <div className="max-w-3xl">
+      <PageHeader title={TITLE} description="Write a brief. The CEO agent plans the work and the orchestrator hands tasks to your Business Analyst." />
+      <ReadinessNotes agents={agents.ok ? agents.data.agents : null} />
+      <Card>
+        <CardContent className="pt-5">
+          <NewProjectForm />
+        </CardContent>
+      </Card>
+    </div>
+  );
+}

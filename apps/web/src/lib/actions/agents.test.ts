@@ -5,7 +5,7 @@ import { apiGet, apiSend, apiSendNoContent } from '../api/client';
 import {
   createAgentAction,
   createConfigVersionAction,
-  deleteAgentAction,
+  archiveAgentAction,
   toggleAgentEnabledAction,
   updateAgentDetailsAction,
 } from './agents';
@@ -109,16 +109,18 @@ describe('agent actions', () => {
     expect(redirect).toHaveBeenCalledWith(`/organization/agents/${id}?notice=version-created`);
   });
 
-  it('deletes an agent and redirects, or returns the API error', async () => {
+  it('archives an agent and redirects, or returns the API error', async () => {
     vi.mocked(apiSendNoContent).mockResolvedValueOnce({ ok: true, data: null, sessionToken: null });
     const form = new FormData();
     form.set('agentId', id);
-    await deleteAgentAction(idleState, form);
+    await archiveAgentAction(idleState, form);
     expect(apiSendNoContent).toHaveBeenCalledWith('DELETE', `/api/v1/agents/${id}`);
-    expect(redirect).toHaveBeenCalledWith('/organization?notice=agent-deleted');
+    expect(revalidatePath).toHaveBeenCalledWith('/organization');
+    expect(revalidatePath).toHaveBeenCalledWith(`/organization/agents/${id}`);
+    expect(redirect).toHaveBeenCalledWith('/organization?notice=agent-archived');
     vi.mocked(redirect).mockReset();
     vi.mocked(apiSendNoContent).mockResolvedValueOnce({ ok: false, error: { code: 'NOT_FOUND', message: 'Agent not found', status: 404 } } as never);
-    expect(await deleteAgentAction(idleState, form)).toMatchObject({ status: 'error', message: 'Agent not found' });
+    expect(await archiveAgentAction(idleState, form)).toMatchObject({ status: 'error', message: 'Agent not found' });
     expect(redirect).not.toHaveBeenCalled();
   });
 
@@ -129,6 +131,16 @@ describe('agent actions', () => {
     form.set('enabled', 'false');
     expect(await toggleAgentEnabledAction(idleState, form)).toEqual({ status: 'success', message: 'Agent disabled.' });
     expect(apiSend).toHaveBeenCalledWith('PATCH', `/api/v1/agents/${id}`, { enabled: false }, expect.anything());
+  });
+
+  it('says the suspension was cleared when re-enabling a suspended agent', async () => {
+    vi.mocked(apiSend).mockResolvedValue({ ok: true, data: {} } as never);
+    const form = new FormData();
+    form.set('agentId', id);
+    form.set('enabled', 'true');
+    form.set('suspended', 'true');
+    expect(await toggleAgentEnabledAction(idleState, form)).toEqual({ status: 'success', message: 'Agent re-enabled. Suspension cleared.' });
+    expect(apiSend).toHaveBeenCalledWith('PATCH', `/api/v1/agents/${id}`, { enabled: true }, expect.anything());
   });
 
   describe('updateAgentDetailsAction', () => {

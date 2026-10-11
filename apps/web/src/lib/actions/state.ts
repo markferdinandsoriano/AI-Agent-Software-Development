@@ -5,7 +5,14 @@ export type FieldErrors = Record<string, string[]>;
 export type ActionState =
   | { status: 'idle' }
   | { status: 'success'; message: string; data?: Record<string, string>; announced?: boolean }
-  | { status: 'error'; message: string; fieldErrors: FieldErrors; values: Record<string, string> };
+  | {
+      status: 'error';
+      message: string;
+      fieldErrors: FieldErrors;
+      values: Record<string, string>;
+      /** An optional next step rendered inside the form alert (for example "Register agent"). */
+      link?: { href: string; label: string };
+    };
 
 export const BAD_SUBMISSION = 'That submission could not be read. Reload the page and try again.';
 

@@ -2,7 +2,8 @@ import { type AgentConfigVersion, MODEL_CATALOG } from '@aico/shared';
 import { SelectField, TextareaField, TextField } from '@/components/forms/field';
 import { type ActionState, nestedErrorsFor, valueFor } from '@/lib/actions/state';
 
-const BUDGET_HINT = 'Stored with this version. Enforced when agent execution is enabled (Phase 2).';
+const BUDGET_HINT =
+  'Enforced on every run. When a run takes an agent over a limit, its output is not used and the agent is suspended until an owner or admin re-enables it. Daily limits reset at 00:00 UTC.';
 
 export function AgentConfigFields({
   state,
@@ -53,7 +54,7 @@ export function AgentConfigFields({
           name="maxTokensPerRun"
           label="Max tokens per run"
           inputMode="numeric"
-          hint="Leave empty for no limit."
+          hint="Input plus output tokens for one run, checked after each model call; the run that goes over is still paid for. Leave empty for no limit."
           defaultValue={valueFor(state, 'maxTokensPerRun', defaults?.maxTokensPerRun?.toString() ?? '')}
           errors={errors('maxTokensPerRun')}
         />
@@ -61,7 +62,7 @@ export function AgentConfigFields({
           name="dailyCostLimitUsd"
           label="Daily cost limit (USD)"
           inputMode="decimal"
-          hint="For example 25 or 25.50. Leave empty for no limit."
+          hint="For example 25 or 25.50. Leave empty to use the worker’s default daily limit."
           defaultValue={valueFor(state, 'dailyCostLimitUsd', defaults?.dailyCostLimitUsd ?? '')}
           errors={errors('dailyCostLimitUsd')}
         />

@@ -13,6 +13,8 @@ export const ERROR_CODES = [
   'INVITE_EMAIL_MISMATCH',
   'INVITATION_INVALID',
   'BAD_REQUEST',
+  'NO_CEO_AGENT',
+  'TOO_MANY_ACTIVE_PROJECTS',
   'INTERNAL',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];

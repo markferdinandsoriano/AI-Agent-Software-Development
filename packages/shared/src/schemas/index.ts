@@ -1,3 +1,4 @@
+export * from './agent-outputs.ts';
 export * from './agents.ts';
 export * from './audit.ts';
 export * from './auth.ts';
@@ -6,3 +7,4 @@ export * from './departments.ts';
 export * from './invitations.ts';
 export * from './members.ts';
 export * from './overview.ts';
+export * from './projects.ts';

@@ -12,6 +12,7 @@ const dept = (id: string, name: string, parentDepartmentId: string | null = null
   parentDepartmentId,
   description: null,
   agentCount: 0,
+  archivedAgentCount: 0,
   createdAt: at,
   updatedAt: at,
 });

@@ -28,6 +28,21 @@ describe('GET /overview', () => {
   });
 });
 
+describe('GET /overview agent counts', () => {
+  it('excludes archived agents', async () => {
+    const owner = await signUp(app);
+    const department = await testPrisma.department.findFirstOrThrow({ where: { organizationId: owner.organizationId } });
+    const base = { organizationId: owner.organizationId, departmentId: department.id, role: 'QA' as const };
+    await testPrisma.agent.create({ data: { ...base, name: 'Active' } });
+    await testPrisma.agent.create({ data: { ...base, name: 'Disabled', enabled: false } });
+    await testPrisma.agent.create({ data: { ...base, name: 'Archived', archivedAt: new Date() } });
+    const overview = overviewResponseSchema.parse(
+      (await app.inject({ method: 'GET', url: '/api/v1/overview', headers: authed(owner.cookie) })).json(),
+    );
+    expect(overview.counts).toMatchObject({ agents: 2, enabledAgents: 1 });
+  });
+});
+
 describe('GET /audit-logs', () => {
   it('pages through entries newest first', async () => {
     const owner = await signUp(app);

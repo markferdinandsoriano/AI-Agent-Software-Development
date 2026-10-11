@@ -7,7 +7,7 @@ export function ConfigSummary({ config }: { config: AgentConfigVersion }) {
   const rows: [string, string][] = [
     ['Model', model],
     ['Max tokens per run', config.maxTokensPerRun?.toLocaleString('en-US') ?? 'Not set'],
-    ['Daily cost limit', config.dailyCostLimitUsd ? `$${config.dailyCostLimitUsd}` : 'Not set'],
+    ['Daily cost limit', config.dailyCostLimitUsd ? `$${config.dailyCostLimitUsd}` : 'Not set (the worker’s default daily limit applies)'],
   ];
   return (
     <div className="grid gap-4">
@@ -51,7 +51,7 @@ export function ConfigSummary({ config }: { config: AgentConfigVersion }) {
           </dd>
         </div>
       </dl>
-      <p className="text-xs text-muted-foreground">Execution limits are stored and will be enforced when agent execution is enabled (Phase 2).</p>
+      <p className="text-xs text-muted-foreground">Limits are enforced on every run. Daily cost resets at 00:00 UTC.</p>
     </div>
   );
 }

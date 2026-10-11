@@ -10,6 +10,7 @@ const dept = (id: string, name: string, parentDepartmentId: string | null = null
   parentDepartmentId,
   description: null,
   agentCount: 0,
+  archivedAgentCount: 0,
   createdAt: at,
   updatedAt: at,
 });
@@ -18,6 +19,9 @@ const agent = (id: string, departmentId: string): Agent => ({
   name: `Agent ${id}`,
   role: 'QA',
   enabled: true,
+  archivedAt: null,
+  suspendedAt: null,
+  suspendedReason: null,
   department: { id: departmentId, name: '' },
   currentConfig: {
     id: `${id}-v1`,
@@ -85,7 +89,12 @@ describe('toAgentSummary', () => {
       role: 'QA',
       model: 'claude-haiku-5-5',
       enabled: true,
+      suspended: false,
       departmentId: 'fe',
+    });
+    expect(toAgentSummary({ ...agent('a2', 'fe'), enabled: false, suspendedAt: at, suspendedReason: 'daily_cost_limit' })).toMatchObject({
+      enabled: false,
+      suspended: true,
     });
   });
 });
@@ -93,14 +102,28 @@ describe('toAgentSummary', () => {
 describe('blockedReasonFor', () => {
   const prefix = 'This department still has ';
   const suffix = '. Move or delete them before deleting it.';
-  it('is null when empty', () => expect(blockedReasonFor({ agentCount: 0 }, 0)).toBeNull());
+  it('is null when empty', () => expect(blockedReasonFor({ agentCount: 0, archivedAgentCount: 0 }, 0)).toBeNull());
   it('pluralises agents and sub-departments', () => {
-    expect(blockedReasonFor({ agentCount: 1 }, 0)).toBe(`${prefix}1 agent${suffix}`);
-    expect(blockedReasonFor({ agentCount: 3 }, 0)).toBe(`${prefix}3 agents${suffix}`);
-    expect(blockedReasonFor({ agentCount: 0 }, 1)).toBe(`${prefix}1 sub-department${suffix}`);
-    expect(blockedReasonFor({ agentCount: 0 }, 2)).toBe(`${prefix}2 sub-departments${suffix}`);
+    expect(blockedReasonFor({ agentCount: 1, archivedAgentCount: 0 }, 0)).toBe(`${prefix}1 agent${suffix}`);
+    expect(blockedReasonFor({ agentCount: 3, archivedAgentCount: 0 }, 0)).toBe(`${prefix}3 agents${suffix}`);
+    expect(blockedReasonFor({ agentCount: 0, archivedAgentCount: 0 }, 1)).toBe(`${prefix}1 sub-department${suffix}`);
+    expect(blockedReasonFor({ agentCount: 0, archivedAgentCount: 0 }, 2)).toBe(`${prefix}2 sub-departments${suffix}`);
   });
   it('joins both with "and"', () => {
-    expect(blockedReasonFor({ agentCount: 2 }, 1)).toBe(`${prefix}2 agents and 1 sub-department${suffix}`);
+    expect(blockedReasonFor({ agentCount: 2, archivedAgentCount: 0 }, 1)).toBe(`${prefix}2 agents and 1 sub-department${suffix}`);
+  });
+  it('explains that archived agents keep their department', () => {
+    expect(blockedReasonFor({ agentCount: 0, archivedAgentCount: 1 }, 0)).toBe(
+      'This department still holds 1 archived agent. Archived agents keep their department for history, so it can’t be deleted in this version.',
+    );
+    expect(blockedReasonFor({ agentCount: 0, archivedAgentCount: 2 }, 0)).toBe(
+      'This department still holds 2 archived agents. Archived agents keep their department for history, so it can’t be deleted in this version.',
+    );
+  });
+  it('lists active agents, archived agents and sub-departments together', () => {
+    const tail = '. Move or delete the active ones; archived agents keep their department, so it can’t be deleted in this version.';
+    expect(blockedReasonFor({ agentCount: 2, archivedAgentCount: 1 }, 3)).toBe(`${prefix}2 agents, 1 archived agent and 3 sub-departments${tail}`);
+    expect(blockedReasonFor({ agentCount: 1, archivedAgentCount: 2 }, 0)).toBe(`${prefix}1 agent and 2 archived agents${tail}`);
+    expect(blockedReasonFor({ agentCount: 0, archivedAgentCount: 1 }, 1)).toBe(`${prefix}1 archived agent and 1 sub-department${tail}`);
   });
 });

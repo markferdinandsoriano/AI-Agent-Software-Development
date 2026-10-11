@@ -12,7 +12,10 @@ export const departmentSchema = z.object({
   name: z.string(),
   description: z.string().nullable(),
   parentDepartmentId: z.uuid().nullable(),
+  /** Active (non-archived) agents. */
   agentCount: z.number().int().nonnegative(),
+  /** Archived agents still belong to the department and block deleting it. */
+  archivedAgentCount: z.number().int().nonnegative(),
   createdAt: isoDateTimeSchema,
   updatedAt: isoDateTimeSchema,
 });

@@ -7,6 +7,7 @@ import {
   createInvitationResponseSchema,
   departmentListResponseSchema,
   memberListResponseSchema,
+  projectDetailSchema,
 } from '@aico/shared';
 import { authed, createMemberSession, createTestApp, signUp, testPrisma, uniqueEmail } from '../test/helpers.ts';
 
@@ -56,6 +57,27 @@ describe('organization isolation', () => {
       ).json(),
     ).invitation;
     const aMembership = await testPrisma.membership.findFirstOrThrow({ where: { organizationId: a.organizationId } });
+    const aExecutive = aDepartments.find((d) => d.name === 'Executive Office')!;
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/agents',
+          headers: authed(a.cookie),
+          payload: { name: 'A CEO', role: 'CEO', departmentId: aExecutive.id, config },
+        })
+      ).statusCode,
+    ).toBe(201);
+    const aProject = projectDetailSchema.parse(
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/projects',
+          headers: authed(a.cookie),
+          payload: { name: 'A project', brief: 'Secret A brief' },
+        })
+      ).json(),
+    );
 
     const headers = authed(b.cookie);
     const attempts = [
@@ -70,6 +92,7 @@ describe('organization isolation', () => {
       { method: 'PATCH', url: `/api/v1/members/${aMembership.id}`, payload: { role: 'VIEWER' } },
       { method: 'DELETE', url: `/api/v1/members/${aMembership.id}` },
       { method: 'DELETE', url: `/api/v1/invitations/${aInvitation.id}` },
+      { method: 'GET', url: `/api/v1/projects/${aProject.id}` },
     ] as const;
     for (const attempt of attempts) {
       const response = await app.inject({ ...attempt, headers });
@@ -77,12 +100,31 @@ describe('organization isolation', () => {
     }
 
     const listings = await Promise.all(
-      ['/api/v1/departments', '/api/v1/agents', '/api/v1/members', '/api/v1/audit-logs', '/api/v1/invitations'].map(
+      [
+        '/api/v1/departments',
+        '/api/v1/agents',
+        '/api/v1/members',
+        '/api/v1/audit-logs',
+        '/api/v1/invitations',
+        '/api/v1/projects',
+        '/api/v1/overview',
+      ].map(
         async (url) => (await app.inject({ method: 'GET', url, headers })).body,
       ),
     );
-    const aIds = [aDepartment.id, aAgent.id, aMembership.id, aInvitation.id, a.userId, a.organizationId];
-    for (const body of listings) for (const id of [...aIds, aInviteeEmail]) expect(body).not.toContain(id);
+    const aIds = [
+      aDepartment.id,
+      aAgent.id,
+      aMembership.id,
+      aInvitation.id,
+      a.userId,
+      a.organizationId,
+      aProject.id,
+      aProject.tasks[0]!.id,
+    ];
+    for (const body of listings) {
+      for (const id of [...aIds, aInviteeEmail, 'Secret A brief']) expect(body).not.toContain(id);
+    }
 
     // Nothing in A changed.
     expect(departmentListResponseSchema.parse(
@@ -191,6 +233,7 @@ describe('organization isolation', () => {
       { method: 'PATCH', url: `/api/v1/members/${membership.id}`, payload: { role: 'ADMIN' } },
       { method: 'DELETE', url: `/api/v1/members/${membership.id}` },
       { method: 'POST', url: '/api/v1/invitations', payload: { email: uniqueEmail(), role: 'VIEWER' } },
+      { method: 'POST', url: '/api/v1/projects', payload: { name: 'X', brief: 'Y' } },
     ] as const;
     for (const mutation of mutations) {
       const response = await app.inject({ ...mutation, headers });

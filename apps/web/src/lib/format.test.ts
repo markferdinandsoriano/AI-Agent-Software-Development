@@ -31,7 +31,14 @@ describe('describeAuditEntry', () => {
     [A.AGENT_CONFIG_VERSION_CREATED, { version: 3 }, 'Ada saved agent configuration version 3'],
     [A.AGENT_CONFIG_VERSION_CREATED, { version: '4' }, 'Ada saved agent configuration version 4'],
     [A.AGENT_CONFIG_VERSION_CREATED, {}, 'Ada saved a new agent configuration version'],
+    [A.AGENT_UPDATED, { changedFields: ['enabled', 'suspended'] }, 'Ada re-enabled an agent and cleared its suspension'],
+    [A.AGENT_UPDATED, { changedFields: ['name'] }, 'Ada updated an agent'],
     [A.AGENT_DELETED, { name: 'CEO' }, 'Ada deleted agent “CEO”'],
+    [A.AGENT_ARCHIVED, { name: 'CEO' }, 'Ada archived agent “CEO”'],
+    [A.AGENT_ARCHIVED, {}, 'Ada archived agent'],
+    [A.AGENT_SUSPENDED, { name: 'CEO', reason: 'daily_cost_limit' }, 'Ada suspended agent “CEO”: daily cost limit reached'],
+    [A.PROJECT_CREATED, { name: 'Launch plan' }, 'Ada created project “Launch plan”'],
+    [A.PROJECT_CREATED, {}, 'Ada created project'],
     [A.INVITATION_CREATED, { email: 'a@b.co', role: 'ADMIN' }, 'Ada invited a@b.co as Admin'],
     [A.INVITATION_CREATED, { role: 'ADMIN' }, 'Ada invited someone as Admin'],
     [A.INVITATION_REVOKED, { email: 'a@b.co' }, 'Ada revoked the invitation for a@b.co'],
@@ -63,6 +70,14 @@ describe('describeAuditEntry', () => {
     expect(describeAuditEntry(entry(AUDIT_ACTIONS.INVITATION_REVOKED))).toBe('Ada revoked the invitation for someone');
     expect(describeAuditEntry(entry(AUDIT_ACTIONS.MEMBER_REMOVED))).toBe('Ada removed a member');
     expect(describeAuditEntry({ ...entry(AUDIT_ACTIONS.USER_LOGGED_IN), actor: null })).toBe('System signed in');
+  });
+
+  it('describes budget suspensions by the system with the reason in words', () => {
+    const system = (metadata: Record<string, unknown>) => ({ ...entry(AUDIT_ACTIONS.AGENT_SUSPENDED, metadata), actor: null });
+    expect(describeAuditEntry(system({ name: 'CEO', reason: 'daily_cost_limit' }))).toBe('System suspended agent “CEO”: daily cost limit reached');
+    expect(describeAuditEntry(system({ name: 'BA', reason: 'max_tokens_per_run' }))).toBe('System suspended agent “BA”: per-run token limit exceeded');
+    expect(describeAuditEntry(system({ name: 'BA', reason: 'other' }))).toBe('System suspended agent “BA”: budget limit reached');
+    expect(describeAuditEntry(system({}))).toBe('System suspended agent: budget limit reached');
   });
 
   it('falls back for unknown actions', () => {

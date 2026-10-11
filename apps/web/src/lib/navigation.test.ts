@@ -18,13 +18,25 @@ describe('navigation', () => {
     ]);
   });
 
-  it('marks only Overview, Organization and Settings as available in Phase 1', () => {
-    expect(NAV_ITEMS.filter((i) => i.availableInPhase === null).map((i) => i.slug)).toEqual(['', 'organization', 'settings']);
-    expect(UPCOMING_SECTIONS.every((i) => (i.availableInPhase ?? 0) >= 2)).toBe(true);
+  it('marks Overview, Organization, Projects and Settings as available', () => {
+    expect(NAV_ITEMS.filter((i) => i.availableInPhase === null).map((i) => i.slug)).toEqual(['', 'organization', 'projects', 'settings']);
+  });
+
+  it('labels each upcoming section with the phase that delivers it', () => {
+    expect(Object.fromEntries(UPCOMING_SECTIONS.map((i) => [i.slug, i.availableInPhase]))).toEqual({
+      tasks: '2B',
+      activity: '2B',
+      conversations: '2B',
+      repositories: '4',
+      artifacts: '3',
+      approvals: '2B',
+      budget: '2B',
+    });
   });
 
   it('finds upcoming sections by slug', () => {
-    expect(findUpcomingSection('projects')?.label).toBe('Projects');
+    expect(findUpcomingSection('tasks')?.label).toBe('Task Board');
+    expect(findUpcomingSection('projects')).toBeUndefined();
     expect(findUpcomingSection('organization')).toBeUndefined();
   });
 
@@ -33,5 +45,7 @@ describe('navigation', () => {
     expect(isActivePath('/organization', '/')).toBe(false);
     expect(isActivePath('/organization/agents/1', '/organization')).toBe(true);
     expect(isActivePath('/organizations', '/organization')).toBe(false);
+    expect(isActivePath('/projects/new', '/projects')).toBe(true);
+    expect(isActivePath('/projects/0190a000-0000-7000-8000-000000000000', '/projects')).toBe(true);
   });
 });

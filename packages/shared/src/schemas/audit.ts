@@ -13,7 +13,12 @@ export const AUDIT_ACTIONS = {
   AGENT_CREATED: 'agent.created',
   AGENT_UPDATED: 'agent.updated',
   AGENT_CONFIG_VERSION_CREATED: 'agent.config_version_created',
+  /** Historical: agents were hard-deleted before Phase 2A. Kept so existing audit rows still describe. */
   AGENT_DELETED: 'agent.deleted',
+  AGENT_ARCHIVED: 'agent.archived',
+  /** Written by the orchestrator (actor null) when budget enforcement suspends an agent. */
+  AGENT_SUSPENDED: 'agent.suspended',
+  PROJECT_CREATED: 'project.created',
   INVITATION_CREATED: 'invitation.created',
   INVITATION_REVOKED: 'invitation.revoked',
   INVITATION_ACCEPTED: 'invitation.accepted',
@@ -31,6 +36,7 @@ export const AUDIT_TARGET_TYPES = [
   'agent_config_version',
   'invitation',
   'membership',
+  'project',
 ] as const;
 export type AuditTargetType = (typeof AUDIT_TARGET_TYPES)[number];
 

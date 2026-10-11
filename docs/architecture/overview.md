@@ -15,11 +15,11 @@ apps/api  ── Fastify: authentication, authorization, domain services, audit 
    │
    ├── PostgreSQL (Prisma)                                                     [Phase 1]
    ├── apps/worker ── durable workflows + agent runs                           [Phase 2]
-   │      ├── agent runtime → Anthropic API (Claude models)                    [Phase 2]
+   │      ├── agent runtime → model transport (claude CLI; API reserved)        [Phase 2]
    │      ├── execution sandbox (isolated per task)                            [Phase 4]
    │      └── GitHub App (branches, PRs, CI status)                            [Phase 4]
    ├── object storage for large artifacts                                      [Phase 3]
-   └── SSE stream for live execution updates                                   [Phase 2]
+   └── SSE stream for live execution updates (2A polls)                       [Phase 2B]
 ```
 
 ## Modules and responsibilities
