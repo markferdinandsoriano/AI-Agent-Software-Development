@@ -148,14 +148,20 @@ export function verdictClause(verdict: string, open: number): string | null {
 }
 
 /** Why production asks (§1.6); `always` with open blocking defects names both (§10.2 item 3). */
-export function askedBecauseSentence(askedBecause: string, count: number, openBlocking = 0): string {
+export function askedBecauseSentence(askedBecause: string, count: number, openBlocking = 0, reviewerFixed = 0): string {
   switch (askedBecause) {
     case 'always':
       return count > 0 || openBlocking > 0
         ? `the release policy asks for every production release, and ${plural(Math.max(count, openBlocking), 'blocking defect is', 'blocking defects are')} still open`
         : 'the release policy asks for approval of every production release';
-    case 'accepted_risk':
-      return `${plural(count, 'defect was', 'defects were')} accepted or marked won’t fix in this release’s scope`;
+    case 'accepted_risk': {
+      // `count`: accepted or won't-fix defects; `reviewerFixed`: high or critical release defects only a reviewer reported
+      // fixed (S6-11, V-29). Without either count the sentence names every kind of risk in scope.
+      const accepted = count > 0 ? `${plural(count, 'defect was', 'defects were')} accepted or marked won’t fix in this release’s scope` : null;
+      const fixed = reviewerFixed > 0 ? `${plural(reviewerFixed, 'high-severity release defect was', 'high-severity release defects were')} reported fixed only by a release reviewer, not confirmed by a check` : null;
+      if (accepted && fixed) return `${accepted}, and ${fixed}`;
+      return accepted ?? fixed ?? 'defects in this release’s scope were accepted, marked won’t fix, or reported fixed only by a release reviewer';
+    }
     case 'open_release_defects':
       return `${plural(count, 'blocking defect is', 'blocking defects are')} still open`;
     default:

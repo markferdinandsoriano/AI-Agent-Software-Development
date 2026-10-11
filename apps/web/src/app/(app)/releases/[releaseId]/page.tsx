@@ -174,7 +174,8 @@ export default async function ReleasePage({ params }: Props) {
     qaVerification: release.policy?.qaVerification ?? true,
     approverRole: policy.approverRole,
     askedBecause: release.approval?.askedBecause ?? null,
-    askedCount: release.defectCounts.blockingOpen,
+    // Only the open-blocking count is known here; the accepted_risk sentence then names every kind of risk (V-29).
+    askedCount: release.approval?.askedBecause === 'open_release_defects' ? release.defectCounts.blockingOpen : 0,
   };
 
   return (

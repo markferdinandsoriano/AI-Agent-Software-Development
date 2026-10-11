@@ -66,7 +66,9 @@ export function ProductionReleaseSummary({
   const Sub = headingLevel;
   const now = new Map((currentStatuses ?? []).map((entry) => [entry.defectId, entry.status]));
   const open = payload.defectsInScope.filter((d) => d.status === 'open' && d.blocking);
-  const accepted = payload.defectsInScope.filter((d) => !(d.status === 'open' && d.blocking));
+  // S6-11 (V-29): a fixed defect in scope is one only a release reviewer reported fixed; it is risk, not an acceptance.
+  const reviewerFixed = payload.defectsInScope.filter((d) => d.status === 'fixed');
+  const accepted = payload.defectsInScope.filter((d) => !(d.status === 'open' && d.blocking) && d.status !== 'fixed');
   const listed = payload.defectsInScope.length;
   const more = payload.defectsInScopeCount - listed;
   const verdict = releaseVerdictBadge(payload.verdict);
@@ -93,6 +95,17 @@ export function ProductionReleaseSummary({
           </ol>
         </div>
       ) : null}
+      {reviewerFixed.length > 0 ? (
+        <div className="grid gap-1">
+          <p className="text-sm font-medium">Reported fixed by a release reviewer ({reviewerFixed.length})</p>
+          <p className="text-sm text-muted-foreground">No check the platform ran confirmed these fixes, so they count as risk until someone decides.</p>
+          <ol className="grid gap-1.5 text-sm">
+            {reviewerFixed.map((defect) => (
+              <DefectRow key={defect.defectId} defect={defect} now={now.get(defect.defectId)} />
+            ))}
+          </ol>
+        </div>
+      ) : null}
       {more > 0 ? (
         <Link href={`/defects?releaseId=${releaseId}`} className={`w-fit text-sm ${LINK}`}>
           and {more} more <span className="sr-only">defects in scope of {payload.tag}</span>
@@ -103,7 +116,7 @@ export function ProductionReleaseSummary({
   return (
     <>
       <p className="max-w-prose text-sm">
-        <span className="font-medium">Approval is needed because</span> {askedBecauseSentence(payload.askedBecause, askedCount, payload.openBlockingReleaseDefectIds.length)}.
+        <span className="font-medium">Approval is needed because</span> {askedBecauseSentence(payload.askedBecause, askedCount, payload.openBlockingReleaseDefectIds.length, payload.askedBecause === 'accepted_risk' ? reviewerFixed.length : 0)}.
       </p>
       <p className="flex max-w-prose flex-wrap items-center gap-x-2 gap-y-1 text-sm">
         <Badge variant={verdict.variant}>{verdict.label}</Badge>

@@ -113,4 +113,21 @@ describe('ProductionReleaseCard (Phase 6 ux §10)', () => {
     expect(screen.getByRole('heading', { name: 'Production deploy of v0.1.0-rc.2, requested by Ada' })).toBeInTheDocument();
     expect(screen.getByText(/The deployment is queued/)).toBeInTheDocument();
   });
+
+  it('lists a defect only a release reviewer reported fixed apart from accepted ones, and says why it is risk (S6-11, V-29)', () => {
+    const payload = {
+      ...approval.payload,
+      verdict: 'passed' as const,
+      askedBecause: 'accepted_risk' as const,
+      defectsInScope: [{ defectId: '0190a000-0000-7000-8000-00000000d003', source: 'release_security_review' as const, severity: 'high' as const, title: 'Health endpoint exposes internals', status: 'fixed' as const, blocking: true, release: true }],
+      defectsInScopeCount: 1,
+      openBlockingReleaseDefectIds: [],
+    };
+    render(<ProductionReleaseCard {...props({ payload })} />);
+    expect(
+      screen.getByText((_, el) => el?.tagName === 'P' && el.textContent === 'Approval is needed because 1 high-severity release defect was reported fixed only by a release reviewer, not confirmed by a check.'),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Reported fixed by a release reviewer (1)')).toBeInTheDocument();
+    expect(screen.queryByText(/^Accepted earlier/)).not.toBeInTheDocument();
+  });
 });

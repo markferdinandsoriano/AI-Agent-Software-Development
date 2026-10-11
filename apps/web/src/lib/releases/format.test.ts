@@ -57,6 +57,12 @@ describe('release vocabulary (Phase 6 ux §1.1–1.3)', () => {
   it('says why production asks', () => {
     expect(askedBecauseSentence('always', 0)).toBe('the release policy asks for approval of every production release');
     expect(askedBecauseSentence('accepted_risk', 1)).toBe('1 defect was accepted or marked won’t fix in this release’s scope');
+    // S6-11 (V-29): a high or critical release defect a reviewer reported fixed is risk until a person looks.
+    expect(askedBecauseSentence('accepted_risk', 0, 0, 1)).toBe('1 high-severity release defect was reported fixed only by a release reviewer, not confirmed by a check');
+    expect(askedBecauseSentence('accepted_risk', 2, 0, 1)).toBe(
+      '2 defects were accepted or marked won’t fix in this release’s scope, and 1 high-severity release defect was reported fixed only by a release reviewer, not confirmed by a check',
+    );
+    expect(askedBecauseSentence('accepted_risk', 0)).toBe('defects in this release’s scope were accepted, marked won’t fix, or reported fixed only by a release reviewer');
     expect(askedBecauseSentence('open_release_defects', 2)).toBe('2 blocking defects are still open');
     expect(askedBecauseSentence('always', 2)).toBe('the release policy asks for every production release, and 2 blocking defects are still open');
   });
