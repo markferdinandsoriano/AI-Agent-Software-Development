@@ -112,6 +112,8 @@ describe('TaskTree', () => {
     const block = screen.getByRole('article', { name: 'Launch plan' });
     expect(block).toHaveTextContent(new RegExp(`Waiting for the Claude 5-hour window to reset at ${weekday} 14:00 UTC( \\([^)]+ your time\\))?\\. It starts on its own after that\\.`));
     expect(within(block).getByRole('link', { name: 'See usage' })).toHaveAttribute('href', '/usage#subscriptions-heading');
+    // A 24 px minimum target (SC 2.5.8).
+    expect(within(block).getByRole('link', { name: 'See usage' })).toHaveClass('inline-block', 'min-h-6');
     expect(within(block).queryByRole('note')).not.toBeInTheDocument();
     unmount();
     render(<TaskTree project={project({ tasks: [waiting] })} manage={false} />);

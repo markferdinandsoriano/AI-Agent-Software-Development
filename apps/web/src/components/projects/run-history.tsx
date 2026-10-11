@@ -104,7 +104,7 @@ export function RunHistory({ task, runs, manage = false }: { task: ProjectTask; 
                       {run.status === 'deferred' && manage ? (
                         <>
                           {' '}
-                          <Link href="/usage#subscriptions-heading" className="inline-block py-0.5 underline underline-offset-4">
+                          <Link href="/usage#subscriptions-heading" className="inline-block min-h-6 py-0.5 underline underline-offset-4">
                             See usage
                           </Link>
                         </>

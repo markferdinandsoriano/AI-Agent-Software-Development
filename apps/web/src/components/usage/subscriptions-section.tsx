@@ -48,7 +48,7 @@ function Cards({ data }: { data: UsageSubscriptionsResponse }) {
     return (
       <p className="text-sm text-muted-foreground">
         No agents yet. A card appears here for each AI subscription your agents use.{' '}
-        <Link href="/organization/agents/new" className="inline-block py-0.5 text-foreground underline underline-offset-4">
+        <Link href="/organization/agents/new" className="inline-block min-h-6 py-0.5 text-foreground underline underline-offset-4">
           Register an agent
         </Link>
       </p>

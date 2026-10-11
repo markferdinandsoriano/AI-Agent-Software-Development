@@ -16,7 +16,7 @@ export function WaitingNote({ waitingFor, manage, now = new Date() }: { waitingF
       {manage ? (
         <>
           {' '}
-          <Link href="/usage#subscriptions-heading" className="inline-block py-0.5 underline underline-offset-4">
+          <Link href="/usage#subscriptions-heading" className="inline-block min-h-6 py-0.5 underline underline-offset-4">
             See usage
           </Link>
         </>

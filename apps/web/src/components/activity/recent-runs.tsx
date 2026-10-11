@@ -226,7 +226,7 @@ export function RecentRuns({ runs, manage = false }: { runs: ActivityRun[]; mana
                     {run.status === 'deferred' && manage ? (
                       <>
                         {' '}
-                        <Link href="/usage#subscriptions-heading" className={LINK}>
+                        <Link href="/usage#subscriptions-heading" className={`${LINK} min-h-6`}>
                           See usage
                         </Link>
                       </>

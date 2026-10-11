@@ -122,6 +122,8 @@ describe('SubscriptionsSection (Phase 7 ux §3.2)', () => {
     render(<SubscriptionsSection result={ok({ providers: [], now: NOW })} />);
     expect(screen.getByText(/No agents yet\. A card appears here for each AI subscription your agents use\./)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Register an agent' })).toHaveAttribute('href', '/organization/agents/new');
+    // A 24 px minimum target (SC 2.5.8).
+    expect(screen.getByRole('link', { name: 'Register an agent' })).toHaveClass('inline-block', 'min-h-6');
   });
 
   it('shows its own error with Try again, and the Viewer line on a 403', () => {

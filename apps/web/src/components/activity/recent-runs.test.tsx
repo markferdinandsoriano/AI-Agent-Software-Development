@@ -133,6 +133,7 @@ describe('RecentRuns: deferred and refused runs (Phase 7 ux §4.4, §7.2, §7.3)
     expect(screen.getByText(/^Why it stopped: an AI subscription’s usage limit was reached\. Nothing failed/)).toBeInTheDocument();
     expect(screen.getAllByText('No model call').length).toBeGreaterThan(0);
     expect(screen.getByRole('link', { name: 'See usage' })).toHaveAttribute('href', '/usage#subscriptions-heading');
+    expect(screen.getByRole('link', { name: 'See usage' })).toHaveClass('inline-block', 'min-h-6');
     rerender(<RecentRuns runs={[deferred]} manage={false} />);
     expect(screen.queryByRole('link', { name: 'See usage' })).not.toBeInTheDocument();
   });
