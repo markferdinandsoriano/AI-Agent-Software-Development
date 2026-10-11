@@ -138,6 +138,11 @@ describe('Codex windows at worker start (REAL-1)', () => {
     expect(await readCodexWindowsAtStart({ read: async () => null }, (o) => seen.push(o))).toBe(0);
     expect(await readCodexWindowsAtStart({ read: () => Promise.reject(new Error('x')) }, (o) => seen.push(o))).toBe(0);
     expect(seen).toHaveLength(1);
+    // CR-11: the worker's shutdown signal reaches the read.
+    const shutdown = new AbortController();
+    let given: AbortSignal | undefined;
+    await readCodexWindowsAtStart({ read: async (signal?: AbortSignal) => ((given = signal), null) }, () => undefined, shutdown.signal);
+    expect(given).toBe(shutdown.signal);
   });
 
   it('gates the reader on the verified Codex version unless WORKER_CODEX_ALLOW_UNVERIFIED_VERSION=true (no spawn when refused)', async () => {

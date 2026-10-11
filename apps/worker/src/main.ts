@@ -64,7 +64,9 @@ const onWindows = windowRecorder(prisma, logger);
 // REAL-1: Codex windows are read from `codex app-server` (no model call) after each Codex call and once now.
 const codexRateLimits = createCodexRateLimitReader(env, { versions: cliVersions, logger });
 const transport = createTransports(env, { onWindows, versions: cliVersions, logger, codexRateLimits });
-if (env.WORKER_MODEL_TRANSPORT === 'cli') void readCodexWindowsAtStart(codexRateLimits, onWindows);
+// CR-11: aborted when the worker starts shutting down, so the startup read never holds the shutdown up.
+const shuttingDown = new AbortController();
+if (env.WORKER_MODEL_TRANSPORT === 'cli') void readCodexWindowsAtStart(codexRateLimits, onWindows, shuttingDown.signal);
 const orchestrator = new Orchestrator({
   prisma,
   transport,
@@ -105,6 +107,7 @@ let stopping = false;
 async function shutdown(signal: string): Promise<void> {
   if (stopping) return;
   stopping = true;
+  shuttingDown.abort();
   setTimeout(() => process.exit(1), 20_000).unref();
   logger.info({ signal }, 'Shutting down');
   let exitCode = 0;

@@ -369,6 +369,24 @@ describe('Codex account windows (REAL-1: codex app-server account/rateLimits/rea
     expect(readdirSync(tmpRoot)).toEqual([]);
   });
 
+  it('stops a hanging read at once on abort: the group is killed, no observation, no warning (CR-11)', async () => {
+    const { cliPath, dir, home } = fakeCodex('ok', '', null);
+    writeFileSync(path.join(dir, 'appserver-mode.txt'), 'hang');
+    const warnings: string[] = [];
+    const reader = new CodexRateLimitReader({ cliPath, timeoutMs: 10_000, killGraceMs: 200, envSource: { PATH: process.env.PATH, CODEX_HOME: home }, onWarning: (m) => warnings.push(m) });
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 400);
+    const started = Date.now();
+    expect(await reader.read(controller.signal)).toBeNull();
+    expect(Date.now() - started).toBeLessThan(3_000);
+    expect(existsSync(path.join(dir, 'appserver-sigterm.txt'))).toBe(true);
+    expect(warnings).toEqual([]);
+    // Already aborted: nothing is spawned.
+    const calls = readFileSync(path.join(dir, 'appserver-calls.txt'), 'utf8');
+    expect(await reader.read(controller.signal)).toBeNull();
+    expect(readFileSync(path.join(dir, 'appserver-calls.txt'), 'utf8')).toBe(calls);
+  });
+
   it('degrades to no observation on a timeout, an error, garbage or an unverified version, warning once without content', async () => {
     for (const mode of ['hang', 'error', 'garbage'] as const) {
       const { cliPath, dir, home } = fakeCodex('ok', '', null);
@@ -508,6 +526,13 @@ describe('CodexCliTransport', () => {
     ).rejects.toMatchObject({ category: 'model_error' });
     expect(seen.flat().map((o) => o.window)).toEqual(['five_hour', 'seven_day']);
     const ok = fakeCodex('ok', fixture('codex-cli-0.154.0-exec-success.jsonl'), answer);
+    // CR-11: the reader gets the run's signal.
+    let given: AbortSignal | undefined;
+    const spy = { read: async (signal?: AbortSignal) => ((given = signal), null) };
+    const controller = new AbortController();
+    const spied = fakeCodex('ok', fixture('codex-cli-0.154.0-exec-success.jsonl'), answer);
+    await new CodexCliTransport({ cliPath: spied.cliPath, envSource: { PATH: process.env.PATH, CODEX_HOME: spied.home }, rateLimitReader: spy }).generate(request({ signal: controller.signal }));
+    expect(given).toBe(controller.signal);
     const broken = { read: async () => Promise.reject(new Error('boom')) };
     await expect(new CodexCliTransport({ cliPath: ok.cliPath, envSource: { PATH: process.env.PATH, CODEX_HOME: ok.home }, rateLimitReader: broken }).generate(request())).resolves.toMatchObject({ output: { summary: 'Plan' } });
   });

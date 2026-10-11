@@ -305,7 +305,7 @@ export class CodexCliTransport implements ModelTransport {
       });
       // REAL-1: the windows are read from the Codex CLI after the call, whatever its outcome (a rate-limited call gets
       // the server's reset); not when the run was stopped, so a shutdown is never held up. Never fails the call.
-      const account = request.signal.aborted ? null : await this.readAccountWindows();
+      const account = request.signal.aborted ? null : await this.readAccountWindows(request.signal);
       const answer = await readFile(outputPath, 'utf8').catch(() => null);
       return this.finish(run, state, answer, request, account);
     } finally {
@@ -361,9 +361,10 @@ export class CodexCliTransport implements ModelTransport {
     return this.catalog;
   }
 
-  private async readAccountWindows(): Promise<WindowObservation[] | null> {
+  /** CR-11: the run's signal stops the read too, so a cancel or shutdown never waits for it. */
+  private async readAccountWindows(signal: AbortSignal): Promise<WindowObservation[] | null> {
     try {
-      return (await this.options.rateLimitReader?.read()) ?? null;
+      return (await this.options.rateLimitReader?.read(signal)) ?? null;
     } catch {
       return null;
     }

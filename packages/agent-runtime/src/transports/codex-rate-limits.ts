@@ -140,7 +140,9 @@ export class CodexRateLimitReader {
     };
   }
 
+  /** `signal` (CR-11): an abort ends the read at once (the process group is killed); no warning, no observation. */
   async read(signal: AbortSignal = new AbortController().signal): Promise<WindowObservation[] | null> {
+    if (signal.aborted) return null;
     try {
       return await this.readOnce(signal);
     } catch {
@@ -199,6 +201,7 @@ export class CodexRateLimitReader {
         },
       });
       if (!answered) {
+        if (run.stopReason === 'aborted') return null;
         this.warn(run.stopReason === 'timeout' ? 'timeout' : 'no answer');
         return null;
       }

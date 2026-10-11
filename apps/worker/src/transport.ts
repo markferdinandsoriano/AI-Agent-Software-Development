@@ -94,8 +94,9 @@ export function createCodexRateLimitReader(env: WorkerEnv, deps: { versions?: Cl
 }
 
 /** REAL-1: one Codex window read at worker start, so the Usage cards fill before the first run. Never throws. */
-export async function readCodexWindowsAtStart(reader: Pick<CodexRateLimitReader, 'read'>, onWindows: WindowSink): Promise<number> {
-  const observations = await reader.read().catch(() => null);
+export async function readCodexWindowsAtStart(reader: Pick<CodexRateLimitReader, 'read'>, onWindows: WindowSink, signal?: AbortSignal): Promise<number> {
+  // CR-11: a shutdown during the read stops it at once.
+  const observations = await reader.read(signal).catch(() => null);
   if (observations && observations.length > 0) onWindows(observations);
   return observations?.length ?? 0;
 }
