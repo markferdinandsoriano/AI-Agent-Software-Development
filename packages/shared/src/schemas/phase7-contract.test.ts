@@ -47,7 +47,7 @@ describe('Phase 7 vocabulary', () => {
   });
 
   it('derives the provider from the catalog', () => {
-    expect(catalogEntry('gpt-5.6-terra')).toEqual({ provider: 'openai', id: 'gpt-5.6-terra', label: 'GPT-5.6 Terra' });
+    expect(catalogEntry('gpt-5.6-terra')).toEqual({ provider: 'openai', id: 'gpt-5.6-terra', label: 'GPT-5.6-Terra' });
     expect(catalogEntry('claude-haiku-5-5')?.provider).toBe('anthropic');
     expect(catalogEntry('gpt-4')).toBeUndefined();
   });
