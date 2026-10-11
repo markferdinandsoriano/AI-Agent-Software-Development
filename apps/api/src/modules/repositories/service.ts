@@ -40,7 +40,7 @@ import { targetChangeBlockedReason } from './target-branch.ts';
 
 export const repositoryInclude = { project: { select: { id: true, name: true, status: true } } } as const;
 
-async function counts(prisma: PrismaClient, organizationId: string, repositoryIds: string[]) {
+async function counts(prisma: PrismaClient | Prisma.TransactionClient, organizationId: string, repositoryIds: string[]) {
   const rows =
     repositoryIds.length === 0
       ? []
@@ -93,6 +93,14 @@ export function toSummary(row: RepositoryRow, prCounts: { open: number; merged: 
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
+}
+
+/** One repository's summary (after a link, retry or target change); 404 when it is not the organization's. */
+export async function loadRepositorySummary(db: PrismaClient | Prisma.TransactionClient, organizationId: string, id: string): Promise<RepositorySummary> {
+  const row = await db.repository.findFirst({ where: { id, organizationId }, include: repositoryInclude });
+  if (!row) throw notFound('Repository');
+  const prCounts = await counts(db, organizationId, [id]);
+  return toSummary(row, prCounts.get(id) ?? { open: 0, merged: 0, closed: 0 });
 }
 
 /** GET /repositories: newest first (UUIDv7 ids), with pull request counts by status. */

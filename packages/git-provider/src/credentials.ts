@@ -7,6 +7,14 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
  * (providers) both call `decryptSecret` here and nowhere else.
  */
 export interface EncryptedSecret {
+  ciphertext: Uint8Array<ArrayBuffer>;
+  iv: Uint8Array<ArrayBuffer>;
+  tag: Uint8Array<ArrayBuffer>;
+  keyVersion: number;
+}
+
+/** A stored secret as read back (any byte array). */
+export interface StoredSecret {
   ciphertext: Uint8Array;
   iv: Uint8Array;
   tag: Uint8Array;
@@ -59,7 +67,7 @@ export function encryptSecret(plain: string, key: CredentialKey, aad: string): E
 }
 
 /** Throws CredentialDecryptError on a version mismatch, a wrong key or AAD, or any tampered byte. */
-export function decryptSecret(secret: EncryptedSecret, key: CredentialKey, aad: string): string {
+export function decryptSecret(secret: StoredSecret, key: CredentialKey, aad: string): string {
   if (secret.keyVersion !== key.version) throw new CredentialDecryptError('key_version_mismatch');
   if (secret.iv.length !== IV_BYTES || secret.tag.length !== TAG_BYTES) throw new CredentialDecryptError('authentication_failed');
   try {

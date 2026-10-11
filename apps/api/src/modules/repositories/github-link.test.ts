@@ -1,0 +1,353 @@
+import type { FastifyInstance } from 'fastify';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  createBranchResponseSchema,
+  errorResponseSchema,
+  pullRequestDetailSchema,
+  repositoryDetailSchema,
+  repositoryGitHubBranchListResponseSchema,
+  repositoryJobPayloadSchema,
+  repositoryListResponseSchema,
+  repositorySummarySchema,
+} from '@aico/shared';
+import { createMemberSession, signUp, testPrisma, type TestSession } from '../../../test/helpers.ts';
+import { FakeGitHub, sha } from '../../../test/github.ts';
+import { connectedOrganization, del, get, githubApp, post, project, put, startCoding } from '../../../test/github-fixtures.ts';
+
+const fake = new FakeGitHub();
+let app: FastifyInstance;
+beforeAll(async () => {
+  app = await githubApp(fake);
+});
+afterAll(() => app.close());
+
+const errorOf = (body: string) => errorResponseSchema.parse(JSON.parse(body)).error;
+const link = (session: TestSession, projectId: string, payload: unknown) => post(app, session, `/projects/${projectId}/repository/link`, payload);
+
+/** A connected organization with a GitHub repository `app` and an eligible project "Todo App!". */
+async function setup(label: string) {
+  const org = await connectedOrganization(app, fake, label);
+  const repo = fake.repository(org.login, 'app', { branches: ['develop'] });
+  const p = await project(app, org.owner);
+  return { ...org, repo, project: p };
+}
+
+/** Links `repo` to the project with an existing branch, then marks it ready as the worker's link job would. */
+async function linkedReady(s: Awaited<ReturnType<typeof setup>>, branch = 'develop') {
+  const response = await link(s.owner, s.project.id, { githubRepositoryId: String(s.repo.id), targetBranch: { existing: branch } });
+  expect(response.statusCode, response.body).toBe(201);
+  const id = repositorySummarySchema.parse(response.json()).id;
+  await testPrisma.repository.update({ where: { id }, data: { status: 'ready', mainSha: s.repo.branches.get(branch)!.sha } });
+  await testPrisma.job.updateMany({ where: { projectId: s.project.id, kind: 'repository' }, data: { status: 'done' } });
+  return id;
+}
+
+async function openPullRequest(s: { owner: TestSession; project: { id: string } }, repositoryId: string) {
+  const { taskId, runId } = await startCoding(app, s.owner, s.project.id, 'succeeded');
+  return testPrisma.pullRequest.create({
+    data: {
+      organizationId: s.owner.organizationId,
+      projectId: s.project.id,
+      repositoryId,
+      taskId,
+      runId,
+      attempt: 1,
+      number: 1,
+      branch: 'task/api-1',
+      title: 'API',
+      headSha: sha('head'),
+      baseSha: sha('base'),
+      body: 'Body',
+      codeChange: { summary: 's', approach: 'a', testsAdded: [], followUps: [] },
+    },
+  });
+}
+
+describe('POST /projects/:id/repository/link (REQ-14, AC-17–AC-21)', () => {
+  it('creates aico/<slug> from the default branch, stores a provisioning linked repository, enqueues one link job and audits', async () => {
+    const s = await setup('link-create');
+    const response = await link(s.owner, s.project.id, { githubRepositoryId: String(s.repo.id), targetBranch: { create: { name: 'aico/todo-app', from: 'main' } } });
+    expect(response.statusCode, response.body).toBe(201);
+    const summary = repositorySummarySchema.parse(response.json());
+    expect(summary).toMatchObject({
+      project: { id: s.project.id, name: 'Todo App!' },
+      provider: 'github',
+      origin: 'linked',
+      status: 'provisioning',
+      name: 'app',
+      defaultBranch: 'main',
+      targetBranch: 'aico/todo-app',
+      pendingTargetBranch: null,
+      githubOwner: s.login,
+      createdTargetBranch: true,
+      templateVersion: null,
+      externalUrl: `https://github.com/${s.login}/app`,
+      checkCapabilities: null,
+      failureDetail: null,
+    });
+    expect(s.repo.branches.get('aico/todo-app')?.sha).toBe(s.repo.branches.get('main')?.sha);
+    const jobs = await testPrisma.job.findMany({ where: { projectId: s.project.id, kind: 'repository' } });
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]).toMatchObject({ queue: 'repositories', status: 'queued', maxAttempts: 3, organizationId: s.owner.organizationId });
+    expect(repositoryJobPayloadSchema.parse(jobs[0]!.payload)).toEqual({ repositoryId: summary.id, operation: 'link' });
+    const row = await testPrisma.repository.findUniqueOrThrow({ where: { id: summary.id } });
+    expect(row.githubRepositoryId).toBe(BigInt(s.repo.id));
+    const audit = await testPrisma.auditLog.findFirstOrThrow({ where: { organizationId: s.owner.organizationId, action: 'repository.linked' } });
+    expect(audit).toMatchObject({
+      targetType: 'repository',
+      targetId: summary.id,
+      metadata: { projectId: s.project.id, projectName: 'Todo App!', fullName: `${s.login}/app`, targetBranch: 'aico/todo-app', createdBranch: true },
+    });
+    // Reads carry the new fields (AC-45); the project is no longer linkable.
+    const detail = repositoryDetailSchema.parse((await get(app, s.owner, `/repositories/${summary.id}`)).json());
+    expect(detail).toMatchObject({ origin: 'linked', targetBranch: 'aico/todo-app', targetChangeBlockedReason: 'updating' });
+    expect(repositoryListResponseSchema.parse((await get(app, s.owner, '/repositories')).json()).items[0]).toMatchObject({ origin: 'linked', targetBranch: 'aico/todo-app' });
+    expect((await get(app, s.owner, `/projects/${s.project.id}`)).json()).toMatchObject({
+      linkable: false,
+      repository: { id: summary.id, origin: 'linked', targetBranch: 'aico/todo-app', githubOwner: s.login, status: 'provisioning' },
+    });
+  });
+
+  it('lets the unique index decide two concurrent links of one GitHub repository (AC-18)', async () => {
+    const s = await setup('link-race');
+    const p5 = await project(app, s.owner, 'Second');
+    const body = { githubRepositoryId: String(s.repo.id), targetBranch: { existing: 'main' } };
+    const responses = await Promise.all([link(s.owner, s.project.id, body), link(s.owner, p5.id, body)]);
+    expect(responses.map((r) => r.statusCode).sort()).toEqual([201, 409]);
+    const lost = responses.find((r) => r.statusCode === 409)!;
+    expect(errorOf(lost.body).details).toEqual({ reason: 'repository_already_linked' });
+    expect(await testPrisma.repository.count({ where: { organizationId: s.owner.organizationId } })).toBe(1);
+    expect(await testPrisma.job.count({ where: { organizationId: s.owner.organizationId, kind: 'repository' } })).toBe(1);
+    // A later attempt is refused before any GitHub call.
+    const calls = fake.calls.length;
+    const again = await link(s.owner, p5.id, body);
+    expect(errorOf(again.body).details).toEqual({ reason: 'repository_already_linked' });
+    expect(fake.calls.length).toBe(calls);
+  });
+
+  it('lets the project unique index decide two concurrent links to one project', async () => {
+    const s = await setup('link-race-project');
+    const other = fake.repository(s.login, 'other');
+    const responses = await Promise.all([
+      link(s.owner, s.project.id, { githubRepositoryId: String(s.repo.id), targetBranch: { existing: 'main' } }),
+      link(s.owner, s.project.id, { githubRepositoryId: String(other.id), targetBranch: { existing: 'main' } }),
+    ]);
+    expect(responses.map((r) => r.statusCode).sort()).toEqual([201, 409]);
+    expect(errorOf(responses.find((r) => r.statusCode === 409)!.body).details).toEqual({ reason: 'project_repository_exists' });
+  });
+
+  it('refuses ineligible projects, roles, other organizations and GitHub refusals with nothing written', async () => {
+    const s = await setup('link-refusals');
+    const body = { githubRepositoryId: String(s.repo.id), targetBranch: { existing: 'main' } };
+    const coding = await project(app, s.owner, 'Coding');
+    await startCoding(app, s.owner, coding.id);
+    const cancelled = await project(app, s.owner, 'Cancelled');
+    await testPrisma.project.update({ where: { id: cancelled.id }, data: { status: 'cancelled', cancelledAt: new Date() } });
+    const withRepo = await project(app, s.owner, 'With repo');
+    await testPrisma.repository.create({ data: { organizationId: s.owner.organizationId, projectId: withRepo.id, provider: 'local', name: withRepo.id, templateVersion: 4 } });
+    for (const [projectId, reason] of [
+      [coding.id, 'project_coding_started'],
+      [cancelled.id, 'project_not_open'],
+      [withRepo.id, 'project_repository_exists'],
+    ] as const) {
+      const response = await link(s.owner, projectId, body);
+      expect(response.statusCode, reason).toBe(409);
+      expect(errorOf(response.body)).toMatchObject({ code: 'CONFLICT', details: { reason } });
+    }
+    const viewer = await createMemberSession(app, s.owner.organizationId, 'VIEWER');
+    expect((await link(viewer, s.project.id, body)).statusCode).toBe(403);
+    // Another organization's project: 404 before any GitHub call (AC-19).
+    const b = await connectedOrganization(app, fake, 'link-refusals-b');
+    const calls = fake.calls.length;
+    expect((await link(b.owner, s.project.id, body)).statusCode).toBe(404);
+    expect(fake.calls.length).toBe(calls);
+    // Validation (AC-22).
+    for (const bad of [{ ...body, targetBranch: { existing: 'task/api-1' } }, { ...body, targetBranch: { create: { name: 'a..b', from: 'main' } } }, { ...body, githubRepositoryId: 'x' }]) {
+      expect((await link(s.owner, s.project.id, bad)).statusCode).toBe(400);
+    }
+    // GitHub refusals.
+    s.repo.branches.set('release', { sha: sha('release'), protected: true, checks: ['ci'] });
+    s.repo.branches.set('ours', { sha: sha('ours'), protected: true, checks: ['aico/checks'] });
+    const foreign = fake.repository('not-our-owner', 'theirs');
+    const refusals: [unknown, number, string][] = [
+      [{ githubRepositoryId: String(foreign.id), targetBranch: { existing: 'main' } }, 404, 'github_not_found'],
+      [{ githubRepositoryId: '999999999', targetBranch: { existing: 'main' } }, 404, 'github_not_found'],
+      [{ ...body, targetBranch: { existing: 'nope' } }, 404, 'branch_not_found'],
+      [{ ...body, targetBranch: { create: { name: 'aico/x', from: 'nope' } } }, 404, 'branch_not_found'],
+      [{ ...body, targetBranch: { existing: 'release' } }, 409, 'target_branch_protected'],
+      [{ ...body, targetBranch: { create: { name: 'develop', from: 'main' } } }, 409, 'branch_exists'],
+    ];
+    for (const [payload, status, reason] of refusals) {
+      const response = await link(s.owner, s.project.id, payload);
+      expect(response.statusCode, reason).toBe(status);
+      expect(errorOf(response.body).details, reason).toEqual({ reason });
+    }
+    expect(s.repo.branches.get('release')).toMatchObject({ protected: true, checks: ['ci'] });
+    expect(await testPrisma.repository.count({ where: { projectId: s.project.id } })).toBe(0);
+    expect(await testPrisma.auditLog.count({ where: { organizationId: s.owner.organizationId, action: 'repository.linked' } })).toBe(0);
+    // A branch the platform already protects is accepted (A-3).
+    expect((await link(s.owner, s.project.id, { ...body, targetBranch: { existing: 'ours' } })).statusCode).toBe(201);
+  });
+
+  it('needs a usable connection', async () => {
+    const owner = await signUp(app, { organizationName: 'Link no connection' });
+    const p = await project(app, owner);
+    const response = await link(owner, p.id, { githubRepositoryId: '1', targetBranch: { existing: 'main' } });
+    expect(response.statusCode).toBe(409);
+    expect(errorOf(response.body).code).toBe('GITHUB_NOT_CONNECTED');
+  });
+});
+
+describe('link retry and removal (REQ-19, REQ-20, AC-24, AC-25)', () => {
+  it('checks a failed link again and refuses one that is not failed', async () => {
+    const s = await setup('retry');
+    const id = await linkedReady(s);
+    expect(errorOf((await post(app, s.owner, `/repositories/${id}/link/retry`)).body).details).toEqual({ reason: 'repository_not_failed' });
+    await testPrisma.repository.update({ where: { id }, data: { status: 'failed', failureDetail: 'link_incompatible', incompatibleReason: 'not_npm' } });
+    expect((await get(app, s.owner, `/repositories/${id}`)).json()).toMatchObject({ failureDetail: 'link_incompatible', incompatibleReason: 'not_npm', targetChangeBlockedReason: 'link_failed' });
+    const viewer = await createMemberSession(app, s.owner.organizationId, 'VIEWER');
+    expect((await post(app, viewer, `/repositories/${id}/link/retry`)).statusCode).toBe(403);
+    const response = await post(app, s.owner, `/repositories/${id}/link/retry`);
+    expect(response.statusCode).toBe(202);
+    expect(repositorySummarySchema.parse(response.json())).toMatchObject({ status: 'provisioning', failureDetail: null, incompatibleReason: null });
+    expect(await testPrisma.job.count({ where: { projectId: s.project.id, kind: 'repository', status: 'queued' } })).toBe(1);
+    expect(await testPrisma.auditLog.count({ where: { organizationId: s.owner.organizationId, action: 'repository.link_retried', targetId: id } })).toBe(1);
+  });
+
+  it('removes a failed, unused link so the project can be linked again', async () => {
+    const s = await setup('remove');
+    const response = await link(s.owner, s.project.id, { githubRepositoryId: String(s.repo.id), targetBranch: { existing: 'main' } });
+    const id = repositorySummarySchema.parse(response.json()).id;
+    expect(errorOf((await del(app, s.owner, `/projects/${s.project.id}/repository/link`)).body).details).toEqual({ reason: 'repository_not_failed' });
+    await testPrisma.repository.update({ where: { id }, data: { status: 'failed', failureDetail: 'link_incompatible', incompatibleReason: 'no_lockfile' } });
+    // Its link job is still pending: in use.
+    expect(errorOf((await del(app, s.owner, `/projects/${s.project.id}/repository/link`)).body).details).toEqual({ reason: 'repository_in_use' });
+    await testPrisma.job.updateMany({ where: { projectId: s.project.id, kind: 'repository' }, data: { status: 'dead' } });
+    const viewer = await createMemberSession(app, s.owner.organizationId, 'VIEWER');
+    expect((await del(app, viewer, `/projects/${s.project.id}/repository/link`)).statusCode).toBe(403);
+    expect((await del(app, s.owner, `/projects/${s.project.id}/repository/link`)).statusCode).toBe(204);
+    expect(await testPrisma.repository.count({ where: { id } })).toBe(0);
+    expect((await testPrisma.auditLog.findFirstOrThrow({ where: { action: 'repository.link_removed', targetId: id } })).metadata).toMatchObject({ projectId: s.project.id, fullName: `${s.login}/app` });
+    expect((await get(app, s.owner, `/projects/${s.project.id}`)).json()).toMatchObject({ linkable: true, repository: null });
+    expect((await del(app, s.owner, `/projects/${s.project.id}/repository/link`)).statusCode).toBe(404);
+    // A failed link with a pull request is in use.
+    const again = repositorySummarySchema.parse((await link(s.owner, s.project.id, { githubRepositoryId: String(s.repo.id), targetBranch: { existing: 'main' } })).json());
+    await testPrisma.job.updateMany({ where: { projectId: s.project.id, kind: 'repository' }, data: { status: 'dead' } });
+    await testPrisma.repository.update({ where: { id: again.id }, data: { status: 'failed', failureDetail: 'provider_refused' } });
+    await openPullRequest(s, again.id);
+    expect(errorOf((await del(app, s.owner, `/projects/${s.project.id}/repository/link`)).body).details).toEqual({ reason: 'repository_in_use' });
+  });
+});
+
+describe('GitHub branches of a repository (REQ-21, REQ-22, AC-26, AC-27)', () => {
+  it('pages branches for every member with target, default and protection marks', async () => {
+    const s = await setup('branches');
+    const id = await linkedReady(s);
+    for (let i = 0; i < 30; i += 1) s.repo.branches.set(`feature/${String(i).padStart(2, '0')}`, { sha: sha(`f${i}`), protected: false, checks: null });
+    const viewer = await createMemberSession(app, s.owner.organizationId, 'VIEWER');
+    const first = repositoryGitHubBranchListResponseSchema.parse((await get(app, viewer, `/repositories/${id}/branches`)).json());
+    expect(first.items).toHaveLength(30);
+    expect(first.nextCursor).toBe('2');
+    expect(first.items.find((b) => b.name === 'develop')).toMatchObject({ isTarget: true, isDefault: false, protection: 'none' });
+    const second = repositoryGitHubBranchListResponseSchema.parse((await get(app, viewer, `/repositories/${id}/branches?cursor=2`)).json());
+    expect(second.items.map((b) => b.name)).toEqual(['feature/29', 'main']);
+    expect(second.items.find((b) => b.name === 'main')).toMatchObject({ isDefault: true, isTarget: false });
+    expect(second.nextCursor).toBeNull();
+  });
+
+  it('answers 404 for local repositories and other organizations before calling GitHub', async () => {
+    const s = await setup('branches-404');
+    const local = await testPrisma.repository.create({ data: { organizationId: s.owner.organizationId, projectId: s.project.id, provider: 'local', name: s.project.id, templateVersion: 4, status: 'ready' } });
+    const response = await get(app, s.owner, `/repositories/${local.id}/branches`);
+    expect(response.statusCode).toBe(404);
+    expect(errorOf(response.body).details).toEqual({ reason: 'branches_unavailable' });
+    expect(errorOf((await put(app, s.owner, `/repositories/${local.id}/target-branch`, { branch: 'develop' })).body).details).toEqual({ reason: 'branches_unavailable' });
+    const b = await connectedOrganization(app, fake, 'branches-404-b');
+    const calls = fake.calls.length;
+    expect((await get(app, b.owner, `/repositories/${local.id}/branches`)).statusCode).toBe(404);
+    expect(fake.calls.length).toBe(calls);
+  });
+
+  it('creates branches from a branch or a commit and audits them', async () => {
+    const s = await setup('create-branch');
+    const id = await linkedReady(s);
+    const created = await post(app, s.owner, `/repositories/${id}/branches`, { name: 'feature/x', from: { branch: 'main' } });
+    expect(created.statusCode, created.body).toBe(201);
+    expect(createBranchResponseSchema.parse(created.json())).toEqual({ name: 'feature/x', sha: s.repo.branches.get('main')!.sha });
+    expect(s.repo.branches.get('feature/x')?.sha).toBe(s.repo.branches.get('main')!.sha);
+    expect((await testPrisma.auditLog.findFirstOrThrow({ where: { action: 'repository.branch_created', targetId: id } })).metadata).toEqual({ projectId: s.project.id, branch: 'feature/x', from: 'main' });
+    const again = await post(app, s.owner, `/repositories/${id}/branches`, { name: 'feature/x', from: { branch: 'main' } });
+    expect(again.statusCode).toBe(409);
+    expect(errorOf(again.body).details).toEqual({ reason: 'branch_exists' });
+    const developSha = s.repo.branches.get('develop')!.sha;
+    expect((await post(app, s.owner, `/repositories/${id}/branches`, { name: 'from-sha', from: { sha: developSha } })).json()).toEqual({ name: 'from-sha', sha: developSha });
+    expect(errorOf((await post(app, s.owner, `/repositories/${id}/branches`, { name: 'y', from: { sha: sha('missing') } })).body).details).toEqual({ reason: 'branch_not_found' });
+    expect(errorOf((await post(app, s.owner, `/repositories/${id}/branches`, { name: 'y', from: { branch: 'nope' } })).body).details).toEqual({ reason: 'branch_not_found' });
+    for (const name of ['-x', 'a b', 'task/x', 'x.lock']) expect((await post(app, s.owner, `/repositories/${id}/branches`, { name, from: { branch: 'main' } })).statusCode, name).toBe(400);
+    const viewer = await createMemberSession(app, s.owner.organizationId, 'VIEWER');
+    expect((await post(app, viewer, `/repositories/${id}/branches`, { name: 'v', from: { branch: 'main' } })).statusCode).toBe(403);
+    await testPrisma.repository.update({ where: { id }, data: { status: 'provisioning' } });
+    expect(errorOf((await post(app, s.owner, `/repositories/${id}/branches`, { name: 'z', from: { branch: 'main' } })).body).details).toEqual({ reason: 'repository_updating' });
+    expect(s.repo.branches.has('z')).toBe(false);
+  });
+});
+
+describe('PUT /repositories/:id/target-branch (REQ-23, AC-28)', () => {
+  it('refuses while busy, unchanged, missing, protected or failed, and changes nothing', async () => {
+    const s = await setup('retarget-refusals');
+    const id = await linkedReady(s);
+    s.repo.branches.set('theirs', { sha: sha('theirs'), protected: true, checks: ['ci'] });
+    const reasonOf = async (branch: string) => {
+      const response = await put(app, s.owner, `/repositories/${id}/target-branch`, { branch });
+      return [response.statusCode, errorOf(response.body).details];
+    };
+    expect(await reasonOf('develop')).toEqual([409, { reason: 'target_branch_unchanged' }]);
+    expect(await reasonOf('nope')).toEqual([404, { reason: 'branch_not_found' }]);
+    expect(await reasonOf('theirs')).toEqual([409, { reason: 'target_branch_protected' }]);
+    expect(s.repo.branches.get('theirs')).toMatchObject({ protected: true, checks: ['ci'] });
+    // A running coding run.
+    const { runId } = await startCoding(app, s.owner, s.project.id);
+    expect(await reasonOf('main')).toEqual([409, { reason: 'target_branch_busy', blockedReason: 'run_in_progress' }]);
+    expect((await get(app, s.owner, `/repositories/${id}`)).json()).toMatchObject({ targetChangeBlockedReason: 'run_in_progress' });
+    await testPrisma.agentRun.update({ where: { id: runId }, data: { status: 'succeeded' } });
+    // An open agent pull request (Review Focus 5).
+    const pr = await openPullRequest(s, id);
+    expect(await reasonOf('main')).toEqual([409, { reason: 'target_branch_busy', blockedReason: 'open_pull_request' }]);
+    // REQ-40: the pull request detail falls back to the target branch when no base branch was recorded.
+    expect(pullRequestDetailSchema.parse((await get(app, s.owner, `/pull-requests/${pr.id}`)).json())).toMatchObject({ baseBranch: 'develop', repository: { origin: 'linked', targetBranch: 'develop' } });
+    await testPrisma.pullRequest.update({ where: { id: pr.id }, data: { status: 'merged', mergedAt: new Date(), mergedSha: sha('m'), baseBranch: 'develop' } });
+    // A failed link.
+    await testPrisma.repository.update({ where: { id }, data: { status: 'failed', failureDetail: 'link_incompatible', incompatibleReason: 'no_package_json' } });
+    expect(await reasonOf('main')).toEqual([409, { reason: 'link_failed' }]);
+    const row = await testPrisma.repository.findUniqueOrThrow({ where: { id } });
+    expect(row).toMatchObject({ targetBranch: 'develop', pendingTargetBranch: null });
+    expect(await testPrisma.job.count({ where: { projectId: s.project.id, kind: 'repository', status: 'queued' } })).toBe(0);
+    expect(await testPrisma.auditLog.count({ where: { action: 'repository.target_branch_changed', targetId: id } })).toBe(0);
+  });
+
+  it('asks the worker to switch when idle: provisioning, pending branch, a retarget job and an audit row', async () => {
+    const s = await setup('retarget');
+    const id = await linkedReady(s);
+    expect((await get(app, s.owner, `/repositories/${id}`)).json()).toMatchObject({ targetChangeBlockedReason: null });
+    const viewer = await createMemberSession(app, s.owner.organizationId, 'VIEWER');
+    expect((await put(app, viewer, `/repositories/${id}/target-branch`, { branch: 'main' })).statusCode).toBe(403);
+    const response = await put(app, s.owner, `/repositories/${id}/target-branch`, { branch: 'main' });
+    expect(response.statusCode, response.body).toBe(202);
+    expect(repositorySummarySchema.parse(response.json())).toMatchObject({ status: 'provisioning', targetBranch: 'develop', pendingTargetBranch: 'main' });
+    const job = await testPrisma.job.findFirstOrThrow({ where: { projectId: s.project.id, kind: 'repository', status: 'queued' } });
+    expect(repositoryJobPayloadSchema.parse(job.payload)).toEqual({ repositoryId: id, operation: 'retarget', branch: 'main' });
+    expect((await testPrisma.auditLog.findFirstOrThrow({ where: { action: 'repository.target_branch_changed', targetId: id } })).metadata).toEqual({ projectId: s.project.id, from: 'develop', to: 'main' });
+    const again = await put(app, s.owner, `/repositories/${id}/target-branch`, { branch: 'aico/other' });
+    expect(errorOf(again.body).details).toEqual({ reason: 'repository_updating' });
+  });
+
+  it('refuses a repository whose GitHub owner has no connection in this organization', async () => {
+    const s = await setup('retarget-owner');
+    const id = await linkedReady(s);
+    await del(app, s.owner, '/github/connection');
+    const response = await put(app, s.owner, `/repositories/${id}/target-branch`, { branch: 'main' });
+    expect(response.statusCode).toBe(409);
+    expect(errorOf(response.body)).toMatchObject({ code: 'GITHUB_NOT_CONNECTED', details: { githubOwner: s.login } });
+    expect(errorOf((await get(app, s.owner, `/repositories/${id}/branches`)).body).code).toBe('GITHUB_NOT_CONNECTED');
+  });
+});

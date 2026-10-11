@@ -7,6 +7,8 @@ import {
   requestDeploymentBodySchema,
   handoffListResponseSchema,
   idParamsSchema,
+  linkRepositoryBodySchema,
+  repositorySummarySchema,
   paginationQuerySchema,
   projectDetailSchema,
   projectListResponseSchema,
@@ -17,6 +19,7 @@ import { deployContextOf } from '../../lib/deploy-context.ts';
 import { requireOrg } from '../../plugins/auth.ts';
 import { createDeployment } from '../deployments/service.ts';
 import { createRelease } from '../releases/service.ts';
+import { linkRepository, removeLink } from '../repositories/github-link.ts';
 import { listHandoffs } from './handoffs.ts';
 import { controlProject, createProject, getProject, getTaskOutput, listProjects, type ProjectControl } from './service.ts';
 
@@ -57,6 +60,21 @@ export const projectRoutes: FastifyPluginAsyncZod = async (app) => {
   app.post('/:id/releases', { schema: { params: idParamsSchema, response: { 201: createReleaseResponseSchema } } }, async (request, reply) =>
     reply.status(201).send(await createRelease(prisma, requireOrg(request, 'ADMIN'), request.params.id, request.ip)),
   );
+
+  // ADR 0018 (REQ-14, REQ-20): link an existing GitHub repository before the first coding run; remove a failed link.
+  app.post(
+    '/:id/repository/link',
+    { schema: { params: idParamsSchema, body: linkRepositoryBodySchema, response: { 201: repositorySummarySchema } } },
+    async (request, reply) =>
+      reply
+        .status(201)
+        .send(await linkRepository(prisma, app.github, app.deps.env.WORKER_REPOSITORY_QUEUE, requireOrg(request, 'ADMIN'), request.params.id, request.body, request.ip)),
+  );
+
+  app.delete('/:id/repository/link', { schema: { params: idParamsSchema } }, async (request, reply) => {
+    await removeLink(prisma, requireOrg(request, 'ADMIN'), request.params.id, request.ip);
+    return reply.status(204).send();
+  });
 
   // Phase 6 (A-41): a deployment by environment name; the first one creates the environment.
   app.post(

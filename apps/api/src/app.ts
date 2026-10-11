@@ -10,6 +10,8 @@ import type { PrismaClient } from '@aico/database';
 import type { Env } from './env.ts';
 import { registerErrorHandling } from './lib/error-handler.ts';
 import { AppError } from './lib/errors.ts';
+import { createGitHubAccess, type GitHubAccessOptions, registerGitHub } from './lib/github.ts';
+import { githubRoutes } from './modules/github/routes.ts';
 import { authRoutes } from './modules/auth/routes.ts';
 import { agentRoutes } from './modules/agents/routes.ts';
 import { departmentRoutes } from './modules/departments/routes.ts';
@@ -44,6 +46,8 @@ export interface AppDependencies {
   artifactStore: ArtifactReader;
   /** Live updates (ADR 0008). Without it, GET /events/stream answers 503. */
   events?: EventHub;
+  /** ADR 0018: GitHub access options (tests inject a fake GitHub at the fetch layer). */
+  github?: GitHubAccessOptions;
 }
 
 declare module 'fastify' {
@@ -79,6 +83,8 @@ const routes: { plugin: FastifyPluginAsyncZod; prefix: string }[] = [
   { plugin: releaseReviewRoutes, prefix: '/release-reviews' },
   { plugin: environmentRoutes, prefix: '/environments' },
   { plugin: deploymentRoutes, prefix: '/deployments' },
+  // ADR 0018.
+  { plugin: githubRoutes, prefix: '/github' },
 ];
 
 /** Fastify's types reject a bare hop count, so express it as the equivalent trust function. */
@@ -97,7 +103,8 @@ export async function buildApp(deps: AppDependencies, options: { logStream?: Wri
     logger: {
       level: deps.env.LOG_LEVEL,
       redact: {
-        paths: ['req.headers.cookie', 'req.headers.authorization', 'res.headers["set-cookie"]'],
+        // ADR 0018 (REQ-8): a GitHub token is never logged, whatever logs a body or a connection row.
+        paths: ['req.headers.cookie', 'req.headers.authorization', 'res.headers["set-cookie"]', 'req.body.token', 'body.token', '*.token', '*.tokenCiphertext'],
         censor: '[redacted]',
       },
       serializers: {
@@ -137,6 +144,7 @@ export async function buildApp(deps: AppDependencies, options: { logStream?: Wri
       new AppError(429, 'RATE_LIMITED', `Too many attempts. Try again in ${context.after}.`),
   });
   registerCsrfProtection(app, deps.env.WEB_ORIGIN);
+  registerGitHub(app, createGitHubAccess(deps.env, deps.github));
   // Open SSE streams would hold server.close() until the forced exit: end them first.
   app.addHook('preClose', async () => {
     deps.events?.closeAll('server_shutdown');

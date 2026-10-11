@@ -85,6 +85,26 @@ export interface GitHubBranch {
   name: string;
   sha: string;
   protected: boolean;
+  /**
+   * The required status check contexts GitHub reported inline with the branch (`protection.required_status_checks`);
+   * null when it reported none (unprotected, or not visible to the token: read them with `requiredStatusChecks`).
+   */
+  requiredChecks: string[] | null;
+}
+
+/** C-23: `none`, `platform` (its required checks already include aico/checks) or `other` (rules the platform didn't set). */
+export type BranchProtectionKind = 'none' | 'platform' | 'other';
+export function protectionKindOf(isProtected: boolean, requiredChecks: string[] | null): BranchProtectionKind {
+  if (!isProtected) return 'none';
+  return requiredChecks?.includes(AICO_CHECKS_CONTEXT) ? 'platform' : 'other';
+}
+
+function checksOf(value: unknown): string[] | null {
+  const checks = record(value);
+  if (!checks) return null;
+  const contexts = Array.isArray(checks.contexts) ? checks.contexts.filter((c): c is string => typeof c === 'string') : [];
+  const named = Array.isArray(checks.checks) ? checks.checks.map((c) => record(c)?.context).filter((c): c is string => typeof c === 'string') : [];
+  return [...new Set([...contexts, ...named])];
 }
 
 export interface GitHubPage<T> {
@@ -258,7 +278,7 @@ export class GitHubClient {
     const commit = record(row?.commit);
     const sha = commit?.sha;
     if (!row || typeof sha !== 'string' || !SHA.test(sha)) throw new GitHubClientError('unavailable');
-    return { name: text(row.name), sha, protected: row.protected === true };
+    return { name: text(row.name), sha, protected: row.protected === true, requiredChecks: checksOf(record(row.protection)?.required_status_checks) };
   }
 
   /** The token's user and its expiry (`github-authentication-token-expiration`). */
@@ -298,6 +318,15 @@ export class GitHubClient {
     return { items: data.map((item) => this.toBranch(item)), hasNext: hasNextPage(headers.get('link')) };
   }
 
+  /**
+   * The protection kind of a branch (C-23), reading its protection only when GitHub did not report the required checks
+   * inline (needs Administration read).
+   */
+  async protectionKind(owner: string, repo: string, branch: GitHubBranch): Promise<BranchProtectionKind> {
+    if (!branch.protected) return 'none';
+    return protectionKindOf(true, branch.requiredChecks ?? (await this.requiredStatusChecks(owner, repo, branch.name)) ?? []);
+  }
+
   /** A branch and its head; null when it does not exist. */
   async branch(owner: string, repo: string, branch: string): Promise<GitHubBranch | null> {
     const { status, data } = await this.request('GET', `/repos/${segment(owner, 'owner')}/${segment(repo, 'repo')}/branches/${segment(branch, 'branch')}`, { ok: [404] });
@@ -311,11 +340,7 @@ export class GitHubClient {
   async requiredStatusChecks(owner: string, repo: string, branch: string): Promise<string[] | null> {
     const { status, data } = await this.request('GET', `/repos/${segment(owner, 'owner')}/${segment(repo, 'repo')}/branches/${segment(branch, 'branch')}/protection`, { ok: [404] });
     if (status === 404) return null;
-    const checks = record(record(data)?.required_status_checks);
-    if (!checks) return [];
-    const contexts = Array.isArray(checks.contexts) ? checks.contexts.filter((c): c is string => typeof c === 'string') : [];
-    const named = Array.isArray(checks.checks) ? checks.checks.map((c) => record(c)?.context).filter((c): c is string => typeof c === 'string') : [];
-    return [...new Set([...contexts, ...named])];
+    return checksOf(record(data)?.required_status_checks) ?? [];
   }
 
   /** The full sha of a commit; null when the repository has no such commit. */

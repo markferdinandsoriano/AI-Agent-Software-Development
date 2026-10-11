@@ -94,6 +94,27 @@ describe('GitHub client request shapes (TS-3)', () => {
     expect((await failureOf(github.repositoryById('0'))).failure).toBe('invalid_input');
   });
 
+  it('reads protection inline from branch lists and classifies it (C-23)', async () => {
+    const { fetch, calls } = fake((call) =>
+      call.url.includes('/protection')
+        ? { status: 200, body: { required_status_checks: { contexts: ['aico/checks'] } } }
+        : {
+            status: 200,
+            body: [
+              { name: 'main', commit: { sha }, protected: false },
+              { name: 'ours', commit: { sha }, protected: true, protection: { enabled: true, required_status_checks: { contexts: ['aico/checks'] } } },
+              { name: 'theirs', commit: { sha }, protected: true, protection: { enabled: true, required_status_checks: { contexts: ['ci'] } } },
+              { name: 'hidden', commit: { sha }, protected: true },
+            ],
+          },
+    );
+    const github = client(fetch);
+    const page = await github.listBranches('acme', 'app', 1);
+    expect(page.items.map((b) => b.requiredChecks)).toEqual([null, ['aico/checks'], ['ci'], null]);
+    expect(await Promise.all(page.items.map((b) => github.protectionKind('acme', 'app', b)))).toEqual(['none', 'platform', 'other', 'platform']);
+    expect(calls.filter((c) => c.url.includes('/protection')).map((c) => c.url)).toEqual(['https://api.github.com/repos/acme/app/branches/hidden/protection']);
+  });
+
   it('reads the required status checks of a protected branch', async () => {
     const { fetch } = fake(() => ({ status: 200, body: { required_status_checks: { contexts: ['ci'], checks: [{ context: 'aico/checks' }, { context: 'ci' }] } } }));
     expect(await client(fetch).requiredStatusChecks('acme', 'app', 'main')).toEqual(['ci', 'aico/checks']);

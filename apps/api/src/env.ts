@@ -1,7 +1,8 @@
 import path from 'node:path';
 import { z } from 'zod';
 import { ARTIFACT_STORE_DRIVERS } from '@aico/artifact-store';
-import { DEFAULT_DAILY_LIMIT_USD, defaultEnvironmentsPerOrganization, DEPLOYMENTS_QUEUE } from '@aico/shared';
+import { isCredentialKeyText } from '@aico/git-provider/github';
+import { DEFAULT_DAILY_LIMIT_USD, defaultEnvironmentsPerOrganization, DEPLOYMENTS_QUEUE, REPOSITORIES_QUEUE } from '@aico/shared';
 
 /** Mirrors what Fastify's `trustProxy` accepts: boolean, hop count, or a list of addresses/CIDRs/keywords. */
 const trustProxySchema = z.string().transform((raw, ctx): boolean | number | string[] => {
@@ -68,6 +69,25 @@ export const envSchema = z
      * default 3, or the host's limit when lower). Must match the worker's value.
      */
     WORKER_MAX_ENVIRONMENTS_PER_ORG: z.coerce.number().int().min(1).max(50).optional(),
+    /** ADR 0018 (C-3): the queue the API enqueues repository link and retarget jobs on. Must match the worker's. */
+    WORKER_REPOSITORY_QUEUE: z
+      .string()
+      .regex(/^[a-z0-9][a-z0-9_-]{0,63}$/, 'Lowercase letters, digits, - and _ (at most 64)')
+      .default(REPOSITORIES_QUEUE),
+    /**
+     * ADR 0018: base64 of exactly 32 bytes; encrypts organizations' GitHub tokens. The worker must use the same key. Without
+     * it, connecting GitHub answers 503 (and production refuses to start once a connection exists).
+     */
+    GIT_CREDENTIALS_KEY: z
+      .string()
+      .trim()
+      .refine(isCredentialKeyText, 'Must be base64 of exactly 32 bytes')
+      .optional()
+      .or(z.literal('').transform(() => undefined)),
+    /** The version stored with each encrypted token; bump it with a new key (old tokens then need replacing). */
+    GIT_CREDENTIALS_KEY_VERSION: z.coerce.number().int().min(1).max(1_000_000).default(1),
+    /** Test only (fake GitHub server): refused unless NODE_ENV=test. */
+    GITHUB_API_URL: z.url({ protocol: /^https?$/ }).optional(),
     /** Artifact store driver (ADR 0009): `filesystem`; `s3` is reserved and refused at startup. */
     ARTIFACT_STORE_DRIVER: z.enum(ARTIFACT_STORE_DRIVERS).default('filesystem'),
     /**
@@ -83,6 +103,9 @@ export const envSchema = z
   .superRefine((env, ctx) => {
     if (env.WORKER_MAX_ENVIRONMENTS_PER_ORG !== undefined && env.WORKER_MAX_ENVIRONMENTS_PER_ORG > env.WORKER_MAX_RUNNING_ENVIRONMENTS) {
       ctx.addIssue({ code: 'custom', path: ['WORKER_MAX_ENVIRONMENTS_PER_ORG'], message: 'Must not exceed WORKER_MAX_RUNNING_ENVIRONMENTS' });
+    }
+    if (env.GITHUB_API_URL !== undefined && env.NODE_ENV !== 'test') {
+      ctx.addIssue({ code: 'custom', path: ['GITHUB_API_URL'], message: 'Only allowed when NODE_ENV=test' });
     }
     if (env.ARTIFACT_STORE_DRIVER === 's3') {
       ctx.addIssue({ code: 'custom', path: ['ARTIFACT_STORE_DRIVER'], message: 's3 is not implemented yet (ADR 0009); use filesystem' });

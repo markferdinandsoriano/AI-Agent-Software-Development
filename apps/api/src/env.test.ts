@@ -78,3 +78,25 @@ describe('loadEnv malformed WEB_ORIGIN', () => {
     );
   });
 });
+
+describe('loadEnv GitHub connection (ADR 0018, AC-12, AC-13)', () => {
+  const key = Buffer.alloc(32, 9).toString('base64');
+  it('reads the credentials key, its version and the repository queue', () => {
+    expect(loadEnv(minimal)).toMatchObject({ GIT_CREDENTIALS_KEY_VERSION: 1, WORKER_REPOSITORY_QUEUE: 'repositories' });
+    expect(loadEnv(minimal).GIT_CREDENTIALS_KEY).toBeUndefined();
+    expect(loadEnv({ ...minimal, GIT_CREDENTIALS_KEY: key, GIT_CREDENTIALS_KEY_VERSION: '3' })).toMatchObject({ GIT_CREDENTIALS_KEY: key, GIT_CREDENTIALS_KEY_VERSION: 3 });
+    expect(loadEnv({ ...minimal, GIT_CREDENTIALS_KEY: '' }).GIT_CREDENTIALS_KEY).toBeUndefined();
+  });
+
+  it('refuses a malformed key or version', () => {
+    expect(() => loadEnv({ ...minimal, GIT_CREDENTIALS_KEY: Buffer.alloc(16).toString('base64') })).toThrow(/GIT_CREDENTIALS_KEY/);
+    expect(() => loadEnv({ ...minimal, GIT_CREDENTIALS_KEY: 'not base64!' })).toThrow(/GIT_CREDENTIALS_KEY/);
+    expect(() => loadEnv({ ...minimal, GIT_CREDENTIALS_KEY_VERSION: '0' })).toThrow(/GIT_CREDENTIALS_KEY_VERSION/);
+  });
+
+  it('honours GITHUB_API_URL under NODE_ENV=test only', () => {
+    expect(loadEnv({ ...minimal, NODE_ENV: 'test', GITHUB_API_URL: 'http://127.0.0.1:9' }).GITHUB_API_URL).toBe('http://127.0.0.1:9');
+    expect(() => loadEnv({ ...minimal, GITHUB_API_URL: 'http://127.0.0.1:9' })).toThrow(/GITHUB_API_URL/);
+    expect(() => loadEnv({ ...minimal, NODE_ENV: 'production', WEB_ORIGIN: 'https://app.example.com', GITHUB_API_URL: 'https://evil.example' })).toThrow(/GITHUB_API_URL/);
+  });
+});

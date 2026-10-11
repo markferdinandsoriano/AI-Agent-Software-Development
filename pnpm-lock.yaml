@@ -199,6 +199,9 @@ importers:
       '@aico/database':
         specifier: workspace:*
         version: link:../../packages/database
+      '@aico/git-provider':
+        specifier: workspace:*
+        version: link:../../packages/git-provider
       '@aico/orchestration':
         specifier: workspace:*
         version: link:../../packages/orchestration
@@ -251,9 +254,6 @@ importers:
       '@aico/execution-sandbox':
         specifier: workspace:*
         version: link:../../packages/execution-sandbox
-      '@aico/git-provider':
-        specifier: workspace:*
-        version: link:../../packages/git-provider
       '@aico/observability':
         specifier: workspace:*
         version: link:../../packages/observability
