@@ -21,6 +21,8 @@ export interface IntegrationsContext {
   lookup?: LookupFn;
   /** Session timeouts (tests shorten them). */
   session?: { connectTimeoutMs?: number; callTimeoutMs?: number };
+  /** OAuth refresh budgets (tests shorten them): the serialising transaction's timeout and its advisory-lock wait. */
+  refresh?: { txTimeoutMs?: number; lockWaitMs?: number };
 }
 
 /** One claimed job and its deadline: when `signal` aborts, the handler must not write any more (the lane moved on). */

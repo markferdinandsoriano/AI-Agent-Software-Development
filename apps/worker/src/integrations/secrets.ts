@@ -2,7 +2,7 @@ import { type CredentialKeys, decryptSecret, encryptSecret, mcpConnectionAad, ty
 import type { McpConnection, Prisma } from '@aico/database';
 import { createOAuthFetch, isMcpError, type McpSession, oauthMetadataSchema, openMcpSession, refreshTokens } from '@aico/mcp-client';
 import { z } from 'zod';
-import type { IntegrationsContext } from './context.ts';
+import { type IntegrationsContext, TX_OPTIONS } from './context.ts';
 import { RefreshFailedError, StaleConnectionError } from './failures.ts';
 
 /**
@@ -22,10 +22,12 @@ type SealedPrefix = 'secret' | 'pending' | 'oauthCode';
 export const REFRESH_MARGIN_MS = 60_000;
 
 /**
- * A refresh calls the token endpoint (≤ 30 s) inside its transaction, holding only an advisory lock (never the
- * connection's row lock), so it gets more than TX_OPTIONS.
+ * A refresh holds an advisory lock in a transaction while it waits for the lock (≤ REFRESH_LOCK_WAIT_MS) and calls the
+ * token endpoint (≤ 30 s), so that transaction gets more than TX_OPTIONS. The new token set is written in a transaction
+ * of its own (TX_OPTIONS), so this budget running out never discards a token set the provider has already issued.
  */
 const REFRESH_TX_OPTIONS = { timeout: 45_000, maxWait: 30_000 } as const;
+const REFRESH_LOCK_WAIT_MS = 10_000;
 
 export function sealedColumns(prefix: SealedPrefix, sealed: SealedSecret | null): Record<string, Uint8Array<ArrayBuffer> | number | null> {
   return {
@@ -90,39 +92,69 @@ export async function lockConnection(tx: Tx, input: { connectionId: string; orga
  * Refreshes of one connection are serialised by a transaction-level advisory lock (`mcp_refresh:<connectionId>`), not
  * by the connection's row lock: the token call can take up to 30 s, and an API mutation of the connection (PATCH,
  * sync, disable) waiting on the row for that long would fail (F1). The secret is re-read once the advisory lock is
- * held, so concurrent jobs refresh once and the others reuse the new token. The row lock is taken only for the final
- * write, where the credential revision is checked again (A-11).
+ * held, so concurrent jobs refresh once and the others reuse the new token.
+ *
+ * Once the token endpoint has answered, the provider may already have rotated the refresh token and invalidated the
+ * stored one, so the new token set is always written (storeRefreshed): even when the job's deadline has passed (`signal`
+ * aborts only the token request itself) and even when the advisory-lock transaction has run out of time. The only
+ * thing that discards it is the credential itself changing meanwhile (A-11: StaleConnectionError).
  */
 export async function freshAccessToken(ctx: IntegrationsContext, conn: McpConnection, rejected: string | null, signal?: AbortSignal): Promise<string> {
-  return ctx.prisma.$transaction(async (tx) => {
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`mcp_refresh:${conn.id}`}, 0))`;
-    const current = await tx.mcpConnection.findFirst({ where: { id: conn.id, organizationId: conn.organizationId } });
-    if (!current || current.status === 'disabled' || current.credentialRevision !== conn.credentialRevision) throw new StaleConnectionError();
-    const opened = openConnectionSecret(ctx.keys, current);
-    if (opened?.kind !== 'oauth') throw new RefreshFailedError();
-    const { secret } = opened;
-    const expiring = secret.expiresAt !== null && Date.parse(secret.expiresAt) - Date.now() < REFRESH_MARGIN_MS;
-    if (rejected === null ? !expiring : secret.accessToken !== rejected) return secret.accessToken;
-    const meta = oauthMetadataSchema.safeParse(current.oauthMetadata);
-    if (!secret.refreshToken || !meta.success || !current.oauthClientId) throw new RefreshFailedError();
-    let tokens;
-    try {
-      tokens = await refreshTokens(
-        meta.data,
-        { clientId: current.oauthClientId, clientSecret: secret.clientSecret, refreshToken: secret.refreshToken },
-        createOAuthFetch({ allowLoopback: ctx.allowLoopback, ...(ctx.lookup ? { lookup: ctx.lookup } : {}), ...(signal ? { signal } : {}) }),
-      );
-    } catch (error) {
-      if (isMcpError(error) && error.kind === 'auth') throw new RefreshFailedError();
-      throw error;
-    }
+  const stored: { accessToken: string | null } = { accessToken: null };
+  try {
+    return await ctx.prisma.$transaction(
+      async (tx) => {
+        // A refresh queued behind a slow one gives up rather than eat the budget its own token call needs.
+        await tx.$queryRaw`SELECT set_config('lock_timeout', ${`${ctx.refresh?.lockWaitMs ?? REFRESH_LOCK_WAIT_MS}ms`}, true)`;
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`mcp_refresh:${conn.id}`}, 0))`;
+        const current = await tx.mcpConnection.findFirst({ where: { id: conn.id, organizationId: conn.organizationId } });
+        if (!current || current.status === 'disabled' || current.credentialRevision !== conn.credentialRevision) throw new StaleConnectionError();
+        const opened = openConnectionSecret(ctx.keys, current);
+        if (opened?.kind !== 'oauth') throw new RefreshFailedError();
+        const { secret } = opened;
+        const expiring = secret.expiresAt !== null && Date.parse(secret.expiresAt) - Date.now() < REFRESH_MARGIN_MS;
+        if (rejected === null ? !expiring : secret.accessToken !== rejected) return secret.accessToken;
+        const meta = oauthMetadataSchema.safeParse(current.oauthMetadata);
+        if (!secret.refreshToken || !meta.success || !current.oauthClientId) throw new RefreshFailedError();
+        let tokens;
+        try {
+          tokens = await refreshTokens(
+            meta.data,
+            { clientId: current.oauthClientId, clientSecret: secret.clientSecret, refreshToken: secret.refreshToken },
+            createOAuthFetch({ allowLoopback: ctx.allowLoopback, ...(ctx.lookup ? { lookup: ctx.lookup } : {}), ...(signal ? { signal } : {}) }),
+          );
+        } catch (error) {
+          if (isMcpError(error) && error.kind === 'auth') throw new RefreshFailedError();
+          throw error;
+        }
+        // Still under the advisory lock (this transaction stays open until the write commits), so no other refresh can
+        // present the refresh token just rotated away.
+        await storeRefreshed(ctx, conn, { ...secret, accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, expiresAt: tokens.expiresAt });
+        stored.accessToken = tokens.accessToken;
+        return tokens.accessToken;
+      },
+      { ...REFRESH_TX_OPTIONS, ...(ctx.refresh?.txTimeoutMs ? { timeout: ctx.refresh.txTimeoutMs } : {}) },
+    );
+  } catch (error) {
+    // The token set is stored: the advisory-lock transaction failing to commit afterwards (its budget ran out) does
+    // not undo it, and the job may use the new token.
+    if (stored.accessToken !== null) return stored.accessToken;
+    throw error;
+  }
+}
+
+/**
+ * Writes a refreshed token set in its own short transaction under the connection's row lock, where the credential
+ * revision is checked again (A-11). It takes no abort signal and checks no job deadline: losing a rotated refresh
+ * token would end the connection as auth_expired.
+ */
+async function storeRefreshed(ctx: IntegrationsContext, conn: McpConnection, next: OAuthSecret): Promise<void> {
+  await ctx.prisma.$transaction(async (tx) => {
     const row = await lockConnection(tx, { connectionId: conn.id, organizationId: conn.organizationId, revision: conn.credentialRevision });
     if (!row) throw new StaleConnectionError();
-    const next: OAuthSecret = { ...secret, accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, expiresAt: tokens.expiresAt };
     // Not a credential change: credentialRevision stays, so jobs that read it before the refresh still write.
     await tx.mcpConnection.update({ where: { id: row.id }, data: sealedColumns('secret', seal(ctx.keys, row, 'secret', JSON.stringify(next))) });
-    return tokens.accessToken;
-  }, REFRESH_TX_OPTIONS);
+  }, TX_OPTIONS);
 }
 
 /** The token to present: the bearer token, or an OAuth access token refreshed when about to expire. */
