@@ -86,6 +86,17 @@ describe('release sections', () => {
     expect(screen.getByText('208 more merges aren’t listed: a changelog keeps the first 200.')).toBeInTheDocument();
   });
 
+  it('ends the changelog with the earlier commits the cut did not read, only when there are some (V-33)', () => {
+    const entry = { taskId: '0190a000-0000-7000-8000-000000000001', taskKey: 't1', role: 'BACKEND' as const, title: 'Task 1', pullRequestNumber: 1, pullRequestTitle: 'PR 1', commitSha: 'a'.repeat(40) };
+    const { rerender } = render(<Changelog release={releaseDetail({ changelog: { entries: [entry], totalCount: 1, omittedEarlierCommits: 1234 } })} baseTag={null} />);
+    const section = screen.getByRole('heading', { name: 'Changelog (1)' }).closest('section');
+    expect(section?.lastElementChild).toHaveTextContent('and 1,234 earlier commits (not read)');
+    rerender(<Changelog release={releaseDetail({ changelog: { entries: [entry], totalCount: 1, omittedEarlierCommits: 1 } })} baseTag={null} />);
+    expect(screen.getByText('and 1 earlier commit (not read)')).toBeInTheDocument();
+    rerender(<Changelog release={releaseDetail({ changelog: { entries: [entry], totalCount: 1 } })} baseTag={null} />);
+    expect(screen.queryByText(/earlier commits? \(not read\)/)).not.toBeInTheDocument();
+  });
+
   it('offers each report version as JSON and Markdown, and tells viewers reasons are hidden', () => {
     const release = releaseDetail({ reports: [{ id: 'a', version: 1, stage: 'verification', sizeBytes: 10, createdAt: '2026-10-10T09:00:00.000Z' }] });
     render(<ReleaseReport release={release} viewer />);

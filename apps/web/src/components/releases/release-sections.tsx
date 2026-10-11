@@ -7,7 +7,7 @@ import { TestTransportBadge } from '@/components/projects/status-badges';
 import { formatDateTime } from '@/lib/format';
 import { deploymentActionWord, deploymentByWord, deploymentPhaseWord, deploymentStatusWord, environmentWord, isReleaseStop } from '@/lib/environments/format';
 import { AGENT_ROLE_LABELS } from '@aico/shared';
-import { formatUsd, taskAnchorId } from '@/lib/projects/format';
+import { formatTokens, formatUsd, taskAnchorId } from '@/lib/projects/format';
 import { blockScope, defectSourceWord, defectStatusBadge, severityBadge } from '@/lib/quality/format';
 import { orderPullRequestDefects, pullRequestCountsLine, totalCount } from '@/lib/quality/defects';
 import { deploymentLogHref, releaseReportHref } from '@/lib/releases/download-proxy';
@@ -40,9 +40,9 @@ const latestRuns = (release: ReleaseDetail): Map<string, CheckRun> => {
   return map;
 };
 
-/** Changelog (§5.3): written by the system from git; the first 20 rows, the rest in a closed disclosure. */
+/** Changelog (§5.3): written by the system from git; the first 20 rows, the rest in a closed disclosure; commits the cut didn't read (V-33) last. */
 export function Changelog({ release, baseTag }: { release: ReleaseDetail; baseTag: { id: string; tag: string } | null }) {
-  const { entries, totalCount: total } = release.changelog;
+  const { entries, totalCount: total, omittedEarlierCommits: omitted } = release.changelog;
   const caption = `Changelog of ${release.tag}`;
   const table = (rows: typeof entries, label: string) => (
     <Table containerLabel={label}>
@@ -117,6 +117,11 @@ export function Changelog({ release, baseTag }: { release: ReleaseDetail; baseTa
           {total > entries.length ? <p className="text-sm text-muted-foreground">{total - entries.length} more merges aren’t listed: a changelog keeps the first 200.</p> : null}
         </>
       )}
+      {omitted !== undefined ? (
+        <p className="text-sm text-muted-foreground">
+          and {formatTokens(omitted)} earlier {omitted === 1 ? 'commit' : 'commits'} (not read)
+        </p>
+      ) : null}
     </Section>
   );
 }
