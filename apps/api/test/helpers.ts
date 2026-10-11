@@ -151,7 +151,6 @@ const agentConfig = {
   systemInstructions: 'Do the work.',
   capabilities: [],
   maxTokensPerRun: null,
-  dailyCostLimitUsd: '1.00',
 };
 
 /** Creates an agent through the API in the default department for its role. */
@@ -159,7 +158,7 @@ export async function createAgentViaApi(
   app: FastifyInstance,
   session: TestSession,
   role: 'CEO' | 'BUSINESS_ANALYST' | 'PRODUCT_MANAGER' | 'ENGINEERING_LEAD' | 'UI_UX' | 'FRONTEND' | 'BACKEND' | 'SECURITY' | 'QA',
-  overrides: { name?: string; dailyCostLimitUsd?: string | null; maxTokensPerRun?: number | null } = {},
+  overrides: { name?: string; maxTokensPerRun?: number | null; provider?: 'anthropic' | 'openai'; model?: string } = {},
 ): Promise<{ id: string; departmentId: string }> {
   const departments = (await app.inject({ method: 'GET', url: '/api/v1/departments', headers: authed(session.cookie) })).json() as {
     items: { id: string; name: string }[];
@@ -203,7 +202,7 @@ export async function registerEngineeringTeam(app: FastifyInstance, session: Tes
 /** Sets organization settings directly (tests that predate or bypass PATCH /organization/settings). */
 export async function setOrganization(
   organizationId: string,
-  data: { requirePlanApproval?: boolean; dailyCostLimitUsd?: string | null; qualityPolicy?: QualityPolicyDto },
+  data: { requirePlanApproval?: boolean; qualityPolicy?: QualityPolicyDto },
 ): Promise<void> {
   await testPrisma.organization.update({ where: { id: organizationId }, data });
 }

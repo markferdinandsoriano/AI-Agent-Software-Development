@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { FakeTransport } from '@aico/agent-runtime';
-import { boardTaskSchema, errorResponseSchema, retryTaskResponseSchema, taskListResponseSchema } from '@aico/shared';
+import { boardTaskSchema, errorResponseSchema, projectDetailSchema, retryTaskResponseSchema, runListResponseSchema, taskListResponseSchema } from '@aico/shared';
 import {
   authed,
   createAgentViaApi,
@@ -187,5 +187,77 @@ describe('POST /tasks/:id/retry: the Phase 5 extension (REQ-17)', () => {
     const refused = await retry(owner, ba.id);
     expect(refused.statusCode).toBe(409);
     expect(errorResponseSchema.parse(refused.json()).error).toMatchObject({ code: 'TASK_NOT_RETRYABLE', details: { reason: 'not_engineering_task' } });
+  });
+});
+
+describe('Phase 7: what a task waits for, and deferred runs (REQ-51, AC-40)', () => {
+  // Host-scoped window rows: only `openai` is exhausted here (no other test file runs Codex agents), and removed after.
+  afterEach(async () => {
+    await testPrisma.providerUsageWindow.deleteMany({ where: { provider: 'openai' } });
+  });
+
+  it('derives waitingFor for a queued task whose assignee’s provider is exhausted, for every member, and drops it after the reset', async () => {
+    const owner = await signUp(app);
+    await setOrganization(owner.organizationId, { requirePlanApproval: false });
+    await createAgentViaApi(app, owner, 'CEO', { provider: 'openai', model: 'gpt-5.6-terra' });
+    const project = await startProject(app, owner);
+    const viewer = await createMemberSession(app, owner.organizationId, 'VIEWER');
+    expect((await list(viewer)).items[0]?.waitingFor).toBeNull();
+
+    const resetsAt = new Date(Date.now() + 2 * 3_600_000);
+    await testPrisma.providerUsageWindow.create({
+      data: { provider: 'openai', window: 'five_hour', utilization: '1.0000', resetsAt, status: null, limited: false, source: 'event', observedAt: new Date(), cliVersion: null },
+    });
+    const board = await list(viewer);
+    expect(board.items.find((t) => t.id === project.rootTaskId)?.waitingFor).toEqual({ provider: 'openai', window: 'five_hour', resetsAt: resetsAt.toISOString() });
+    const detail = projectDetailSchema.parse((await app.inject({ method: 'GET', url: `/api/v1/projects/${project.id}`, headers: authed(viewer.cookie) })).json());
+    expect(detail.tasks.find((t) => t.id === project.rootTaskId)?.waitingFor).toMatchObject({ provider: 'openai', window: 'five_hour' });
+
+    // After the reset the note is gone, with no write to the task.
+    await testPrisma.providerUsageWindow.updateMany({ where: { provider: 'openai' }, data: { resetsAt: new Date(Date.now() - 1000) } });
+    expect((await list(viewer)).items.find((t) => t.id === project.rootTaskId)?.waitingFor).toBeNull();
+  });
+
+  it('serves a deferred run with its provider, deferral and a null (not reported) cost', async () => {
+    const owner = await signUp(app);
+    await setOrganization(owner.organizationId, { requirePlanApproval: false });
+    const ceo = await createAgentViaApi(app, owner, 'CEO', { provider: 'openai', model: 'gpt-5.6-terra' });
+    const project = await startProject(app, owner);
+    const agent = await testPrisma.agent.findUniqueOrThrow({ where: { id: ceo.id } });
+    const resetsAt = new Date(Date.now() + 3_600_000);
+    const run = await testPrisma.agentRun.create({
+      data: {
+        organizationId: owner.organizationId,
+        projectId: project.id,
+        taskId: project.rootTaskId,
+        agentId: ceo.id,
+        agentConfigVersionId: agent.currentConfigVersionId!,
+        attempt: 1,
+        status: 'deferred',
+        failureCategory: 'provider_rate_limited',
+        retryable: true,
+        idempotencyKey: `task:${project.rootTaskId}`,
+        traceId: '0'.repeat(31) + '3',
+        model: 'gpt-5.6-terra',
+        transport: 'codex-cli',
+        provider: 'openai',
+        deferralWindow: 'five_hour',
+        deferralResetsAt: resetsAt,
+      },
+    });
+    const runs = runListResponseSchema.parse((await app.inject({ method: 'GET', url: '/api/v1/runs', headers: authed(owner.cookie) })).json());
+    expect(runs.items.find((r) => r.id === run.id)).toMatchObject({
+      status: 'deferred',
+      provider: 'openai',
+      transport: 'codex-cli',
+      costUsd: null,
+      costPartial: false,
+      deferral: { provider: 'openai', window: 'five_hour', resetsAt: resetsAt.toISOString() },
+    });
+    const detail = projectDetailSchema.parse((await app.inject({ method: 'GET', url: `/api/v1/projects/${project.id}`, headers: authed(owner.cookie) })).json());
+    expect(detail.runs.find((r) => r.id === run.id)).toMatchObject({ status: 'deferred', deferral: { window: 'five_hour' }, costUsd: null });
+    expect(detail.totals).toMatchObject({ costUsd: null, costPartial: false });
+    const summary = (await app.inject({ method: 'GET', url: '/api/v1/projects', headers: authed(owner.cookie) })).json() as { items: { id: string; totalCostUsd: string | null; totalTokens: number }[] };
+    expect(summary.items.find((p) => p.id === project.id)).toMatchObject({ totalCostUsd: null, totalTokens: 0 });
   });
 });

@@ -44,7 +44,6 @@ const config = {
   systemInstructions: 'x',
   capabilities: [],
   maxTokensPerRun: null,
-  dailyCostLimitUsd: null,
 };
 
 describe('organization isolation', () => {
@@ -166,6 +165,7 @@ describe('organization isolation', () => {
         '/api/v1/approvals',
         `/api/v1/approvals?cursor=${aApproval.id}`,
         '/api/v1/usage?range=30d',
+        '/api/v1/usage/subscriptions',
         '/api/v1/organization/settings',
         '/api/v1/artifacts',
         '/api/v1/artifacts?allVersions=true',
@@ -358,9 +358,16 @@ describe('organization isolation', () => {
       method: 'PATCH',
       url: '/api/v1/organization/settings',
       headers: authed(admin.cookie),
-      payload: { dailyCostLimitUsd: '1.00' },
+      payload: { requirePlanApproval: false },
     });
     expect(response.statusCode).toBe(403);
+  });
+
+  it('keeps the subscription windows from Viewers (Phase 7, REQ-36): 403, while usage by model stays readable', async () => {
+    const owner = await signUp(app);
+    const viewer = await createMemberSession(app, owner.organizationId, 'VIEWER');
+    expect((await app.inject({ method: 'GET', url: '/api/v1/usage/subscriptions', headers: authed(viewer.cookie) })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'GET', url: '/api/v1/usage', headers: authed(viewer.cookie) })).statusCode).toBe(200);
   });
 });
 

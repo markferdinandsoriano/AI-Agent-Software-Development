@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { loadEnv } from './env.ts';
+import { loadEnv, removedEnvWarnings } from './env.ts';
 
 const minimal = {
   DATABASE_URL: 'postgresql://u:p@localhost:5432/db',
@@ -15,13 +15,14 @@ describe('loadEnv', () => {
       SESSION_COOKIE_NAME: 'aico_session',
       TRUST_PROXY: false,
       AUTH_RATE_LIMIT_MAX: 10,
-      WORKER_DEFAULT_DAILY_LIMIT_USD: '5.00',
     });
+    expect(env).not.toHaveProperty('WORKER_DEFAULT_DAILY_LIMIT_USD');
   });
 
-  it('reads the worker default daily limit it reports (A-7) and validates it', () => {
-    expect(loadEnv({ ...minimal, WORKER_DEFAULT_DAILY_LIMIT_USD: '2.50' }).WORKER_DEFAULT_DAILY_LIMIT_USD).toBe('2.50');
-    expect(() => loadEnv({ ...minimal, WORKER_DEFAULT_DAILY_LIMIT_USD: 'lots' })).toThrow(/WORKER_DEFAULT_DAILY_LIMIT_USD/);
+  it('still starts with the removed dollar variable set, and warns once (Phase 7, REQ-3, AC-3)', () => {
+    expect(() => loadEnv({ ...minimal, WORKER_DEFAULT_DAILY_LIMIT_USD: 'lots' })).not.toThrow();
+    expect(removedEnvWarnings({ WORKER_DEFAULT_DAILY_LIMIT_USD: '5.00' })).toEqual([expect.stringMatching(/no longer used/)]);
+    expect(removedEnvWarnings({})).toEqual([]);
   });
 
   it('parses booleans and numbers from strings', () => {

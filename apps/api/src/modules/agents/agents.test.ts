@@ -112,10 +112,43 @@ describe('agents', () => {
     const agent = agentSchema.parse(response.json());
     expect(agent).toMatchObject({ name: 'Ada', role: 'BUSINESS_ANALYST', enabled: true });
     expect(agent.department.name).toBe('Business Analysis');
-    expect(agent.currentConfig).toMatchObject({ version: 1, model: 'claude-sonnet-5-5', dailyCostLimitUsd: '10.00' });
+    expect(agent.currentConfig).toMatchObject({ version: 1, model: 'claude-sonnet-5-5', provider: 'anthropic' });
+    // Phase 7 (REQ-1, AC-2): the removed dollar limit in the request is stripped, never stored or returned.
+    expect(agent.currentConfig).not.toHaveProperty('dailyCostLimitUsd');
+    expect(response.json().currentConfig).not.toHaveProperty('dailyCostLimitUsd');
     expect(
       await testPrisma.auditLog.count({ where: { organizationId: owner.organizationId, action: 'agent.created' } }),
     ).toBe(1);
+  });
+
+  it('registers an agent on a Codex model (Phase 7, REQ-14, AC-12)', async () => {
+    const owner = await signUp(app);
+    const response = await createAgent(owner, { config: { ...config, provider: 'openai', model: 'gpt-5.6-terra' } });
+    expect(response.statusCode).toBe(201);
+    expect(agentSchema.parse(response.json()).currentConfig).toMatchObject({ provider: 'openai', model: 'gpt-5.6-terra' });
+    const mismatch = await createAgent(owner, { name: 'Bad', config: { ...config, provider: 'anthropic', model: 'gpt-5.6-terra' } });
+    expect(mismatch.statusCode).toBe(400);
+    expect(JSON.stringify(errorResponseSchema.parse(mismatch.json()).error.details)).toContain('Unknown model for provider');
+  });
+
+  it('refuses Codex for FRONTEND, BACKEND and SECURITY with 422 PROVIDER_ROLE_UNSUPPORTED, on create and on a new version (UX Q-1)', async () => {
+    const owner = await signUp(app);
+    const codex = { ...config, provider: 'openai', model: 'gpt-5.6-terra' };
+    for (const role of ['FRONTEND', 'BACKEND', 'SECURITY'] as const) {
+      const refused = await createAgent(owner, { name: role, role, departmentId: await departmentId(owner, 'Engineering'), config: codex });
+      expect(refused.statusCode).toBe(422);
+      expect(errorResponseSchema.parse(refused.json()).error).toMatchObject({ code: 'PROVIDER_ROLE_UNSUPPORTED', details: { provider: 'openai', role } });
+    }
+    // QA on Codex is allowed (it writes test plans).
+    expect((await createAgent(owner, { name: 'QA', role: 'QA', departmentId: await departmentId(owner, 'Engineering'), config: codex })).statusCode).toBe(201);
+    const backend = agentSchema.parse(
+      (await createAgent(owner, { name: 'Be', role: 'BACKEND', departmentId: await departmentId(owner, 'Engineering') })).json(),
+    );
+    const version = await app.inject({ method: 'POST', url: `/api/v1/agents/${backend.id}/config-versions`, headers: authed(owner.cookie), payload: codex });
+    expect(version.statusCode).toBe(422);
+    expect(errorResponseSchema.parse(version.json()).error.code).toBe('PROVIDER_ROLE_UNSUPPORTED');
+    expect(await testPrisma.agentConfigVersion.count({ where: { agentId: backend.id } })).toBe(1);
+    expect(await testPrisma.auditLog.count({ where: { organizationId: owner.organizationId, action: 'agent.config_version_created', targetId: backend.id } })).toBe(0);
   });
 
   it('allows only one CEO per organization', async () => {
@@ -289,17 +322,17 @@ describe('agents', () => {
     expect((await createAgent(owner, { role: 'CEO', name: 'Chief 2', departmentId: executive })).statusCode).toBe(201);
   });
 
-  it('clears a budget suspension when an admin re-enables the agent', async () => {
+  it('clears a tokens-per-run suspension when an admin re-enables the agent', async () => {
     const owner = await signUp(app);
     const agent = agentSchema.parse((await createAgent(owner)).json());
     await testPrisma.agent.update({
       where: { id: agent.id },
-      data: { enabled: false, suspendedAt: new Date(), suspendedReason: 'daily_cost_limit' },
+      data: { enabled: false, suspendedAt: new Date(), suspendedReason: 'max_tokens_per_run' },
     });
     const suspended = agentSchema.parse(
       (await app.inject({ method: 'GET', url: `/api/v1/agents/${agent.id}`, headers: authed(owner.cookie) })).json(),
     );
-    expect(suspended).toMatchObject({ enabled: false, suspendedReason: 'daily_cost_limit' });
+    expect(suspended).toMatchObject({ enabled: false, suspendedReason: 'max_tokens_per_run' });
 
     const response = await app.inject({
       method: 'PATCH',
