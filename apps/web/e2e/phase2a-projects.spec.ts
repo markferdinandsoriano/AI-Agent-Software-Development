@@ -98,7 +98,7 @@ test('owner submits a brief, approves the CEO’s plan and watches the planning 
 
   // Phase 7 ux §8.26: usage first; the cost is the secondary API-equivalent figure.
   const totals = page.getByRole('region', { name: 'Usage' });
-  await expect(totals.getByText('API-equivalent cost')).toBeVisible();
+  await expect(totals.getByRole('term').filter({ hasText: /^API-equivalent cost$/ })).toBeVisible();
   await expect(totals).toContainText(ENGINEERING_CHAIN_COST);
   await expect(totals).toContainText('Test transport');
 
