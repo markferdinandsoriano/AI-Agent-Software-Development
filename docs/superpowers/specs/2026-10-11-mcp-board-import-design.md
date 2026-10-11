@@ -298,3 +298,13 @@ The requirements analysis (`docs/superpowers/analysis/2026-10-11-mcp-board-impor
 - The integrations lane reaps expired leases and renews leases (C-10); `workerPoolSize` counts it; the key is required in production only (C-14).
 - `McpTool` and `ProjectImportItem` carry `organizationId` (C-25); SSE event types are registered in the shared schema and web scopes (C-19).
 - `@aico/credentials` loads keys by env-name prefix and binds a purpose prefix into the AAD, so ADR 0018's GitHub connection can adopt it (REQ-49).
+
+### Amendment 2: ticket details are fetched on demand (2026-10-11, from recorded ClickUp responses)
+
+Recorded responses (`apps/worker/src/boards/__fixtures__/clickup/`) show that ClickUp's `clickup_filter_tasks` returns no description; only `clickup_get_task` with `include: ["description"]` does (`markdown_description`), one call per task. Therefore:
+
+- `board_sync` stores list-level fields only; `ExternalItem` gains `detailsFetchedAt DateTime?`. Adapters whose list call already carries descriptions set it during sync.
+- New job `item_details` (payload `{connectionId, boardId}` plus the item ids in a new `ExternalItemDetailRequest` row, never in the payload) fetches details for the selected items only (≤ 50, concurrency 4) through the optional `BoardAdapter.getItemDetails(session, externalIds)`. Enqueued by `POST /external-boards/:id/details {itemIds}` (ADMIN) when the admin reaches the Review step; announced through `external_board` events.
+- `POST /imports/preview` and `POST /imports` refuse with `CONFLICT`/`details.reason = details_pending` while a selected item has `detailsFetchedAt = null` on a provider that needs details; the Review step shows "Loading ticket details…" and enables *Create project* when they arrive. A details fetch that fails for an item lets the owner import it without a description (explicitly shown).
+- Personal data: assignee **username only** is stored; emails and user ids from the source are never stored.
+- ClickUp hierarchy: lists sit under folders or directly under spaces; boards are lists, `path` = "Space / Folder"; spaces paginate with `next_cursor`/`has_more`; tasks with `page`/`has_more`/`next_page` (100 per page), `date_updated` epoch milliseconds as a string, `order_by: 'updated'`, `include_closed: true`.
