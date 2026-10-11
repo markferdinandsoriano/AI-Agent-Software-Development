@@ -137,19 +137,29 @@ test('pause stops new runs and keeps the in-flight result; resume continues', as
 test('cancelling during a slow run stops it within seconds and nothing else runs', async ({ page }) => {
   test.setTimeout(120_000);
   await ownerWithAgents(page, 'Cancel Co', false);
+  const trigger = page.getByRole('button', { name: 'Cancel project…' });
+  const banner = page.locator('#project-status-banner');
+
+  // The dialog's focus, copy and axe checks take longer than a 2.5 s fake run, so they use a project of their own.
+  await submitProject(page, { name: 'Dialog check', brief: 'A brief to open the cancel dialog on.' });
+  await trigger.click();
+  const dialog = page.getByRole('dialog', { name: 'Cancel “Dialog check”?' });
+  await expect(dialog.getByRole('button', { name: 'Keep project' })).toBeFocused();
+  await expect(dialog).toContainText('If a call is stopped mid-way, its cost isn’t reported by the model provider');
+  await expectAccessible(page);
+  await page.keyboard.press('Escape');
+  await expect(trigger).toBeFocused();
+  await trigger.click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel project' }).click();
+  await expect(banner).toContainText('Cancelled', { timeout: 5_000 });
+
+  // Only the two clicks happen inside the run, so the cancel lands while the CEO's call is in flight.
   await submitProject(page, { name: 'Cancel me', brief: 'A brief to cancel mid-run.' });
   const ceo = page.getByRole('article', { name: 'Cancel me' });
   await expect(ceo).toContainText('Running', { timeout: 20_000 });
+  await trigger.click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel project' }).click();
 
-  // Confirm at once: the fake run lasts 2.5 s, and the dialog's axe and Escape checks (in the rejection test above) would
-  // eat most of that and let the run finish first.
-  await page.getByRole('button', { name: 'Cancel project…' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Cancel “Cancel me”?' });
-  await expect(dialog.getByRole('button', { name: 'Keep project' })).toBeFocused();
-  await expect(dialog).toContainText('If a call is stopped mid-way, its cost isn’t reported by the model provider');
-  await dialog.getByRole('button', { name: 'Cancel project' }).click();
-
-  const banner = page.locator('#project-status-banner');
   await expect(banner).toBeFocused();
   await expect(banner).toContainText('Cancelled', { timeout: 5_000 });
   await expect(banner).toContainText('No task in this project will run again.');
