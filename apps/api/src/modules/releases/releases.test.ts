@@ -102,6 +102,62 @@ describe('GET /releases, /releases/:id and the report (REQ-94, REQ-102, REQ-103)
     expect(releaseListResponseSchema.parse((await get(other, `/releases?projectId=${project.id}`)).json()).items).toEqual([]);
   });
 
+  it('redacts decision and deployment reasons for a Viewer: "(hidden)" in Markdown, null in JSON; Admin and Owner see them (REQ-94)', async () => {
+    const { owner, admin, viewer, project, release } = await released();
+    const row = await testPrisma.releaseReport.findFirstOrThrow({ where: { releaseId: release.id }, orderBy: { version: 'desc' } });
+    const stored = releaseReportSchema.parse((await get(owner, `/releases/${release.id}/report`)).json());
+    // The stored document, with a reason on every accepted risk, approval and deployment (and at least one of each).
+    const at = new Date().toISOString();
+    const document = releaseReportSchema.parse({
+      ...stored,
+      reportVersion: row.version + 1,
+      quality: {
+        ...stored.quality,
+        acceptedRisks: [
+          ...stored.quality.acceptedRisks.map((r) => ({ ...r, reason: 'Risk reason secret' })),
+          { defectId: randomUUID(), title: 'Weak header', severity: 'high', source: 'release_security_review', status: 'accepted', resolvedBy: null, resolvedAt: at, reason: 'Risk reason secret' },
+        ],
+      },
+      approvals: [...stored.approvals.map((a) => ({ ...a, reason: 'Approval reason secret' })), { kind: 'production_release', status: 'approved', decidedBy: null, decidedAt: at, reason: 'Approval reason secret' }],
+      deployments: [
+        ...stored.deployments.map((d) => ({ ...d, reason: 'Deployment reason secret' })),
+        { environment: 'production', action: 'deploy', trigger: 'manual', status: 'succeeded', durationMs: 10, createdAt: at, reason: 'Deployment reason secret' },
+      ],
+    });
+    // Reports are append-only: the document goes in as the next version, which the route serves by default.
+    const reportId = randomUUID();
+    const key = `org/${owner.organizationId}/project/${project.id}/release-report/${reportId}.json`;
+    const put = await testArtifactStore.put(key, Buffer.from(JSON.stringify(document), 'utf8'));
+    await testPrisma.releaseReport.create({
+      data: { id: reportId, organizationId: owner.organizationId, projectId: project.id, releaseId: release.id, version: row.version + 1, stage: row.stage, documentKey: key, documentSha256: put.sha256, documentSizeBytes: put.size },
+    });
+    const reasons = (report: typeof document) => [...report.quality.acceptedRisks.map((r) => r.reason), ...report.approvals.map((a) => a.reason), ...report.deployments.map((d) => d.reason)];
+
+    const viewerJson = await get(viewer, `/releases/${release.id}/report?format=json`);
+    expect(viewerJson.statusCode).toBe(200);
+    const redacted = releaseReportSchema.parse(viewerJson.json());
+    expect(reasons(redacted).length).toBe(reasons(document).length);
+    expect(reasons(redacted).every((r) => r === null)).toBe(true);
+    expect(viewerJson.body).not.toContain('reason secret');
+    // Everything else is the stored document.
+    expect({ ...redacted, quality: { ...redacted.quality, acceptedRisks: [] }, approvals: [], deployments: [] }).toEqual({ ...document, quality: { ...document.quality, acceptedRisks: [] }, approvals: [], deployments: [] });
+    const viewerMd = await get(viewer, `/releases/${release.id}/report?format=md`);
+    expect(viewerMd.statusCode).toBe(200);
+    expect(viewerMd.body).not.toContain('reason secret');
+    expect(viewerMd.body.match(/\(hidden\)/g)).toHaveLength(reasons(document).length);
+
+    for (const member of [admin, owner]) {
+      const json = releaseReportSchema.parse((await get(member, `/releases/${release.id}/report?format=json`)).json());
+      expect(json).toEqual(document);
+      const md = await get(member, `/releases/${release.id}/report?format=md`);
+      expect(md.statusCode).toBe(200);
+      expect(md.body).not.toContain('(hidden)');
+      expect(md.body.match(/Risk reason secret/g)).toHaveLength(document.quality.acceptedRisks.length);
+      expect(md.body.match(/Approval reason secret/g)).toHaveLength(document.approvals.length);
+      expect(md.body.match(/Deployment reason secret/g)).toHaveLength(document.deployments.length);
+    }
+  });
+
   it('serves review documents, verifies stored bytes, and names release check logs (REQ-104, REQ-109)', async () => {
     const { viewer, release } = await released();
     const review = await testPrisma.releaseReview.findFirstOrThrow({ where: { releaseId: release.id, kind: 'qa_verification' } });

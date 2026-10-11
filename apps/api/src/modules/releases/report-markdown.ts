@@ -9,13 +9,18 @@ import { escapeMarkdownText } from '../artifacts/markdown.ts';
 
 const e = (value: string | number | null | undefined): string => (value === null || value === undefined ? '-' : escapeMarkdownText(String(value)));
 
-function table(headers: string[], rows: (string | number | null)[][]): string[] {
+/** The fixed marker written in place of a reason a Viewer may not see: platform text, so it is not escaped. */
+const HIDDEN = Symbol('hidden');
+type Cell = string | number | null | typeof HIDDEN;
+const cell = (value: Cell): string => (value === HIDDEN ? '(hidden)' : e(value));
+
+function table(headers: string[], rows: Cell[][]): string[] {
   if (rows.length === 0) return ['None.', ''];
-  return [`| ${headers.map(e).join(' | ')} |`, `| ${headers.map(() => '---').join(' | ')} |`, ...rows.map((row) => `| ${row.map(e).join(' | ')} |`), ''];
+  return [`| ${headers.map(e).join(' | ')} |`, `| ${headers.map(() => '---').join(' | ')} |`, ...rows.map((row) => `| ${row.map(cell).join(' | ')} |`), ''];
 }
 
 export function renderReleaseReportMarkdown(report: ReleaseReport, options: { hideReasons: boolean }): string {
-  const reason = (value: string | null) => (options.hideReasons ? '(hidden)' : value);
+  const reason = (value: string | null): Cell => (options.hideReasons ? HIDDEN : value);
   const h = report.header;
   const lines: string[] = [
     `# Release report: ${e(h.project.name)} ${e(h.finalTag ?? h.tag)}`,
