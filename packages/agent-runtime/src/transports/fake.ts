@@ -777,6 +777,8 @@ export class FakeTransport implements ModelTransport {
       await sleep(this.delayMs, request.signal);
       throw new TransportError('rate_limited', `${provider === 'openai' ? 'Codex' : 'Claude'} reported its usage limit as reached (fake).`, {
         rateLimit: { provider, window, resetsAt: reset, limitType: null },
+        // A reply with explicit usage reports it on the refused call, as the real CLIs can (CR-9).
+        ...(reply.usage ? { usage: reply.usage, costUsd } : {}),
       });
     }
     this.emit(this.snapshot(provider, script.mode === 'exhausted', false, resetsAt));

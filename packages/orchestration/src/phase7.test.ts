@@ -239,6 +239,26 @@ describe('deferral on exhausted windows (REQ-42–REQ-50)', () => {
     expect((await prisma.job.findUniqueOrThrow({ where: { id: job.id } })).deferrals).toBe(0);
   });
 
+  it('never resets the count for a refused call that reported usage: two runs from 9 fail at the cap (CR-9, REQ-50)', async () => {
+    const usage = { inputTokens: 900, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+    const transport = new FakeTransport({ respond: replies({ kind: 'rate_limited', usage }) });
+    const orch = orchestrator(transport);
+    const company = await createCompany(prisma, { ba: null, pm: null, el: null });
+    const { job, task } = await createProject(prisma, { organizationId: company.organizationId, userId: company.userId, ceoId: company.ceo.id, queue: orch.queue });
+    await prisma.job.update({ where: { id: job.id }, data: { deferrals: USAGE_DEFERRAL.maxConsecutiveDeferrals - 1 } });
+    const [first] = await orch.claim(1);
+    expect(await orch.process(first!)).toBe('deferred');
+    // The refused call's usage is still recorded as cost, but it did not reset the count.
+    const deferredRun = await prisma.agentRun.findFirstOrThrow({ where: { taskId: task.id } });
+    expect(await prisma.costRecord.count({ where: { runId: deferredRun.id } })).toBe(1);
+    expect((await prisma.job.findUniqueOrThrow({ where: { id: job.id } })).deferrals).toBe(USAGE_DEFERRAL.maxConsecutiveDeferrals);
+    await prisma.job.update({ where: { id: job.id }, data: { runAfter: new Date(Date.now() - 1000) } });
+    const [second] = await orch.claim(1);
+    expect(await orch.process(second!)).toBe('retry');
+    const runs = await prisma.agentRun.findMany({ where: { taskId: task.id }, orderBy: { createdAt: 'asc' } });
+    expect(runs.at(-1)).toMatchObject({ status: 'failed', failureCategory: 'model_error', retryable: true });
+  });
+
   it('counts consecutive deferrals and resets them after a completed call (REQ-50)', async () => {
     const transport = new FakeTransport({ respond: replies({ kind: 'rate_limited' }) });
     const orch = orchestrator(transport);

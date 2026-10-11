@@ -212,6 +212,8 @@ export interface CallRecord {
   /** API-equivalent cost; null when the transport reported none. */
   costUsd: string | null;
   costSource: CostSource;
+  /** CR-9: the call was refused with the provider's rate-limit signal (it reported usage); it is no completed call. */
+  rateLimited?: true;
 }
 
 export interface RuntimeEvent {

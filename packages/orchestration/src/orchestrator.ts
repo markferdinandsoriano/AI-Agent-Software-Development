@@ -1391,8 +1391,9 @@ export class Orchestrator {
         });
       }
       await writeEvents(tx, eventCtx, runtimeEvents(result.events));
-      // REQ-50: a completed model call ends a run of usage-window deferrals.
-      if (held && result.calls.length > 0) await resetJobDeferrals(tx, job.id);
+      // REQ-50: a completed model call ends a run of usage-window deferrals. A call refused with the rate-limit signal is
+      // in `calls` when it reported usage, but it completed nothing (CR-9): it never resets the count.
+      if (held && result.calls.some((call) => !call.rateLimited)) await resetJobDeferrals(tx, job.id);
 
       const task = await tx.task.findUniqueOrThrow({ where: { id: started.taskId } });
       const run = await tx.agentRun.findUniqueOrThrow({ where: { id: started.runId } });

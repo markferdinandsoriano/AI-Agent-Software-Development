@@ -248,7 +248,7 @@ export class ReleaseReviewRunner {
         };
       },
     });
-    return { ...(await this.complete(kind, started, ctx, result, openDefects)), completedCall: result.calls.length > 0 };
+    return { ...(await this.complete(kind, started, ctx, result, openDefects)), completedCall: result.calls.some((call) => !call.rateLimited) };
   }
 
   private start(

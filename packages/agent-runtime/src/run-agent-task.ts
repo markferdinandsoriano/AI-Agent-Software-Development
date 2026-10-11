@@ -228,6 +228,7 @@ async function run(input: RunAgentTaskInput, state: { costUnknown: boolean }): P
           usage: error.usage,
           costUsd: error.costUsd ?? null,
           costSource: 'transport_reported',
+          ...(error.category === 'rate_limited' ? { rateLimited: true as const } : {}),
         });
       }
       // A call stopped mid-flight (abort) reports no usage: its cost is unknowable and is never estimated (A-3).
