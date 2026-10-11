@@ -1,14 +1,18 @@
-import type { RunFailure } from '@aico/agent-runtime';
+import type { RateLimitInfo, RunFailure } from '@aico/agent-runtime';
 import type { CheckStep, RunFailureDetail } from '@aico/shared';
 
-/** A failure that ends a coding run, with its detail, status, failed step and block reason (Phase 4, Phase 5). */
+/**
+ * A failure that ends a coding run, with its detail, status, failed step and block reason (Phase 4, Phase 5). Phase 7:
+ * `deferred` with its deferral when a usage window was exhausted (never a failure, REQ-45/REQ-46).
+ */
 export class Fatal extends Error {
   constructor(
     readonly failure: RunFailure,
     readonly detail: RunFailureDetail | null,
-    readonly status: 'failed' | 'cancelled' | 'timed_out' = 'failed',
+    readonly status: 'failed' | 'cancelled' | 'timed_out' | 'deferred' = 'failed',
     readonly failedStep: CheckStep | null = null,
-    readonly block: 'agent_unavailable' | 'org_budget_exceeded' | null = null,
+    readonly block: 'agent_unavailable' | null = null,
+    readonly deferral: RateLimitInfo | null = null,
   ) {
     super(failure.message);
   }

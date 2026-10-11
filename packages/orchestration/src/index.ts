@@ -6,6 +6,7 @@ export * from './heartbeat.ts';
 export * from './orchestrator.ts';
 export * from './project-status.ts';
 export * from './queue.ts';
+export { exhaustedProviders, type ProviderExhaustion, recordWindowObservations } from './usage-windows.ts';
 export * from './state-machine.ts';
 export { resolveProject, settleCancellingProject, suspendAgent, TaskConflictError } from './workflow.ts';
 export * from './control.ts';

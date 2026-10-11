@@ -3,18 +3,21 @@ import {
   type ArtifactSource,
   buildArtifactInputs,
   estimatePromptTokens,
+  isTransportSet,
   MAX_MODEL_CALLS,
   type ModelTransport,
   type PostValidateContext,
   type PostValidateResult,
   runAgentTask,
+  singleTransport,
   type TaskHandoff,
   totalTokens,
+  type TransportSet,
   validateAgentOutput,
 } from '@aico/agent-runtime';
 import { type ArtifactStore, ArtifactStoreError, artifactStorageKey, uuidv7 } from '@aico/artifact-store';
 import { agentValueLines, describeTemplate, type ProjectTemplateSummary, redactSecretsDeep, scanSecrets } from '@aico/git-provider';
-import { Prisma, type PrismaClient } from '@aico/database';
+import type { Prisma, PrismaClient } from '@aico/database';
 import { type Logger, newTraceId, runLogger } from '@aico/observability';
 import {
   AGENT_OUTPUT_SCHEMAS,
@@ -40,10 +43,12 @@ import {
   type ReviewKind,
   type TestCase,
   type OutputAcceptanceContext,
-  AUDIT_ACTIONS,
-  DEFAULT_DAILY_LIMIT_USD,
-  DEFAULT_RUN_BUDGET_USD,
+  deferralRunAfter,
   isTerminalTaskStatus,
+  MODEL_PROVIDER_LABELS,
+  type ModelProvider,
+  providerSupportsWorkspace,
+  USAGE_DEFERRAL,
   ROLE_OUTPUT_SCHEMA_IDS,
   taskIdempotencyKey,
 } from '@aico/shared';
@@ -56,28 +61,26 @@ import { writePendingFinalReports } from './release/report.ts';
 import { describeError } from './describe-error.ts';
 import type { RuntimeEvent } from '@aico/agent-runtime';
 import { type HeartbeatResult, HeartbeatPolicy } from './heartbeat.ts';
-import { checkPostCall, checkPreCall, effectiveDailyLimit, orgLimitReached, runBudgetUsd } from './budget.ts';
+import { checkPostCall } from './budget.ts';
+import { exhaustedProviders, type ProviderExhaustion } from './usage-windows.ts';
 import {
   type ClaimedJob,
   claimJobs,
   expiredLeaseJobIds,
   finishJob,
   holdsLease,
+  jobDeferrals,
   lockJob,
-  lockOrganizationRow,
   lockProject,
-  orgSpentTodayUsd,
-  PAUSED_JOB_DEFER_MS,
   renewLease,
-  setQueuedJobsRunAfter,
   requeueJob,
-  spentTodayUsd,
+  resetJobDeferrals,
 } from './queue.ts';
 import {
   blockTask,
   createDelegatedTasks,
   createEngineeringTasks,
-  notifyLiveEvent,
+  deferralFields,
   resolveProject,
   runtimeEvents,
   settleCancellingProject,
@@ -88,7 +91,11 @@ import {
 
 export interface OrchestratorOptions {
   prisma: PrismaClient;
-  transport: ModelTransport;
+  /**
+   * Phase 7 (REQ-16): the transport of each provider (`claude-cli` for anthropic, `codex-cli` for openai), chosen per
+   * call from the calling agent's provider. A single transport (the fake, in tests) serves every provider.
+   */
+  transport: ModelTransport | TransportSet;
   /** Where planning outputs are written and input artifacts are read (ADR 0009). */
   artifactStore: ArtifactStore;
   logger: Logger;
@@ -117,10 +124,6 @@ export interface OrchestratorOptions {
    * (`tool_error`, not retryable): the worker is not configured for engineering.
    */
   engineering?: EngineeringOptions;
-  /** Transport cap for agents without a daily limit (A-6). */
-  defaultRunBudgetUsd?: string;
-  /** Daily limit applied to agents without their own (WORKER_DEFAULT_DAILY_LIMIT_USD); null disables it. */
-  defaultDailyLimitUsd?: string | null;
   /**
    * Phase 6 releases (ADR 0016): the deployment runtime and the release image settings. Without it (or without
    * `engineering`), a release task's run fails at once (`tool_error`, not retryable): the worker is not configured for
@@ -142,16 +145,12 @@ export const DEFAULT_RUN_TIMEOUT_MS = 300_000;
 export const DEFAULT_PLANNING_RUN_TIMEOUT_MS = 900_000;
 export const DEFAULT_CODING_RUN_TIMEOUT_MS = 7_200_000;
 export const DEFAULT_RELEASE_RUN_TIMEOUT_MS = 3_600_000;
-/** Re-exported from @aico/shared (A-7: the API reports the same default limit the worker enforces). */
-export { DEFAULT_DAILY_LIMIT_USD, DEFAULT_RUN_BUDGET_USD };
 /**
  * A job that is claimed although its project is paused (it came due anyway, e.g. enqueued just before the pause
  * committed) goes back in line this far ahead, its attempt refunded (REQ-4). Contrast PAUSED_JOB_DEFER_MS (1 h):
  * the park applied to every waiting job of a project when it is paused, undone by resume.
  */
 export const PAUSED_CLAIM_RETRY_MS = 30_000;
-/** A start that raced an organization limit being set is retried this soon (sec S1). */
-export const LIMIT_RACE_DEFER_MS = 2_000;
 
 const TX_OPTIONS = { timeout: 15_000, maxWait: 10_000 } as const;
 const LEASE_EXPIRED_MESSAGE = 'The worker running this attempt stopped responding (lease expired); the task will be retried.';
@@ -179,7 +178,7 @@ interface StoredArtifact {
   sizeBytes: number;
 }
 
-/** A run that passed eligibility and budget checks and is ready for the model call. */
+/** A run that passed eligibility, provider and usage-window checks and is ready for the model call. */
 export interface StartedRun {
   kind: 'started';
   runId: string;
@@ -193,10 +192,10 @@ export interface StartedRun {
   agentConfigVersionId: string;
   role: AgentRole;
   model: string;
+  /** Phase 7: the provider of the run's configuration (its transport, REQ-16). */
+  provider: ModelProvider;
   systemInstructions: string;
   maxTokensPerRun: number | null;
-  dailyLimitUsd: string | null;
-  budgetUsd: string;
   handoff: TaskHandoff;
   /** Latest artifact of each succeeded dependency, in planning precedence order (REQ-9). */
   inputArtifacts: InputArtifactRef[];
@@ -274,7 +273,7 @@ export type ProcessOutcome =
 export class Orchestrator {
   readonly queue: string;
   private readonly prisma: PrismaClient;
-  private readonly transport: ModelTransport;
+  private readonly transports: TransportSet;
   private readonly artifactStore: ArtifactStore;
   private readonly logger: Logger;
   private readonly options: OrchestratorOptions;
@@ -288,14 +287,12 @@ export class Orchestrator {
   /** Null when the worker is not configured for releases (Phase 6). */
   readonly releases: ReleasePipeline | null;
   private readonly releaseRunTimeoutMs: number;
-  private readonly defaultRunBudgetUsd: string;
-  private readonly defaultDailyLimitUsd: string | null;
   private projectTemplateSummary: ProjectTemplateSummary | null | undefined;
 
   constructor(options: OrchestratorOptions) {
     this.options = options;
     this.prisma = options.prisma;
-    this.transport = options.transport;
+    this.transports = isTransportSet(options.transport) ? options.transport : singleTransport(options.transport);
     this.artifactStore = options.artifactStore;
     this.logger = options.logger;
     this.queue = options.queue;
@@ -304,23 +301,11 @@ export class Orchestrator {
     this.runTimeoutMs = options.runTimeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
     this.planningRunTimeoutMs = options.planningRunTimeoutMs ?? DEFAULT_PLANNING_RUN_TIMEOUT_MS;
     this.codingRunTimeoutMs = options.codingRunTimeoutMs ?? DEFAULT_CODING_RUN_TIMEOUT_MS;
-    this.defaultRunBudgetUsd = options.defaultRunBudgetUsd ?? DEFAULT_RUN_BUDGET_USD;
-    this.defaultDailyLimitUsd = options.defaultDailyLimitUsd === undefined ? DEFAULT_DAILY_LIMIT_USD : options.defaultDailyLimitUsd;
-    this.engineering = options.engineering
-      ? new EngineeringPipeline(options.prisma, options.artifactStore, options.logger, options.engineering, {
-          defaultRunBudgetUsd: this.defaultRunBudgetUsd,
-          defaultDailyLimitUsd: this.defaultDailyLimitUsd,
-          enforceOrganizationLimit: (organizationId, calls) => this.enforceOrganizationLimit(organizationId, { calls: [...calls] }),
-        })
-      : null;
+    this.engineering = options.engineering ? new EngineeringPipeline(options.prisma, options.artifactStore, options.logger, options.engineering) : null;
     this.releaseRunTimeoutMs = options.releaseRunTimeoutMs ?? DEFAULT_RELEASE_RUN_TIMEOUT_MS;
     this.releases =
       options.engineering && options.release
-        ? new ReleasePipeline(options.prisma, options.artifactStore, options.logger, options.engineering, options.release, {
-            defaultRunBudgetUsd: this.defaultRunBudgetUsd,
-            defaultDailyLimitUsd: this.defaultDailyLimitUsd,
-            enforceOrganizationLimit: (organizationId, calls) => this.enforceOrganizationLimit(organizationId, { calls: [...calls] }),
-          })
+        ? new ReleasePipeline(options.prisma, options.artifactStore, options.logger, options.engineering, options.release)
         : null;
   }
 
@@ -435,7 +420,7 @@ export class Orchestrator {
       result = this.releases
         ? await this.releases.run(
             { runId: started.runId, traceId: started.traceId, organizationId: started.organizationId, projectId: started.projectId, taskId: started.taskId, attempt: started.attempt, timeoutMs: this.releaseRunTimeoutMs },
-            this.transport,
+            this.transports,
             controller.signal,
           )
         : {
@@ -617,21 +602,20 @@ export class Orchestrator {
           attempt: started.attempt,
           role: started.role as CodingRole,
           model: started.model,
+          provider: started.provider,
           systemInstructions: started.systemInstructions,
-          budgetUsd: started.budgetUsd,
           handoff: loaded.handoff,
           acceptanceContext,
           timeoutMs: this.runTimeoutMsFor(started.role, schemaId),
           agentId: started.agentId,
           agentConfigVersionId: started.agentConfigVersionId,
-          dailyLimitUsd: started.dailyLimitUsd,
           policy: started.policy,
           reviewers: started.reviewers,
           resume: started.resume,
           testCases: loaded.testCases,
           testCasesTruncated: loaded.testCasesTruncated,
         },
-        this.transport,
+        this.transports,
         signal,
       );
       return { result, acceptanceContext, preflightBudget: null, engineering: outcome };
@@ -643,8 +627,8 @@ export class Orchestrator {
       role: started.role,
       systemInstructions: started.systemInstructions,
       model: started.model,
-      transport: this.transport,
-      maxBudgetUsd: started.budgetUsd,
+      provider: started.provider,
+      transport: this.transports.forProvider(started.provider),
       timeoutMs: this.runTimeoutMsFor(started.role, schemaId),
       signal,
       // S5-4: the QA test plan is given to coding runs and reviewers: a secret value in it gets the corrective call.
@@ -748,23 +732,7 @@ export class Orchestrator {
         await finishJob(tx, job.id, 'dead', 'Task not found');
         return { kind: 'skipped' as const };
       }
-      // With an organization limit, run starts of the organization serialize on its row (taken before the project,
-      // keeping organization → project order), so each sees the others' spend and running runs (sec M3). Without
-      // one, no organization lock is taken (perf F2).
-      const orgPeek = await tx.organization.findUniqueOrThrow({ where: { id: job.organizationId }, select: { dailyCostLimitUsd: true } });
-      const orgLocked = orgPeek.dailyCostLimitUsd !== null;
-      if (orgLocked) await lockOrganizationRow(tx, job.organizationId);
       await lockProject(tx, ref.projectId);
-      // A limit set between the unlocked peek and here would let this start skip the serialization above, and the
-      // organization lock cannot be taken now (after the project). Put the job back briefly, attempt refunded; the
-      // next claim takes the locks in order (sec S1).
-      if (!orgLocked) {
-        const recheck = await tx.organization.findUniqueOrThrow({ where: { id: job.organizationId }, select: { dailyCostLimitUsd: true } });
-        if (recheck.dailyCostLimitUsd !== null) {
-          await requeueJob(tx, job.id, { delayMs: LIMIT_RACE_DEFER_MS, refundAttempt: true });
-          return { kind: 'deferred' as const };
-        }
-      }
       const task = await tx.task.findUniqueOrThrow({
         where: { id: job.taskId },
         include: { project: true, assignee: { include: { currentConfigVersion: true } } },
@@ -816,7 +784,8 @@ export class Orchestrator {
             idempotencyKey: taskIdempotencyKey(task.id),
             traceId,
             model: config.model,
-            transport: this.transport.name,
+            transport: this.transports.forProvider(config.provider).name,
+            provider: config.provider,
             status: 'running',
             startedAt: now,
             runTimeoutSeconds: Math.round(this.releaseRunTimeoutMs / 1000),
@@ -824,7 +793,7 @@ export class Orchestrator {
         });
         await transitionTask(tx, task.id, 'queued', 'running', { attempts: attempt });
         await writeEvents(tx, { organizationId: task.organizationId, runId: run.id, traceId }, [
-          { type: 'run.started', payload: { attempt, jobAttempt: job.attempts, agentConfigVersionId: config.id, model: config.model, transport: this.transport.name } },
+          { type: 'run.started', payload: { attempt, jobAttempt: job.attempts, agentConfigVersionId: config.id, model: config.model, provider: config.provider, transport: this.transports.forProvider(config.provider).name } },
         ]);
         return {
           kind: 'started' as const,
@@ -839,10 +808,9 @@ export class Orchestrator {
           agentConfigVersionId: config.id,
           role: task.assigneeRole,
           model: config.model,
+          provider: config.provider,
           systemInstructions: '',
           maxTokensPerRun: null,
-          dailyLimitUsd: null,
-          budgetUsd: '0',
           handoff: {
             handoffId: run.id,
             organizationId: task.organizationId,
@@ -856,7 +824,7 @@ export class Orchestrator {
             requiredInputs: {},
             expectedOutput: { schemaId: 'engineer.code_change', schemaVersion: 1 },
             acceptanceCriteria: task.acceptanceCriteria,
-            limits: { maxIterations: 0, timeoutSeconds: Math.round(this.releaseRunTimeoutMs / 1000), maxTokens: null, maxCostUsd: '0' },
+            limits: { maxIterations: 0, timeoutSeconds: Math.round(this.releaseRunTimeoutMs / 1000), maxTokens: null },
             idempotencyKey: taskIdempotencyKey(task.id),
           },
           inputArtifacts: [],
@@ -888,7 +856,8 @@ export class Orchestrator {
         idempotencyKey: taskIdempotencyKey(task.id),
         traceId,
         model: config.model,
-        transport: this.transport.name,
+        transport: this.transports.forProvider(config.provider).name,
+        provider: config.provider,
       };
       const now = new Date();
 
@@ -914,68 +883,35 @@ export class Orchestrator {
         return { kind: 'finished' as const };
       }
 
-      // Organization daily limit (REQ-16): checked first; the agent is not at fault, so it is not suspended.
-      const organization = await tx.organization.findUniqueOrThrow({ where: { id: task.organizationId }, select: { dailyCostLimitUsd: true, qualityPolicy: true } });
-      const orgLimit = organization.dailyCostLimitUsd;
-      const orgSpent = orgLimit === null ? null : await orgSpentTodayUsd(tx, task.organizationId);
-      // Concurrent in-flight runs share what the organization limit leaves instead of each being granted all of it.
-      // Top-level runs only (A-27): nested review runs recompute their own caps.
-      const runningInOrg = orgLimit === null ? 0 : await tx.agentRun.count({ where: { organizationId: task.organizationId, status: 'running', parentRunId: null } });
-      if (orgLimit !== null && orgSpent !== null && orgLimitReached(orgSpent, orgLimit)) {
+      // Phase 7 (A-1): a coding run on a provider that cannot be given a workspace (Codex) fails at once, not retryable,
+      // with no model call; retrying won't help until the agent moves to another provider.
+      const coding = schemaId === CODING_SCHEMA && isCodingRole(task.assigneeRole);
+      if (coding && !providerSupportsWorkspace(config.provider, 'edit')) {
+        const message = 'Codex agents can’t read or change code yet on this computer, so no model call was made. Move the agent to a Claude model with a new version, then retry the task.';
         const run = await tx.agentRun.create({
-          data: {
-            ...runBase,
-            status: 'budget_exceeded',
-            startedAt: now,
-            finishedAt: now,
-            failureMessage: "The organization's daily cost limit was already reached; no model call was made.",
-            retryable: false,
-          },
+          data: { ...runBase, status: 'failed', startedAt: now, finishedAt: now, failureCategory: 'policy_violation', failureDetail: 'provider_unsupported_for_purpose', failureMessage: message, retryable: false },
         });
         await writeEvents(tx, { organizationId: task.organizationId, runId: run.id, traceId }, [
-          {
-            type: 'budget.blocked',
-            payload: { phase: 'pre', scope: 'organization', spentTodayUsd: orgSpent.toFixed(6), dailyLimitUsd: orgLimit.toFixed(2) },
-          },
-          { type: 'run.finished', payload: { status: 'budget_exceeded', accepted: false } },
+          { type: 'run.finished', payload: { status: 'failed', failureCategory: 'policy_violation', failureDetail: 'provider_unsupported_for_purpose', accepted: false } },
         ]);
-        await blockTask(tx, task.id, 'queued', 'org_budget_exceeded', { attempts: attempt });
-        await finishJob(tx, job.id, 'done');
+        await transitionTask(tx, task.id, 'queued', 'failed', { attempts: attempt });
+        await finishJob(tx, job.id, 'dead', message);
         await resolve();
         return { kind: 'finished' as const };
       }
 
-      const spent = await spentTodayUsd(tx, task.organizationId, agent.id);
-      const limit = effectiveDailyLimit(config.dailyCostLimitUsd, this.defaultDailyLimitUsd);
-      const limitSource = config.dailyCostLimitUsd === null ? 'worker_default' : 'agent';
-      const preBlocked = checkPreCall({ spentTodayUsd: spent, dailyLimitUsd: limit });
-      if (preBlocked) {
-        const run = await tx.agentRun.create({
-          data: {
-            ...runBase,
-            status: 'budget_exceeded',
-            startedAt: now,
-            finishedAt: now,
-            failureMessage: "The agent's daily cost limit was already reached; no model call was made.",
-            retryable: false,
-          },
-        });
-        await writeEvents(tx, { organizationId: task.organizationId, runId: run.id, traceId }, [
-          {
-            type: 'budget.blocked',
-            payload: { phase: 'pre', scope: 'agent', reason: preBlocked, spentTodayUsd: spent.toFixed(6), dailyLimitUsd: limit?.toString() ?? null, limitSource },
-          },
-          { type: 'run.finished', payload: { status: 'budget_exceeded', accepted: false } },
-        ]);
-        await blockTask(tx, task.id, 'queued', 'budget_exceeded', { attempts: attempt });
-        await suspendAgent(tx, { organizationId: task.organizationId, agentId: agent.id, reason: preBlocked, runId: run.id, projectId: task.projectId });
-        await finishJob(tx, job.id, 'done');
-        await resolve();
-        return { kind: 'finished' as const };
+      // Phase 7 (REQ-43): the claim skipped exhausted providers, but the window may have run out since: put the job back
+      // until the reset (plus jitter), attempt refunded, no run row.
+      const exhausted = await exhaustedProviders(tx);
+      const assigneeExhaustion = exhausted.get(config.provider);
+      if (assigneeExhaustion) {
+        await requeueJob(tx, job.id, { delayMs: 0, runAfter: deferralRunAfter(assigneeExhaustion.resetsAt, now), refundAttempt: true });
+        return { kind: 'deferred' as const };
       }
+
+      const organization = await tx.organization.findUniqueOrThrow({ where: { id: task.organizationId }, select: { qualityPolicy: true } });
 
       // ---- Phase 5 coding runs: the policy snapshot, a resumable quality gate, and the reviewer preflight. ----
-      const coding = schemaId === CODING_SCHEMA && isCodingRole(task.assigneeRole);
       let policy: QualityPolicy = qualityPolicySchema.safeParse(organization.qualityPolicy).data ?? DEFAULT_QUALITY_POLICY;
       let resume: StartedRun['resume'] = null;
       let reviewers: StartedRun['reviewers'] = {};
@@ -986,8 +922,26 @@ export class Orchestrator {
           resume = { pullRequestId: resumable.pullRequestId, finalAttempt: job.attempts >= job.maxAttempts };
           policy = resumable.policy ?? policy;
         } else {
-          const picked = await this.pickReviewers(tx, { organizationId: task.organizationId, assigneeAgentId: agent.id, policy });
-          if (picked === null) {
+          const picked = await this.pickReviewers(tx, { organizationId: task.organizationId, assigneeAgentId: agent.id, policy, exhausted });
+          if (picked.kind === 'exhausted') {
+            // REQ-44: every eligible reviewer of a required review is on an exhausted provider: wait for the earliest reset.
+            await requeueJob(tx, job.id, { delayMs: 0, runAfter: deferralRunAfter(picked.until, now), refundAttempt: true });
+            return { kind: 'deferred' as const };
+          }
+          if (picked.kind === 'unsupported') {
+            const message = 'Codex agents can’t review code yet on this computer, so no model call was made. Move the reviewer to a Claude model with a new version, then retry the task.';
+            const run = await tx.agentRun.create({
+              data: { ...runBase, status: 'failed', startedAt: now, finishedAt: now, failureCategory: 'policy_violation', failureDetail: 'provider_unsupported_for_purpose', failureMessage: message, retryable: false },
+            });
+            await writeEvents(tx, { organizationId: task.organizationId, runId: run.id, traceId }, [
+              { type: 'run.finished', payload: { status: 'failed', failureCategory: 'policy_violation', failureDetail: 'provider_unsupported_for_purpose', accepted: false } },
+            ]);
+            await transitionTask(tx, task.id, 'queued', 'failed', { attempts: attempt });
+            await finishJob(tx, job.id, 'dead', message);
+            await resolve();
+            return { kind: 'finished' as const };
+          }
+          if (picked.kind === 'missing') {
             const run = await tx.agentRun.create({
               data: {
                 ...runBase,
@@ -996,7 +950,7 @@ export class Orchestrator {
                 finishedAt: now,
                 failureCategory: 'policy_violation',
                 failureDetail: 'review_unavailable',
-                failureMessage: 'A required reviewer (an enabled SECURITY or QA agent under its daily limit) is not available; no model call was made.',
+                failureMessage: 'A required reviewer (an enabled SECURITY or QA agent) is not available; no model call was made.',
                 retryable: false,
               },
             });
@@ -1008,7 +962,7 @@ export class Orchestrator {
             await resolve();
             return { kind: 'finished' as const };
           }
-          reviewers = picked;
+          reviewers = picked.reviewers;
         }
       }
 
@@ -1016,20 +970,10 @@ export class Orchestrator {
         data: { ...runBase, status: 'running', startedAt: now, runTimeoutSeconds: Math.round(this.runTimeoutMsFor(task.assigneeRole, schemaId) / 1000) },
       });
       await transitionTask(tx, task.id, 'queued', 'running', { attempts: attempt });
-      const budgetUsd = runBudgetUsd({
-        spentTodayUsd: spent,
-        dailyLimitUsd: config.dailyCostLimitUsd,
-        defaultRunBudgetUsd: this.defaultRunBudgetUsd,
-        defaultDailyLimitUsd: this.defaultDailyLimitUsd,
-        orgRemainingUsd:
-          orgLimit !== null && orgSpent !== null
-            ? orgLimit.minus(orgSpent).dividedBy(runningInOrg + 1).toDecimalPlaces(6, Prisma.Decimal.ROUND_DOWN)
-            : null,
-      });
       await writeEvents(tx, { organizationId: task.organizationId, runId: run.id, traceId }, [
         {
           type: 'run.started',
-          payload: { attempt, jobAttempt: job.attempts, agentConfigVersionId: config.id, model: config.model, transport: this.transport.name, maxBudgetUsd: budgetUsd },
+          payload: { attempt, jobAttempt: job.attempts, agentConfigVersionId: config.id, model: config.model, provider: config.provider, transport: runBase.transport },
         },
       ]);
 
@@ -1040,7 +984,6 @@ export class Orchestrator {
         agentConfigVersionId: config.id,
         schemaId,
         maxTokens: config.maxTokensPerRun,
-        budgetUsd,
       });
       return {
         kind: 'started' as const,
@@ -1054,10 +997,9 @@ export class Orchestrator {
         agentConfigVersionId: config.id,
         role: task.assigneeRole,
         model: config.model,
+        provider: config.provider,
         systemInstructions: config.systemInstructions,
         maxTokensPerRun: config.maxTokensPerRun,
-        dailyLimitUsd: limit?.toString() ?? null,
-        budgetUsd,
         handoff,
         inputArtifacts,
         policy,
@@ -1093,34 +1035,43 @@ export class Orchestrator {
 
   /**
    * The reviewer preflight (REQ-32): for each review the policy enables, the oldest usable SECURITY or QA agent of the
-   * organization (enabled, not archived or suspended, configured, under its daily limit), preferring one that is not the
-   * task's assignee (spec A-4). Null when a required reviewer is missing.
+   * organization (enabled, not archived or suspended, configured), preferring one that is not the task's assignee (spec
+   * A-4). Phase 7: no dollar filter; only agents whose provider can review (A-1: not Codex), and among them one whose
+   * provider is not exhausted (REQ-44). `exhausted` when every able reviewer of a required review waits for a reset
+   * (until the earliest), `unsupported` when only Codex reviewers exist, `missing` when there is none.
    */
   private async pickReviewers(
     tx: Prisma.TransactionClient,
-    input: { organizationId: string; assigneeAgentId: string; policy: QualityPolicy },
-  ): Promise<StartedRun['reviewers'] | null> {
+    input: { organizationId: string; assigneeAgentId: string; policy: QualityPolicy; exhausted: ReadonlyMap<ModelProvider, ProviderExhaustion> },
+  ): Promise<{ kind: 'picked'; reviewers: StartedRun['reviewers'] } | { kind: 'missing' } | { kind: 'unsupported' } | { kind: 'exhausted'; until: Date }> {
     const picked: StartedRun['reviewers'] = {};
     const wanted: { kind: ReviewKind; role: 'SECURITY' | 'QA' }[] = [];
     if (input.policy.securityReview) wanted.push({ kind: 'security', role: 'SECURITY' });
     if (input.policy.qaReview) wanted.push({ kind: 'qa', role: 'QA' });
+    let waitUntil: Date | null = null;
     for (const { kind, role } of wanted) {
       const candidates = await tx.agent.findMany({
         where: { organizationId: input.organizationId, role, enabled: true, archivedAt: null, suspendedAt: null, currentConfigVersionId: { not: null } },
         orderBy: { id: 'asc' },
-        select: { id: true, currentConfigVersion: { select: { dailyCostLimitUsd: true } } },
+        select: { id: true, currentConfigVersion: { select: { provider: true } } },
       });
-      const usable: string[] = [];
-      for (const candidate of candidates) {
-        const limit = effectiveDailyLimit(candidate.currentConfigVersion?.dailyCostLimitUsd ?? null, this.defaultDailyLimitUsd);
-        const spent = await spentTodayUsd(tx, input.organizationId, candidate.id);
-        if (!checkPreCall({ spentTodayUsd: spent, dailyLimitUsd: limit })) usable.push(candidate.id);
+      if (candidates.length === 0) return { kind: 'missing' };
+      const able = candidates.filter((c) => c.currentConfigVersion && providerSupportsWorkspace(c.currentConfigVersion.provider, 'read'));
+      if (able.length === 0) return { kind: 'unsupported' };
+      const ready = able.filter((c) => !input.exhausted.has(c.currentConfigVersion?.provider ?? 'anthropic'));
+      const choice = ready.find((c) => c.id !== input.assigneeAgentId) ?? ready[0];
+      if (!choice) {
+        const earliest = able
+          .map((c) => input.exhausted.get(c.currentConfigVersion?.provider ?? 'anthropic')?.resetsAt)
+          .filter((d): d is Date => d !== undefined)
+          .sort((a, b) => a.getTime() - b.getTime())[0];
+        if (earliest && (!waitUntil || earliest.getTime() > waitUntil.getTime())) waitUntil = earliest;
+        continue;
       }
-      const choice = usable.find((id) => id !== input.assigneeAgentId) ?? usable[0];
-      if (!choice) return null;
-      picked[kind] = { agentId: choice };
+      picked[kind] = { agentId: choice.id };
     }
-    return picked;
+    if (waitUntil) return { kind: 'exhausted', until: waitUntil };
+    return { kind: 'picked', reviewers: picked };
   }
 
   private async buildHandoff(
@@ -1132,7 +1083,6 @@ export class Orchestrator {
       agentConfigVersionId: string;
       schemaId: AgentOutputSchemaId;
       maxTokens: number | null;
-      budgetUsd: string;
     },
   ): Promise<{ handoff: TaskHandoff; inputArtifacts: InputArtifactRef[]; testPlan: InputArtifactRef | null }> {
     const { task } = input;
@@ -1264,7 +1214,6 @@ export class Orchestrator {
         maxIterations: MAX_MODEL_CALLS,
         timeoutSeconds: Math.round(this.runTimeoutMsFor(task.assigneeRole, input.schemaId) / 1000),
         maxTokens: input.maxTokens,
-        maxCostUsd: input.budgetUsd,
       },
       idempotencyKey: taskIdempotencyKey(task.id),
     };
@@ -1278,9 +1227,7 @@ export class Orchestrator {
   async completeRun(job: ClaimedJob, started: StartedRun, executed: ExecutedRun): Promise<ProcessOutcome> {
     const { result } = executed;
     const { result: checked, stored } = await this.prepareAcceptance(started, result, executed.acceptanceContext, executed.engineering);
-    const outcome = await this.recordCompletion(job, started, checked, stored, executed.preflightBudget, executed.engineering);
-    if (result.calls.length > 0) await this.enforceOrganizationLimit(started.organizationId, result);
-    return outcome;
+    return this.recordCompletion(job, started, checked, stored, executed.preflightBudget, executed.engineering);
   }
 
   /**
@@ -1392,6 +1339,7 @@ export class Orchestrator {
             runId: started.runId,
             agentId: started.agentId,
             agentConfigVersionId: started.agentConfigVersionId,
+            provider: call.provider,
             model: call.model,
             transport: call.transport,
             inputTokens: call.usage.inputTokens,
@@ -1404,6 +1352,8 @@ export class Orchestrator {
         });
       }
       await writeEvents(tx, eventCtx, runtimeEvents(result.events));
+      // REQ-50: a completed model call ends a run of usage-window deferrals.
+      if (held && result.calls.length > 0) await resetJobDeferrals(tx, job.id);
 
       const task = await tx.task.findUniqueOrThrow({ where: { id: started.taskId } });
       const run = await tx.agentRun.findUniqueOrThrow({ where: { id: started.runId } });
@@ -1419,16 +1369,14 @@ export class Orchestrator {
       const finished = (payload: Record<string, unknown>) => writeEvents(tx, eventCtx, [{ type: 'run.finished', payload }]);
       const resolve = () => resolveProject(tx, { projectId: started.projectId, queue: this.queue });
 
-      // Post-call budget check on every path that paid for a model call (normal, cancelled, late), after the cost
-      // above is recorded, so spend from a run that is not accepted still suspends an agent that went over.
+      // Post-call token check on every path that made a model call (normal, cancelled, late), after the cost above is
+      // recorded, so a run that is not accepted still suspends an agent that went over its tokens-per-run limit.
       let budgetReason: Awaited<ReturnType<typeof checkPostCall>> = null;
       let budgetPayload: Record<string, unknown> = {};
       if (result.calls.length > 0) {
         const runTokens = result.calls.reduce((sum, call) => sum + totalTokens(call.usage), 0);
-        const spent = await spentTodayUsd(tx, started.organizationId, started.agentId);
-        const limit = started.dailyLimitUsd === null ? null : new Prisma.Decimal(started.dailyLimitUsd);
-        budgetReason = checkPostCall({ runTokens, maxTokensPerRun: started.maxTokensPerRun, spentTodayUsd: spent, dailyLimitUsd: limit });
-        budgetPayload = { runTokens, maxTokensPerRun: started.maxTokensPerRun, spentTodayUsd: spent.toFixed(6), dailyLimitUsd: started.dailyLimitUsd };
+        budgetReason = checkPostCall({ runTokens, maxTokensPerRun: started.maxTokensPerRun });
+        budgetPayload = { runTokens, maxTokensPerRun: started.maxTokensPerRun };
       } else if (preflightBudget) {
         budgetReason = 'max_tokens_per_run';
         budgetPayload = { estimatedTokens: preflightBudget.estimatedTokens, maxTokensPerRun: started.maxTokensPerRun };
@@ -1516,9 +1464,7 @@ export class Orchestrator {
           status: 'budget_exceeded',
           failureMessage: preflightBudget
             ? `The prompt is about ${preflightBudget.estimatedTokens} tokens, over the agent's limit of ${started.maxTokensPerRun} per run; no model call was made.`
-            : budgetReason === 'max_tokens_per_run'
-              ? `The run used ${String(budgetPayload.runTokens)} tokens, over the agent's limit of ${started.maxTokensPerRun}.`
-              : 'The run pushed the agent over its daily cost limit.',
+            : `The run used ${String(budgetPayload.runTokens)} tokens, over the agent's limit of ${started.maxTokensPerRun}.`,
           retryable: false,
         });
         await blockTask(tx, task.id, 'running', 'budget_exceeded');
@@ -1529,7 +1475,53 @@ export class Orchestrator {
         return 'budget_exceeded';
       }
 
-      // Phase 5 (REQ-32, REQ-41): a reviewer or the organization could not pay: the task is blocked, not retried.
+      // Phase 7 (REQ-45, REQ-46): the provider's usage window was exhausted during the run (the call or a nested review).
+      // Never a failure: the run ends deferred, the task goes back in line with its attempt refunded, the job waits for the
+      // reset plus jitter with its attempt refunded. After USAGE_DEFERRAL.maxConsecutiveDeferrals signal deferrals with no
+      // completed call, the next one fails retryable (REQ-50: a misclassified signal cannot loop forever).
+      if (result.status === 'deferred') {
+        const deferral = result.deferral ?? { provider: started.provider, window: null, resetsAt: null, limitType: null };
+        const prior = await jobDeferrals(tx, job.id);
+        if (prior >= USAGE_DEFERRAL.maxConsecutiveDeferrals) {
+          const message = `${MODEL_PROVIDER_LABELS[deferral.provider]} kept reporting its usage limit as reached; the run failed so it cannot wait forever.`;
+          const retry = locked !== null && locked.attempts < locked.maxAttempts;
+          await finishRun({ status: 'failed', failureCategory: 'model_error', failureMessage: message, retryable: true });
+          await finished({ status: 'failed', failureCategory: 'model_error', accepted: false, retry, deferrals: prior });
+          if (retry) {
+            await transitionTask(tx, task.id, 'running', 'queued');
+            await requeueJob(tx, job.id, { delayMs: backoffMs(locked.attempts), lastError: message, deferrals: 'reset' });
+            return 'retry';
+          }
+          await transitionTask(tx, task.id, 'running', 'failed');
+          await finishJob(tx, job.id, 'dead', message);
+          await resolve();
+          return 'failed';
+        }
+        const runAfter = deferralRunAfter(deferral.resetsAt, new Date());
+        await finishRun({
+          status: 'deferred',
+          failureCategory: 'provider_rate_limited',
+          failureMessage: (result.failure?.message ?? 'The usage window was exhausted.').slice(0, 500),
+          retryable: true,
+          failureDetail: null,
+          guardrailReasons: [],
+          failedStep: null,
+          ...deferralFields(deferral),
+        });
+        await writeEvents(tx, eventCtx, [
+          {
+            type: 'run.deferred',
+            payload: { provider: deferral.provider, window: deferral.window, resetsAt: deferral.resetsAt?.toISOString() ?? null, runAfter: runAfter.toISOString(), limitType: deferral.limitType },
+          },
+        ]);
+        // Q-3: a deferred run spends no attempt: the task's counter goes back, and so does the job's.
+        await transitionTask(tx, task.id, 'running', 'queued', { attempts: Math.max(0, started.attempt - 1) });
+        await requeueJob(tx, job.id, { delayMs: 0, runAfter, refundAttempt: true, lastError: 'Waiting for a usage window to reset', deferrals: 'increment' });
+        await finished({ status: 'deferred', accepted: false, provider: deferral.provider, window: deferral.window });
+        return 'deferred';
+      }
+
+      // Phase 5 (REQ-32, REQ-41): a required reviewer was unusable: the task is blocked, not retried.
       if (result.status !== 'succeeded' && result.status !== 'cancelled' && engineering?.block) {
         const failure = result.failure ?? { category: 'tool_error' as const, message: 'A required reviewer was unavailable.', retryable: false };
         await finishRun({ status: 'failed', failureCategory: failure.category, failureMessage: failure.message, retryable: false, failureDetail: 'review_unavailable' });
@@ -1628,55 +1620,6 @@ export class Orchestrator {
     }, TX_OPTIONS);
     log.info({ outcome, status: result.status, calls: result.calls.length, failure: result.failure?.category }, 'Run finished');
     return outcome;
-  }
-
-  /**
-   * After a paid run commits (REQ-17, C-6): when the organization's spend has reached its daily limit, pause every
-   * active project of the organization (audited, system actor) and notify `budget.org_limit`. A separate
-   * transaction taking organization → projects in id order, so it never takes the organization lock after a
-   * project lock. The crossing run's output was already accepted (A-17). If the worker dies before this runs, the
-   * pre-call check still contains spend.
-   */
-  async enforceOrganizationLimit(organizationId: string, result: Pick<AgentRunResult, 'calls'>): Promise<number> {
-    // No limit: nothing to enforce and no organization lock taken (perf F2).
-    const peek = await this.prisma.organization.findUniqueOrThrow({ where: { id: organizationId }, select: { dailyCostLimitUsd: true } });
-    if (peek.dailyCostLimitUsd === null) return 0;
-    return this.prisma.$transaction(async (tx) => {
-      await lockOrganizationRow(tx, organizationId);
-      // Re-read under the lock: the limit may have changed since the peek.
-      const organization = await tx.organization.findUniqueOrThrow({ where: { id: organizationId }, select: { dailyCostLimitUsd: true } });
-      const limit = organization.dailyCostLimitUsd;
-      if (limit === null) return 0;
-      const spent = await orgSpentTodayUsd(tx, organizationId);
-      if (!orgLimitReached(spent, limit)) return 0;
-      const runCost = result.calls.reduce((sum, call) => sum.plus(call.costUsd), new Prisma.Decimal(0));
-      const crossing = !orgLimitReached(spent.minus(runCost), limit);
-      const active = await tx.$queryRaw<{ id: string; name: string }[]>`
-        SELECT id, name FROM "Project" WHERE "organizationId" = ${organizationId}::uuid AND status = 'active'
-        ORDER BY id FOR NO KEY UPDATE`;
-      const now = new Date();
-      for (const project of active) {
-        const { count } = await tx.project.updateMany({
-          where: { id: project.id, status: 'active' },
-          data: { status: 'paused', pausedAt: now, pausedById: null, pausedReason: 'org_budget_exceeded' },
-        });
-        if (count === 0) continue;
-        await setQueuedJobsRunAfter(tx, { organizationId, projectId: project.id, delayMs: PAUSED_JOB_DEFER_MS });
-        await tx.auditLog.create({
-          data: {
-            organizationId,
-            actorUserId: null,
-            action: AUDIT_ACTIONS.PROJECT_PAUSED,
-            targetType: 'project',
-            targetId: project.id,
-            metadata: { name: project.name, reason: 'org_daily_limit', spentTodayUsd: spent.toFixed(6), limitUsd: limit.toFixed(2) },
-          },
-        });
-      }
-      if (crossing || active.length > 0) await notifyLiveEvent(tx, { organizationId, type: 'budget.org_limit', status: 'reached' });
-      if (active.length > 0) this.logger.warn({ organizationId, paused: active.length }, 'Organization daily limit reached; paused active projects');
-      return active.length;
-    }, TX_OPTIONS);
   }
 
   /** Closes runs whose worker lost its lease and puts their jobs back in line (or dead-letters the last attempt). */

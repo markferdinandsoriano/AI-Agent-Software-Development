@@ -1,12 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { Prisma } from '@aico/database';
 import { backoffMs } from './backoff.ts';
-import { budgetState, checkPostCall, checkPreCall, effectiveDailyLimit, orgLimitReached, runBudgetUsd } from './budget.ts';
+import { checkPostCall } from './budget.ts';
 import { planDelegations } from './delegation.ts';
 import { deriveProjectStatus } from './project-status.ts';
 import { assertTaskTransition, canTransitionTask } from './state-machine.ts';
-
-const D = (value: string) => new Prisma.Decimal(value);
 
 describe('backoffMs', () => {
   it('is min(2^attempt × 5 s, 5 min)', () => {
@@ -14,57 +11,11 @@ describe('backoffMs', () => {
   });
 });
 
-describe('budget checks', () => {
-  it('blocks before the call when today’s spend has reached the limit (>=)', () => {
-    expect(checkPreCall({ spentTodayUsd: D('1.00'), dailyLimitUsd: D('1.00') })).toBe('daily_cost_limit');
-    expect(checkPreCall({ spentTodayUsd: D('0.999999'), dailyLimitUsd: D('1.00') })).toBeNull();
-    expect(checkPreCall({ spentTodayUsd: D('99'), dailyLimitUsd: null })).toBeNull();
-    expect(effectiveDailyLimit(null, '5.00')?.toFixed(2)).toBe('5.00');
-    expect(effectiveDailyLimit(D('2'), '5.00')?.toFixed(2)).toBe('2.00');
-  });
-
-  it('flags a run over its token limit or a day pushed over its cost limit', () => {
-    const base = { runTokens: 100, maxTokensPerRun: 100, spentTodayUsd: D('1.00'), dailyLimitUsd: D('1.00') };
-    expect(checkPostCall(base)).toBeNull();
-    expect(checkPostCall({ ...base, runTokens: 101 })).toBe('max_tokens_per_run');
-    expect(checkPostCall({ ...base, spentTodayUsd: D('1.000001') })).toBe('daily_cost_limit');
-    expect(checkPostCall({ runTokens: 10 ** 9, maxTokensPerRun: null, spentTodayUsd: D('5'), dailyLimitUsd: null })).toBeNull();
-  });
-
-  it('caps the transport at the remaining daily budget, or the default when there is no limit', () => {
-    expect(runBudgetUsd({ spentTodayUsd: D('0.25'), dailyLimitUsd: D('1.00'), defaultRunBudgetUsd: '0.50' })).toBe('0.750000');
-    expect(runBudgetUsd({ spentTodayUsd: D('0.25'), dailyLimitUsd: null, defaultRunBudgetUsd: '0.50' })).toBe('0.500000');
-    // Without an agent limit, the worker default daily limit still bounds the cap.
-    expect(
-      runBudgetUsd({ spentTodayUsd: D('4.80'), dailyLimitUsd: null, defaultRunBudgetUsd: '0.50', defaultDailyLimitUsd: '5.00' }),
-    ).toBe('0.200000');
-    // Decimal, not float: 0.3 - 0.1 is exactly 0.2.
-    expect(runBudgetUsd({ spentTodayUsd: D('0.1'), dailyLimitUsd: D('0.3'), defaultRunBudgetUsd: '0.50' })).toBe('0.200000');
-  });
-
-  it('bounds the transport cap by what the organization limit leaves (REQ-18)', () => {
-    const base = { spentTodayUsd: D('0.25'), dailyLimitUsd: D('1.00'), defaultRunBudgetUsd: '0.50' };
-    expect(runBudgetUsd({ ...base, orgRemainingUsd: D('0.1') })).toBe('0.100000');
-    expect(runBudgetUsd({ ...base, orgRemainingUsd: D('5') })).toBe('0.750000');
-    expect(runBudgetUsd({ ...base, orgRemainingUsd: null })).toBe('0.750000');
-    expect(runBudgetUsd({ ...base, orgRemainingUsd: D('-1') })).toBe('0.000000');
-  });
-
-  it('blocks before the call when the organization spend reached its limit, never without a limit', () => {
-    expect(orgLimitReached(D('10'), D('10.00'))).toBe(true);
-    expect(orgLimitReached(D('9.999999'), D('10.00'))).toBe(false);
-    expect(orgLimitReached(D('1000'), null)).toBe(false);
-    expect(orgLimitReached(D('10'), D('10'))).toBe(true);
-    expect(orgLimitReached(D('9'), null)).toBe(false);
-  });
-
-  it('classifies spend against a limit as ok, near (80%) or over', () => {
-    expect(budgetState(D('0'), D('5'))).toBe('ok');
-    expect(budgetState(D('3.999999'), D('5'))).toBe('ok');
-    expect(budgetState(D('4'), D('5'))).toBe('near');
-    expect(budgetState(D('5'), D('5'))).toBe('over');
-    expect(budgetState(D('100'), null)).toBe('ok');
-    expect(budgetState(D('0'), D('0'))).toBe('over');
+describe('the run size guard (Phase 7: no dollar checks, REQ-5)', () => {
+  it('flags only a run over its token limit', () => {
+    expect(checkPostCall({ runTokens: 100, maxTokensPerRun: 100 })).toBeNull();
+    expect(checkPostCall({ runTokens: 101, maxTokensPerRun: 100 })).toBe('max_tokens_per_run');
+    expect(checkPostCall({ runTokens: 10 ** 9, maxTokensPerRun: null })).toBeNull();
   });
 });
 

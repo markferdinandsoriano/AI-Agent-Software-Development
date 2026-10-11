@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { FAKE_OUTPUTS, type FakeResponder } from '@aico/agent-runtime';
 import { FilesystemArtifactStore } from '@aico/artifact-store';
-import type { AgentRole, Prisma, PrismaClient } from '@aico/database';
+import type { AgentRole, ModelProvider, Prisma, PrismaClient } from '@aico/database';
 import { DEFAULT_RELEASE_POLICY, ROLE_OUTPUT_SCHEMA_IDS, TASK_MAX_ATTEMPTS, taskIdempotencyKey } from '@aico/shared';
 
 /**
@@ -22,7 +22,8 @@ export interface AgentSpec {
   model?: string;
   enabled?: boolean;
   maxTokensPerRun?: number | null;
-  dailyCostLimitUsd?: string | null;
+  /** Phase 7: `openai` agents default to the gpt-5.6-terra model. */
+  provider?: ModelProvider;
 }
 
 export async function createAgent(
@@ -44,12 +45,11 @@ export async function createAgent(
       agentId: agent.id,
       organizationId: ctx.organizationId,
       version: 1,
-      provider: 'anthropic',
-      model: spec.model ?? 'claude-haiku-5-5',
+      provider: spec.provider ?? 'anthropic',
+      model: spec.model ?? (spec.provider === 'openai' ? 'gpt-5.6-terra' : 'claude-haiku-5-5'),
       systemInstructions: `You are the ${spec.role}.`,
       capabilities: [],
       maxTokensPerRun: spec.maxTokensPerRun ?? null,
-      dailyCostLimitUsd: spec.dailyCostLimitUsd ?? null,
       createdById: ctx.userId,
     },
   });
@@ -59,7 +59,6 @@ export async function createAgent(
 export interface OrganizationSpec {
   /** Defaults to false so 2A flows (CEO → BA) run unattended (A-21); approval tests set it to true. */
   requirePlanApproval?: boolean;
-  dailyCostLimitUsd?: string | null;
   /**
    * Phase 6: the release policy is on (a release task after the technical plan). Defaults to false so Phase 2–5 flows
    * complete after their merges; release tests set it to true (or pass a whole policy).
@@ -74,7 +73,6 @@ export async function createOrganization(prisma: PrismaClient, spec: Organizatio
       name: 'Org',
       slug: `org-${suffix}`,
       requirePlanApproval: spec.requirePlanApproval ?? false,
-      dailyCostLimitUsd: spec.dailyCostLimitUsd ?? null,
       releasePolicy: { ...DEFAULT_RELEASE_POLICY, ...(typeof spec.release === 'object' ? spec.release : {}), enabled: typeof spec.release === 'object' ? (spec.release.enabled ?? true) : spec.release === true },
     },
   });
@@ -149,7 +147,7 @@ export async function createProject(
   return { project, task, job };
 }
 
-/** Records spend for an agent today (a finished run of a throwaway project carries the cost record). */
+/** Records API-equivalent cost for an agent today (a finished run of a throwaway project carries the cost record). */
 export async function seedSpend(
   prisma: PrismaClient,
   input: { organizationId: string; userId: string; agentId: string; costUsd: string },

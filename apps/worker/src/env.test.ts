@@ -3,20 +3,20 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
-import { loadWorkerEnv, workerPoolSize } from './env.ts';
-import { createTransport, transportWarning } from './transport.ts';
+import { deprecatedConfigWarnings, loadWorkerEnv, workerPoolSize } from './env.ts';
+import { cliVersionWarnings, createTransports, transportWarning } from './transport.ts';
 
 const base = { DATABASE_URL: 'postgresql://localhost/x' };
 
 describe('loadWorkerEnv', () => {
-  it('applies defaults (fake transport under test, claude-cli otherwise)', () => {
+  it('applies defaults (fake transport under test, cli otherwise)', () => {
     expect(loadWorkerEnv({ ...base, NODE_ENV: 'test' })).toMatchObject({
       WORKER_MODEL_TRANSPORT: 'fake',
       WORKER_CONCURRENCY: 2,
       WORKER_POLL_INTERVAL_MS: 1000,
       CLAUDE_CLI_PATH: 'claude',
-      WORKER_DEFAULT_RUN_BUDGET_USD: '0.50',
-      WORKER_DEFAULT_DAILY_LIMIT_USD: '5.00',
+      CODEX_CLI_PATH: 'codex',
+      WORKER_FAKE_USAGE: '',
       WORKER_RUN_TIMEOUT_SECONDS: 300,
       WORKER_PLANNING_RUN_TIMEOUT_SECONDS: 900,
       WORKER_HEARTBEAT_MS: 30_000,
@@ -26,7 +26,26 @@ describe('loadWorkerEnv', () => {
     });
     expect(loadWorkerEnv({ ...base, NODE_ENV: 'test' }).ARTIFACT_STORE_DIR).toBeUndefined();
     expect(loadWorkerEnv({ ...base, NODE_ENV: 'test' }).WORKER_HEALTH_PORT).toBeUndefined();
-    expect(loadWorkerEnv({ ...base, NODE_ENV: 'development' }).WORKER_MODEL_TRANSPORT).toBe('claude-cli');
+    expect(loadWorkerEnv({ ...base, NODE_ENV: 'development' }).WORKER_MODEL_TRANSPORT).toBe('cli');
+  });
+
+  it('accepts claude-cli as an alias of cli, and the removed dollar variables, each with one warning (REQ-3, REQ-17, AC-3)', () => {
+    const source = { ...base, NODE_ENV: 'development', WORKER_MODEL_TRANSPORT: 'claude-cli', WORKER_DEFAULT_DAILY_LIMIT_USD: '5', WORKER_DEFAULT_RUN_BUDGET_USD: '0.50' };
+    const env = loadWorkerEnv(source);
+    expect(env.WORKER_MODEL_TRANSPORT).toBe('cli');
+    expect(env).not.toHaveProperty('WORKER_DEFAULT_DAILY_LIMIT_USD');
+    const warnings = deprecatedConfigWarnings(source);
+    expect(warnings).toHaveLength(3);
+    expect(warnings.filter((w) => /no longer used/.test(w))).toHaveLength(2);
+    expect(warnings.some((w) => /alias of cli/.test(w))).toBe(true);
+    expect(deprecatedConfigWarnings(base)).toEqual([]);
+  });
+
+  it('accepts WORKER_FAKE_USAGE only with the fake transport and outside production (REQ-30)', () => {
+    expect(loadWorkerEnv({ ...base, NODE_ENV: 'test', WORKER_FAKE_USAGE: 'openai:rate_limited_once:900' }).WORKER_FAKE_USAGE).toBe('openai:rate_limited_once:900');
+    expect(() => loadWorkerEnv({ ...base, NODE_ENV: 'development', WORKER_FAKE_USAGE: 'openai:exhausted' })).toThrow(/WORKER_FAKE_USAGE/);
+    expect(() => loadWorkerEnv({ ...base, NODE_ENV: 'production', WORKER_MODEL_TRANSPORT: 'fake', WORKER_FAKE_USAGE: 'openai:exhausted' })).toThrow(/WORKER_FAKE_USAGE/);
+    expect(() => loadWorkerEnv({ ...base, NODE_ENV: 'test', WORKER_FAKE_USAGE: 'gemini:exhausted' })).toThrow(/WORKER_FAKE_USAGE/);
   });
 
   it('accepts an absolute artifact store root and refuses a relative one or the s3 driver (REQ-16)', () => {
@@ -45,8 +64,6 @@ describe('loadWorkerEnv', () => {
     expect(() => loadWorkerEnv({ ...base, WORKER_CONCURRENCY: '0' })).toThrow(/WORKER_CONCURRENCY/);
     expect(() => loadWorkerEnv({ ...base, WORKER_CONCURRENCY: '9' })).toThrow(/WORKER_CONCURRENCY/);
     expect(loadWorkerEnv({ ...base, WORKER_CONCURRENCY: '8' }).WORKER_CONCURRENCY).toBe(8);
-    expect(() => loadWorkerEnv({ ...base, WORKER_DEFAULT_RUN_BUDGET_USD: 'lots' })).toThrow(/WORKER_DEFAULT_RUN_BUDGET_USD/);
-    expect(() => loadWorkerEnv({ ...base, WORKER_DEFAULT_DAILY_LIMIT_USD: '-1' })).toThrow(/WORKER_DEFAULT_DAILY_LIMIT_USD/);
   });
 
   it('accepts a heartbeat interval from 100 ms to 30 s (cancel latency; e2e uses 500)', () => {
@@ -68,7 +85,7 @@ describe('loadWorkerEnv', () => {
 
   it('refuses the fake transport in production', () => {
     expect(() => loadWorkerEnv({ ...base, NODE_ENV: 'production', WORKER_MODEL_TRANSPORT: 'fake' })).toThrow(/production/);
-    expect(loadWorkerEnv({ ...base, NODE_ENV: 'production' }).WORKER_MODEL_TRANSPORT).toBe('claude-cli');
+    expect(loadWorkerEnv({ ...base, NODE_ENV: 'production' }).WORKER_MODEL_TRANSPORT).toBe('cli');
   });
 });
 
@@ -79,11 +96,16 @@ describe('workerPoolSize', () => {
   });
 });
 
-describe('createTransport', () => {
-  it('builds the configured transport', () => {
-    expect(createTransport(loadWorkerEnv({ ...base, NODE_ENV: 'test' })).name).toBe('fake');
-    expect(createTransport(loadWorkerEnv({ ...base, NODE_ENV: 'development' })).name).toBe('claude-cli');
+describe('createTransports (REQ-16)', () => {
+  it('routes Claude models to claude-cli and Codex models to codex-cli, and fakes both under test', () => {
+    const cli = createTransports(loadWorkerEnv({ ...base, NODE_ENV: 'development' }));
+    expect(cli.forProvider('anthropic').name).toBe('claude-cli');
+    expect(cli.forProvider('openai').name).toBe('codex-cli');
+    const fake = createTransports(loadWorkerEnv({ ...base, NODE_ENV: 'test' }));
+    expect(fake.forProvider('anthropic').name).toBe('fake');
+    expect(fake.forProvider('openai')).toBe(fake.forProvider('anthropic'));
   });
+
 });
 
 describe('worker entry point', () => {
@@ -106,13 +128,20 @@ describe('worker entry point', () => {
 });
 
 describe('transportWarning', () => {
-  it('warns that claude-cli bills the Claude login, with the effective limits', () => {
+  it('warns that cli uses the subscription logins on this machine (no dollar figures)', () => {
     const warning = transportWarning(
-      loadWorkerEnv({ ...base, NODE_ENV: 'development', WORKER_DEFAULT_DAILY_LIMIT_USD: '3.00', WORKER_DEFAULT_RUN_BUDGET_USD: '0.25' }),
+      loadWorkerEnv({ ...base, NODE_ENV: 'development' }),
     );
     expect(warning).toBe(
-      'Model transport is claude-cli: agent runs bill the Claude login on this machine (daily default limit $3.00, per-run cap $0.25). Set WORKER_MODEL_TRANSPORT=fake to run without cost.',
+      'Model transport is cli: agent runs use the Claude and Codex subscription logins on this machine and count against their usage windows. Set WORKER_MODEL_TRANSPORT=fake to run without them.',
     );
+  });
+
+  it('warns about a missing or unverified CLI (REQ-29)', () => {
+    expect(cliVersionWarnings({ claude: '2.1.296', codex: '0.154.0' })).toEqual([]);
+    const warnings = cliVersionWarnings({ claude: null, codex: '0.155.0' });
+    expect(warnings[0]).toMatch(/Claude CLI \(claude\) was not found/);
+    expect(warnings[1]).toMatch(/Codex CLI is 0.155.0/);
   });
 
   it('says nothing for the fake transport', () => {

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
-import { type CallRecord, type ModelTransport, type RunFailure, type RuntimeEvent } from '@aico/agent-runtime';
+import { type RateLimitInfo, type RunFailure, type RuntimeEvent, type TransportSet } from '@aico/agent-runtime';
 import { type ArtifactStore, checkLogStorageKey, phase6StorageKey, uuidv7 } from '@aico/artifact-store';
 import { ensureEnvironmentRow, type Prisma, type PrismaClient } from '@aico/database';
 import { assembleImageContext, buildManifest, CappedLog, logTail } from '@aico/execution-sandbox';
@@ -29,13 +29,15 @@ import {
   qualityPolicySchema,
   RELEASE_IMAGE_MAX_BYTES,
   type ReleasePhase,
+  deferralRunAfter,
+  MODEL_PROVIDER_LABELS,
+  providerSupportsWorkspace,
   type ReleasePolicySnapshot,
   releasePolicySnapshotSchema,
   type ReleaseReviewKind,
   type RunFailureDetail,
   type Severity,
 } from '@aico/shared';
-import { checkPreCall, effectiveDailyLimit } from '../budget.ts';
 import { buildProductionPayload, cycleReleases, readReleasePolicyOf, releaseEnvironmentSlot, releaseScope, reserveEnvironmentSlot } from '../delivery-rules.ts';
 import { describeError } from '../describe-error.ts';
 import type { DeploymentOperations, OperationResult, SmokeOutcome } from '../deployments/operations.ts';
@@ -43,11 +45,11 @@ import { cancelled, Fatal } from '../fatal.ts';
 import { parseTestResults } from '../quality/evidence.ts';
 import { runDependencyAudit } from '../quality/audit-run.ts';
 import type { CheckRunRecord } from '../quality/check-records.ts';
-import { spentTodayUsd } from '../queue.ts';
+import { exhaustedProviders } from '../usage-windows.ts';
 import { createFixTasks, eligibleFixAgents, fixRoleFor } from './fix-rounds.ts';
 import { insertReleaseReport, prepareReleaseReport } from './report.ts';
 import { REVIEWER_ROLE, ReleaseReviewRunner, type ReleaseReviewOutcome } from './reviews.ts';
-import type { EngineeringOptions, PipelineBudget } from '../engineering.ts';
+import type { EngineeringOptions } from '../engineering.ts';
 
 /**
  * The release run (Phase 6, ADR 0016, analysis section 7): the release task's run, with no model call of its own.
@@ -93,7 +95,7 @@ export type ReleaseOutcome =
   | { kind: 'wait'; delayMs: number; message: string }
   | { kind: 'fix_round'; apply: (tx: Prisma.TransactionClient) => Promise<void> }
   | { kind: 'approval'; apply: (tx: Prisma.TransactionClient) => Promise<void> }
-  | { kind: 'failed'; failure: RunFailure; detail: RunFailureDetail | null; status: 'failed' | 'timed_out' | 'cancelled'; block: 'agent_unavailable' | 'org_budget_exceeded' | null };
+  | { kind: 'failed'; failure: RunFailure; detail: RunFailureDetail | null; status: 'failed' | 'timed_out' | 'cancelled'; block: 'agent_unavailable' | null };
 
 export interface ReleaseRunInput {
   runId: string;
@@ -129,23 +131,15 @@ export class ReleasePipeline {
     private readonly logger: Logger,
     private readonly engineering: EngineeringOptions,
     private readonly release: ReleaseOptions,
-    private readonly budget: PipelineBudget,
   ) {
-    this.reviews = new ReleaseReviewRunner({
-      prisma,
-      artifactStore: store,
-      logger,
-      defaultRunBudgetUsd: budget.defaultRunBudgetUsd,
-      defaultDailyLimitUsd: budget.defaultDailyLimitUsd,
-      enforceOrganizationLimit: budget.enforceOrganizationLimit as (organizationId: string, calls: readonly CallRecord[]) => Promise<unknown>,
-    });
+    this.reviews = new ReleaseReviewRunner({ prisma, artifactStore: store, logger });
   }
 
   private get provider(): GitProvider {
     return this.engineering.gitProvider;
   }
 
-  async run(input: ReleaseRunInput, transport: ModelTransport, signal: AbortSignal): Promise<{ outcome: ReleaseOutcome; events: RuntimeEvent[] }> {
+  async run(input: ReleaseRunInput, transport: TransportSet, signal: AbortSignal): Promise<{ outcome: ReleaseOutcome; events: RuntimeEvent[] }> {
     const events: RuntimeEvent[] = [];
     const emit = (type: RuntimeEvent['type'], payload: Record<string, unknown>) => events.push({ type, payload: capEventPayload(payload), at: new Date().toISOString() });
     const deadline = Date.now() + input.timeoutMs;
@@ -166,7 +160,7 @@ export class ReleasePipeline {
               ? new Fatal({ category: 'tool_error', message: error.message, retryable: error.retryable }, error.failure)
               : new Fatal({ category: 'tool_error', message: 'A release step failed.', retryable: true }, null);
       if (!(error instanceof Fatal) && !(error instanceof GitProviderError) && !signal.aborted) log.error({ error: describeError(error) }, 'Release run failed');
-      return { outcome: { kind: 'failed', failure: fatal.failure, detail: fatal.detail, status: fatal.status, block: fatal.block }, events };
+      return { outcome: { kind: 'failed', failure: fatal.failure, detail: fatal.detail, status: fatal.status === 'deferred' ? 'failed' : fatal.status, block: fatal.block }, events };
     } finally {
       // A slot reserved for a staging deploy that never happened is given back.
       const reserved = reservation as string | null;
@@ -200,7 +194,7 @@ export class ReleasePipeline {
 
   private async pipeline(
     input: ReleaseRunInput,
-    transport: ModelTransport,
+    transport: TransportSet,
     signal: AbortSignal,
     deadline: number,
     emit: (type: RuntimeEvent['type'], payload: Record<string, unknown>) => void,
@@ -260,9 +254,15 @@ export class ReleasePipeline {
     // ---- Reviewer preflight (REQ-23) ----
     const snapshot: ReleasePolicySnapshot = candidate?.policy ?? { ...policy, blockSeverity };
     const reviewers = await this.pickReviewers(input.organizationId, snapshot);
+    if (reviewers === 'unsupported') {
+      throw new Fatal(
+        { category: 'policy_violation', message: 'Codex agents can’t review code yet on this computer, so no model call was made. Move the reviewer to a Claude model, then retry.', retryable: false },
+        'provider_unsupported_for_purpose',
+      );
+    }
     if (reviewers === null) {
       throw new Fatal(
-        { category: 'policy_violation', message: 'A required reviewer (an enabled SECURITY or QA agent under its daily limit) is not available.', retryable: false },
+        { category: 'policy_violation', message: 'A required reviewer (an enabled SECURITY or QA agent) is not available.', retryable: false },
         'review_unavailable',
         'failed',
         null,
@@ -316,7 +316,17 @@ export class ReleasePipeline {
       await this.prisma.defect.updateMany({ where: { releaseId: { in: cycleIds }, source: 'smoke', status: 'open' }, data: { status: 'fixed', resolvedAt: new Date(), resolvedByRunId: input.runId } });
       // ---- Reviews (REQ-53–REQ-58) ----
       await this.phase(candidate.id, 'reviewing');
-      await this.runReviews(input, transport, ws, candidate, repository.id, cycleIds, snapshot, reviewers, checks, smokeTests, signal, deadline);
+      const deferral = await this.runReviews(input, transport, ws, candidate, repository.id, cycleIds, snapshot, reviewers, checks, smokeTests, signal, deadline);
+      if (deferral) {
+        // REQ-47: a reviewer's usage window is exhausted: the release waits for the reset (attempt refunded), never fails.
+        await this.setRelease(candidate.id, { phase: 'waiting_for_usage_window', waitingProvider: deferral.provider });
+        const now = new Date();
+        return {
+          kind: 'wait',
+          delayMs: deferralRunAfter(deferral.resetsAt, now).getTime() - now.getTime(),
+          message: `The reviews wait for the ${MODEL_PROVIDER_LABELS[deferral.provider]} usage window to reset.`,
+        };
+      }
     }
 
     // ---- Verdict and fix round (REQ-59–REQ-64) ----
@@ -345,26 +355,26 @@ export class ReleasePipeline {
     };
   }
 
-  /** Phase 5's reviewer rule (REQ-23): the oldest usable SECURITY and QA agents under their daily limit, when enabled. */
-  private async pickReviewers(organizationId: string, policy: ReleasePolicySnapshot): Promise<Partial<Record<ReleaseReviewKind, { agentId: string }>> | null> {
+  /**
+   * Phase 5's reviewer rule (REQ-23): the oldest usable SECURITY and QA agents, when enabled. Phase 7: no dollar filter;
+   * only agents whose provider can review (A-1: not Codex), preferring one whose provider is not exhausted (an exhausted
+   * one is still picked: the reviews wait for its reset, REQ-47). `unsupported` when only Codex reviewers exist.
+   */
+  private async pickReviewers(organizationId: string, policy: ReleasePolicySnapshot): Promise<Partial<Record<ReleaseReviewKind, { agentId: string }>> | null | 'unsupported'> {
     const picked: Partial<Record<ReleaseReviewKind, { agentId: string }>> = {};
     const wanted: ReleaseReviewKind[] = [...(policy.securityReview ? (['security_readiness'] as const) : []), ...(policy.qaVerification ? (['qa_verification'] as const) : [])];
+    const exhausted = await exhaustedProviders(this.prisma);
     for (const kind of wanted) {
       const candidates = await this.prisma.agent.findMany({
         where: { organizationId, role: REVIEWER_ROLE[kind], enabled: true, archivedAt: null, suspendedAt: null, currentConfigVersionId: { not: null } },
         orderBy: { id: 'asc' },
-        select: { id: true, currentConfigVersion: { select: { dailyCostLimitUsd: true } } },
+        select: { id: true, currentConfigVersion: { select: { provider: true } } },
       });
-      let choice: string | null = null;
-      for (const agent of candidates) {
-        const limit = effectiveDailyLimit(agent.currentConfigVersion?.dailyCostLimitUsd ?? null, this.budget.defaultDailyLimitUsd);
-        if (!checkPreCall({ spentTodayUsd: await spentTodayUsd(this.prisma, organizationId, agent.id), dailyLimitUsd: limit })) {
-          choice = agent.id;
-          break;
-        }
-      }
+      const able = candidates.filter((a) => a.currentConfigVersion && providerSupportsWorkspace(a.currentConfigVersion.provider, 'read'));
+      if (able.length === 0) return candidates.length > 0 ? 'unsupported' : null;
+      const choice = able.find((a) => !exhausted.has(a.currentConfigVersion?.provider ?? 'anthropic')) ?? able[0];
       if (!choice) return null;
-      picked[kind] = { agentId: choice };
+      picked[kind] = { agentId: choice.id };
     }
     return picked;
   }
@@ -732,7 +742,7 @@ export class ReleasePipeline {
 
   private async runReviews(
     input: ReleaseRunInput,
-    transport: ModelTransport,
+    transport: TransportSet,
     ws: GitWorkspace,
     release: ReleaseRow,
     repositoryId: string,
@@ -743,12 +753,12 @@ export class ReleasePipeline {
     smokeTests: { name: string; status: string }[],
     signal: AbortSignal,
     deadline: number,
-  ): Promise<void> {
+  ): Promise<RateLimitInfo | null> {
     const kinds: ReleaseReviewKind[] = ['security_readiness', 'qa_verification'];
     const enabled = (kind: ReleaseReviewKind) => (kind === 'security_readiness' ? snapshot.securityReview : snapshot.qaVerification);
     for (const kind of kinds) if (!enabled(kind)) await this.reviews.skip(kind, { organizationId: input.organizationId, projectId: input.projectId, releaseId: release.id, releaseRunId: input.runId, candidate: release.candidate });
     const active = kinds.filter(enabled);
-    if (active.length === 0) return;
+    if (active.length === 0) return null;
     const callTimeout = this.release.reviewCallTimeoutMs ?? 600_000;
     if (deadline - Date.now() < 2 * callTimeout + (this.release.reviewReserveMs ?? 300_000)) {
       throw new Fatal({ category: 'timeout', message: 'Too little of the release run was left for the reviews; the task will be retried.', retryable: true }, 'review_unavailable', 'timed_out');
@@ -791,25 +801,28 @@ export class ReleasePipeline {
             },
             transport,
           );
-          if (outcome.kind === 'unavailable' || outcome.kind === 'invalid' || outcome.kind === 'failed' || outcome.kind === 'too_large') siblings.abort('sibling_review_failed');
+          if (outcome.kind !== 'done' && outcome.kind !== 'cancelled') siblings.abort('sibling_review_failed');
           return outcome;
         }),
       );
       if (signal.aborted) throw cancelled();
+      if (outcomes.some((o) => o.kind === 'unsupported')) {
+        throw new Fatal(
+          { category: 'policy_violation', message: 'Codex agents can’t review code yet on this computer, so no model call was made. Move the reviewer to a Claude model, then retry.', retryable: false },
+          'provider_unsupported_for_purpose',
+        );
+      }
+      const deferred = outcomes.find((o): o is Extract<ReleaseReviewOutcome, { kind: 'deferred' }> => o.kind === 'deferred');
+      if (deferred) return deferred.deferral;
       const blocked = outcomes.find((o): o is Extract<ReleaseReviewOutcome, { kind: 'unavailable' }> => o.kind === 'unavailable');
       if (blocked) {
-        throw new Fatal(
-          { category: 'tool_error', message: blocked.block === 'org_budget_exceeded' ? "The organization's daily cost limit was reached before a release review." : 'A release reviewer was unavailable or over its budget.', retryable: false },
-          'review_unavailable',
-          'failed',
-          null,
-          blocked.block,
-        );
+        throw new Fatal({ category: 'tool_error', message: 'A release reviewer was unavailable (disabled, archived or suspended).', retryable: false }, 'review_unavailable', 'failed', null, blocked.block);
       }
       if (outcomes.some((o) => o.kind === 'too_large')) throw new Fatal({ category: 'validation_error', message: "The release review prompt is too large for the reviewer's token limit.", retryable: false }, 'review_unavailable');
       if (outcomes.some((o) => o.kind === 'invalid')) throw new Fatal({ category: 'validation_error', message: 'A release review output was invalid, also after its correction.', retryable: false }, 'review_invalid');
       if (outcomes.some((o) => o.kind === 'failed')) throw new Fatal({ category: 'tool_error', message: 'A release review call failed; the task will be retried.', retryable: true }, 'review_unavailable');
       if (outcomes.some((o) => o.kind === 'cancelled')) throw cancelled();
+      return null;
     } finally {
       await rm(exportDir, { recursive: true, force: true }).catch(() => undefined);
     }

@@ -280,7 +280,7 @@ describe('production approval (REQ-65–REQ-68, AC-33, AC-34)', () => {
     await writePendingFinalReports(prisma, s.store);
     expect((await prisma.releaseReport.findMany({ where: { releaseId: release!.id } })).map((r) => r.stage)).toContain('final');
     // An admin retry starts a new cycle: the same commit gets a new candidate (the rejected one is not reusable).
-    await tx((db) => retryTask(db, { organizationId: s.organizationId, taskId: release!.taskId, defaultDailyLimitUsd: null, queue: s.orch.queue }));
+    await tx((db) => retryTask(db, { organizationId: s.organizationId, taskId: release!.taskId, queue: s.orch.queue }));
     await s.orch.drain();
     const after = await releases(s.project.id);
     expect(after.map((r) => [r.candidate, r.status, r.fixRound])).toEqual([
@@ -400,7 +400,7 @@ describe('verdict and fix rounds (REQ-59–REQ-64, AC-30, AC-31)', () => {
     expect(run).toMatchObject({ status: 'failed', failureDetail: 'verification_failed', retryable: false });
     // A retry starts a new cycle: fixRound 0 on the next candidate (AC-9).
     s.runner.mode = 'healthy';
-    await tx((db) => retryTask(db, { organizationId: s.organizationId, taskId: release!.taskId, defaultDailyLimitUsd: null, queue: s.orch.queue }));
+    await tx((db) => retryTask(db, { organizationId: s.organizationId, taskId: release!.taskId, queue: s.orch.queue }));
     await s.orch.drain();
     expect((await releases(s.project.id)).map((r) => [r.candidate, r.status, r.fixRound])).toEqual([
       [1, 'verification_failed', 0],
@@ -497,6 +497,24 @@ describe('release failures and waits (REQ-27, REQ-33, REQ-43, REQ-69, A-5, A-11)
     expect(job).toMatchObject({ status: 'queued', attempts: 0 });
     expect(job.runAfter.getTime()).toBeGreaterThan(Date.now() + 60_000);
     expect(await prisma.checkRun.count({ where: { releaseId: release!.id } })).toBe(0);
+  });
+
+  it('waits for a reviewer’s usage window to reset without spending an attempt, then releases (Phase 7, REQ-47, AC-37)', async () => {
+    let limited = 0;
+    const resetsAt = new Date(Date.now() + 2 * 3_600_000);
+    const s = await setup({ respond: (r) => (r.outputSchemaId === 'qa.release_verification' && limited++ === 0 ? { kind: 'rate_limited', window: 'five_hour', resetsAt } : { kind: 'fixture' }) });
+    await s.orch.drain();
+    const [release] = await releases(s.project.id);
+    expect(release).toMatchObject({ phase: 'waiting_for_usage_window', waitingProvider: 'anthropic' });
+    const job = await prisma.job.findFirstOrThrow({ where: { queue: s.queue, payload: { path: ['taskId'], equals: release!.taskId } }, orderBy: { createdAt: 'desc' } });
+    expect(job).toMatchObject({ status: 'queued', attempts: 0 });
+    expect(job.runAfter.getTime()).toBeGreaterThanOrEqual(resetsAt.getTime() + 5_000);
+    expect(await prisma.agentRun.findFirstOrThrow({ where: { taskId: release!.taskId, purpose: 'release_qa_verification' } })).toMatchObject({ status: 'deferred' });
+    // At the reset the release continues (a new candidate) and is released.
+    await s.makeDue();
+    await s.orch.drain();
+    expect((await prisma.project.findUniqueOrThrow({ where: { id: s.project.id } })).status).toBe('completed');
+    expect((await releases(s.project.id)).at(-1)).toMatchObject({ status: 'released', waitingProvider: null });
   });
 
   it('rolls production back when the post-switch check fails, then succeeds on the retry (REQ-43)', async () => {

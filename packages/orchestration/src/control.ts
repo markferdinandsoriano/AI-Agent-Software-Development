@@ -23,8 +23,7 @@ import {
   type TaskStatus,
   type UnavailableAgentState,
 } from '@aico/shared';
-import { checkPreCall, effectiveDailyLimit, orgLimitReached } from './budget.ts';
-import { lockOrganizationRow, orgSpentTodayUsd, PAUSED_JOB_DEFER_MS, setQueuedJobsRunAfter, spentTodayUsd } from './queue.ts';
+import { lockOrganizationRow, PAUSED_JOB_DEFER_MS, setQueuedJobsRunAfter } from './queue.ts';
 import { enqueueTaskJob, RELEASE_TASK, releaseTaskKey, resolveProject, settleCancellingProject, transitionTask } from './workflow.ts';
 import {
   buildProductionPayload,
@@ -47,8 +46,8 @@ import {
  * outside the worker, and they go through the same state machine. This module must not import
  * `@aico/agent-runtime` (no model transport code in the API bundle).
  *
- * Lock order: organization → project → approval → agent (the API's order). The worker takes job → organization
- * (only with an organization limit) → project → agent, and never the organization after a project.
+ * Lock order: organization → project → approval → agent (the API's order). The worker takes job → project → agent, and
+ * never the organization after a project.
  */
 
 type Tx = Prisma.TransactionClient;
@@ -59,8 +58,6 @@ export type ControlErrorCode = Extract<
   | 'CONFLICT'
   | 'TASK_NOT_RETRYABLE'
   | 'AGENT_UNAVAILABLE'
-  | 'AGENT_BUDGET_EXCEEDED'
-  | 'ORG_BUDGET_EXCEEDED'
   | 'PROJECT_CANCELLED'
   | 'TOO_MANY_ACTIVE_PROJECTS'
   | 'APPROVAL_ALREADY_DECIDED'
@@ -136,19 +133,6 @@ const tooManyProjects = () =>
     { reason: 'too_many_active_projects', limit: MAX_ACTIVE_PROJECTS_PER_ORGANIZATION },
   );
 
-async function assertOrgUnderLimit(tx: Tx, organizationId: string): Promise<void> {
-  const organization = await tx.organization.findUniqueOrThrow({ where: { id: organizationId }, select: { dailyCostLimitUsd: true } });
-  if (organization.dailyCostLimitUsd === null) return;
-  const spent = await orgSpentTodayUsd(tx, organizationId);
-  if (orgLimitReached(spent, organization.dailyCostLimitUsd)) {
-    throw new ControlError('ORG_BUDGET_EXCEEDED', "The organization's daily cost limit has been reached.", {
-      reason: 'org_budget_exceeded',
-      limitUsd: organization.dailyCostLimitUsd.toFixed(2),
-      spentTodayUsd: spent.toFixed(6),
-    });
-  }
-}
-
 /** active → paused: no new run starts; the in-flight run finishes and is kept. */
 export async function pauseProject(
   tx: Tx,
@@ -166,7 +150,8 @@ export async function pauseProject(
 }
 
 /**
- * paused → active. Refused while the organization is at its daily limit (A-14) or over the open-project cap.
+ * paused → active. Refused over the open-project cap. Phase 7: no spend check (dollar limits were removed); a project the
+ * removed organization limit paused (`org_budget_exceeded`) resumes like any other (Q4).
  * Deferred jobs become due at once.
  */
 export async function resumeProject(
@@ -177,7 +162,6 @@ export async function resumeProject(
   const project = await lockedProject(tx, input.organizationId, input.projectId);
   if (project.status === 'active') return { changed: false, from: 'active', status: 'active' };
   if (project.status !== 'paused') throw invalidTransition(project.status, 'resumed');
-  await assertOrgUnderLimit(tx, input.organizationId);
   if ((await openProjectCount(tx, input.organizationId, input.projectId)) >= MAX_ACTIVE_PROJECTS_PER_ORGANIZATION) throw tooManyProjects();
   await tx.project.update({
     where: { id: input.projectId },
@@ -239,7 +223,7 @@ export async function cancelProject(
 }
 
 /**
- * Re-queues a `failed` task, or one `blocked` for budget or an unavailable agent (REQ-14, A-12), on its existing
+ * Re-queues a `failed` task, or one `blocked` for a run limit or an unavailable agent (REQ-14, A-12), on its existing
  * job row and key (C-4). Dependents blocked on it are reopened transitively (A-15), and a finished project
  * reopens. A task already back in line (an earlier retry) is an idempotent no-op.
  *
@@ -250,7 +234,7 @@ export async function cancelProject(
  */
 export async function retryTask(
   tx: Tx,
-  input: { organizationId: string; taskId: string; defaultDailyLimitUsd: string | null; queue?: string },
+  input: { organizationId: string; taskId: string; queue?: string },
 ): Promise<ControlResult & { projectReopened: boolean; reopenedTaskIds: string[]; projectId: string; from: TaskStatus }> {
   const ref = await tx.task.findFirst({ where: { id: input.taskId, organizationId: input.organizationId }, select: { projectId: true } });
   if (!ref) throw notFound('Task');
@@ -323,16 +307,7 @@ export async function retryTask(
       agentState: agentState ?? 'unassigned',
     });
   }
-  const spent = await spentTodayUsd(tx, input.organizationId, agent.id);
-  const limit = effectiveDailyLimit(config.dailyCostLimitUsd, input.defaultDailyLimitUsd);
-  if (checkPreCall({ spentTodayUsd: spent, dailyLimitUsd: limit })) {
-    throw new ControlError('AGENT_BUDGET_EXCEEDED', "The assigned agent has reached today's cost limit.", {
-      reason: 'agent_budget_exceeded',
-      limitUsd: limit?.toFixed(2) ?? null,
-      spentTodayUsd: spent.toFixed(6),
-    });
-  }
-  await assertOrgUnderLimit(tx, input.organizationId);
+  // Phase 7 (REQ-9): no spend check; legacy `budget_exceeded` and `org_budget_exceeded` blocks retry like any other.
   const reopen = project.status === 'completed' || project.status === 'failed';
   if (reopen && (await openProjectCount(tx, input.organizationId)) >= MAX_ACTIVE_PROJECTS_PER_ORGANIZATION) throw tooManyProjects();
 
@@ -868,6 +843,4 @@ export async function onReleasePolicyChanged(tx: Tx, input: { organizationId: st
 
 export { productionDecisionBlock, productionDecisionBlocks, readReleasePolicyOf, releaseScope, stricterApproverRole } from './delivery-rules.ts';
 
-export { budgetState, effectiveDailyLimit, orgLimitReached } from './budget.ts';
-export { orgSpentTodayUsd, spentTodayUsd } from './queue.ts';
 export { TaskConflictError } from './workflow.ts';
