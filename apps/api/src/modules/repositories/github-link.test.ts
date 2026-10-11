@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   createBranchResponseSchema,
+  DEFAULT_RELEASE_POLICY,
   errorResponseSchema,
   pullRequestDetailSchema,
   repositoryDetailSchema,
@@ -349,5 +350,26 @@ describe('PUT /repositories/:id/target-branch (REQ-23, AC-28)', () => {
     expect(response.statusCode).toBe(409);
     expect(errorOf(response.body)).toMatchObject({ code: 'GITHUB_NOT_CONNECTED', details: { githubOwner: s.login } });
     expect(errorOf((await get(app, s.owner, `/repositories/${id}/branches`)).body).code).toBe('GITHUB_NOT_CONNECTED');
+  });
+});
+
+describe('linked repositories in the pipeline views (REQ-31, REQ-33, AC-37, AC-39)', () => {
+  it('a linked pull request without a lint script shows lint skipped (script_missing); manual release creation is refused', async () => {
+    const s = await setup('linked-gates');
+    const id = await linkedReady(s);
+    await testPrisma.repository.update({ where: { id }, data: { checkCapabilities: { lint: false, smoke: false } } });
+    const pr = await openPullRequest(s, id);
+    await testPrisma.pullRequest.update({ where: { id: pr.id }, data: { gatePolicy: { v: 1, lint: true, audit: true, securityReview: false, qaReview: false, blockSeverity: 'high', maxRemediationRounds: 0 } } });
+    const detail = pullRequestDetailSchema.parse((await get(app, s.owner, `/pull-requests/${pr.id}`)).json());
+    expect(detail.gates.find((g) => g.gate === 'lint')).toMatchObject({ required: false, status: 'skipped', skipReason: 'script_missing' });
+    await testPrisma.repository.update({ where: { id }, data: { checkCapabilities: { lint: true, smoke: false } } });
+    const withLint = pullRequestDetailSchema.parse((await get(app, s.owner, `/pull-requests/${pr.id}`)).json());
+    expect(withLint.gates.find((g) => g.gate === 'lint')).toMatchObject({ required: true, status: 'pending' });
+    // C-20, A-4: releases need a repository created from the template.
+    await testPrisma.organization.update({ where: { id: s.owner.organizationId }, data: { releasePolicy: { ...DEFAULT_RELEASE_POLICY, enabled: true } } });
+    const refused = await post(app, s.owner, `/projects/${s.project.id}/releases`);
+    expect(refused.statusCode).toBe(409);
+    expect(errorOf(refused.body)).toMatchObject({ code: 'CONFLICT', details: { reason: 'linked_repository' } });
+    expect(await testPrisma.task.count({ where: { projectId: s.project.id, kind: 'release' } })).toBe(0);
   });
 });

@@ -4,7 +4,7 @@ import { FakeSandboxRunner, type FakeSandboxResponder } from '@aico/execution-sa
 import { LocalGitProvider } from '@aico/git-provider';
 import { FakeTransport } from '@aico/agent-runtime';
 import { createLogger } from '@aico/observability';
-import { Orchestrator } from '@aico/orchestration';
+import { Orchestrator, StaticGitProviderResolver } from '@aico/orchestration';
 import { DEFAULT_RELEASE_POLICY } from '@aico/shared';
 import { testArtifactStore, testPrisma } from './helpers.ts';
 
@@ -63,7 +63,7 @@ export async function runEngineeringWork(
     queue,
     workerId: 'api-test',
     engineering: {
-      gitProvider: testGitProvider,
+      gitProviders: new StaticGitProviderResolver(testGitProvider),
       sandbox: new FakeSandboxRunner({ respond: options.sandbox }),
       workspaceRoot: path.join(engineeringRoot, 'work'),
       mergePollMs: 20,

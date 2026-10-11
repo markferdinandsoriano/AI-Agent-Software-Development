@@ -76,7 +76,7 @@ export async function pullRequestGates(db: Db, organizationId: string, prs: read
         _count: { _all: true },
       }),
     () =>
-      db.repository.findMany({ where: { organizationId, id: { in: [...new Set(prs.map((p) => p.repositoryId))] } }, select: { id: true, templateVersion: true } }),
+      db.repository.findMany({ where: { organizationId, id: { in: [...new Set(prs.map((p) => p.repositoryId))] } }, select: { id: true, origin: true, templateVersion: true, checkCapabilities: true } }),
     () =>
       phase5.length === 0
         ? Promise.resolve([])
@@ -92,10 +92,10 @@ export async function pullRequestGates(db: Db, organizationId: string, prs: read
     { id: string; pullRequestId: string; step: CheckStep; status: CheckRunStatus; headSha: string; durationMs: number; createdAt: Date }[],
     { id: string; pullRequestId: string; kind: ReviewKind; round: number; headSha: string; verdict: ReviewVerdict; skipReason: ReviewSkipReason | null; createdAt: Date }[],
     { pullRequestId: string | null; blocking: boolean; source: string; _count: { _all: number } }[],
-    { id: string; templateVersion: number | null }[],
+    { id: string; origin: 'created' | 'linked'; templateVersion: number | null; checkCapabilities: Prisma.JsonValue }[],
     { payload: Prisma.JsonValue }[],
   ];
-  const template = new Map(repositories.map((r) => [r.id, r.templateVersion]));
+  const template = new Map(repositories.map((r) => [r.id, r]));
   const approvedHead = new Map<string, string>();
   for (const approval of approvals) {
     const named = (approval.payload as { pullRequest?: { id?: unknown; headSha?: unknown } } | null)?.pullRequest;
@@ -112,7 +112,8 @@ export async function pullRequestGates(db: Db, organizationId: string, prs: read
     const diffStats = parseDiffStats(pr.diffStats);
     const derived = deriveGate({
       policy: policy.data,
-      templateVersion: template.get(pr.repositoryId) ?? 1,
+      // ADR 0018 (REQ-31): a linked repository's lint follows its scripts; a created one's its template version.
+      ...gateRepository(template.get(pr.repositoryId)),
       headSha: pr.headSha,
       reviewedHeadSha: pr.reviewedHeadSha,
       checkRuns: checkRuns.filter((c) => c.pullRequestId === pr.id),
@@ -137,4 +138,15 @@ export async function pullRequestGates(db: Db, organizationId: string, prs: read
     result.set(pr.id, { policy: policy.data, derived, gateState, openDefectCount });
   }
   return result;
+}
+
+/** The repository facts deriveGate needs (ADR 0018): template version (null for linked) and detected capabilities. */
+function gateRepository(row: { origin: 'created' | 'linked'; templateVersion: number | null; checkCapabilities: Prisma.JsonValue } | undefined): {
+  templateVersion: number | null;
+  checkCapabilities: { lint: boolean } | null;
+} {
+  if (!row) return { templateVersion: 1, checkCapabilities: null };
+  const capabilities = row.checkCapabilities;
+  const lint = typeof capabilities === 'object' && capabilities !== null && !Array.isArray(capabilities) && capabilities.lint === true;
+  return { templateVersion: row.origin === 'linked' ? null : (row.templateVersion ?? 1), checkCapabilities: { lint } };
 }
