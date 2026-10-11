@@ -81,7 +81,7 @@ describe('GET /repositories and /repositories/:id (REQ-27)', () => {
       defaultBranch: 'main',
       status: 'ready',
       externalUrl: null,
-      templateVersion: 3,
+      templateVersion: 4,
       pullRequestCounts: { open: 0, merged: 2, closed: 0 },
       mainSha: prs[1]!.mergedSha,
       failureDetail: null,

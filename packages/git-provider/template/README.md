@@ -13,7 +13,7 @@ npm test
 npm run smoke   # against a deployed release: SMOKE_BASE_URL=http://127.0.0.1:8080
 ```
 
-Conventions the platform relies on when it deploys a release (template v3):
+Conventions the platform relies on when it deploys a release (template v3+; v4 runs smoke on a read-only workspace):
 
 - The API listens on `PORT` and keeps `GET /health` answering `{"status":"ok"}`.
 - The web app calls the API under `/api` (the dev server and the platform gateway proxy `/api/*` to the API).

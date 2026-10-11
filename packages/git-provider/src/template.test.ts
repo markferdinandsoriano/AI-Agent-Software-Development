@@ -32,7 +32,7 @@ describe('describeTemplate (agent input: what the template provides and protects
       'web/package.json',
     ]);
     expect(summary.files).toEqual(expect.arrayContaining(['smoke/health.smoke.test.ts', 'vitest.config.smoke.ts']));
-    expect(summary.scripts['.']).toMatchObject({ smoke: 'vitest run --config vitest.config.smoke.ts' });
+    expect(summary.scripts['.']).toMatchObject({ smoke: 'vitest run --config vitest.config.smoke.ts --configLoader runner' });
     expect(summary.scripts['.']).toMatchObject({ lint: 'eslint . --no-inline-config' });
     expect(summary.dependencies['.']).toEqual(expect.arrayContaining([expect.stringMatching(/^eslint-plugin-security@/), expect.stringMatching(/^typescript-eslint@/)]));
     expect(summary.protectedPathPatterns).toEqual([...PROTECTED_PATH_PATTERNS]);
