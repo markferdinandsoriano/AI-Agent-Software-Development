@@ -1,7 +1,15 @@
 import { chmod, mkdir, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { git, gitText, SHA_PATTERN } from './git.ts';
-import { type CommitStatusState, type GitProvider, GitProviderError, RELEASE_TAG_PATTERN, type RepositoryInfo } from './provider.ts';
+import {
+  type CommitStatusState,
+  type GitProvider,
+  GitProviderError,
+  type LinkedRepositoryInfo,
+  RELEASE_TAG_PATTERN,
+  type RepositoryInfo,
+  type ResolvedRepository,
+} from './provider.ts';
 import { createTemplateCommit, TEMPLATE_MARKER_PATH, templateDir as defaultTemplateDir } from './template.ts';
 import type { GitWorkspace } from './workspace.ts';
 
@@ -59,7 +67,16 @@ export class LocalGitProvider implements GitProvider {
 
   async ensureRepository(input: { projectId: string }): Promise<RepositoryInfo> {
     const bare = this.repositoryPath(input.projectId);
-    const info = (mainSha: string, created: boolean): RepositoryInfo => ({ name: input.projectId, defaultBranch: 'main', externalUrl: null, mainSha, created });
+    const info = (mainSha: string, created: boolean): RepositoryInfo => ({
+      name: input.projectId,
+      defaultBranch: 'main',
+      targetBranch: 'main',
+      externalUrl: null,
+      mainSha,
+      created,
+      githubRepositoryId: null,
+      githubOwner: null,
+    });
     const existing = await this.mainSha(input.projectId).catch(() => null);
     if (existing) {
       // Adopt only a repository created from the template (S-L5).
@@ -97,6 +114,26 @@ export class LocalGitProvider implements GitProvider {
     return SHA_PATTERN.test(sha) ? sha : null;
   }
 
+  /** ADR 0018 (C-9): linking is GitHub-only. */
+  async linkRepository(): Promise<LinkedRepositoryInfo> {
+    throw new GitProviderError('provider_refused', 'Only GitHub repositories can be linked.', false);
+  }
+
+  /** The pre-receive hook protects `main`, the only target branch of a local repository (C-9). */
+  async protectBranch(input: { name: string; branch: string }): Promise<void> {
+    if (input.branch !== 'main') throw new GitProviderError('provider_refused', 'A local repository targets main only.', false);
+    await this.installHook(this.repositoryPath(input.name));
+  }
+
+  async branchHead(input: { name: string; branch: string }): Promise<string | null> {
+    if (input.branch !== 'main') return null;
+    return this.mainSha(input.name);
+  }
+
+  async resolveRepository(): Promise<ResolvedRepository | null> {
+    return null;
+  }
+
   async openPullRequest(): Promise<{ number: number | null; externalUrl: string | null }> {
     return { number: null, externalUrl: null };
   }
@@ -110,7 +147,9 @@ export class LocalGitProvider implements GitProvider {
    * Stages the squash commit in the bare repository under `refs/aico/merge/<n>` (a push the hook allows), then moves
    * main with `update-ref <new> <expected>`: it fails, changing nothing, unless main is still `expectedMainSha`.
    */
-  async merge(input: { name: string; number: number; squashSha: string; expectedMainSha: string; workspace: GitWorkspace }): Promise<{ mergedSha: string }> {
+  async merge(input: { name: string; number: number; squashSha: string; expectedMainSha: string; baseBranch: string; workspace: GitWorkspace }): Promise<{ mergedSha: string }> {
+    // C-9: a local repository's target branch is always main (a database CHECK holds it too).
+    if (input.baseBranch !== 'main') throw new GitProviderError('provider_refused', 'A local repository merges into main only.', false);
     const bare = this.repositoryPath(input.name);
     const stagingRef = `refs/aico/merge/${input.number}`;
     await input.workspace.pushRef(input.squashSha, stagingRef);
