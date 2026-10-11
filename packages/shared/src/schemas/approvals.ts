@@ -21,6 +21,7 @@ import {
   TASK_KINDS,
 } from '../orchestration.ts';
 import { ENGINEERING_TASK_ROLES, ESTIMATES } from './agent-outputs.ts';
+import { ENVIRONMENT_URL_PATTERN } from '../release.ts';
 import { hasNoNullCharacters, isoDateTimeSchema, NULL_CHARACTER_MESSAGE, paginationQuerySchema } from './common.ts';
 
 export const APPROVAL_REASON_MAX_LENGTH = 1000;
@@ -171,7 +172,14 @@ export const productionReleasePayloadSchema = z.object({
   defectsInScopeCount: z.number().int().nonnegative(),
   /** Approving accepts these (a reason is then required). */
   openBlockingReleaseDefectIds: z.array(z.uuid()),
-  stagingUrl: z.string().regex(/^http:\/\/127\.0\.0\.1:[0-9]{4,5}$/).nullable(),
+  /**
+   * The staging environment's URL when the approval was created (environmentUrl, S6-2). Snapshots written before S6-2
+   * hold `http://127.0.0.1:<port>`, which still parses (stored payloads are never rewritten).
+   */
+  stagingUrl: z
+    .string()
+    .refine((url) => ENVIRONMENT_URL_PATTERN.test(url) || /^http:\/\/127\.0\.0\.1:[0-9]{4,5}$/.test(url), 'Not an environment URL')
+    .nullable(),
   /** The release report version written with the approval (GET /releases/:id/report?version=). */
   reportId: z.uuid().nullable(),
   reportVersion: z.number().int().positive().nullable(),

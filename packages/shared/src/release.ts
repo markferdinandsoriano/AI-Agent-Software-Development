@@ -1,4 +1,5 @@
 import {
+  type EnvironmentName,
   type ProductionApprovalMode,
   type ProductionAskedBecause,
   RELEASE_FIX_TASK_PREFIX,
@@ -98,3 +99,25 @@ export function candidateTag(version: string, candidate: number): string {
 export function finalTag(version: string): string {
   return `v${version}`;
 }
+
+const UUID_HEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * An environment's own hostname (S6-2): `<project id, 32 hex digits>-<staging|production>.localhost`. Stable (ids never
+ * change), DNS-safe (one label of 40 or 43 characters: lowercase hex digits, a hyphen and the name) and unique per
+ * project and environment, so browsers keep each environment's cookies and storage apart. `*.localhost` resolves to the
+ * loopback address in browsers; the edge answers only this name on its port (it also defeats DNS rebinding).
+ */
+export function environmentHostname(projectId: string, name: EnvironmentName): string {
+  const id = projectId.toLowerCase();
+  if (!UUID_HEX.test(id)) throw new Error('Not a project id.');
+  return `${id.replace(/-/g, '')}-${name}.localhost`;
+}
+
+/** `http://<environmentHostname>:<port>`: the environment's URL (S6-2), served by its edge on 127.0.0.1:<port>. */
+export function environmentUrl(projectId: string, name: EnvironmentName, port: number): string {
+  return `http://${environmentHostname(projectId, name)}:${port}`;
+}
+
+/** What environmentUrl returns. */
+export const ENVIRONMENT_URL_PATTERN = /^http:\/\/[0-9a-f]{32}-(?:staging|production)\.localhost:[0-9]{4,5}$/;

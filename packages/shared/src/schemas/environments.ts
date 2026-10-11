@@ -12,12 +12,14 @@ import {
   PROJECT_STATUSES,
   RELEASE_STATUSES,
 } from '../orchestration.ts';
+import { ENVIRONMENT_URL_PATTERN } from '../release.ts';
 import { decisionReasonSchema } from './approvals.ts';
 import { isoDateTimeSchema, paginationQuerySchema } from './common.ts';
 
 /**
  * Phase 6 environments and deployments (ADR 0015). Every project has at most a `staging` and a `production`
- * environment on this host, reachable only on `http://127.0.0.1:<port>`. The API reads their state from the database;
+ * environment on this host, reachable only on `http://<project hex>-<name>.localhost:<port>` (its edge on 127.0.0.1, S6-2).
+ * The API reads their state from the database;
  * only the worker runs Podman. Deployment reasons are hidden from Viewers (null).
  */
 
@@ -77,8 +79,11 @@ export const environmentSummarySchema = z.object({
   desiredState: z.enum(ENVIRONMENT_DESIRED_STATES),
   /** Null until the worker allocates it at the first deployment. */
   port: z.number().int().min(1024).max(32767).nullable(),
-  /** `http://127.0.0.1:<port>` (a different site from the platform's `localhost`); null without a port. */
-  url: z.string().regex(/^http:\/\/127\.0\.0\.1:[0-9]{4,5}$/).nullable(),
+  /**
+   * `http://<project id hex>-<staging|production>.localhost:<port>` (environmentUrl, S6-2): the environment's own origin,
+   * the only Host its edge serves; null without a port.
+   */
+  url: z.string().regex(ENVIRONMENT_URL_PATTERN).nullable(),
   currentRelease: environmentReleaseRefSchema.nullable(),
   previousRelease: environmentReleaseRefSchema.nullable(),
   lastDeployment: z
@@ -106,8 +111,12 @@ export type EnvironmentListQuery = z.infer<typeof environmentListQuerySchema>;
 
 export const environmentListResponseSchema = z.object({
   items: z.array(environmentSummarySchema),
-  /** Environments desired running on this host (all organizations) and WORKER_MAX_RUNNING_ENVIRONMENTS (A-36). */
-  capacity: z.object({ running: z.number().int().nonnegative(), max: z.number().int().positive() }),
+  /**
+   * S6-10: `available` when another environment may start now (the host has a slot under WORKER_MAX_RUNNING_ENVIRONMENTS
+   * and this organization is under WORKER_MAX_ENVIRONMENTS_PER_ORG); the organization's environments desired running
+   * and its quota. Host-wide counts (other organizations' environments) are not exposed.
+   */
+  capacity: z.strictObject({ available: z.boolean(), organizationRunning: z.number().int().nonnegative(), organizationMax: z.number().int().positive() }),
   /** The organization's production freeze (release policy, read live). */
   freeze: z.object({ active: z.boolean(), reason: z.string().nullable() }),
   /** When a production deploy could start now under the policy's windows: now (inside a window or none) or the next start. */

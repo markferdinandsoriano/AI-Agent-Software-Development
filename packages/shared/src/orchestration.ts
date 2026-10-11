@@ -637,6 +637,16 @@ export type EnvironmentHealth = (typeof ENVIRONMENT_HEALTH)[number];
 /** What the environment should be doing; `running` ones count toward WORKER_MAX_RUNNING_ENVIRONMENTS (host-wide). */
 export const ENVIRONMENT_DESIRED_STATES = ['running', 'stopped'] as const;
 export type EnvironmentDesiredState = (typeof ENVIRONMENT_DESIRED_STATES)[number];
+/**
+ * S6-3: WORKER_MAX_ENVIRONMENTS_PER_ORG's default, environments one organization may have desired running (never more
+ * than WORKER_MAX_RUNNING_ENVIRONMENTS, the host's limit, which caps it when lower). The API and the worker must match.
+ */
+export const DEFAULT_MAX_ENVIRONMENTS_PER_ORGANIZATION = 3;
+
+/** WORKER_MAX_ENVIRONMENTS_PER_ORG when unset: the default, or the host's limit when that is lower. */
+export function defaultEnvironmentsPerOrganization(maxRunningEnvironments: number): number {
+  return Math.min(DEFAULT_MAX_ENVIRONMENTS_PER_ORGANIZATION, maxRunningEnvironments);
+}
 
 export const DEPLOYMENT_ACTIONS = ['deploy', 'rollback', 'stop', 'start'] as const;
 export type DeploymentAction = (typeof DEPLOYMENT_ACTIONS)[number];

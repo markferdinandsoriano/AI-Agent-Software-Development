@@ -15,6 +15,10 @@ import {
   DEPLOYMENT_STATUSES,
   DEPLOYMENTS_QUEUE,
   deploymentSchema,
+  ENVIRONMENT_URL_PATTERN,
+  environmentHostname,
+  environmentSummarySchema,
+  environmentUrl,
   ERROR_CODES,
   environmentListResponseSchema,
   finalTag,
@@ -272,6 +276,10 @@ describe('approvals and the technical plan (REQ-12, A-24)', () => {
     expect(approval.kind).toBe('production_release');
     expect(pendingApprovalSchema.parse({ id, kind: 'production_release', createdAt: now, payload }).kind).toBe('production_release');
     expect(approvalSchema.safeParse({ ...base, kind: 'production_release', payload: { ...payload, stagingUrl: 'http://localhost:20001' }, currentDefectStatuses: [], decisionBlockedReason: null }).success).toBe(false);
+    // S6-2: new snapshots carry the environment's own hostname; snapshots written before it keep parsing.
+    const staged = environmentUrl(id, 'staging', 20001);
+    expect(pendingApprovalSchema.parse({ id, kind: 'production_release', createdAt: now, payload: { ...payload, stagingUrl: staged } }).payload).toMatchObject({ stagingUrl: staged });
+    expect(pendingApprovalSchema.safeParse({ id, kind: 'production_release', createdAt: now, payload: { ...payload, stagingUrl: 'http://evil.localhost:20001' } }).success).toBe(false);
   });
 
   it('lists the release task in the technical plan with its own role only', () => {
@@ -319,8 +327,50 @@ describe('deployments and environments (REQ-105–107)', () => {
       updatedAt: now,
     });
     expect(deployment.status).toBe('awaiting_approval');
-    const page = environmentListResponseSchema.parse({ items: [], capacity: { running: 1, max: 6 }, freeze: { active: false, reason: null }, nextWindowStart: now });
-    expect(page.capacity.max).toBe(6);
+    // S6-10: whether this organization may start another environment, and its own count and quota; nothing host-wide.
+    const page = environmentListResponseSchema.parse({ items: [], capacity: { available: true, organizationRunning: 1, organizationMax: 3 }, freeze: { active: false, reason: null }, nextWindowStart: now });
+    expect(page.capacity).toEqual({ available: true, organizationRunning: 1, organizationMax: 3 });
+    expect(environmentListResponseSchema.safeParse({ items: [], capacity: { running: 1, max: 6 }, freeze: { active: false, reason: null }, nextWindowStart: now }).success).toBe(false);
+    expect(environmentListResponseSchema.safeParse({ items: [], capacity: { available: true, organizationRunning: 1, organizationMax: 3, running: 4 }, freeze: { active: false, reason: null }, nextWindowStart: now }).success).toBe(false);
+  });
+
+  it('names every environment by its own *.localhost hostname on its port (S6-2)', () => {
+    const projectId = '01920000-0000-7000-8000-00000000abcd';
+    const other = '01920000-0000-7000-8000-00000000abce';
+    expect(environmentHostname(projectId, 'staging')).toBe('0192000000007000800000000000abcd-staging.localhost');
+    expect(environmentUrl(projectId, 'production', 20001)).toBe(`http://${projectId.replace(/-/g, '')}-production.localhost:20001`);
+    // Stable, DNS-safe (one label of at most 63 characters, lowercase letters, digits and hyphens) and unique.
+    for (const name of ['staging', 'production'] as const) {
+      const label = environmentHostname(projectId, name).replace(/\.localhost$/, '');
+      expect(label).toMatch(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/);
+      expect(environmentHostname(projectId, name)).toBe(environmentHostname(projectId, name));
+    }
+    expect(new Set([environmentHostname(projectId, 'staging'), environmentHostname(projectId, 'production'), environmentHostname(other, 'staging'), environmentHostname(other, 'production')]).size).toBe(4);
+    expect(environmentHostname(projectId.toUpperCase(), 'staging')).toBe(environmentHostname(projectId, 'staging'));
+    expect(() => environmentHostname('not-a-uuid', 'staging')).toThrow();
+    expect(ENVIRONMENT_URL_PATTERN.test(environmentUrl(projectId, 'staging', 20001))).toBe(true);
+    for (const url of ['http://127.0.0.1:20001', 'http://localhost:20001', `http://${projectId.replace(/-/g, '')}-staging.localhost`, `https://${projectId.replace(/-/g, '')}-staging.localhost:20001`]) {
+      expect(ENVIRONMENT_URL_PATTERN.test(url), url).toBe(false);
+    }
+    const summary = {
+      id,
+      project: { id: projectId, name: 'P', status: 'active' },
+      name: 'staging',
+      status: 'running',
+      health: 'healthy',
+      healthCheckedAt: now,
+      desiredState: 'running',
+      port: 20001,
+      url: environmentUrl(projectId, 'staging', 20001),
+      currentRelease: null,
+      previousRelease: null,
+      lastDeployment: null,
+      activeDeployment: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    expect(environmentSummarySchema.parse(summary).url).toBe(summary.url);
+    expect(environmentSummarySchema.safeParse({ ...summary, url: 'http://127.0.0.1:20001' }).success).toBe(false);
   });
 
   it('reads report queries', () => {
