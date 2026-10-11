@@ -15,6 +15,7 @@ import {
 } from './codex-cli.ts';
 import { codexOutputSchema, isCodexCompatibleSchema, stripOptionalNulls } from './codex-schema.ts';
 import { applyCodexEvent, newCodexCallState } from './codex-stream.ts';
+import { buildCodexAppServerArgs, CodexRateLimitReader, parseCodexRateLimits } from './codex-rate-limits.ts';
 
 /**
  * P1 (analysis §8.4) and the parser tests. The Codex fixtures are SYNTHETIC (each stream's first line says so): built
@@ -256,58 +257,135 @@ describe('Codex strict output schema (REQ-27, AC-20)', () => {
   });
 });
 
-describe('Codex JSONL parsing (REQ-21, REQ-33, AC-24, AC-44)', () => {
-  it('stores only the last token_count window report, mapped by window_minutes, and maps usage', () => {
+describe('Codex JSONL parsing (REQ-21, AC-24, REAL-1)', () => {
+  it('maps the recorded 0.154.0 stream: usage from turn.completed, no window report in the stream', () => {
     const state = newCodexCallState();
-    const now = new Date();
-    for (const line of fixture('codex-cli-synthetic-planning.jsonl', now).trim().split('\n')) applyCodexEvent(line, state, now, '0.154.0');
-    expect(state.windows.map((w) => [w.window, w.utilization])).toEqual([
-      ['five_hour', 0.17],
-      ['seven_day', 0.09],
-    ]);
-    expect(state.windows[0]).toMatchObject({ provider: 'openai', status: null, limited: false, source: 'event', cliVersion: '0.154.0' });
-    // input excludes cached input; cached input is the cache read; Codex reports no cache writes.
-    expect(state.usage).toEqual({ inputTokens: 1400, outputTokens: 350, cacheReadTokens: 2200, cacheWriteTokens: 0 });
-    // No plan name or credit balance survives into an observation.
-    for (const w of state.windows) expect(Object.keys(w).sort()).toEqual(['cliVersion', 'limitType', 'limited', 'observedAt', 'provider', 'resetsAt', 'source', 'status', 'utilization', 'window']);
-    expect(JSON.stringify(state.windows)).not.toMatch(/plan_type|credits|balance/i);
+    for (const line of fixture('codex-cli-0.154.0-exec-success.jsonl').trim().split('\n')) applyCodexEvent(line, state, new Date());
+    // input excludes cached input and cache writes; cached input is the cache read.
+    expect(state.usage).toEqual({ inputTokens: 3397, outputTokens: 5, cacheReadTokens: 8960, cacheWriteTokens: 0 });
+    expect(state).toMatchObject({ errorMessage: null, rateLimit: null, policyViolation: null });
+    const written = newCodexCallState();
+    applyCodexEvent(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 100, cached_input_tokens: 30, cache_write_input_tokens: 20, output_tokens: 7 } }), written, new Date());
+    expect(written.usage).toEqual({ inputTokens: 50, outputTokens: 7, cacheReadTokens: 30, cacheWriteTokens: 20 });
   });
 
-  it('ignores an unknown window duration and never maps by position (edge 10)', () => {
-    const state = newCodexCallState();
+  it('recognizes the usage-limit signal, a reset the error names and a per-model limit (§8.5 rule 3)', () => {
     const now = new Date();
-    const resets = Math.round(now.getTime() / 1000) + 3600;
-    applyCodexEvent(
-      JSON.stringify({ type: 'token_count', rate_limits: { primary: { used_percent: 40, window_minutes: 1440, resets_at: resets }, secondary: { used_percent: 20, window_minutes: 300, resets_at: resets } } }),
-      state,
+    const state = newCodexCallState();
+    for (const line of fixture('codex-cli-synthetic-usage-limit.jsonl', now).trim().split('\n')) applyCodexEvent(line, state, now);
+    // The window and the reset come from the account read after the call (REAL-1).
+    expect(state.rateLimit).toEqual({ provider: 'openai', window: null, resetsAt: null, limitType: null });
+    const perModel = newCodexCallState();
+    applyCodexEvent(JSON.stringify({ type: 'error', message: "You've hit your usage limit for gpt-6-astra. Switch to another model now", reset_after_seconds: 600 }), perModel, now);
+    expect(perModel.rateLimit).toMatchObject({ limitType: 'gpt-6-astra', window: null });
+    expect(perModel.rateLimit?.resetsAt?.getTime()).toBe(now.getTime() + 600_000);
+  });
+});
+
+describe('Codex account windows (REAL-1: codex app-server account/rateLimits/read)', () => {
+  const APP_FIXTURE_BASE = 1791740000; // a time before the recorded resets (5 h and 7 d windows reset after it)
+  const appFixture = (now = new Date()) => {
+    const raw = JSON.parse(readFileSync(path.join(fixtures, 'codex-cli-0.154.0-app-server-rate-limits.json'), 'utf8')) as { result: unknown };
+    const shift = Math.round(now.getTime() / 1000) - APP_FIXTURE_BASE;
+    return JSON.parse(JSON.stringify(raw).replace(/"resetsAt":(\d+)/g, (_m, v: string) => `"resetsAt":${Number(v) + shift}`)) as { id: number; result: { rateLimits: Record<string, unknown> } };
+  };
+
+  it('maps the recorded 0.154.0 response by window duration, utilization = usedPercent / 100', () => {
+    const now = new Date();
+    const parsed = parseCodexRateLimits(appFixture(now).result, now, '0.154.0');
+    expect(parsed.kind).toBe('ok');
+    const observations = parsed.kind === 'ok' ? parsed.observations : [];
+    expect(observations.map((o) => [o.provider, o.window, o.utilization, o.limited, o.source])).toEqual([
+      ['openai', 'five_hour', 0, false, 'account'],
+      ['openai', 'seven_day', 0, false, 'account'],
+    ]);
+    expect(observations[0]?.resetsAt.getTime()).toBe((1791757928 + Math.round(now.getTime() / 1000) - APP_FIXTURE_BASE) * 1000);
+    for (const o of observations) expect(Object.keys(o).sort()).toEqual(['cliVersion', 'limitType', 'limited', 'observedAt', 'provider', 'resetsAt', 'source', 'status', 'utilization', 'window']);
+  });
+
+  it('drops account data, ignores unknown durations, never maps by position, refuses out-of-range values', () => {
+    const now = new Date();
+    const at = (s: number) => Math.round(now.getTime() / 1000) + s;
+    const withAccountData = {
+      accountId: '00000000-0000-0000-0000-000000000000',
+      rateLimitResetCredits: [{ id: 'RESET-CREDIT-ID' }],
+      rateLimits: {
+        limitId: 'codex',
+        planType: 'PLAN-NAME',
+        credits: { hasCredits: true, balance: 'CREDIT-BALANCE' },
+        primary: { usedPercent: 40, windowDurationMins: 1440, resetsAt: at(3600) },
+        secondary: { usedPercent: 20, windowDurationMins: 300, resetsAt: at(3600) },
+        rateLimitReachedType: null,
+      },
+    };
+    const parsed = parseCodexRateLimits(withAccountData, now, null);
+    expect(parsed).toMatchObject({ kind: 'ok', observations: [{ window: 'five_hour', utilization: 0.2 }] });
+    expect(JSON.stringify(parsed)).not.toMatch(/PLAN-NAME|CREDIT|RESET-CREDIT|00000000-0000-0000-0000-000000000000|codex/);
+    expect(parseCodexRateLimits({ rateLimits: { primary: { usedPercent: 5, windowDurationMins: 300, resetsAt: at(30 * 86_400) } } }, now, null)).toEqual({ kind: 'invalid', reason: 'out-of-range five_hour values' });
+    expect(parseCodexRateLimits({ nope: true }, now, null)).toEqual({ kind: 'invalid', reason: 'unexpected rate limits shape' });
+  });
+
+  it('marks a window at 100% limited, and for a reached type with none at 100% only the fullest window', () => {
+    const now = new Date();
+    const at = (s: number) => Math.round(now.getTime() / 1000) + s;
+    const full = parseCodexRateLimits({ rateLimits: { primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: at(600) }, secondary: { usedPercent: 60, windowDurationMins: 10080, resetsAt: at(86_400) } } }, now, null);
+    expect(full).toMatchObject({ kind: 'ok', observations: [{ window: 'five_hour', limited: true, limitType: null }, { window: 'seven_day', limited: false }] });
+    const reached = parseCodexRateLimits(
+      { rateLimits: { primary: { usedPercent: 97, windowDurationMins: 300, resetsAt: at(600) }, secondary: { usedPercent: 60, windowDurationMins: 10080, resetsAt: at(86_400) }, rateLimitReachedType: 'rate_limit_reached' } },
       now,
       null,
     );
-    expect(state.windows.map((w) => [w.window, w.utilization])).toEqual([['five_hour', 0.2]]);
+    expect(reached).toMatchObject({ kind: 'ok', observations: [{ window: 'five_hour', limited: true, limitType: 'rate_limit_reached' }, { window: 'seven_day', limited: false, limitType: null }] });
   });
 
-  it('accepts the nested event shapes and refuses out-of-range values', () => {
-    const now = new Date();
-    const resets = Math.round(now.getTime() / 1000) + 3600;
-    const nested = newCodexCallState();
-    applyCodexEvent(JSON.stringify({ msg: { type: 'token_count', rate_limits: { primary: { used_percent: 5, window_minutes: 300, resets_at: resets } } } }), nested, now, null);
-    expect(nested.windows).toHaveLength(1);
-    const bad = newCodexCallState();
-    applyCodexEvent(JSON.stringify({ type: 'token_count', rate_limits: { primary: { used_percent: 5, window_minutes: 300, resets_at: resets + 30 * 86_400 } } }), bad, now, null);
-    expect(bad.windows).toEqual([]);
-    expect(bad.invalidReport).toMatch(/out-of-range/);
+  it('asks codex app-server with the Codex call’s environment rules, in an empty directory, and kills it after the answer', async () => {
+    const { cliPath, dir, home } = fakeCodex('ok', '', null);
+    const ioRoot = mkdtempSync(path.join(tmpdir(), 'aico-codex-ioroot-'));
+    const tmpRoot = mkdtempSync(path.join(tmpdir(), 'aico-codex-tmproot-'));
+    writeFileSync(path.join(dir, 'appserver.json'), JSON.stringify(appFixture()));
+    const reader = new CodexRateLimitReader({
+      cliPath,
+      ioRoot,
+      tmpRoot,
+      cliVersion: '0.154.0',
+      requireCliVersion: '0.154.0',
+      envSource: { PATH: process.env.PATH, HOME: '/home/x', CODEX_HOME: home, OPENAI_API_KEY: 'sk-x', CODEX_API_KEY: 'k', CODEX_ACCESS_TOKEN: 't', DATABASE_URL: 'postgres://secret' },
+    });
+    const observations = await reader.read();
+    expect(observations?.map((o) => [o.window, o.utilization, o.cliVersion])).toEqual([
+      ['five_hour', 0, '0.154.0'],
+      ['seven_day', 0, '0.154.0'],
+    ]);
+    const call = JSON.parse(readFileSync(path.join(dir, 'appserver-record.json'), 'utf8')) as { argv: string[]; cwd: string; cwdEntries: string[]; env: Record<string, string> };
+    expect(call.argv).toEqual(buildCodexAppServerArgs());
+    expect(call.argv.slice(0, 3)).toEqual(['app-server', '--listen', 'stdio://']);
+    for (const flag of CODEX_FORBIDDEN_FLAGS) expect(call.argv).not.toContain(flag);
+    expect(call.cwdEntries).toEqual([]);
+    for (const key of ['OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_ACCESS_TOKEN', 'DATABASE_URL']) expect(call.env[key]).toBeUndefined();
+    expect(call.env.CODEX_HOME).toBe(home);
+    expect(call.env.TMPDIR?.startsWith(ioRoot)).toBe(true);
+    expect(existsSync(path.join(dir, 'appserver-sigterm.txt'))).toBe(true);
+    expect(readdirSync(ioRoot)).toEqual([]);
+    expect(readdirSync(tmpRoot)).toEqual([]);
   });
 
-  it('recognizes the usage-limit signal, its window, reset and a per-model limit (§8.5 rule 3)', () => {
-    const now = new Date();
-    const state = newCodexCallState();
-    for (const line of fixture('codex-cli-synthetic-usage-limit.jsonl', now).trim().split('\n')) applyCodexEvent(line, state, now, null);
-    expect(state.rateLimit).toMatchObject({ provider: 'openai', window: 'five_hour', limitType: null });
-    expect(state.rateLimit?.resetsAt?.getTime()).toBe((Math.round(now.getTime() / 1000) - FIXTURE_BASE + FIXTURE_BASE + 7200) * 1000);
-    const perModel = newCodexCallState();
-    applyCodexEvent(JSON.stringify({ type: 'error', message: "You've hit your usage limit for gpt-6-astra. Switch to another model now", reset_after_seconds: 600 }), perModel, now, null);
-    expect(perModel.rateLimit).toMatchObject({ limitType: 'gpt-6-astra', window: null });
-    expect(perModel.rateLimit?.resetsAt?.getTime()).toBe(now.getTime() + 600_000);
+  it('degrades to no observation on a timeout, an error, garbage or an unverified version, warning once without content', async () => {
+    for (const mode of ['hang', 'error', 'garbage'] as const) {
+      const { cliPath, dir, home } = fakeCodex('ok', '', null);
+      writeFileSync(path.join(dir, 'appserver-mode.txt'), mode);
+      const warnings: [string, Record<string, unknown>][] = [];
+      const reader = new CodexRateLimitReader({ cliPath, timeoutMs: 800, killGraceMs: 200, envSource: { PATH: process.env.PATH, CODEX_HOME: home }, onWarning: (m, f) => warnings.push([m, f]) });
+      expect(await reader.read()).toBeNull();
+      expect(await reader.read()).toBeNull();
+      expect(warnings).toHaveLength(1);
+      expect(JSON.stringify(warnings)).not.toMatch(/SECRET/);
+      expect(warnings[0]?.[1]).toMatchObject({ provider: 'openai', reason: mode === 'error' ? 'error response' : 'timeout' }) // a non-JSON reply is skipped, so garbage times out;
+    }
+    const { cliPath, dir, home } = fakeCodex('ok', '', null);
+    const gated = new CodexRateLimitReader({ cliPath, cliVersion: '0.155.0', requireCliVersion: '0.154.0', envSource: { PATH: process.env.PATH, CODEX_HOME: home } });
+    expect(await gated.read()).toBeNull();
+    expect(existsSync(path.join(dir, 'appserver-calls.txt'))).toBe(false);
+    expect(await new CodexRateLimitReader({ cliPath: '/nonexistent/codex' }).read()).toBeNull();
   });
 });
 
@@ -317,20 +395,20 @@ describe('Codex tool-use refusal (S1)', () => {
 
   it('accepts the model message, reasoning and the CLI error notice', () => {
     const state = newCodexCallState();
-    for (const type of ['agent_message', 'reasoning', 'error']) for (const event of ['item.started', 'item.updated', 'item.completed']) applyCodexEvent(item(event, type), state, now, null);
+    for (const type of ['agent_message', 'reasoning', 'error']) for (const event of ['item.started', 'item.updated', 'item.completed']) applyCodexEvent(item(event, type), state, now);
     expect(state.policyViolation).toBeNull();
   });
 
   it.each(['command_execution', 'mcp_tool_call', 'file_change', 'web_search', 'todo_list', 'collab_tool_call', 'something_new'])('refuses a %s item', (type) => {
     const state = newCodexCallState();
-    applyCodexEvent(item('item.started', type), state, now, null);
+    applyCodexEvent(item('item.started', type), state, now);
     expect(state.policyViolation).toMatch(new RegExp(`tool use \\(item type ${type}\\)`));
   });
 
   it('refuses an item without a type, and keeps the first violation', () => {
     const state = newCodexCallState();
-    applyCodexEvent(JSON.stringify({ type: 'item.completed', item: { id: 'x' } }), state, now, null);
-    applyCodexEvent(item('item.started', 'command_execution'), state, now, null);
+    applyCodexEvent(JSON.stringify({ type: 'item.completed', item: { id: 'x' } }), state, now);
+    applyCodexEvent(item('item.started', 'command_execution'), state, now);
     expect(state.policyViolation).toMatch(/an item without a type/);
   });
 
@@ -356,7 +434,7 @@ describe('Codex tool-use refusal (S1)', () => {
 describe('Codex CLI version gate (S1)', () => {
   it('refuses an unverified or undetected version without spawning anything when a version is required', async () => {
     for (const cliVersion of ['0.155.0', null]) {
-      const { cliPath, dir, home } = fakeCodex('ok', fixture('codex-cli-synthetic-planning.jsonl'), answer);
+      const { cliPath, dir, home } = fakeCodex('ok', fixture('codex-cli-0.154.0-exec-success.jsonl'), answer);
       await expect(
         new CodexCliTransport({ cliPath, cliVersion, requireCliVersion: '0.154.0', envSource: { PATH: process.env.PATH, CODEX_HOME: home } }).generate(request()),
       ).rejects.toMatchObject({ category: 'policy_violation', retryable: false, message: expect.stringMatching(/WORKER_CODEX_ALLOW_UNVERIFIED_VERSION/) });
@@ -367,7 +445,7 @@ describe('Codex CLI version gate (S1)', () => {
 
   it('runs the verified version, and any version when none is required', async () => {
     for (const options of [{ cliVersion: '0.154.0', requireCliVersion: '0.154.0' }, { cliVersion: '0.155.0', requireCliVersion: null }]) {
-      const { cliPath, home } = fakeCodex('ok', fixture('codex-cli-synthetic-planning.jsonl'), answer);
+      const { cliPath, home } = fakeCodex('ok', fixture('codex-cli-0.154.0-exec-success.jsonl'), answer);
       await expect(new CodexCliTransport({ cliPath, ...options, envSource: { PATH: process.env.PATH, CODEX_HOME: home } }).generate(request())).resolves.toMatchObject({
         output: { summary: 'Plan', delegations: [] },
       });
@@ -377,18 +455,20 @@ describe('Codex CLI version gate (S1)', () => {
 
 describe('CodexCliTransport', () => {
   it('runs a planning call: stdin prompt, worker-owned files outside cwd, sanitized catalog, cost null (AC-14, AC-15)', async () => {
-    const { cliPath, dir, home } = fakeCodex('ok', fixture('codex-cli-synthetic-planning.jsonl'), answer);
+    const { cliPath, dir, home } = fakeCodex('ok', fixture('codex-cli-0.154.0-exec-success.jsonl'), answer);
     const ioRoot = mkdtempSync(path.join(tmpdir(), 'aico-codex-ioroot-'));
     const { sink, seen } = collector();
+    const envSource = { PATH: process.env.PATH, HOME: '/home/x', CODEX_HOME: home, OPENAI_API_KEY: 'sk-x', CODEX_API_KEY: 'k', CODEX_ACCESS_TOKEN: 't', DATABASE_URL: 'postgres://secret' };
     const transport = new CodexCliTransport({
       cliPath,
       ioRoot,
-      envSource: { PATH: process.env.PATH, HOME: '/home/x', CODEX_HOME: home, OPENAI_API_KEY: 'sk-x', CODEX_API_KEY: 'k', CODEX_ACCESS_TOKEN: 't', DATABASE_URL: 'postgres://secret' },
+      envSource,
       onWindows: sink,
       cliVersion: '0.154.0',
+      rateLimitReader: new CodexRateLimitReader({ cliPath, ioRoot, envSource, cliVersion: '0.154.0' }),
     });
     const result = await transport.generate(request());
-    expect(result).toMatchObject({ output: { summary: 'Plan', delegations: [] }, costUsd: null, usage: { inputTokens: 1400, outputTokens: 350, cacheReadTokens: 2200, cacheWriteTokens: 0 } });
+    expect(result).toMatchObject({ output: { summary: 'Plan', delegations: [] }, costUsd: null, usage: { inputTokens: 3397, outputTokens: 5, cacheReadTokens: 8960, cacheWriteTokens: 0 } });
 
     const call = recorded(dir);
     expect(call.stdin).toBe(request().prompt);
@@ -408,14 +488,32 @@ describe('CodexCliTransport', () => {
     for (const key of ['OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_ACCESS_TOKEN', 'DATABASE_URL']) expect(call.env[key]).toBeUndefined();
     expect(call.env.CODEX_HOME).toBe(home);
     expect(call.env.TMPDIR?.startsWith(ioRoot)).toBe(true);
-    expect(seen.flat().map((o) => [o.provider, o.window, o.utilization])).toEqual([
-      ['openai', 'five_hour', 0.17],
-      ['openai', 'seven_day', 0.09],
+    // REAL-1: the windows come from codex app-server after the call (the fake's default answer: 17% and 9%).
+    expect(seen.flat().map((o) => [o.provider, o.window, o.utilization, o.source])).toEqual([
+      ['openai', 'five_hour', 0.17, 'account'],
+      ['openai', 'seven_day', 0.09, 'account'],
     ]);
+    // Without a reader no window is recorded, and the call is unaffected.
+    const bare = fakeCodex('ok', fixture('codex-cli-0.154.0-exec-success.jsonl'), answer);
+    const quiet = collector();
+    await expect(new CodexCliTransport({ cliPath: bare.cliPath, envSource: { PATH: process.env.PATH, CODEX_HOME: bare.home }, onWindows: quiet.sink }).generate(request())).resolves.toMatchObject({ output: { summary: 'Plan' } });
+    expect(quiet.seen).toEqual([]);
+  });
+
+  it('reads the windows after a failed call too, and a reader failure never fails the call (REAL-1)', async () => {
+    const failing = fakeCodex('exit-1', fixture('codex-cli-synthetic-unknown-model.jsonl'), null);
+    const { sink, seen } = collector();
+    await expect(
+      new CodexCliTransport({ cliPath: failing.cliPath, envSource: { PATH: process.env.PATH, CODEX_HOME: failing.home }, onWindows: sink, rateLimitReader: new CodexRateLimitReader({ cliPath: failing.cliPath, envSource: { PATH: process.env.PATH, CODEX_HOME: failing.home } }) }).generate(request()),
+    ).rejects.toMatchObject({ category: 'model_error' });
+    expect(seen.flat().map((o) => o.window)).toEqual(['five_hour', 'seven_day']);
+    const ok = fakeCodex('ok', fixture('codex-cli-0.154.0-exec-success.jsonl'), answer);
+    const broken = { read: async () => Promise.reject(new Error('boom')) };
+    await expect(new CodexCliTransport({ cliPath: ok.cliPath, envSource: { PATH: process.env.PATH, CODEX_HOME: ok.home }, rateLimitReader: broken }).generate(request())).resolves.toMatchObject({ output: { summary: 'Plan' } });
   });
 
   it('removes the per-call working directory when the I/O directory cannot be created (CR-5)', async () => {
-    const { cliPath, dir, home } = fakeCodex('ok', fixture('codex-cli-synthetic-planning.jsonl'), answer);
+    const { cliPath, dir, home } = fakeCodex('ok', fixture('codex-cli-0.154.0-exec-success.jsonl'), answer);
     const tmpRoot = mkdtempSync(path.join(tmpdir(), 'aico-codex-tmproot-'));
     const notADir = path.join(dir, 'io-is-a-file');
     writeFileSync(notADir, 'x');
@@ -435,7 +533,7 @@ describe('CodexCliTransport', () => {
   });
 
   it('refuses every call while the login home has a global AGENTS.md (REQ-25), reading only its existence', async () => {
-    const { cliPath, dir, home } = fakeCodex('ok', fixture('codex-cli-synthetic-planning.jsonl'), answer);
+    const { cliPath, dir, home } = fakeCodex('ok', fixture('codex-cli-0.154.0-exec-success.jsonl'), answer);
     writeFileSync(path.join(home, 'AGENTS.md'), 'CANARY');
     await expect(new CodexCliTransport({ cliPath, envSource: { PATH: process.env.PATH, CODEX_HOME: home } }).generate(request())).rejects.toMatchObject({
       category: 'policy_violation',
@@ -444,16 +542,43 @@ describe('CodexCliTransport', () => {
     expect(existsSync(path.join(dir, 'record.json'))).toBe(false);
   });
 
-  it('raises rate_limited on the usage-limit signal, marks the window limited and keeps the usage (AC-35)', async () => {
-    const { cliPath, home } = fakeCodex('exit-1', fixture('codex-cli-synthetic-usage-limit.jsonl'), null);
+  it('raises rate_limited on the usage-limit signal with the server’s window and reset, marked limited (AC-35, REAL-1)', async () => {
+    const { cliPath, dir, home } = fakeCodex('exit-1', fixture('codex-cli-synthetic-usage-limit.jsonl'), null);
+    const reset = Math.round(Date.now() / 1000) + 5400;
+    writeFileSync(
+      path.join(dir, 'appserver.json'),
+      JSON.stringify({ id: 2, result: { rateLimits: { primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: reset }, secondary: { usedPercent: 61, windowDurationMins: 10080, resetsAt: reset + 86_400 }, rateLimitReachedType: 'rate_limit_reached' } } }),
+    );
     const { sink, seen } = collector();
-    const error = (await new CodexCliTransport({ cliPath, envSource: { PATH: process.env.PATH, CODEX_HOME: home }, onWindows: sink })
+    const envSource = { PATH: process.env.PATH, CODEX_HOME: home };
+    const error = (await new CodexCliTransport({ cliPath, envSource, onWindows: sink, rateLimitReader: new CodexRateLimitReader({ cliPath, envSource }) })
       .generate(request())
       .catch((caught: unknown) => caught)) as TransportError;
-    expect(error).toMatchObject({ category: 'rate_limited', rateLimit: { provider: 'openai', window: 'five_hour' } });
-    expect(error.costUsd).toBeNull();
-    const limited = seen.flat().find((o) => o.limited);
-    expect(limited).toMatchObject({ window: 'five_hour', source: 'error', utilization: 1 });
+    expect(error).toMatchObject({ category: 'rate_limited', rateLimit: { provider: 'openai', window: 'five_hour', resetsAt: new Date(reset * 1000), limitType: 'rate_limit_reached' } });
+    // Codex reports no cost; this stream reported no usage either.
+    expect(error.costUsd ?? null).toBeNull();
+    expect(seen.flat().find((o) => o.window === 'five_hour')).toMatchObject({ limited: true, source: 'error', utilization: 1, resetsAt: new Date(reset * 1000) });
+    expect(seen.flat().find((o) => o.window === 'seven_day')).toMatchObject({ limited: false, source: 'account', utilization: 0.61 });
+  });
+
+  it('marks the fullest window limited when Codex refused the call but the server shows none at 100% (REAL-1)', async () => {
+    const { cliPath, dir, home } = fakeCodex('exit-1', fixture('codex-cli-synthetic-usage-limit.jsonl'), null);
+    const reset = Math.round(Date.now() / 1000) + 600;
+    writeFileSync(
+      path.join(dir, 'appserver.json'),
+      JSON.stringify({ id: 2, result: { rateLimits: { primary: { usedPercent: 98, windowDurationMins: 300, resetsAt: reset }, secondary: { usedPercent: 40, windowDurationMins: 10080, resetsAt: reset + 86_400 }, rateLimitReachedType: null } } }),
+    );
+    const { sink, seen } = collector();
+    const envSource = { PATH: process.env.PATH, CODEX_HOME: home };
+    const error = (await new CodexCliTransport({ cliPath, envSource, onWindows: sink, rateLimitReader: new CodexRateLimitReader({ cliPath, envSource }) }).generate(request()).catch((caught: unknown) => caught)) as TransportError;
+    expect(error.rateLimit).toMatchObject({ window: 'five_hour', resetsAt: new Date(reset * 1000) });
+    expect(seen.flat().find((o) => o.window === 'five_hour')).toMatchObject({ limited: true, source: 'error', utilization: 0.98 });
+    // Without an account read the window stays unknown (the deferral uses the no-reset delay) and nothing is stored.
+    const bare = fakeCodex('exit-1', fixture('codex-cli-synthetic-usage-limit.jsonl'), null);
+    const quiet = collector();
+    const unknown = (await new CodexCliTransport({ cliPath: bare.cliPath, envSource: { PATH: process.env.PATH, CODEX_HOME: bare.home }, onWindows: quiet.sink }).generate(request()).catch((caught: unknown) => caught)) as TransportError;
+    expect(unknown.rateLimit).toEqual({ provider: 'openai', window: null, resetsAt: null, limitType: null });
+    expect(quiet.seen).toEqual([]);
   });
 
   it('turns an unknown model into a model_error (AC-15)', async () => {
@@ -465,12 +590,12 @@ describe('CodexCliTransport', () => {
   });
 
   it('turns a missing -o answer or an unparsable one into a model_error (AC-15)', async () => {
-    const missing = fakeCodex('ok', fixture('codex-cli-synthetic-planning.jsonl'), null);
+    const missing = fakeCodex('ok', fixture('codex-cli-0.154.0-exec-success.jsonl'), null);
     await expect(new CodexCliTransport({ cliPath: missing.cliPath, envSource: { PATH: process.env.PATH, CODEX_HOME: missing.home } }).generate(request())).rejects.toMatchObject({
       category: 'model_error',
       message: expect.stringMatching(/no structured output/),
     });
-    const garbage = fakeCodex('ok', fixture('codex-cli-synthetic-planning.jsonl'), 'not json');
+    const garbage = fakeCodex('ok', fixture('codex-cli-0.154.0-exec-success.jsonl'), 'not json');
     await expect(new CodexCliTransport({ cliPath: garbage.cliPath, envSource: { PATH: process.env.PATH, CODEX_HOME: garbage.home } }).generate(request())).rejects.toMatchObject({
       category: 'model_error',
     });

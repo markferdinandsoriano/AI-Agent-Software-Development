@@ -31,6 +31,11 @@ export interface CliRunOptions {
   onBytes?(total: number): void;
   /** REQ-29: the user-safe message when the executable does not exist (not retryable, REQ-23). */
   notFoundMessage?: string;
+  /**
+   * Write `stdin` but leave the pipe open (a JSON-RPC server such as `codex app-server` exits at end of input before
+   * answering). The call then ends by `'stop'`, the timeout or an abort, each of which kills the process group.
+   */
+  keepStdinOpen?: boolean;
 }
 
 export interface CliRunResult {
@@ -145,7 +150,8 @@ export function runCli(options: CliRunOptions): Promise<CliRunResult> {
     });
     // The CLI may exit before reading stdin (e.g. bad flags); ignore EPIPE.
     child.stdin.on('error', () => undefined);
-    child.stdin.end(options.stdin);
+    if (options.keepStdinOpen) child.stdin.write(options.stdin);
+    else child.stdin.end(options.stdin);
 
     let settled = false;
     const finish = (action: () => void) => {

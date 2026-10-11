@@ -24,6 +24,42 @@ if (argv[0] === 'debug' && argv[1] === 'models') {
   process.exit(0);
 }
 
+// `codex app-server` (REAL-1): answers `initialize` (id 1) and, 50 ms later, `account/rateLimits/read` (id 2) with
+// `appserver.json` (or a default), and exits at end of input without answering, like the real server.
+// appserver-mode.txt: ok (default), hang (never answers), error (a JSON-RPC error), garbage (a non-JSON reply).
+if (argv[0] === 'app-server') {
+  const appMode = existsSync(path.join(here, 'appserver-mode.txt')) ? read('appserver-mode.txt').trim() : 'ok';
+  const calls = existsSync(path.join(here, 'appserver-calls.txt')) ? Number(read('appserver-calls.txt')) : 0;
+  writeFileSync(path.join(here, 'appserver-calls.txt'), String(calls + 1));
+  writeFileSync(path.join(here, 'appserver-record.json'), JSON.stringify({ argv, cwd: process.cwd(), cwdEntries: readdirSync(process.cwd()), env: process.env }));
+  process.on('SIGTERM', () => {
+    writeFileSync(path.join(here, 'appserver-sigterm.txt'), 'yes');
+    process.exit(143);
+  });
+  let buffer = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk) => {
+    buffer += chunk;
+    let index;
+    while ((index = buffer.indexOf('\n')) >= 0) {
+      const message = JSON.parse(buffer.slice(0, index));
+      buffer = buffer.slice(index + 1);
+      if (appMode === 'hang') continue;
+      if (message.id === 1) process.stdout.write(`${JSON.stringify({ id: 1, result: { userAgent: 'fake' } })}\n`);
+      if (message.id === 2) {
+        setTimeout(() => {
+          if (appMode === 'error') process.stdout.write(`${JSON.stringify({ id: 2, error: { code: -32000, message: 'SECRET-ERROR-TEXT' } })}\n`);
+          else if (appMode === 'garbage') process.stdout.write('not json at all SECRET-GARBAGE\n');
+          else process.stdout.write(`${existsSync(path.join(here, 'appserver.json')) ? JSON.stringify(JSON.parse(read('appserver.json'))) : JSON.stringify({ id: 2, result: { rateLimits: { primary: { usedPercent: 17, windowDurationMins: 300, resetsAt: Math.round(Date.now() / 1000) + 3600 }, secondary: { usedPercent: 9, windowDurationMins: 10080, resetsAt: Math.round(Date.now() / 1000) + 86400 }, rateLimitReachedType: null } } })}\n`);
+        }, 50);
+      }
+    }
+  });
+  process.stdin.on('end', () => process.exit(0));
+  setInterval(() => undefined, 1000);
+  await new Promise(() => undefined); // Nothing below runs for app-server.
+}
+
 const mode = read('mode.txt').trim();
 let stdin = '';
 process.stdin.setEncoding('utf8');

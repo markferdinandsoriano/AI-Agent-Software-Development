@@ -1,17 +1,15 @@
 import { z } from 'zod';
-import type { UsageWindow } from '@aico/shared';
-import type { RateLimitInfo, Usage, WindowObservation } from '../types.ts';
+import type { RateLimitInfo, Usage } from '../types.ts';
 import { windowValuesUsable } from './claude-stream.ts';
 
 /**
- * `codex exec --json` (codex-cli 0.154.0) JSONL, only the fields we use (§8.3). SYNTHETIC: built from the documented
- * shapes in the Phase 7 analysis (§2.4, §8.5) without a real model call; the master records a real fixture later
- * (REQ-58), and anything that does not match degrades to "no observation", never to a failed run.
+ * `codex exec --json` (codex-cli 0.154.0) JSONL, only the fields we use. Recorded 2026-10-11 (fixture
+ * `codex-0.154.0-exec-success.jsonl`): `thread.started`, `turn.started`, `item.*` and `turn.completed`; the stream carries
+ * **no** window report (no `token_count`, no `rate_limits`). Codex windows are read after each call from
+ * `codex app-server` (`account/rateLimits/read`, codex-rate-limits.ts).
  *
- * - `token_count` (top level, or nested under `msg` / `payload`): `info.total_token_usage` and `rate_limits.primary` /
- *   `secondary` = `{ used_percent 0–100, window_minutes, resets_at (epoch seconds) }`. Windows are mapped by
- *   `window_minutes` (300 → five_hour, 10080 → seven_day), never by position; other durations are ignored (REQ-33).
- * - `turn.completed`: `usage = { input_tokens, cached_input_tokens, output_tokens }`.
+ * - `turn.completed`: `usage = { input_tokens, cached_input_tokens, cache_write_input_tokens, output_tokens }`
+ *   (`input_tokens` includes the cached and cache-write tokens).
  * - `turn.failed` (`error.message`) and `error` (`message`): failures, and the usage-limit signal.
  * - `item.started` / `item.updated` / `item.completed` with `item.type`: only the item types in CODEX_ALLOWED_ITEM_TYPES
  *   are accepted; any other item (a command, an MCP tool call, a file change, a web search, a plan update, or a type
@@ -20,20 +18,9 @@ import { windowValuesUsable } from './claude-stream.ts';
 const tokenUsageSchema = z.object({
   input_tokens: z.number().int().nonnegative(),
   cached_input_tokens: z.number().int().nonnegative().optional(),
+  cache_write_input_tokens: z.number().int().nonnegative().optional(),
   output_tokens: z.number().int().nonnegative(),
 });
-const rateWindowSchema = z.object({
-  used_percent: z.number(),
-  window_minutes: z.number().int().nullable().optional(),
-  resets_at: z.number().nullable().optional(),
-  resets_in_seconds: z.number().nullable().optional(),
-});
-const tokenCountSchema = z.object({
-  info: z.object({ total_token_usage: tokenUsageSchema.optional(), last_token_usage: tokenUsageSchema.optional() }).nullable().optional(),
-  rate_limits: z.object({ primary: rateWindowSchema.nullable().optional(), secondary: rateWindowSchema.nullable().optional() }).nullable().optional(),
-});
-
-const WINDOW_BY_MINUTES: Record<number, UsageWindow> = { 300: 'five_hour', 10080: 'seven_day' };
 
 /** The error codes and texts Codex uses for an exhausted usage window (§2.4 vocabulary, §8.5 rule 3). */
 export const CODEX_USAGE_LIMIT_CODES = [
@@ -59,20 +46,14 @@ const ITEM_EVENT_TYPES = new Set(['item.started', 'item.updated', 'item.complete
 
 export interface CodexCallState {
   usage: Usage | null;
-  /** The last token_count's rate_limits, as observations (REQ-33: only the last report of a call is stored). */
-  windows: WindowObservation[];
-  /** The raw last window report, for the reset of a usage-limit error. */
-  lastPercent: { window: UsageWindow; usedPercent: number; resetsAt: Date }[];
   errorMessage: string | null;
   rateLimit: RateLimitInfo | null;
-  invalidReport: string | null;
-  sawTokenCount: boolean;
   /** Set when the stream showed tool use (S1): the call is stopped and fails as a non-retryable policy violation. */
   policyViolation: string | null;
 }
 
 export function newCodexCallState(): CodexCallState {
-  return { usage: null, windows: [], lastPercent: [], errorMessage: null, rateLimit: null, invalidReport: null, sawTokenCount: false, policyViolation: null };
+  return { usage: null, errorMessage: null, rateLimit: null, policyViolation: null };
 }
 
 function asObject(value: unknown): Record<string, unknown> | null {
@@ -86,16 +67,8 @@ function epoch(value: number): Date {
 
 function mapUsage(usage: z.infer<typeof tokenUsageSchema>): Usage {
   const cached = Math.min(usage.cached_input_tokens ?? 0, usage.input_tokens);
-  return { inputTokens: usage.input_tokens - cached, outputTokens: usage.output_tokens, cacheReadTokens: cached, cacheWriteTokens: 0 };
-}
-
-function tokenCountOf(event: Record<string, unknown>): Record<string, unknown> | null {
-  if (event.type === 'token_count') return event;
-  for (const key of ['msg', 'payload']) {
-    const nested = asObject(event[key]);
-    if (nested && nested.type === 'token_count') return nested;
-  }
-  return null;
+  const written = Math.min(usage.cache_write_input_tokens ?? 0, usage.input_tokens - cached);
+  return { inputTokens: usage.input_tokens - cached - written, outputTokens: usage.output_tokens, cacheReadTokens: cached, cacheWriteTokens: written };
 }
 
 /** Finds a reset (`resets_at`, `reset_after_seconds`, `resets_in_seconds`) anywhere in a small error object. */
@@ -113,31 +86,28 @@ function resetFromError(value: unknown, now: Date, depth = 0): Date | null {
   return null;
 }
 
-/**
- * Applies one JSONL line to the call state. Returns the observations to store now (the window report of a
- * token_count; REQ-35 writes them as soon as they are parsed).
- */
-export function applyCodexEvent(line: string, state: CodexCallState, now: Date, cliVersion: string | null): WindowObservation[] {
+/** Applies one JSONL line to the call state. */
+export function applyCodexEvent(line: string, state: CodexCallState, now: Date): void {
   let parsed: unknown;
   try {
     parsed = JSON.parse(line);
   } catch {
-    return [];
+    return;
   }
   const event = asObject(parsed);
-  if (!event) return [];
+  if (!event) return;
   if (typeof event.type === 'string' && ITEM_EVENT_TYPES.has(event.type)) {
     const item = asObject(event.item);
     const itemType = typeof item?.type === 'string' ? item.type : null;
     if (itemType === null || !CODEX_ALLOWED_ITEM_TYPES.has(itemType)) {
       state.policyViolation ??= `Codex attempted tool use (${itemType === null ? 'an item without a type' : `item type ${itemType.slice(0, 60)}`}) in a call that allows none.`;
     }
-    return [];
+    return;
   }
   if (event.type === 'turn.completed') {
     const usage = tokenUsageSchema.safeParse(event.usage);
     if (usage.success) state.usage = mapUsage(usage.data);
-    return [];
+    return;
   }
   if (event.type === 'error' || event.type === 'turn.failed') {
     const error = asObject(event.error);
@@ -146,42 +116,12 @@ export function applyCodexEvent(line: string, state: CodexCallState, now: Date, 
     const text = line.slice(0, 4096);
     const textMatch = USAGE_LIMIT_TEXT.exec(message);
     if (textMatch || CODEX_USAGE_LIMIT_CODES.some((code) => text.includes(code))) {
-      const exhausted = [...state.lastPercent].filter((w) => w.usedPercent >= 100).sort((a, b) => b.resetsAt.getTime() - a.resetsAt.getTime())[0];
+      // The window and, when the error names none, the reset come from the account read after the call.
       const reported = resetFromError(event, now);
-      const resetsAt = reported && windowValuesUsable(0, reported, now) ? reported : (exhausted?.resetsAt ?? null);
-      state.rateLimit = { provider: 'openai', window: exhausted?.window ?? null, resetsAt, limitType: textMatch?.[1] ? textMatch[1].slice(0, 40) : null };
+      const resetsAt = reported && windowValuesUsable(0, reported, now) ? reported : null;
+      state.rateLimit = { provider: 'openai', window: null, resetsAt, limitType: textMatch?.[1] ? textMatch[1].slice(0, 40) : null };
     }
-    return [];
+    return;
   }
-  const tokenCount = tokenCountOf(event);
-  if (!tokenCount) return [];
-  state.sawTokenCount = true;
-  const report = tokenCountSchema.safeParse(tokenCount);
-  if (!report.success) {
-    state.invalidReport ??= 'unexpected token_count shape';
-    return [];
-  }
-  const total = report.data.info?.total_token_usage;
-  if (total && !state.usage) state.usage = mapUsage(total);
-  const limits = report.data.rate_limits;
-  if (!limits) return [];
-  const observations: WindowObservation[] = [];
-  const percents: CodexCallState['lastPercent'] = [];
-  for (const entry of [limits.primary, limits.secondary]) {
-    if (!entry || typeof entry.window_minutes !== 'number') continue;
-    const window = WINDOW_BY_MINUTES[entry.window_minutes];
-    if (!window) continue; // An unknown duration is ignored, never mis-mapped (edge 10).
-    const resetsAt =
-      typeof entry.resets_at === 'number' ? epoch(entry.resets_at) : typeof entry.resets_in_seconds === 'number' ? new Date(now.getTime() + entry.resets_in_seconds * 1000) : null;
-    const utilization = entry.used_percent / 100;
-    if (!resetsAt || !windowValuesUsable(utilization, resetsAt, now)) {
-      state.invalidReport ??= `out-of-range ${window} values`;
-      return [];
-    }
-    percents.push({ window, usedPercent: entry.used_percent, resetsAt });
-    observations.push({ provider: 'openai', window, utilization, resetsAt, status: null, limited: false, limitType: null, source: 'event', observedAt: now, cliVersion });
-  }
-  state.windows = observations;
-  state.lastPercent = percents;
-  return observations;
+  return;
 }

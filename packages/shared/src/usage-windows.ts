@@ -9,8 +9,12 @@ import type { ModelTransportName } from './orchestration.ts';
 export const USAGE_WINDOWS = ['five_hour', 'seven_day'] as const;
 export type UsageWindow = (typeof USAGE_WINDOWS)[number];
 
-/** `event`: parsed from the CLI's window report; `error`: set from the provider's rate-limit signal on a failed call. */
-export const USAGE_WINDOW_SOURCES = ['event', 'error'] as const;
+/**
+ * `event`: parsed from the CLI's window report during a call (Claude's `rate_limit_event`); `error`: set from the
+ * provider's rate-limit signal on a failed call; `account`: read from the CLI's account query after a call or at worker
+ * start (Codex: `codex app-server` `account/rateLimits/read`, REAL-1).
+ */
+export const USAGE_WINDOW_SOURCES = ['event', 'error', 'account'] as const;
 export type UsageWindowSource = (typeof USAGE_WINDOW_SOURCES)[number];
 
 /** The transport a provider's calls go through (REQ-16); the `fake` transport stands in for both in tests. */
@@ -19,7 +23,6 @@ export const PROVIDER_TRANSPORTS: Record<ModelProvider, Exclude<ModelTransportNa
   openai: 'codex-cli',
 };
 
-/** The CLI versions the window parsers and the Codex argv were verified against (REQ-29, REQ-58). */
 /**
  * Environment variables removed with the dollar limits (Phase 7, ADR 0018): still accepted and ignored, with one startup
  * warning each, by the API and the worker alike (REQ-3, A-8).
@@ -31,6 +34,7 @@ export function removedDollarVariableWarning(name: (typeof REMOVED_DOLLAR_LIMIT_
   return `${name} is no longer used: dollar limits were removed (ADR 0018). Remove it from the environment.`;
 }
 
+/** The CLI versions the window parsers and the Codex argv were verified against (REQ-29, REQ-58). */
 export const VERIFIED_CLI_VERSIONS = { claude: '2.1.296', codex: '0.154.0' } as const;
 
 /** The fields the exhaustion rule reads from a stored window. */

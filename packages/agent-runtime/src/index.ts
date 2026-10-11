@@ -5,6 +5,7 @@ export * from './run-agent-task.ts';
 export * from './transports/claude-cli.ts';
 export * from './transports/claude-stream.ts';
 export * from './transports/codex-cli.ts';
+export * from './transports/codex-rate-limits.ts';
 export * from './transports/codex-schema.ts';
 export * from './transports/codex-stream.ts';
 export * from './transports/process.ts';

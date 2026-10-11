@@ -4,6 +4,7 @@ import {
   ClaudeCliTransport,
   cliEnvironment,
   CodexCliTransport,
+  CodexRateLimitReader,
   FakeTransport,
   parseFakeScenarios,
   parseFakeUsage,
@@ -78,7 +79,31 @@ export function cliVersionWarnings(versions: CliVersions, allowUnverifiedCodex =
  * The transports (REQ-16): with `cli`, Claude models run through `claude` and Codex models through `codex`; with `fake`,
  * one fake transport serves both providers. Every transport reports its window observations to the recorder.
  */
-export function createTransports(env: WorkerEnv, deps: { onWindows?: WindowSink; versions?: CliVersions; logger?: Logger } = {}): TransportSet {
+/**
+ * REAL-1: the Codex window reader (`codex app-server` `account/rateLimits/read`, no model call) with the transport's
+ * environment rules, I/O root and version gate. The worker reads once at start and after every Codex call.
+ */
+export function createCodexRateLimitReader(env: WorkerEnv, deps: { versions?: CliVersions; logger?: Logger } = {}): CodexRateLimitReader {
+  return new CodexRateLimitReader({
+    cliPath: env.CODEX_CLI_PATH,
+    ioRoot: codexIoDir(env),
+    cliVersion: deps.versions?.codex ?? null,
+    requireCliVersion: env.WORKER_CODEX_ALLOW_UNVERIFIED_VERSION ? null : VERIFIED_CLI_VERSIONS.codex,
+    ...(deps.logger ? { onWarning: (message: string, fields: Record<string, unknown>) => deps.logger?.warn(fields, message) } : {}),
+  });
+}
+
+/** REAL-1: one Codex window read at worker start, so the Usage cards fill before the first run. Never throws. */
+export async function readCodexWindowsAtStart(reader: Pick<CodexRateLimitReader, 'read'>, onWindows: WindowSink): Promise<number> {
+  const observations = await reader.read().catch(() => null);
+  if (observations && observations.length > 0) onWindows(observations);
+  return observations?.length ?? 0;
+}
+
+export function createTransports(
+  env: WorkerEnv,
+  deps: { onWindows?: WindowSink; versions?: CliVersions; logger?: Logger; codexRateLimits?: Pick<CodexRateLimitReader, 'read'> } = {},
+): TransportSet {
   const onWarning: TransportWarn | undefined = deps.logger ? (message, fields) => deps.logger?.warn(fields, message) : undefined;
   switch (env.WORKER_MODEL_TRANSPORT) {
     case 'cli': {
@@ -89,6 +114,7 @@ export function createTransports(env: WorkerEnv, deps: { onWindows?: WindowSink;
         cliVersion: deps.versions?.codex ?? null,
         // S1: an unverified Codex CLI is refused unless the worker explicitly allows it.
         requireCliVersion: env.WORKER_CODEX_ALLOW_UNVERIFIED_VERSION ? null : VERIFIED_CLI_VERSIONS.codex,
+        rateLimitReader: deps.codexRateLimits ?? createCodexRateLimitReader(env, deps),
         ...(deps.onWindows ? { onWindows: deps.onWindows } : {}),
         ...(onWarning ? { onWarning } : {}),
       });

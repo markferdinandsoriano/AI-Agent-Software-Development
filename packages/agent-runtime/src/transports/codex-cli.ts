@@ -212,6 +212,11 @@ export interface CodexCliTransportOptions {
    * window reports) this transport does not recognize.
    */
   requireCliVersion?: string | null;
+  /**
+   * REAL-1: reads the Codex windows after each call (`codex app-server` `account/rateLimits/read`, no model call); the
+   * stream itself carries none. Null or absent: no window is recorded. It must never throw (the reader degrades to null).
+   */
+  rateLimitReader?: { read(signal?: AbortSignal): Promise<WindowObservation[] | null> } | null;
 }
 
 /** Prefix of each call's I/O directory under `ioRoot`; the worker sweeps crash leftovers by it (CR-6). */
@@ -224,7 +229,8 @@ export class CodexCliTransport implements ModelTransport {
   readonly name = 'codex-cli' as const;
   lastStdoutBytes = 0;
   private catalog: Promise<string> | null = null;
-  private readonly options: Required<Omit<CodexCliTransportOptions, 'envSource' | 'onWindows' | 'cliVersion' | 'onWarning' | 'requireCliVersion'>> & {
+  private readonly options: Required<Omit<CodexCliTransportOptions, 'envSource' | 'onWindows' | 'cliVersion' | 'onWarning' | 'requireCliVersion' | 'rateLimitReader'>> & {
+    rateLimitReader: CodexCliTransportOptions['rateLimitReader'];
     envSource: Record<string, string | undefined>;
     onWindows: WindowSink | undefined;
     cliVersion: string | null;
@@ -245,6 +251,7 @@ export class CodexCliTransport implements ModelTransport {
       cliVersion: options.cliVersion ?? null,
       onWarning: options.onWarning,
       requireCliVersion: options.requireCliVersion ?? null,
+      rateLimitReader: options.rateLimitReader ?? null,
     };
   }
 
@@ -291,16 +298,16 @@ export class CodexCliTransport implements ModelTransport {
         onBytes: (total) => (this.lastStdoutBytes = total),
         notFoundMessage: 'The Codex CLI was not found on the worker host.',
         onLine: (line) => {
-          applyCodexEvent(line, state, new Date(), this.options.cliVersion);
+          applyCodexEvent(line, state, new Date());
           // S1: tool use ends the call at once (the process group is killed).
           return state.policyViolation ? 'stop' : undefined;
         },
       });
-      // REQ-33/REQ-35: the call's last window report is stored whatever happens next (also on failure or abort).
-      this.emitWindows(state.windows);
-      if (state.invalidReport) this.options.onWarning?.('Unusable Codex window report ignored', { provider: 'openai', reason: state.invalidReport });
+      // REAL-1: the windows are read from the Codex CLI after the call, whatever its outcome (a rate-limited call gets
+      // the server's reset); not when the run was stopped, so a shutdown is never held up. Never fails the call.
+      const account = request.signal.aborted ? null : await this.readAccountWindows();
       const answer = await readFile(outputPath, 'utf8').catch(() => null);
-      return this.finish(run, state, answer, request);
+      return this.finish(run, state, answer, request, account);
     } finally {
       if (io) await rm(io, { recursive: true, force: true });
       if (cwd) await rm(cwd, { recursive: true, force: true });
@@ -354,6 +361,14 @@ export class CodexCliTransport implements ModelTransport {
     return this.catalog;
   }
 
+  private async readAccountWindows(): Promise<WindowObservation[] | null> {
+    try {
+      return (await this.options.rateLimitReader?.read()) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
   private emitWindows(observations: WindowObservation[]): void {
     if (observations.length === 0 || !this.options.onWindows) return;
     try {
@@ -363,7 +378,7 @@ export class CodexCliTransport implements ModelTransport {
     }
   }
 
-  private finish(run: CliRunResult, state: CodexCallState, answer: string | null, request: GenerateRequest): GenerateResult {
+  private finish(run: CliRunResult, state: CodexCallState, answer: string | null, request: GenerateRequest, account: WindowObservation[] | null): GenerateResult {
     const accounting = state.usage ? { usage: state.usage, costUsd: null } : {};
     if (state.policyViolation) {
       throw new TransportError('policy_violation', 'Codex tried to use a tool, which this call does not allow; the call was stopped and its answer discarded.', {
@@ -372,11 +387,13 @@ export class CodexCliTransport implements ModelTransport {
         retryable: false,
       });
     }
-    if (state.rateLimit) throw this.rateLimited(state.rateLimit, state, accounting);
+    if (state.rateLimit) throw this.rateLimited(state.rateLimit, account, accounting);
+    // REQ-35: the call's windows are stored whatever happens next.
+    if (account) this.emitWindows(account);
     if (run.stopReason === 'timeout') throw new TransportError('timeout', 'The model call timed out.', { detail: run.stderr });
     if (run.stopReason === 'aborted') throw new TransportError('aborted', 'The run was stopped during the model call.', { detail: run.stderr });
     if (run.stopReason === 'overflow') throw new TransportError('model_error', 'The model CLI response was too large.', accounting);
-    const near = state.windows.some((w) => w.utilization >= CAPTURE_UTILIZATION);
+    const near = (account ?? []).some((w) => w.utilization >= CAPTURE_UTILIZATION);
     const detail = near ? redactDiagnostics(`stdout: ${run.stdoutTail}\nstderr: ${run.stderr}`) : run.stderr;
     if (state.errorMessage || (run.code !== 0 && answer === null)) {
       throw new TransportError(
@@ -404,24 +421,24 @@ export class CodexCliTransport implements ModelTransport {
     };
   }
 
-  private rateLimited(info: RateLimitInfo, state: CodexCallState, accounting: { usage?: GenerateResult['usage']; costUsd?: null }): TransportError {
-    // REQ-45 step 1: mark the window limited with its reset.
-    if (info.window && info.resetsAt) {
-      const known = state.windows.find((w) => w.window === info.window);
-      this.emitWindows([
-        {
-          provider: 'openai',
-          window: info.window,
-          utilization: known?.utilization ?? 1,
-          resetsAt: info.resetsAt,
-          status: null,
-          limited: true,
-          limitType: info.limitType,
-          source: 'error',
-          observedAt: new Date(),
-          cliVersion: this.options.cliVersion,
-        },
-      ]);
+  /**
+   * REQ-45 step 1 with the account read (REAL-1): the limited window is the one the server marks limited (the later reset
+   * when both are), else the fullest; it is stored limited (`source: 'error'`) whatever its percentage, since Codex
+   * refused the call. The reset is the error's own when it gave one, else that window's. Without an account read the
+   * window stays unknown and the deferral uses the no-reset delay.
+   */
+  private rateLimited(reported: RateLimitInfo, account: WindowObservation[] | null, accounting: { usage?: GenerateResult['usage']; costUsd?: null }): TransportError {
+    let info = reported;
+    if (account && account.length > 0) {
+      const limited = account.filter((o) => o.limited).sort((a, b) => b.resetsAt.getTime() - a.resetsAt.getTime());
+      const fullest = [...account].sort((a, b) => b.utilization - a.utilization || a.resetsAt.getTime() - b.resetsAt.getTime());
+      const chosen = (reported.window ? account.find((o) => o.window === reported.window) : undefined) ?? limited[0] ?? fullest[0];
+      if (chosen) {
+        info = { ...reported, window: chosen.window, resetsAt: reported.resetsAt ?? chosen.resetsAt, limitType: reported.limitType ?? chosen.limitType };
+        this.emitWindows(
+          account.map((o) => (o.window === chosen.window ? { ...o, limited: true, source: 'error' as const, limitType: info.limitType, resetsAt: info.resetsAt ?? o.resetsAt } : o)),
+        );
+      }
     }
     return new TransportError('rate_limited', 'Codex reported its usage limit as reached.', { ...accounting, rateLimit: info });
   }

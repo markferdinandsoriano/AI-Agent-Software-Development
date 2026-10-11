@@ -1,11 +1,12 @@
 import { execFile } from 'node:child_process';
 import { tmpdir } from 'node:os';
+import type { Logger } from '@aico/observability';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { codexIoDir, codexIoDirProblem, deprecatedConfigWarnings, loadWorkerEnv, workerPoolSize } from './env.ts';
-import { cliVersionWarnings, createTransports, transportWarning } from './transport.ts';
+import { cliVersionWarnings, createCodexRateLimitReader, createTransports, readCodexWindowsAtStart, transportWarning } from './transport.ts';
 
 const base = { DATABASE_URL: 'postgresql://localhost/x' };
 
@@ -125,6 +126,26 @@ describe('createTransports (REQ-16)', () => {
     const allowed = loadWorkerEnv({ ...base, NODE_ENV: 'development', WORKER_CODEX_ALLOW_UNVERIFIED_VERSION: 'true' });
     expect(allowed.WORKER_CODEX_ALLOW_UNVERIFIED_VERSION).toBe(true);
     expect(() => loadWorkerEnv({ ...base, WORKER_CODEX_ALLOW_UNVERIFIED_VERSION: 'yes' })).toThrow(/WORKER_CODEX_ALLOW_UNVERIFIED_VERSION/);
+  });
+});
+
+describe('Codex windows at worker start (REAL-1)', () => {
+  it('feeds one read to the window sink, and a failed read stores nothing and never throws', async () => {
+    const observation = { provider: 'openai' as const, window: 'five_hour' as const, utilization: 0.2, resetsAt: new Date(Date.now() + 3_600_000), status: null, limited: false, limitType: null, source: 'account' as const, observedAt: new Date(), cliVersion: '0.154.0' };
+    const seen: unknown[][] = [];
+    expect(await readCodexWindowsAtStart({ read: async () => [observation] }, (o) => seen.push(o))).toBe(1);
+    expect(seen).toEqual([[observation]]);
+    expect(await readCodexWindowsAtStart({ read: async () => null }, (o) => seen.push(o))).toBe(0);
+    expect(await readCodexWindowsAtStart({ read: () => Promise.reject(new Error('x')) }, (o) => seen.push(o))).toBe(0);
+    expect(seen).toHaveLength(1);
+  });
+
+  it('gates the reader on the verified Codex version unless WORKER_CODEX_ALLOW_UNVERIFIED_VERSION=true (no spawn when refused)', async () => {
+    const warnings: string[] = [];
+    const logger = { warn: (_fields: unknown, message: string) => warnings.push(message) } as unknown as Logger;
+    const strict = createCodexRateLimitReader(loadWorkerEnv({ ...base, NODE_ENV: 'development', CODEX_CLI_PATH: '/nonexistent/codex' }), { versions: { claude: null, codex: '0.155.0' }, logger });
+    expect(await strict.read()).toBeNull();
+    expect(warnings).toEqual(['Codex usage windows could not be read; the Usage page shows no new Codex figure']);
   });
 });
 

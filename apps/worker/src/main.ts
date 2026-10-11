@@ -9,7 +9,7 @@ import { codexIoMaxAgeMs, engineeringDirectories, prepareEngineering, sandboxCap
 import { codexIoDir, defaultOrganizationRunCap, deprecatedConfigWarnings, type WorkerEnv, loadWorkerEnv, maxEnvironmentsPerOrganization, workerPoolSize } from './env.ts';
 import { type HealthServer, startHealthServer } from './health.ts';
 import { createWorkerArtifactStore } from './store.ts';
-import { cliVersionWarnings, createTransports, detectCliVersions, transportWarning, windowRecorder } from './transport.ts';
+import { cliVersionWarnings, createCodexRateLimitReader, createTransports, detectCliVersions, readCodexWindowsAtStart, transportWarning, windowRecorder } from './transport.ts';
 import { Worker } from './worker.ts';
 
 // Local development convenience: load the repo-root .env without overriding variables already set.
@@ -60,7 +60,11 @@ for (const message of deprecatedConfigWarnings(process.env)) logger.warn(message
 // REQ-29: the CLI versions (stored with every window observation) and a warning per missing or unverified CLI.
 const cliVersions = env.WORKER_MODEL_TRANSPORT === 'cli' ? await detectCliVersions(env) : { claude: null, codex: null };
 if (env.WORKER_MODEL_TRANSPORT === 'cli') for (const message of cliVersionWarnings(cliVersions, env.WORKER_CODEX_ALLOW_UNVERIFIED_VERSION)) logger.warn(cliVersions, message);
-const transport = createTransports(env, { onWindows: windowRecorder(prisma, logger), versions: cliVersions, logger });
+const onWindows = windowRecorder(prisma, logger);
+// REAL-1: Codex windows are read from `codex app-server` (no model call) after each Codex call and once now.
+const codexRateLimits = createCodexRateLimitReader(env, { versions: cliVersions, logger });
+const transport = createTransports(env, { onWindows, versions: cliVersions, logger, codexRateLimits });
+if (env.WORKER_MODEL_TRANSPORT === 'cli') void readCodexWindowsAtStart(codexRateLimits, onWindows);
 const orchestrator = new Orchestrator({
   prisma,
   transport,

@@ -123,6 +123,8 @@ describe('Phase 7 columns and constraints', () => {
     await expect(
       prisma.providerUsageWindow.create({ data: { ...base, provider, window: 'seven_day', limitType: 'x'.repeat(41) } }),
     ).rejects.toThrow(/ProviderUsageWindow_values_check/);
+    // REAL-1: a window read from the CLI's account query.
+    await prisma.providerUsageWindow.create({ data: { ...base, provider, window: 'seven_day', source: 'account' } });
     await prisma.providerUsageWindow.deleteMany({ where: { provider } });
   });
 
@@ -159,7 +161,7 @@ describe('Phase 7 migration (AC-7, AC-8)', () => {
       await db.connect();
       const all = readdirSync(migrationsDir).filter((entry) => /^\d{14}_/.test(entry)).sort();
       const phase7 = all.filter((entry) => entry.includes('_phase7_'));
-      expect(phase7).toHaveLength(3);
+      expect(phase7).toHaveLength(4);
       for (const entry of all.filter((e) => !phase7.includes(e))) await db.query(readFileSync(path.join(migrationsDir, entry, 'migration.sql'), 'utf8'));
 
       const ids = { org: randomUUID(), user: randomUUID(), dept: randomUUID(), suspended: randomUUID(), tokens: randomUUID(), archived: randomUUID(), project: randomUUID() };
