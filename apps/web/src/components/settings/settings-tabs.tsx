@@ -2,7 +2,6 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { useEffect, useRef } from 'react';
 import { cn } from '@aico/ui';
 
 const TABS = [
@@ -21,14 +20,10 @@ const TABS = [
 /** Viewers cannot manage invitations, so their tab is hidden. */
 export function SettingsTabs({ canManage }: { canManage: boolean }) {
   const pathname = usePathname();
-  const list = useRef<HTMLUListElement>(null);
-  // Seven tabs overflow a phone's strip: bring the current one into view (Phase 7 ux §10), without moving focus.
-  useEffect(() => {
-    list.current?.querySelector('[aria-current="page"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
-  }, [pathname]);
   return (
     <nav aria-label="Settings" className="mb-6 border-b border-border">
-      <ul ref={list} className="-mb-px flex gap-4 overflow-x-auto">
+      {/* Seven tabs don't fit a phone's width: they wrap onto a second row instead of scrolling sideways (SC 1.4.10). */}
+      <ul className="-mb-px flex flex-wrap gap-x-4">
         {TABS.filter((tab) => canManage || !tab.manageOnly).map((tab) => {
           const active = pathname === tab.href;
           return (
