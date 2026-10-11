@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 
 /**
  * Credential encryption (ADR 0018): AES-256-GCM with a 12-byte random IV, a 16-byte tag, the organization id as
@@ -85,6 +85,13 @@ export function tokenLast4(token: string): string {
   return token.slice(-4);
 }
 
-/** Fixed key for tests and e2e only (base64 below); never use it anywhere else. */
-export const TEST_CREDENTIAL_KEY_BASE64 = 'YWljby10ZXN0LWNyZWRlbnRpYWwta2V5LTMyLWJ5dGU=';
-export const TEST_CREDENTIAL_KEY: CredentialKey = { version: 1, key: Buffer.from(TEST_CREDENTIAL_KEY_BASE64, 'base64') };
+/**
+ * S4: the fixed test key lives in `@aico/git-provider/testing` only; production code knows just its SHA-256, so the API
+ * and the worker can refuse it as GIT_CREDENTIALS_KEY when NODE_ENV=production.
+ */
+const TEST_CREDENTIAL_KEY_SHA256 = '55ce6108599b4698840a9e1ad79348c7d0cdf4df0be592a38c6a22417f7992d0';
+
+/** True when `base64` is the published test key (refused in production). */
+export function isTestCredentialKey(base64: string | undefined): boolean {
+  return base64 !== undefined && createHash('sha256').update(base64.trim()).digest('hex') === TEST_CREDENTIAL_KEY_SHA256;
+}

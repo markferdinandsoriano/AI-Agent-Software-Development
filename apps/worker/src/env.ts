@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { ARTIFACT_STORE_DRIVERS } from '@aico/artifact-store';
 import { parseFakeScenarios } from '@aico/agent-runtime';
 import { parsePortRange, PLATFORM_PORTS, portRangeProblem } from '@aico/execution-sandbox';
-import { isCredentialKeyText, resolveGitHubApiUrl } from '@aico/git-provider';
+import { isCredentialKeyText, isTestCredentialKey, resolveGitHubApiUrl } from '@aico/git-provider';
 import { DEFAULT_DEPLOY_CONCURRENCY, DEFAULT_REPOSITORY_CONCURRENCY } from '@aico/orchestration';
 import {
   DEFAULT_DAILY_LIMIT_USD,
@@ -104,6 +104,15 @@ export const workerEnvSchema = z
       .optional(),
     /** The key's version stored with each encrypted token (rotation). Must match the API's. */
     GIT_CREDENTIALS_KEY_VERSION: int(1, 1_000_000).default(1),
+    /** S6: the previous key during a rotation, decrypt-only (the API re-encrypts on verify). Must match the API's. */
+    GIT_CREDENTIALS_KEY_PREVIOUS: z
+      .string()
+      .trim()
+      .refine((value) => isCredentialKeyText(value), 'Expected base64 of exactly 32 bytes')
+      .optional(),
+    GIT_CREDENTIALS_KEY_PREVIOUS_VERSION: int(1, 1_000_000).optional(),
+    /** ADR 0018 (F3): repository link and retarget operations at once on the repository lane. */
+    WORKER_REPOSITORY_CONCURRENCY: int(1, 4).default(DEFAULT_REPOSITORY_CONCURRENCY),
     /** Test-only: a fake GitHub REST server for connection-based providers (refused unless NODE_ENV=test). */
     GITHUB_API_URL: z.string().optional(),
     /** ADR 0018 (C-3): the repository lane's queue (link and retarget jobs). Must match the API's; tests use a private one. */
@@ -209,6 +218,19 @@ export const workerEnvSchema = z
       if (!env.GITHUB_TOKEN) ctx.addIssue({ code: 'custom', path: ['GITHUB_TOKEN'], message: 'Required when WORKER_GIT_PROVIDER=github' });
       if (!env.GITHUB_OWNER) ctx.addIssue({ code: 'custom', path: ['GITHUB_OWNER'], message: 'Required when WORKER_GIT_PROVIDER=github' });
     }
+    // S4: the published test key never protects real tokens.
+    for (const name of ['GIT_CREDENTIALS_KEY', 'GIT_CREDENTIALS_KEY_PREVIOUS'] as const) {
+      if (env.NODE_ENV === 'production' && isTestCredentialKey(env[name])) {
+        ctx.addIssue({ code: 'custom', path: [name], message: 'The test key is refused in production' });
+      }
+    }
+    if (env.GIT_CREDENTIALS_KEY_PREVIOUS !== undefined) {
+      if (env.GIT_CREDENTIALS_KEY_PREVIOUS_VERSION === undefined) {
+        ctx.addIssue({ code: 'custom', path: ['GIT_CREDENTIALS_KEY_PREVIOUS_VERSION'], message: 'Required with GIT_CREDENTIALS_KEY_PREVIOUS' });
+      } else if (env.GIT_CREDENTIALS_KEY_PREVIOUS_VERSION === env.GIT_CREDENTIALS_KEY_VERSION) {
+        ctx.addIssue({ code: 'custom', path: ['GIT_CREDENTIALS_KEY_PREVIOUS_VERSION'], message: 'Must differ from GIT_CREDENTIALS_KEY_VERSION' });
+      }
+    }
     if (env.GITHUB_API_URL !== undefined && env.GITHUB_API_URL !== '') {
       try {
         resolveGitHubApiUrl(env);
@@ -293,9 +315,9 @@ export function envPortRange(env: Pick<WorkerEnv, 'WORKER_ENV_PORT_RANGE'>): { f
  * One connection per in-flight run's transactions and per deploy operation, plus headroom for the poll loops, the
  * reapers, heartbeats and the health monitor (Phase 6: concurrency + deploy concurrency + 4).
  */
-export function workerPoolSize(env: Pick<WorkerEnv, 'WORKER_CONCURRENCY'> & Partial<Pick<WorkerEnv, 'WORKER_DEPLOY_CONCURRENCY'>>): number {
+export function workerPoolSize(env: Pick<WorkerEnv, 'WORKER_CONCURRENCY'> & Partial<Pick<WorkerEnv, 'WORKER_DEPLOY_CONCURRENCY' | 'WORKER_REPOSITORY_CONCURRENCY'>>): number {
   // ADR 0018: plus the repository lane's operations.
-  return env.WORKER_CONCURRENCY + (env.WORKER_DEPLOY_CONCURRENCY ?? DEFAULT_DEPLOY_CONCURRENCY) + DEFAULT_REPOSITORY_CONCURRENCY + 4;
+  return env.WORKER_CONCURRENCY + (env.WORKER_DEPLOY_CONCURRENCY ?? DEFAULT_DEPLOY_CONCURRENCY) + (env.WORKER_REPOSITORY_CONCURRENCY ?? DEFAULT_REPOSITORY_CONCURRENCY) + 4;
 }
 
 /**

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { checkCompatibility, MAX_PACKAGE_JSON_BYTES } from './compatibility.ts';
 import { git, SHA_PATTERN } from './git.ts';
-import { GITHUB_PERMISSIONS, type GitHubPermission } from './github-client.ts';
+import { GITHUB_PERMISSIONS, type GitHubPermission, isPlatformProtection } from './github-client.ts';
 import {
   CHECKS_STATUS_CONTEXT,
   type CommitStatusState,
@@ -71,19 +71,6 @@ function acceptedPermission(header: string | null | undefined): GitHubPermission
     if (PERMISSION_NAMES.has(name)) return name as GitHubPermission;
   }
   return null;
-}
-
-function record(value: unknown): Record<string, unknown> | null {
-  return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
-}
-
-/** The required status contexts of a branch protection object (`contexts` and `checks[].context`). */
-function requiredContexts(protection: unknown): string[] {
-  const checks = record(record(protection)?.required_status_checks);
-  if (!checks) return [];
-  const contexts = Array.isArray(checks.contexts) ? checks.contexts.filter((c): c is string => typeof c === 'string') : [];
-  const named = Array.isArray(checks.checks) ? checks.checks.map((c) => record(c)?.context).filter((c): c is string => typeof c === 'string') : [];
-  return [...contexts, ...named];
 }
 
 /** `aico-<slug of the project name>-<first 8 of the project id>`: unique per project, safe in URLs and refs. */
@@ -377,7 +364,8 @@ export class GitHubGitProvider implements GitProvider {
         throw refused(error);
       }
     }
-    if (current.status !== 404 && !requiredContexts(current.data).includes(CHECKS_STATUS_CONTEXT)) {
+    // S2: only protection exactly as the platform applies it is reapplied; anything else is the user's and stays.
+    if (current.status !== 404 && !isPlatformProtection(current.data)) {
       throw new GitProviderError('provider_refused', `${input.branch} is protected by rules AI Company did not set; they are not replaced.`, false, null, 'target_branch_protected');
     }
     try {

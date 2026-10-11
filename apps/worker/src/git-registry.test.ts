@@ -4,8 +4,8 @@ import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { createPrismaClient } from '@aico/database';
 import { TEST_DATABASE_URL } from '@aico/database/testing';
-import { encryptSecret, GitHubGitProvider, LocalGitProvider, TEST_CREDENTIAL_KEY, tokenLast4 } from '@aico/git-provider';
-import { FakeGitHub } from '@aico/git-provider/testing';
+import { encryptSecret, GitHubGitProvider, LocalGitProvider, tokenLast4 } from '@aico/git-provider';
+import { FakeGitHub, TEST_CREDENTIAL_KEY, TEST_CREDENTIAL_KEY_BASE64 } from '@aico/git-provider/testing';
 import { GitProviderResolutionError } from '@aico/orchestration';
 import { createCompany } from '@aico/orchestration/testing';
 import { loadWorkerEnv } from './env.ts';
@@ -81,6 +81,41 @@ describe('WorkerGitProviderRegistry (REQ-25)', () => {
     // Another owner (an env-created repository) is not served by this connection.
     await expect(instance.forRepository(repo(c.organizationId, 'someone-else'))).rejects.toMatchObject({ detail: 'github_not_connected' });
     expect(await instance.forRepository({ organizationId: c.organizationId, provider: 'local', githubOwner: null })).toBeInstanceOf(LocalGitProvider);
+  });
+
+  it('drops a disconnected organization\'s cached provider (F6) and gives its providers a 10 s request deadline (F3)', async () => {
+    const c = await company();
+    await connect(c.organizationId, c.userId);
+    const github = new FakeGitHub().token('octo', TOKEN);
+    const { instance } = registry(github);
+    await instance.forRepository(repo(c.organizationId, 'octo'));
+    const before = instance.cachedOrganizations;
+    await prisma.gitHubConnection.delete({ where: { organizationId: c.organizationId } });
+    await expect(instance.forRepository(repo(c.organizationId, 'octo'))).rejects.toMatchObject({ detail: 'github_not_connected' });
+    expect(instance.cachedOrganizations).toBe(before - 1);
+    // A hanging GitHub ends at the provider's request deadline.
+    await connect(c.organizationId, c.userId);
+    const hanging = registry(github, {
+      requestTimeoutMs: 50,
+      fetch: (_url, init) => new Promise((_resolve, reject) => init.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })),
+    }).instance;
+    const provider = await hanging.forRepository(repo(c.organizationId, 'octo'));
+    const started = Date.now();
+    await expect(provider.resolveRepository({ githubRepositoryId: '1' })).rejects.toMatchObject({ failure: 'provider_unavailable' });
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
+  it('decrypts a token still under the previous key during a rotation, without rewriting it (S6)', async () => {
+    const c = await company();
+    await connect(c.organizationId, c.userId);
+    const github = new FakeGitHub().token('octo', TOKEN);
+    github.repository('Octo', 'app', { id: 47 });
+    const current = { version: 2, key: Buffer.alloc(32, 5) };
+    await expect(registry(github, { credentialKey: current }).instance.forRepository(repo(c.organizationId, 'octo'))).rejects.toMatchObject({ statusDetail: 'key_unavailable' });
+    await connect(c.organizationId, c.userId);
+    const provider = await registry(github, { credentialKey: current, previousKey: TEST_CREDENTIAL_KEY }).instance.forRepository(repo(c.organizationId, 'octo'));
+    expect(await provider.resolveRepository({ githubRepositoryId: '47' })).toMatchObject({ name: 'app' });
+    expect((await prisma.gitHubConnection.findUniqueOrThrow({ where: { organizationId: c.organizationId } })).keyVersion).toBe(1);
   });
 
   it('without a connection: github repositories fail github_not_connected (not retried), new ones are local; the env fallback warns once', async () => {
@@ -187,6 +222,12 @@ describe('worker credentials configuration (REQ-9, REQ-10, AC-12, AC-13)', () =>
     expect(() => loadWorkerEnv({ ...base, GIT_CREDENTIALS_KEY: 'not-base64-32' })).toThrow(/GIT_CREDENTIALS_KEY/);
     expect(() => loadWorkerEnv({ ...base, NODE_ENV: 'production', GITHUB_API_URL: 'http://fake', WORKER_MODEL_TRANSPORT: 'claude-cli' })).toThrow(/GITHUB_API_URL/);
     expect(loadWorkerEnv({ ...base, NODE_ENV: 'test', GITHUB_API_URL: 'http://127.0.0.1:9999' }).GITHUB_API_URL).toBe('http://127.0.0.1:9999');
+    // S4: the published test key is refused in production; S6: the previous key needs its version; F3: lane concurrency.
+    expect(() => loadWorkerEnv({ ...base, NODE_ENV: 'production', GIT_CREDENTIALS_KEY: TEST_CREDENTIAL_KEY_BASE64 })).toThrow(/test key/);
+    expect(() => loadWorkerEnv({ ...base, GIT_CREDENTIALS_KEY_PREVIOUS: Buffer.alloc(32, 4).toString('base64') })).toThrow(/GIT_CREDENTIALS_KEY_PREVIOUS_VERSION/);
+    expect(loadWorkerEnv({ ...base, NODE_ENV: 'test' }).WORKER_REPOSITORY_CONCURRENCY).toBe(1);
+    expect(loadWorkerEnv({ ...base, NODE_ENV: 'test', WORKER_REPOSITORY_CONCURRENCY: '3' }).WORKER_REPOSITORY_CONCURRENCY).toBe(3);
+    expect(() => loadWorkerEnv({ ...base, WORKER_REPOSITORY_CONCURRENCY: '9' })).toThrow(/WORKER_REPOSITORY_CONCURRENCY/);
     await expect(assertWorkerCredentialKey({ NODE_ENV: 'production' }, null, async () => 1)).rejects.toThrow(/GIT_CREDENTIALS_KEY/);
     await expect(assertWorkerCredentialKey({ NODE_ENV: 'production' }, null, async () => 0)).resolves.toBeUndefined();
     await expect(assertWorkerCredentialKey({ NODE_ENV: 'production' }, TEST_CREDENTIAL_KEY, async () => 1)).resolves.toBeUndefined();

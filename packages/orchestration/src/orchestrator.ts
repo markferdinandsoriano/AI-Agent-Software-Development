@@ -266,6 +266,8 @@ function releaseFailure(outcome: Extract<ReleaseOutcome, { kind: 'failed' }>): P
  * is being checked or a target branch change is pending.
  */
 export const REPOSITORY_UPDATING_DEFER_MS = 30_000;
+/** F2: after this long in `provisioning`, a waiting run fails `provider_unavailable` instead of waiting again. */
+export const REPOSITORY_UPDATING_MAX_MS = 15 * 60_000;
 
 /** REQ-32 (C-19, A-10): what Eng Lead and coding agents are told about a linked repository instead of the template. */
 const LINKED_REPOSITORY_NOTE = 'An existing repository linked by an admin. Read it before changing it.';
@@ -813,7 +815,7 @@ export class Orchestrator {
       // ADR 0018: a linked repository is never provisioned from the template (C-8) and has no releases (C-20).
       const needsRepository = task.kind === 'release' || (task.outputSchemaId === CODING_SCHEMA && isCodingRole(task.assigneeRole));
       if (needsRepository) {
-        const repository = await tx.repository.findUnique({ where: { projectId: task.projectId }, select: { origin: true, status: true, pendingTargetBranch: true } });
+        const repository = await tx.repository.findUnique({ where: { projectId: task.projectId }, select: { id: true, origin: true, status: true, pendingTargetBranch: true, updatedAt: true } });
         if (repository?.origin === 'linked' && task.kind === 'release') {
           await blockTask(tx, task.id, 'queued', 'release_needs_template_repository');
           await finishJob(tx, job.id, 'done');
@@ -821,6 +823,47 @@ export class Orchestrator {
           return { kind: 'finished' as const };
         }
         if (repository && repository.status === 'provisioning' && (repository.origin === 'linked' || repository.pendingTargetBranch !== null)) {
+          const ageMs = Date.now() - repository.updatedAt.getTime();
+          // F2: a check or switch that never finishes (no repository lane running, a lost job) does not hold runs forever.
+          if (ageMs >= REPOSITORY_UPDATING_MAX_MS) {
+            this.logger.warn({ organizationId: task.organizationId, repositoryId: repository.id, provisioningAgeMs: ageMs, taskId: task.id }, 'Repository still updating after the limit; the run fails');
+            const agent = task.assignee;
+            const config = agent?.currentConfigVersion ?? null;
+            const attempt = task.attempts + 1;
+            if (agent && config) {
+              const traceId = newTraceId();
+              const now = new Date();
+              const run = await tx.agentRun.create({
+                data: {
+                  organizationId: task.organizationId,
+                  projectId: task.projectId,
+                  taskId: task.id,
+                  agentId: agent.id,
+                  agentConfigVersionId: config.id,
+                  attempt,
+                  idempotencyKey: taskIdempotencyKey(task.id),
+                  traceId,
+                  model: config.model,
+                  transport: this.transport.name,
+                  status: 'failed',
+                  startedAt: now,
+                  finishedAt: now,
+                  failureCategory: 'tool_error',
+                  failureDetail: 'provider_unavailable',
+                  failureMessage: 'The repository was still being checked or switched after 15 minutes; no work was started.',
+                  retryable: false,
+                },
+              });
+              await writeEvents(tx, { organizationId: task.organizationId, runId: run.id, traceId }, [
+                { type: 'run.finished', payload: { status: 'failed', failureCategory: 'tool_error', accepted: false } },
+              ]);
+            }
+            await transitionTask(tx, task.id, 'queued', 'failed', { attempts: attempt });
+            await finishJob(tx, job.id, 'dead', 'The repository was still updating after 15 minutes');
+            await resolve();
+            return { kind: 'finished' as const };
+          }
+          this.logger.warn({ organizationId: task.organizationId, repositoryId: repository.id, provisioningAgeMs: ageMs, taskId: task.id }, 'Run deferred: the repository is being checked or switched');
           await requeueJob(tx, job.id, { delayMs: REPOSITORY_UPDATING_DEFER_MS, refundAttempt: true, lastError: 'The repository is being checked or switched' });
           return { kind: 'deferred' as const };
         }

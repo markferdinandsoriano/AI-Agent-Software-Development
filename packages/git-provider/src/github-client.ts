@@ -92,11 +92,43 @@ export interface GitHubBranch {
   requiredChecks: string[] | null;
 }
 
-/** C-23: `none`, `platform` (its required checks already include aico/checks) or `other` (rules the platform didn't set). */
+/**
+ * C-23, S2: `none`, `platform` (protection exactly as the platform applies it) or `other` (any rule the platform didn't
+ * set: another required check, required approvals, code owners, push restrictions, bypass allowances, linear history,
+ * signatures, conversation resolution, a lock). The platform never replaces `other` protection.
+ */
 export type BranchProtectionKind = 'none' | 'platform' | 'other';
-export function protectionKindOf(isProtected: boolean, requiredChecks: string[] | null): BranchProtectionKind {
-  if (!isProtected) return 'none';
-  return requiredChecks?.includes(AICO_CHECKS_CONTEXT) ? 'platform' : 'other';
+export function protectionKindOf(isProtected: boolean, protection: unknown): BranchProtectionKind {
+  if (!isProtected || protection === null || protection === undefined) return 'none';
+  return isPlatformProtection(protection) ? 'platform' : 'other';
+}
+
+const EXTRA_RULE_FLAGS = ['required_linear_history', 'required_conversation_resolution', 'lock_branch', 'required_signatures', 'block_creations'] as const;
+
+function hasEntries(value: unknown): boolean {
+  const object = record(value);
+  if (!object) return false;
+  return Object.values(object).some((entry) => (Array.isArray(entry) ? entry.length > 0 : false));
+}
+
+/**
+ * S2: a branch protection (GET /branches/{b}/protection) counts as the platform's only when its required status checks
+ * are exactly `aico/checks` and it has no rule beyond the platform's: no push restrictions, no required approvals, code
+ * owner or last-push review, no review bypass allowances, and none of the extra rule flags.
+ */
+export function isPlatformProtection(value: unknown): boolean {
+  const protection = record(value);
+  if (!protection) return false;
+  const checks = checksOf(protection.required_status_checks);
+  if (!checks || checks.length !== 1 || checks[0] !== AICO_CHECKS_CONTEXT) return false;
+  if (record(protection.restrictions)) return false;
+  const reviews = record(protection.required_pull_request_reviews);
+  if (reviews) {
+    if (Number(reviews.required_approving_review_count ?? 0) !== 0) return false;
+    if (reviews.require_code_owner_reviews === true || reviews.require_last_push_approval === true) return false;
+    if (hasEntries(reviews.bypass_pull_request_allowances)) return false;
+  }
+  return EXTRA_RULE_FLAGS.every((flag) => record(protection[flag])?.enabled !== true);
 }
 
 function checksOf(value: unknown): string[] | null {
@@ -319,12 +351,13 @@ export class GitHubClient {
   }
 
   /**
-   * The protection kind of a branch (C-23), reading its protection only when GitHub did not report the required checks
-   * inline (needs Administration read).
+   * The protection kind of a branch (C-23, S2). Unprotected: no call. Protected with inline checks other than exactly
+   * `aico/checks`: `other` without a call. Otherwise the full protection is read (needs Administration read).
    */
   async protectionKind(owner: string, repo: string, branch: GitHubBranch): Promise<BranchProtectionKind> {
     if (!branch.protected) return 'none';
-    return protectionKindOf(true, branch.requiredChecks ?? (await this.requiredStatusChecks(owner, repo, branch.name)) ?? []);
+    if (branch.requiredChecks !== null && (branch.requiredChecks.length !== 1 || branch.requiredChecks[0] !== AICO_CHECKS_CONTEXT)) return 'other';
+    return protectionKindOf(true, await this.branchProtection(owner, repo, branch.name));
   }
 
   /** A branch and its head; null when it does not exist. */
@@ -333,14 +366,11 @@ export class GitHubClient {
     return status === 404 ? null : this.toBranch(data);
   }
 
-  /**
-   * The required status check contexts of a protected branch; null when the branch has no protection. Reading
-   * protection needs Administration (read).
-   */
-  async requiredStatusChecks(owner: string, repo: string, branch: string): Promise<string[] | null> {
+  /** A branch's full protection object; null when the branch has no protection. Needs Administration (read). */
+  async branchProtection(owner: string, repo: string, branch: string): Promise<Record<string, unknown> | null> {
     const { status, data } = await this.request('GET', `/repos/${segment(owner, 'owner')}/${segment(repo, 'repo')}/branches/${segment(branch, 'branch')}/protection`, { ok: [404] });
     if (status === 404) return null;
-    return checksOf(record(data)?.required_status_checks) ?? [];
+    return record(data) ?? {};
   }
 
   /** The full sha of a commit; null when the repository has no such commit. */

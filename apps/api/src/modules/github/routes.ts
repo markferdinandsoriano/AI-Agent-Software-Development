@@ -8,7 +8,7 @@ import {
   githubRepositoryParamsSchema,
   linkableProjectListResponseSchema,
 } from '@aico/shared';
-import { githubLimit } from '../../lib/github.ts';
+import { githubLimit, proxyCharge } from '../../lib/github.ts';
 import { requireOrg } from '../../plugins/auth.ts';
 import {
   connect,
@@ -35,7 +35,8 @@ export const githubRoutes: FastifyPluginAsyncZod = async (app) => {
     async (request) => connect(prisma, app.github, requireOrg(request, 'ADMIN'), request.body, request.ip),
   );
 
-  app.post('/connection/verify', { schema: { response: { 200: githubConnectionSchema } } }, async (request) =>
+  // S6: a verify spends GitHub calls like a proxied read: the same per-organization limit.
+  app.post('/connection/verify', { schema: { response: { 200: githubConnectionSchema } }, preHandler: githubLimit('proxy', 'ADMIN') }, async (request) =>
     verifyConnection(prisma, app.github, requireOrg(request, 'ADMIN'), request.ip),
   );
 
@@ -56,7 +57,8 @@ export const githubRoutes: FastifyPluginAsyncZod = async (app) => {
       schema: { params: githubRepositoryParamsSchema, querystring: githubPageQuerySchema, response: { 200: githubRepositoryBranchListResponseSchema } },
       preHandler: githubLimit('proxy', 'ADMIN'),
     },
-    async (request) => listGitHubRepositoryBranches(prisma, app.github, requireOrg(request, 'ADMIN'), request.params.githubRepositoryId, request.query.cursor),
+    async (request) =>
+      listGitHubRepositoryBranches(prisma, app.github, requireOrg(request, 'ADMIN'), request.params.githubRepositoryId, request.query.cursor, proxyCharge(app, request)),
   );
 
   app.get('/linkable-projects', { schema: { response: { 200: linkableProjectListResponseSchema } } }, async (request) =>

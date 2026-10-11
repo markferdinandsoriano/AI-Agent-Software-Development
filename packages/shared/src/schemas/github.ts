@@ -69,7 +69,12 @@ export const githubPageQuerySchema = z.object({ cursor: githubPageCursorSchema.o
 export type GitHubPageQuery = z.infer<typeof githubPageQuerySchema>;
 
 /** A GitHub repository id: GitHub's numeric id as a decimal string. */
-export const githubRepositoryIdSchema = z.string().regex(/^[1-9][0-9]{0,18}$/, 'Expected a GitHub repository id');
+/** S3: a positive decimal that fits the database's BIGINT (≤ 9223372036854775807). */
+export const GITHUB_REPOSITORY_ID_MAX = 9223372036854775807n;
+export const githubRepositoryIdSchema = z
+  .string()
+  .regex(/^[1-9][0-9]{0,18}$/, 'Expected a GitHub repository id')
+  .refine((value) => /^[0-9]{1,19}$/.test(value) && BigInt(value) <= GITHUB_REPOSITORY_ID_MAX, 'Expected a GitHub repository id');
 export const githubRepositoryParamsSchema = z.object({ githubRepositoryId: githubRepositoryIdSchema });
 
 /** GET /github/repositories (ADMIN): repositories the token reaches under the connected owner, 30 per page. */

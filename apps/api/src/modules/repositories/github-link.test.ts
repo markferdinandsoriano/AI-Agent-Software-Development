@@ -395,3 +395,65 @@ describe('linked repositories in the pipeline views (REQ-31, REQ-33, AC-37, AC-3
     expect(await testPrisma.task.count({ where: { projectId: s.project.id, kind: 'release' } })).toBe(0);
   });
 });
+
+describe('GitHub branch pages: fan-out, cache and budget (F1); strict platform protection (S2); ids (S3)', () => {
+  it('reads protection for protected branches only, 5 at once, caches the page 30 s, invalidates on create, and charges every call', async () => {
+    const s = await setup('branch-fanout');
+    const id = await linkedReady(s);
+    for (const branch of s.repo.branches.values()) branch.protected = true;
+    for (let i = 0; i < 29; i++) s.repo.branches.set(`p-${String(i).padStart(2, '0')}`, { sha: sha(`p-${i}`), protected: true, checks: null });
+    fake.delayMs = 5;
+    fake.maxInFlight = 0;
+    const repoCalls = () => fake.calls.filter((c) => c.path.includes(`/repos/${s.login}/app/`) || c.path === `/repositories/${s.repo.id}`).length;
+    const list = () => get(app, s.owner, `/repositories/${id}/branches`);
+    try {
+      let before = repoCalls();
+      const first = repositoryGitHubBranchListResponseSchema.parse((await list()).json());
+      expect(first.items).toHaveLength(30);
+      expect(first.items.every((b) => b.protected && b.protection === 'other')).toBe(true);
+      // The repository lookup, the branch list and one protection read per protected branch, at most 5 at once.
+      expect(repoCalls() - before).toBe(32);
+      expect(fake.maxInFlight).toBeLessThanOrEqual(5);
+      before = repoCalls();
+      const second = repositoryGitHubBranchListResponseSchema.parse((await list()).json());
+      expect(second.items).toEqual(first.items);
+      expect(repoCalls() - before).toBeLessThanOrEqual(2);
+      // A created branch shows at once: the cached pages of this repository are dropped.
+      expect((await post(app, s.owner, `/repositories/${id}/branches`, { name: 'q-new', from: { branch: 'main' } })).statusCode).toBe(201);
+      before = repoCalls();
+      await list();
+      expect(repoCalls() - before).toBe(32);
+      // Each GitHub call counts against the organization's 120 proxied reads a minute: 32 + 1 + 32 + 32, then refused.
+      expect((await post(app, s.owner, `/repositories/${id}/branches`, { name: 'q-new-2', from: { branch: 'main' } })).statusCode).toBe(201);
+      expect((await list()).statusCode).toBe(200);
+      expect((await post(app, s.owner, `/repositories/${id}/branches`, { name: 'q-new-3', from: { branch: 'main' } })).statusCode).toBe(201);
+      const refused = await list();
+      expect(refused.statusCode).toBe(429);
+      expect(errorOf(refused.body).details).toMatchObject({ reason: 'github_proxy_limit' });
+    } finally {
+      fake.delayMs = 0;
+    }
+  });
+
+  it('protection with aico/checks plus rules beyond the platform\'s is the user\'s: listed as other, refused as a target', async () => {
+    const s = await setup('strict-protection');
+    const id = await linkedReady(s);
+    s.repo.branches.set('strict', { sha: sha('strict'), protected: true, checks: ['aico/checks'], extra: { required_pull_request_reviews: { required_approving_review_count: 1 } } });
+    s.repo.branches.set('ours', { sha: sha('ours'), protected: true, checks: ['aico/checks'] });
+    const page = repositoryGitHubBranchListResponseSchema.parse((await get(app, s.owner, `/repositories/${id}/branches`)).json());
+    expect(page.items.find((b) => b.name === 'strict')?.protection).toBe('other');
+    expect(page.items.find((b) => b.name === 'ours')?.protection).toBe('platform');
+    const refused = await put(app, s.owner, `/repositories/${id}/target-branch`, { branch: 'strict' });
+    expect(refused.statusCode).toBe(409);
+    expect(errorOf(refused.body).details).toEqual({ reason: 'target_branch_protected' });
+    expect((await put(app, s.owner, `/repositories/${id}/target-branch`, { branch: 'ours' })).statusCode).toBe(202);
+  });
+
+  it('refuses GitHub repository ids beyond BIGINT with 400 (S3)', async () => {
+    const s = await setup('bigint-id');
+    expect((await get(app, s.owner, '/github/repositories/9999999999999999999/branches')).statusCode).toBe(400);
+    const linked = await link(s.owner, s.project.id, { githubRepositoryId: '9999999999999999999', targetBranch: { existing: 'main' } });
+    expect(linked.statusCode).toBe(400);
+    expect(errorOf(linked.body).code).toBe('VALIDATION_FAILED');
+  });
+});

@@ -14,7 +14,7 @@ import {
   repositoryListQuerySchema,
   repositoryListResponseSchema,
 } from '@aico/shared';
-import { githubLimit } from '../../lib/github.ts';
+import { githubLimit, proxyCharge } from '../../lib/github.ts';
 import { requireOrg } from '../../plugins/auth.ts';
 import { createRepositoryBranch, listRepositoryBranches, retryLink, setTargetBranch } from './github-link.ts';
 import { getCheckRunLog, getPullRequest, getRepository, listRepositories } from './service.ts';
@@ -43,7 +43,7 @@ export const repositoryRoutes: FastifyPluginAsyncZod = async (app) => {
       schema: { params: idParamsSchema, querystring: githubPageQuerySchema, response: { 200: repositoryGitHubBranchListResponseSchema } },
       preHandler: githubLimit('proxy', 'VIEWER'),
     },
-    async (request) => listRepositoryBranches(prisma, app.github, requireOrg(request), request.params.id, request.query.cursor),
+    async (request) => listRepositoryBranches(prisma, app.github, requireOrg(request), request.params.id, request.query.cursor, proxyCharge(app, request)),
   );
 
   app.post(

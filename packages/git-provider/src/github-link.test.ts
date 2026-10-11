@@ -85,6 +85,16 @@ describe('protectBranch (C-23)', () => {
     expect(calls.some((c) => c.method === 'PUT')).toBe(false);
   });
 
+  it('refuses aico/checks protection that carries rules beyond the platform\'s (S2)', async () => {
+    const { fetch, calls } = mockFetch((call) =>
+      call.url.endsWith('/protection')
+        ? { status: 200, body: { required_status_checks: { contexts: ['aico/checks'] }, required_pull_request_reviews: { required_approving_review_count: 2 } } }
+        : undefined,
+    );
+    expect(await failure(provider(fetch).protectBranch({ name: 'app', branch: 'release' }))).toMatchObject({ reason: 'target_branch_protected' });
+    expect(calls.some((c) => c.method === 'PUT')).toBe(false);
+  });
+
   it('fails closed when GitHub refuses protection (A-13)', async () => {
     const { fetch } = mockFetch((call) => (call.url.endsWith('/protection') ? (call.method === 'GET' ? { status: 404 } : { status: 403 }) : undefined));
     expect(await failure(provider(fetch).protectBranch({ name: 'app', branch: 'aico/x' }))).toMatchObject({ failure: 'branch_protection_unavailable', retryable: false });

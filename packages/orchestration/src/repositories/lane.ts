@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { type Prisma, type PrismaClient, type Repository } from '@aico/database';
-import { type GitProvider, GitProviderError, type IncompatibleReason } from '@aico/git-provider';
+import { type GitProvider, GitProviderError, type IncompatibleReason, redactSecrets } from '@aico/git-provider';
 import type { Logger } from '@aico/observability';
 import { CODING_ROLES, REPOSITORY_JOB_MAX_ATTEMPTS, RETARGET_FAILURE_DETAILS, type RetargetFailureDetail, RUN_FAILURE_DETAILS, type RunFailureDetail } from '@aico/shared';
 import { backoffMs } from '../backoff.ts';
 import { scriptsOf } from '../check-support.ts';
 import { describeError } from '../describe-error.ts';
 import { type GitProviderResolver, GitProviderResolutionError } from '../git-providers.ts';
-import { type ClaimedRepositoryJob, claimRepositoryJobs, expiredLeaseJobIds, finishJob, lockJob, renewDeployLease, requeueJob } from '../queue.ts';
+import { applyRepositoryJobFailure, type ClaimedRepositoryJob, claimRepositoryJobs, expiredLeaseJobIds, finishJob, lockJob, renewDeployLease, requeueJob } from '../queue.ts';
 
 /**
  * ADR 0018 repository lane (C-3, REQ-18, REQ-24, REQ-36): `repository` jobs (`link`, `retarget`) on their own queue,
@@ -91,6 +91,20 @@ export function retargetFailureOf(error: unknown): RetargetFailureDetail {
 }
 
 class RetargetBusy extends Error {}
+
+/** S5: root scripts with secret-looking values (and names) redacted by the in-house scanner. */
+export function redactedScripts(scripts: Record<string, string>): { value: Record<string, string>; redactions: number } {
+  let redactions = 0;
+  const value = Object.fromEntries(
+    Object.entries(scripts).map(([name, command]) => {
+      const safeName = redactSecrets(name, 'linked:scripts');
+      const safeCommand = redactSecrets(command, `linked:scripts.${name}`);
+      redactions += safeName.count + safeCommand.count;
+      return [safeName.text, safeCommand.text];
+    }),
+  );
+  return { value, redactions };
+}
 
 export class RepositoryLane {
   private readonly shutdown = new AbortController();
@@ -223,7 +237,8 @@ export class RepositoryLane {
     try {
       const provider = await this.options.gitProviders.forRepository(repository);
       const info = await provider.linkRepository({ githubRepositoryId: repository.githubRepositoryId.toString(), targetBranch: repository.targetBranch, signal: this.shutdown.signal });
-      const scripts = scriptsOf(info.scripts);
+      // S5: the scripts reach agent prompts; a token-like value in one is redacted before it is stored.
+      const scripts = redactedScripts(scriptsOf(info.scripts));
       const { count } = await prisma.repository.updateMany({
         where: { id: repository.id, status: 'provisioning', origin: 'linked' },
         data: {
@@ -234,13 +249,13 @@ export class RepositoryLane {
           defaultBranch: info.defaultBranch,
           ...(info.githubOwner ? { githubOwner: info.githubOwner } : {}),
           checkCapabilities: { lint: info.capabilities.lint, smoke: info.capabilities.smoke },
-          linkedScripts: scripts as Prisma.InputJsonValue,
+          linkedScripts: scripts.value as Prisma.InputJsonValue,
           failureDetail: null,
           incompatibleReason: null,
         },
       });
       await this.finish(job, 'done');
-      this.options.logger.info({ ...this.log(job, repository), applied: count === 1 }, 'Linked repository checked');
+      this.options.logger.info({ ...this.log(job, repository), applied: count === 1, redactedScriptSecrets: scripts.redactions }, 'Linked repository checked');
       return 'ready';
     } catch (error) {
       const failure = repositoryFailureOf(error);
@@ -391,15 +406,12 @@ export class RepositoryLane {
         const job = await tx.job.findUniqueOrThrow({ where: { id: jobId }, select: { payload: true, organizationId: true } });
         const payload = job.payload as { repositoryId?: unknown; operation?: unknown; branch?: unknown };
         const repositoryId = typeof payload.repositoryId === 'string' && /^[0-9a-f-]{36}$/.test(payload.repositoryId) ? payload.repositoryId : null;
-        if (repositoryId && payload.operation === 'link') {
-          await tx.repository.updateMany({
-            where: { id: repositoryId, organizationId: job.organizationId, status: 'provisioning', origin: 'linked' },
-            data: { status: 'failed', failureDetail: 'provider_unavailable', incompatibleReason: null },
-          });
-        } else if (repositoryId && payload.operation === 'retarget' && typeof payload.branch === 'string') {
-          await tx.repository.updateMany({
-            where: { id: repositoryId, organizationId: job.organizationId, status: 'provisioning', pendingTargetBranch: payload.branch },
-            data: { status: 'ready', pendingTargetBranch: null, retargetFailureDetail: 'provider_unavailable', retargetFailedBranch: payload.branch, retargetFailedAt: new Date() },
+        if (repositoryId && (payload.operation === 'link' || payload.operation === 'retarget')) {
+          await applyRepositoryJobFailure(tx, {
+            organizationId: job.organizationId,
+            repositoryId,
+            operation: payload.operation,
+            branch: typeof payload.branch === 'string' ? payload.branch : null,
           });
         }
         await finishJob(tx, jobId, 'dead', 'Lease expired on the last attempt');

@@ -57,11 +57,11 @@ ALTER TABLE "GitHubConnection" ADD CONSTRAINT "GitHubConnection_connectedById_fk
 
 -- ---------------------------------------------------------------------------------------------------------------------
 -- Backfills (REQ-38): existing repositories are created ones targeting their default branch; GitHub rows get their owner
--- from the external URL (C-17); pull requests get the branch they targeted (C-27).
+-- from the external URL (C-17). Pull requests are not rewritten (F4: a full-table update); a null baseBranch is read as
+-- the repository's target branch.
 UPDATE "Repository" SET "targetBranch" = "defaultBranch";
 UPDATE "Repository" SET "githubOwner" = substring("externalUrl" from '^https://github\.com/([^/]+)/')
 WHERE "provider" = 'github' AND "githubOwner" IS NULL AND "externalUrl" IS NOT NULL;
-UPDATE "PullRequest" p SET "baseBranch" = r."defaultBranch" FROM "Repository" r WHERE p."repositoryId" = r.id AND p."baseBranch" IS NULL;
 
 -- ---------------------------------------------------------------------------------------------------------------------
 -- Constraints the database can enforce.

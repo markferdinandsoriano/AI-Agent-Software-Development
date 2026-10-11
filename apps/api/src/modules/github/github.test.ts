@@ -1,7 +1,8 @@
 import { Writable } from 'node:stream';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { decryptSecret, TEST_CREDENTIAL_KEY } from '@aico/git-provider/github';
+import { decryptSecret } from '@aico/git-provider/github';
+import { TEST_CREDENTIAL_KEY, TEST_CREDENTIAL_KEY_BASE64 } from '@aico/git-provider/testing';
 import {
   auditLogListResponseSchema,
   errorResponseSchema,
@@ -222,6 +223,39 @@ describe('POST /github/connection/verify and DELETE /github/connection (REQ-6, R
     } finally {
       await rotated.close();
     }
+  });
+
+  it('rotates keys: a token under GIT_CREDENTIALS_KEY_PREVIOUS still works and verify re-encrypts it under the current key (S6)', async () => {
+    const { owner, token } = await connectedOrganization(app, fake, 'rotate');
+    const newKey = Buffer.alloc(32, 9).toString('base64');
+    const rotated = await githubApp(fake, { GIT_CREDENTIALS_KEY: newKey, GIT_CREDENTIALS_KEY_VERSION: '2', GIT_CREDENTIALS_KEY_PREVIOUS: TEST_CREDENTIAL_KEY_BASE64, GIT_CREDENTIALS_KEY_PREVIOUS_VERSION: '1' });
+    try {
+      // Reads decrypt with the previous key.
+      expect((await get(rotated, owner, '/github/repositories')).statusCode).toBe(200);
+      expect((await testPrisma.gitHubConnection.findUniqueOrThrow({ where: { organizationId: owner.organizationId } })).keyVersion).toBe(1);
+      const verified = await post(rotated, owner, '/github/connection/verify');
+      expect(verified.statusCode).toBe(200);
+      expect(verified.json()).toMatchObject({ status: 'active' });
+      const row = await testPrisma.gitHubConnection.findUniqueOrThrow({ where: { organizationId: owner.organizationId } });
+      expect(row.keyVersion).toBe(2);
+      const secret = { ciphertext: row.tokenCiphertext, iv: row.tokenIv, tag: row.tokenTag, keyVersion: row.keyVersion };
+      expect(decryptSecret(secret, { version: 2, key: Buffer.from(newKey, 'base64') }, owner.organizationId)).toBe(token);
+      // The old key no longer decrypts it.
+      expect(() => decryptSecret(secret, TEST_CREDENTIAL_KEY, owner.organizationId)).toThrow();
+    } finally {
+      await rotated.close();
+    }
+  });
+
+  it('limits verify like a proxied GitHub read: 120 a minute per organization (S6)', async () => {
+    const { owner } = await connectedOrganization(app, fake, 'verify-limit');
+    const results: number[] = [];
+    for (let i = 0; i < 121; i++) results.push((await post(app, owner, '/github/connection/verify')).statusCode);
+    expect(results.slice(0, 120).every((status) => status === 200)).toBe(true);
+    const refused = await post(app, owner, '/github/connection/verify');
+    expect(refused.statusCode).toBe(429);
+    expect(errorOf(refused.body).details).toMatchObject({ reason: 'github_proxy_limit' });
+    expect(results[120]).toBe(429);
   });
 
   it('disconnects: the row and its ciphertext go, repositories stay (AC-10)', async () => {

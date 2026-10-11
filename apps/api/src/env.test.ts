@@ -1,3 +1,4 @@
+import { TEST_CREDENTIAL_KEY_BASE64 } from '@aico/git-provider/testing';
 import { describe, expect, it } from 'vitest';
 import { loadEnv } from './env.ts';
 
@@ -92,6 +93,16 @@ describe('loadEnv GitHub connection (ADR 0018, AC-12, AC-13)', () => {
     expect(() => loadEnv({ ...minimal, GIT_CREDENTIALS_KEY: Buffer.alloc(16).toString('base64') })).toThrow(/GIT_CREDENTIALS_KEY/);
     expect(() => loadEnv({ ...minimal, GIT_CREDENTIALS_KEY: 'not base64!' })).toThrow(/GIT_CREDENTIALS_KEY/);
     expect(() => loadEnv({ ...minimal, GIT_CREDENTIALS_KEY_VERSION: '0' })).toThrow(/GIT_CREDENTIALS_KEY_VERSION/);
+  });
+
+  it('refuses the published test key in production, and checks the previous key pair (S4, S6)', () => {
+    const prod = { ...minimal, NODE_ENV: 'production', WEB_ORIGIN: 'https://app.example.com' };
+    expect(() => loadEnv({ ...prod, GIT_CREDENTIALS_KEY: TEST_CREDENTIAL_KEY_BASE64 })).toThrow(/GIT_CREDENTIALS_KEY/);
+    expect(() => loadEnv({ ...prod, GIT_CREDENTIALS_KEY: Buffer.alloc(32, 3).toString('base64'), GIT_CREDENTIALS_KEY_PREVIOUS: TEST_CREDENTIAL_KEY_BASE64, GIT_CREDENTIALS_KEY_PREVIOUS_VERSION: '2' })).toThrow(/GIT_CREDENTIALS_KEY_PREVIOUS/);
+    expect(loadEnv({ ...prod, GIT_CREDENTIALS_KEY: Buffer.alloc(32, 3).toString('base64') }).GIT_CREDENTIALS_KEY).toBeDefined();
+    expect(loadEnv({ ...minimal, GIT_CREDENTIALS_KEY: TEST_CREDENTIAL_KEY_BASE64 }).GIT_CREDENTIALS_KEY).toBe(TEST_CREDENTIAL_KEY_BASE64);
+    expect(() => loadEnv({ ...minimal, GIT_CREDENTIALS_KEY_PREVIOUS: Buffer.alloc(32, 4).toString('base64') })).toThrow(/GIT_CREDENTIALS_KEY_PREVIOUS_VERSION/);
+    expect(() => loadEnv({ ...minimal, GIT_CREDENTIALS_KEY_PREVIOUS: Buffer.alloc(32, 4).toString('base64'), GIT_CREDENTIALS_KEY_PREVIOUS_VERSION: '1' })).toThrow(/must differ/i);
   });
 
   it('honours GITHUB_API_URL under NODE_ENV=test only', () => {

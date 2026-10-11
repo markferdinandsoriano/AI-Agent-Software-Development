@@ -110,6 +110,7 @@ const repositoryLane = new RepositoryLane({
   logger,
   queue: env.WORKER_REPOSITORY_QUEUE,
   workerId,
+  concurrency: env.WORKER_REPOSITORY_CONCURRENCY,
   pollIntervalMs: env.WORKER_POLL_INTERVAL_MS,
 });
 const monitor = new HealthMonitor({ prisma, operations: delivery.operations, logger, intervalMs: env.WORKER_ENV_HEALTH_INTERVAL_MS, store: artifactStore });
@@ -182,6 +183,7 @@ try {
       githubEnvFallback: env.WORKER_GIT_PROVIDER === 'github',
       credentialsKey: env.GIT_CREDENTIALS_KEY !== undefined,
       repositoryQueue: env.WORKER_REPOSITORY_QUEUE,
+      repositoryConcurrency: env.WORKER_REPOSITORY_CONCURRENCY,
       deployDriver: env.WORKER_DEPLOY_DRIVER,
       deployQueue: env.WORKER_DEPLOY_QUEUE,
       deployConcurrency: env.WORKER_DEPLOY_CONCURRENCY,

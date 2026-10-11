@@ -31,6 +31,10 @@ export interface WorkerGitProviderRegistryOptions {
   prisma: PrismaClient;
   /** GIT_CREDENTIALS_KEY / GIT_CREDENTIALS_KEY_VERSION (null: connections can't be used). */
   credentialKey: CredentialKey | null;
+  /** S6: GIT_CREDENTIALS_KEY_PREVIOUS during a rotation: decrypt-only (the API re-encrypts on verify; the worker never writes). */
+  previousKey?: CredentialKey | null;
+  /** F3: deadline of one GitHub request made by these providers (the lane and runs). Default 10 s. */
+  requestTimeoutMs?: number;
   reposDir: string;
   templateDir: string;
   /** resolveGitHubApiUrl(env): api.github.com, or the test-only fake (NODE_ENV=test). */
@@ -99,12 +103,14 @@ export class WorkerGitProviderRegistry implements GitProviderResolver {
     return this.local;
   }
 
-  /** The organization's connection with its token columns (worker-only read). */
-  private connection(organizationId: string): Promise<ConnectionRow | null> {
-    return this.options.prisma.gitHubConnection.findUnique({
+  /** The organization's connection with its token columns (worker-only read). F6: a gone connection drops its provider. */
+  private async connection(organizationId: string): Promise<ConnectionRow | null> {
+    const row = await this.options.prisma.gitHubConnection.findUnique({
       where: { organizationId },
       select: { id: true, organizationId: true, ownerLogin: true, status: true, statusDetail: true, updatedAt: true, tokenCiphertext: true, tokenIv: true, tokenTag: true, keyVersion: true },
     });
+    if (!row) this.cache.delete(organizationId);
+    return row;
   }
 
   private envFallback(): GitHubGitProvider {
@@ -121,6 +127,7 @@ export class WorkerGitProviderRegistry implements GitProviderResolver {
       owner: env.owner,
       templateDir: this.options.templateDir,
       privateRepositories: this.options.privateRepositories,
+      requestTimeoutMs: this.options.requestTimeoutMs ?? 10_000,
       ...(this.options.fetch ? { fetch: this.options.fetch } : {}),
     });
     return this.envProvider;
@@ -141,8 +148,10 @@ export class WorkerGitProviderRegistry implements GitProviderResolver {
       throw new GitProviderResolutionError('github_connection_invalid', 'The worker has no credentials key (GIT_CREDENTIALS_KEY), so it can’t use the GitHub connection.', 'key_unavailable');
     }
     let token: string;
+    const previous = this.options.previousKey;
+    const decryptWith = connection.keyVersion !== key.version && previous && previous.version === connection.keyVersion ? previous : key;
     try {
-      token = decryptSecret({ ciphertext: connection.tokenCiphertext, iv: connection.tokenIv, tag: connection.tokenTag, keyVersion: connection.keyVersion }, key, connection.organizationId);
+      token = decryptSecret({ ciphertext: connection.tokenCiphertext, iv: connection.tokenIv, tag: connection.tokenTag, keyVersion: connection.keyVersion }, decryptWith, connection.organizationId);
     } catch (error) {
       if (!(error instanceof CredentialDecryptError)) throw error;
       await this.markInvalid(connection, 'key_unavailable');
@@ -155,6 +164,7 @@ export class WorkerGitProviderRegistry implements GitProviderResolver {
       templateDir: this.options.templateDir,
       privateRepositories: this.options.privateRepositories,
       gitTransport: !this.options.testMode,
+      requestTimeoutMs: this.options.requestTimeoutMs ?? 10_000,
       onTokenRejected: () => this.markInvalid(connection, 'token_rejected'),
       onPermissionMissing: (permission: GitHubPermission) => this.markInvalid(connection, `permission_missing:${permission}`),
       ...(this.options.fetch ? { fetch: this.options.fetch } : {}),

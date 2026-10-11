@@ -250,11 +250,43 @@ export async function claimRepositoryJobs(
     const payload = repositoryJobPayloadSchema.safeParse(row.payload);
     if (!payload.success) {
       await prisma.$executeRaw`UPDATE "Job" SET status = 'dead', "lastError" = 'Unreadable job payload', "leaseToken" = NULL, "updatedAt" = now() WHERE id = ${row.id}::uuid`;
+      // F2: the repository it was for never stays `provisioning` (runs would wait on it forever).
+      const repositoryId = (row.payload as { repositoryId?: unknown } | null)?.repositoryId;
+      if (typeof repositoryId === 'string' && UUID_PATTERN.test(repositoryId)) {
+        await applyRepositoryJobFailure(prisma, { organizationId: row.organizationId, repositoryId });
+      }
       continue;
     }
     claimed.push({ id: row.id, organizationId: row.organizationId, queue: row.queue, payload: payload.data, attempts: row.attempts, maxAttempts: row.maxAttempts, leaseToken: row.leaseToken });
   }
   return claimed;
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * A repository job that will never run (dead-lettered: an unreadable payload, the last attempt reaped): its repository
+ * leaves `provisioning`. A pending target change fails and keeps the previous target ready (C-29); a link fails
+ * `provider_unavailable` (the admin checks again).
+ */
+export async function applyRepositoryJobFailure(
+  db: PrismaClient | Prisma.TransactionClient,
+  input: { organizationId: string; repositoryId: string; operation?: 'link' | 'retarget'; branch?: string | null },
+): Promise<void> {
+  const row = await db.repository.findFirst({ where: { id: input.repositoryId, organizationId: input.organizationId }, select: { status: true, origin: true, pendingTargetBranch: true } });
+  if (!row || row.status !== 'provisioning') return;
+  const branch = input.branch ?? row.pendingTargetBranch;
+  if (row.pendingTargetBranch !== null && input.operation !== 'link' && branch !== null) {
+    await db.repository.updateMany({
+      where: { id: input.repositoryId, status: 'provisioning', pendingTargetBranch: branch },
+      data: { status: 'ready', pendingTargetBranch: null, retargetFailureDetail: 'provider_unavailable', retargetFailedBranch: branch, retargetFailedAt: new Date() },
+    });
+  } else if (row.origin === 'linked' && input.operation !== 'retarget') {
+    await db.repository.updateMany({
+      where: { id: input.repositoryId, status: 'provisioning', origin: 'linked', pendingTargetBranch: null },
+      data: { status: 'failed', failureDetail: 'provider_unavailable', incompatibleReason: null },
+    });
+  }
 }
 
 /** Extends a deploy job's lease; false when it is gone. */

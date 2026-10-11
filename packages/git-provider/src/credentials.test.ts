@@ -1,3 +1,4 @@
+import { TEST_CREDENTIAL_KEY, TEST_CREDENTIAL_KEY_BASE64 } from '../test/testing.ts';
 import { describe, expect, it } from 'vitest';
 import {
   CredentialDecryptError,
@@ -5,8 +6,7 @@ import {
   encryptSecret,
   isCredentialKeyText,
   parseCredentialKey,
-  TEST_CREDENTIAL_KEY,
-  TEST_CREDENTIAL_KEY_BASE64,
+  isTestCredentialKey,
   tokenLast4,
 } from './credentials.ts';
 
@@ -79,6 +79,10 @@ describe('credential encryption (ADR 0018, TS-1)', () => {
     expect(parseCredentialKey(TEST_CREDENTIAL_KEY_BASE64, 3)).toMatchObject({ version: 3 });
     expect(parseCredentialKey(TEST_CREDENTIAL_KEY_BASE64, 1)!.key.length).toBe(32);
     expect(isCredentialKeyText(TEST_CREDENTIAL_KEY_BASE64)).toBe(true);
+    // S4: production code recognizes the published test key (to refuse it) without carrying it.
+    expect(isTestCredentialKey(TEST_CREDENTIAL_KEY_BASE64)).toBe(true);
+    expect(isTestCredentialKey(Buffer.alloc(32, 7).toString('base64'))).toBe(false);
+    expect(isTestCredentialKey(undefined)).toBe(false);
   });
 
   it('shows the last four characters only', () => {

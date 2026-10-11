@@ -32,6 +32,8 @@ export const pullRequestSelect = {
   gatePolicy: true,
   diffStats: true,
   baseBranch: true,
+  // F4: a null base branch (opened before ADR 0018) is read as the repository's target.
+  repository: { select: { targetBranch: true } },
 } as const;
 export type PullRequestRow = Prisma.PullRequestGetPayload<{ select: typeof pullRequestSelect }>;
 
@@ -109,7 +111,7 @@ export async function taskPullRequests(
         externalUrl: latest.externalUrl,
         mergedAt: latest.mergedAt?.toISOString() ?? null,
         gateState: gates.get(latest.id)?.gateState ?? 'not_applicable',
-        baseBranch: latest.baseBranch,
+        baseBranch: latest.baseBranch ?? latest.repository.targetBranch,
         openDefectCount: gates.get(latest.id)?.openDefectCount ?? 0,
       },
       earlier: rows

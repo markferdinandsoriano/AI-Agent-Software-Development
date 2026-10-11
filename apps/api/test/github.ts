@@ -10,6 +10,8 @@ export interface FakeBranch {
   protected: boolean;
   /** Required status checks reported inline (null: protected but not reported, read from /protection). */
   checks: string[] | null;
+  /** More protection rules returned by /protection (S2: e.g. required approvals). */
+  extra?: Record<string, unknown>;
 }
 
 export interface FakeRepository {
@@ -71,7 +73,23 @@ export class FakeGitHub {
     return this.calls.filter((call) => call.path.includes(fragment));
   }
 
+  /** F1: simulated latency of every call, and the most calls seen in flight at once. */
+  delayMs = 0;
+  maxInFlight = 0;
+  private inFlight = 0;
+
   readonly fetch: GitHubFetch = async (url, init) => {
+    this.inFlight++;
+    this.maxInFlight = Math.max(this.maxInFlight, this.inFlight);
+    try {
+      if (this.delayMs > 0) await new Promise((resolve) => setTimeout(resolve, this.delayMs));
+      return await this.respond(url, init);
+    } finally {
+      this.inFlight--;
+    }
+  };
+
+  private readonly respond: GitHubFetch = async (url, init) => {
     const parsed = new URL(url);
     const authorization = init.headers.authorization;
     this.calls.push({ method: init.method, path: `${parsed.pathname}${parsed.search}`, authorization, body: init.body ? JSON.parse(init.body) : undefined });
@@ -138,7 +156,7 @@ export class FakeGitHub {
       const branch = repository.branches.get(name);
       if (protection) {
         return probe('administration', () =>
-          branch?.protected ? reply(200, { required_status_checks: { contexts: branch.checks ?? [] } }) : reply(404, { message: 'Branch not protected' }),
+          branch?.protected ? reply(200, { required_status_checks: { contexts: branch.checks ?? [] }, ...branch.extra }) : reply(404, { message: 'Branch not protected' }),
         );
       }
       return branch ? reply(200, branchJson(name, branch)) : reply(404, { message: 'Branch not found' });

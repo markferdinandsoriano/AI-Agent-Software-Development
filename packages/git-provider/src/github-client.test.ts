@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { GitHubClient, GitHubClientError, type GitHubFetch, parseTokenExpiration, resolveGitHubApiUrl } from './github-client.ts';
+import { GitHubClient, GitHubClientError, type GitHubFetch, isPlatformProtection, parseTokenExpiration, protectionKindOf, resolveGitHubApiUrl } from './github-client.ts';
 
 const TOKEN = `github_pat_${'Zq9'.repeat(25)}`;
 type Call = { method: string; url: string; headers: Record<string, string>; body: unknown };
@@ -89,7 +89,7 @@ describe('GitHub client request shapes (TS-3)', () => {
     const github = client(fetch);
     expect(await github.repositoryById('42')).toBeNull();
     expect(await github.branch('acme', 'app', 'nope')).toBeNull();
-    expect(await github.requiredStatusChecks('acme', 'app', 'main')).toBeNull();
+    expect(await github.branchProtection('acme', 'app', 'main')).toBeNull();
     expect(await github.commit('acme', 'app', sha)).toBeNull();
     expect((await failureOf(github.repositoryById('0'))).failure).toBe('invalid_input');
   });
@@ -112,12 +112,35 @@ describe('GitHub client request shapes (TS-3)', () => {
     const page = await github.listBranches('acme', 'app', 1);
     expect(page.items.map((b) => b.requiredChecks)).toEqual([null, ['aico/checks'], ['ci'], null]);
     expect(await Promise.all(page.items.map((b) => github.protectionKind('acme', 'app', b)))).toEqual(['none', 'platform', 'other', 'platform']);
-    expect(calls.filter((c) => c.url.includes('/protection')).map((c) => c.url)).toEqual(['https://api.github.com/repos/acme/app/branches/hidden/protection']);
+    // S2: inline checks other than exactly aico/checks are `other` without a call; the rest is read in full.
+    expect(calls.filter((c) => c.url.includes('/protection')).map((c) => c.url).sort()).toEqual([
+      'https://api.github.com/repos/acme/app/branches/hidden/protection',
+      'https://api.github.com/repos/acme/app/branches/ours/protection',
+    ]);
   });
 
-  it('reads the required status checks of a protected branch', async () => {
-    const { fetch } = fake(() => ({ status: 200, body: { required_status_checks: { contexts: ['ci'], checks: [{ context: 'aico/checks' }, { context: 'ci' }] } } }));
-    expect(await client(fetch).requiredStatusChecks('acme', 'app', 'main')).toEqual(['ci', 'aico/checks']);
+  it("counts protection as the platform's only when it is exactly the platform's (S2)", () => {
+    const ours = { required_status_checks: { strict: true, contexts: ['aico/checks'] }, enforce_admins: { enabled: true }, required_pull_request_reviews: { required_approving_review_count: 0 } };
+    expect(isPlatformProtection(ours)).toBe(true);
+    expect(isPlatformProtection({ required_status_checks: { contexts: [], checks: [{ context: 'aico/checks' }] } })).toBe(true);
+    for (const extra of [
+      { required_status_checks: { contexts: ['aico/checks', 'ci'] } },
+      { required_status_checks: { contexts: [] } },
+      { restrictions: { users: [], teams: [], apps: [] } },
+      { required_pull_request_reviews: { required_approving_review_count: 1 } },
+      { required_pull_request_reviews: { required_approving_review_count: 0, require_code_owner_reviews: true } },
+      { required_pull_request_reviews: { required_approving_review_count: 0, require_last_push_approval: true } },
+      { required_pull_request_reviews: { required_approving_review_count: 0, bypass_pull_request_allowances: { users: [{ login: 'x' }] } } },
+      { required_linear_history: { enabled: true } },
+      { required_signatures: { enabled: true } },
+      { required_conversation_resolution: { enabled: true } },
+      { lock_branch: { enabled: true } },
+    ]) {
+      expect(isPlatformProtection({ ...ours, ...extra }), JSON.stringify(extra)).toBe(false);
+    }
+    expect(protectionKindOf(false, ours)).toBe('none');
+    expect(protectionKindOf(true, null)).toBe('none');
+    expect(protectionKindOf(true, { ...ours, required_linear_history: { enabled: true } })).toBe('other');
   });
 });
 

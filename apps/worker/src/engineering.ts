@@ -86,6 +86,10 @@ export function createGitProviderRegistry(
   return new WorkerGitProviderRegistry({
     prisma: input.prisma,
     credentialKey: parseCredentialKey(env.GIT_CREDENTIALS_KEY, env.GIT_CREDENTIALS_KEY_VERSION),
+    previousKey:
+      env.GIT_CREDENTIALS_KEY_PREVIOUS && env.GIT_CREDENTIALS_KEY_PREVIOUS_VERSION ? parseCredentialKey(env.GIT_CREDENTIALS_KEY_PREVIOUS, env.GIT_CREDENTIALS_KEY_PREVIOUS_VERSION) : null,
+    // F3: one GitHub request of a run or a repository job waits at most 10 s.
+    requestTimeoutMs: 10_000,
     reposDir: dirs.reposDir,
     templateDir: dirs.templateDir,
     apiUrl: resolveGitHubApiUrl(env),

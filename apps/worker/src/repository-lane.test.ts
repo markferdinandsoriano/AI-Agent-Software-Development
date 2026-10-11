@@ -5,8 +5,8 @@ import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { createPrismaClient, type Prisma } from '@aico/database';
 import { TEST_DATABASE_URL } from '@aico/database/testing';
-import { encryptSecret, TEST_CREDENTIAL_KEY, tokenLast4 } from '@aico/git-provider';
-import { FakeGitHub, fakeSha } from '@aico/git-provider/testing';
+import { encryptSecret, tokenLast4 } from '@aico/git-provider';
+import { FakeGitHub, fakeSha, TEST_CREDENTIAL_KEY } from '@aico/git-provider/testing';
 import { Orchestrator, RepositoryLane } from '@aico/orchestration';
 import { createCompany, createProject, testArtifactStore, uniqueQueue } from '@aico/orchestration/testing';
 import { FakeTransport } from '@aico/agent-runtime';
@@ -178,6 +178,40 @@ describe('link jobs (REQ-18, AC-23)', () => {
     const stale = await s.enqueue({ repositoryId: s.repository.id, operation: 'link' });
     await s.lane.drain();
     expect((await prisma.job.findUniqueOrThrow({ where: { id: stale.id } })).status).toBe('done');
+  });
+});
+
+describe('linked scripts and dead-lettered jobs (S5, F2)', () => {
+  it('redacts a secret-looking value in a script before storing it (S5)', async () => {
+    const secret = `ghp_${'A1b2C3d4'.repeat(4)}abcd`;
+    const s = await setup({ files: npm({ build: 'tsc', test: 'vitest run', deploy: `curl -H "Authorization: token ${secret}" https://example.com` }) });
+    await s.enqueue({ repositoryId: s.repository.id, operation: 'link' });
+    await s.lane.drain();
+    const row = await s.reload();
+    expect(row.status).toBe('ready');
+    const scripts = row.linkedScripts as Record<string, string>;
+    expect(scripts.build).toBe('tsc');
+    expect(scripts.deploy).toBeDefined();
+    expect(scripts.deploy).not.toContain(secret);
+    expect(JSON.stringify(row.linkedScripts)).not.toContain(secret.slice(4, 20));
+  });
+
+  it('an unreadable job still releases its repository: a retarget fails keeping the target, a link fails (F2)', async () => {
+    const s = await setup();
+    await s.ready();
+    await prisma.repository.update({ where: { id: s.repository.id }, data: { status: 'provisioning', pendingTargetBranch: 'feature/x' } });
+    // A retarget payload without its branch is unreadable.
+    await prisma.job.create({
+      data: { organizationId: s.organizationId, queue: s.queue, kind: 'repository', payload: { repositoryId: s.repository.id, operation: 'retarget' }, projectId: s.project.id, idempotencyKey: randomUUID(), maxAttempts: 3 },
+    });
+    await s.lane.drain();
+    expect(await s.reload()).toMatchObject({ status: 'ready', targetBranch: 'aico/todo-app', pendingTargetBranch: null, retargetFailureDetail: 'provider_unavailable', retargetFailedBranch: 'feature/x' });
+    const t = await setup();
+    await prisma.job.create({
+      data: { organizationId: t.organizationId, queue: t.queue, kind: 'repository', payload: { repositoryId: t.repository.id, operation: 'check' }, projectId: t.project.id, idempotencyKey: randomUUID(), maxAttempts: 3 },
+    });
+    await t.lane.drain();
+    expect(await t.reload()).toMatchObject({ status: 'failed', failureDetail: 'provider_unavailable' });
   });
 });
 

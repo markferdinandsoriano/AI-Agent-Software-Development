@@ -6,6 +6,8 @@ import {
   decryptSecret,
   GitHubClient,
   GitHubClientError,
+  type BranchProtectionKind,
+  type GitHubBranch,
   type GitHubFetch,
   parseCredentialKey,
   resolveGitHubApiUrl,
@@ -24,6 +26,10 @@ import { AppError } from './errors.ts';
 export interface GitHubAccess {
   /** Null when GIT_CREDENTIALS_KEY is not set: connecting answers 503 (A-11). */
   credentialKey: CredentialKey | null;
+  /** S6: GIT_CREDENTIALS_KEY_PREVIOUS during a rotation, decrypt-only (verify re-encrypts under the current key). */
+  previousKey: CredentialKey | null;
+  /** F1: GitHub branch pages with their protection kinds, per organization, repository and page, for 30 s. */
+  branchPages: BranchPageCache;
   client(token: string): GitHubClient;
 }
 
@@ -33,10 +39,17 @@ export interface GitHubAccessOptions {
   requestTimeoutMs?: number;
 }
 
-export function createGitHubAccess(env: Pick<Env, 'NODE_ENV' | 'GITHUB_API_URL' | 'GIT_CREDENTIALS_KEY' | 'GIT_CREDENTIALS_KEY_VERSION'>, options: GitHubAccessOptions = {}): GitHubAccess {
+export function createGitHubAccess(
+  env: Pick<Env, 'NODE_ENV' | 'GITHUB_API_URL' | 'GIT_CREDENTIALS_KEY' | 'GIT_CREDENTIALS_KEY_VERSION'> &
+    Partial<Pick<Env, 'GIT_CREDENTIALS_KEY_PREVIOUS' | 'GIT_CREDENTIALS_KEY_PREVIOUS_VERSION'>>,
+  options: GitHubAccessOptions = {},
+): GitHubAccess {
   const apiUrl = resolveGitHubApiUrl(env);
   return {
     credentialKey: parseCredentialKey(env.GIT_CREDENTIALS_KEY, env.GIT_CREDENTIALS_KEY_VERSION),
+    previousKey:
+      env.GIT_CREDENTIALS_KEY_PREVIOUS && env.GIT_CREDENTIALS_KEY_PREVIOUS_VERSION ? parseCredentialKey(env.GIT_CREDENTIALS_KEY_PREVIOUS, env.GIT_CREDENTIALS_KEY_PREVIOUS_VERSION) : null,
+    branchPages: new BranchPageCache(),
     client: (token) =>
       new GitHubClient({ token, apiUrl, requestTimeoutMs: options.requestTimeoutMs ?? 8_000, userAgent: 'ai-company-api', ...(options.fetch ? { fetch: options.fetch } : {}) }),
   };
@@ -117,18 +130,21 @@ export async function loadConnectionToken(
   prisma: PrismaClient,
   access: GitHubAccess,
   organizationId: string,
-): Promise<{ connection: ConnectionRow; token: string | null; decryptFailed: boolean } | null> {
+): Promise<{ connection: ConnectionRow; token: string | null; decryptFailed: boolean; underPreviousKey: boolean } | null> {
   const row = await prisma.gitHubConnection.findUnique({
     where: { organizationId },
     select: { ...connectionPublicSelect, tokenCiphertext: true, tokenIv: true, tokenTag: true, keyVersion: true },
   });
   if (!row) return null;
   const { tokenCiphertext, tokenIv, tokenTag, keyVersion, ...connection } = row;
-  if (!access.credentialKey) return { connection, token: null, decryptFailed: false };
+  if (!access.credentialKey) return { connection, token: null, decryptFailed: false, underPreviousKey: false };
+  // S6: a token still under the previous key (rotation in progress) is decrypted with it.
+  const underPreviousKey = keyVersion !== access.credentialKey.version && access.previousKey?.version === keyVersion;
+  const key = underPreviousKey && access.previousKey ? access.previousKey : access.credentialKey;
   try {
-    return { connection, token: decryptSecret({ ciphertext: tokenCiphertext, iv: tokenIv, tag: tokenTag, keyVersion }, access.credentialKey, organizationId), decryptFailed: false };
+    return { connection, token: decryptSecret({ ciphertext: tokenCiphertext, iv: tokenIv, tag: tokenTag, keyVersion }, key, organizationId), decryptFailed: false, underPreviousKey };
   } catch (error) {
-    if (error instanceof CredentialDecryptError) return { connection, token: null, decryptFailed: true };
+    if (error instanceof CredentialDecryptError) return { connection, token: null, decryptFailed: true, underPreviousKey: false };
     throw error;
   }
 }
@@ -212,4 +228,103 @@ export function githubLimit(kind: 'connect' | 'proxy', minimumRole: MemberRole) 
         : new AppError(429, 'RATE_LIMITED', 'GitHub was asked too often for this organization. Try again in a minute.', { reason: 'github_proxy_limit', retryAfterSeconds });
     }
   };
+}
+
+
+/** A branch of a GitHub branch page with its protection kind (C-23, S2). */
+export type BranchWithProtection = GitHubBranch & { protection: BranchProtectionKind };
+type BranchPage = { items: BranchWithProtection[]; hasNext: boolean };
+
+export const BRANCH_PAGE_TTL_MS = 30_000;
+const BRANCH_PAGE_MAX_ENTRIES = 1_000;
+/** F1: protection reads of one page run at most this many at once. */
+export const PROTECTION_READ_CONCURRENCY = 5;
+
+/**
+ * F1: an in-memory, per-process cache of GitHub branch pages (with protection kinds), keyed by organization, GitHub
+ * repository and page, 30 s. A branch created through the API invalidates its repository's pages.
+ */
+export class BranchPageCache {
+  private readonly entries = new Map<string, { expiresAt: number; page: BranchPage }>();
+
+  static key(organizationId: string, repository: string, page: number): string {
+    return `${organizationId}|${repository}|${page}`;
+  }
+
+  get(key: string): BranchPage | null {
+    const entry = this.entries.get(key);
+    if (!entry) return null;
+    if (entry.expiresAt <= Date.now()) {
+      this.entries.delete(key);
+      return null;
+    }
+    return entry.page;
+  }
+
+  set(key: string, page: BranchPage): void {
+    if (this.entries.size >= BRANCH_PAGE_MAX_ENTRIES) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest !== undefined) this.entries.delete(oldest);
+    }
+    this.entries.set(key, { expiresAt: Date.now() + BRANCH_PAGE_TTL_MS, page });
+  }
+
+  /** Drops every page of one repository of one organization. */
+  invalidate(organizationId: string, repository: string): void {
+    const prefix = `${organizationId}|${repository}|`;
+    for (const key of [...this.entries.keys()]) if (key.startsWith(prefix)) this.entries.delete(key);
+  }
+}
+
+/** Charges the organization's GitHub-proxy budget for GitHub calls about to be made (F1); 429 when it runs out. */
+export type ProxyCharge = (calls: number) => Promise<void>;
+export const NO_CHARGE: ProxyCharge = async () => undefined;
+
+/** F1: a route's charge function: each extra GitHub call counts against the same per-organization proxy limit. */
+export function proxyCharge(app: FastifyInstance, request: FastifyRequest): ProxyCharge {
+  return async (calls) => {
+    for (let i = 0; i < calls; i++) {
+      const result = await app.githubLimits.proxy(request);
+      if (result.isExceeded) {
+        throw new AppError(429, 'RATE_LIMITED', 'GitHub was asked too often for this organization. Try again in a minute.', {
+          reason: 'github_proxy_limit',
+          retryAfterSeconds: Math.max(1, result.ttlInSeconds ?? 60),
+        });
+      }
+    }
+  };
+}
+
+async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    for (let index = next++; index < items.length; index = next++) results[index] = await fn(items[index] as T);
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
+}
+
+/**
+ * F1: one page of a repository's branches with their protection kinds. The request's own charge covers one GitHub call
+ * (the repository lookup); the branch list and each protection read are charged before they are made. Protection is
+ * read only for protected branches the list can't classify (S2), at most PROTECTION_READ_CONCURRENCY at once. Pages are
+ * cached 30 s.
+ */
+export async function branchPageWithProtection(
+  access: GitHubAccess,
+  client: GitHubClient,
+  input: { organizationId: string; repositoryKey: string; owner: string; repo: string; page: number; charge: ProxyCharge },
+): Promise<BranchPage> {
+  const key = BranchPageCache.key(input.organizationId, input.repositoryKey, input.page);
+  const cached = access.branchPages.get(key);
+  if (cached) return cached;
+  await input.charge(1);
+  const branches = await client.listBranches(input.owner, input.repo, input.page);
+  const needsRead = branches.items.filter((b) => b.protected && (b.requiredChecks === null || (b.requiredChecks.length === 1 && b.requiredChecks[0] === 'aico/checks')));
+  await input.charge(needsRead.length);
+  const items = await mapLimit(branches.items, PROTECTION_READ_CONCURRENCY, async (branch) => ({ ...branch, protection: await client.protectionKind(input.owner, input.repo, branch) }));
+  const page = { items, hasNext: branches.hasNext };
+  access.branchPages.set(key, page);
+  return page;
 }

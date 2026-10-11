@@ -115,7 +115,8 @@ describe('Repository rules (C-6, C-7, C-9)', () => {
       await prisma.$executeRawUnsafe(scoped);
     }
     expect(await prisma.repository.findUniqueOrThrow({ where: { id: repository.id } })).toMatchObject({ githubOwner: 'Acme-Co', targetBranch: 'trunk', origin: 'created' });
-    expect(/UPDATE "PullRequest" p SET "baseBranch" = r."defaultBranch"[\s\S]*?;/.test(migration)).toBe(true);
+    // F4: pull requests are not backfilled; readers fall back to the repository's target branch.
+    expect(/UPDATE "PullRequest"/.test(migration)).toBe(false);
   });
 });
 

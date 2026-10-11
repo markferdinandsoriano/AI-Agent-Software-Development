@@ -8,7 +8,7 @@ import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 import { createPrismaClient, type PrismaClient } from '@aico/database';
 import { TEST_DATABASE_URL } from '@aico/database/testing';
 import { CLIENT_HEADER_NAME, CLIENT_HEADER_VALUE, meResponseSchema, type MemberRole, type QualityPolicyDto } from '@aico/shared';
-import { TEST_CREDENTIAL_KEY_BASE64 } from '@aico/git-provider/github';
+import { TEST_CREDENTIAL_KEY_BASE64 } from '@aico/git-provider/testing';
 import { buildApp } from '../src/app.ts';
 import type { GitHubAccessOptions } from '../src/lib/github.ts';
 import { noGitHub } from './github.ts';

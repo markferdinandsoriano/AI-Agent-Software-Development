@@ -8,6 +8,7 @@ import {
   defaultTargetBranch,
   ERROR_CODES,
   githubConnectionSchema,
+  githubRepositoryIdSchema,
   githubStatusDetailSchema,
   LATER_PHASE_BLOCKED_REASONS,
   linkRepositoryBodySchema,
@@ -130,5 +131,11 @@ describe('GitHub connection contract (ADR 0018, TS-2)', () => {
       updatedAt: '2026-10-11T00:00:00.000Z',
     });
     expect(summary.templateVersion).toBeNull();
+  });
+
+  it('refuses GitHub repository ids beyond BIGINT (S3)', () => {
+    expect(githubRepositoryIdSchema.safeParse('9223372036854775807').success).toBe(true);
+    expect(githubRepositoryIdSchema.safeParse('9223372036854775808').success).toBe(false);
+    expect(githubRepositoryIdSchema.safeParse('9999999999999999999').success).toBe(false);
   });
 });

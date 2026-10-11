@@ -137,11 +137,14 @@ const prListSelect = {
   gatePolicy: true,
   reviewedHeadSha: true,
   baseBranch: true,
+  // F4: a pull request without a recorded base branch (opened before ADR 0018) is read as the repository's target.
+  repository: { select: { targetBranch: true } },
   task: { select: { id: true, title: true, assigneeRole: true, status: true, delegationKey: true } },
 } as const;
 
 type PrListRow = Awaited<ReturnType<PrismaClient['pullRequest']['findFirstOrThrow']>> & {
   task: PullRequestSummary['task'];
+  repository: { targetBranch: string };
 };
 
 function parseDiffStats(value: unknown): DiffStat[] {
@@ -166,7 +169,7 @@ function toPullRequestSummary(row: Pick<PrListRow, keyof typeof prListSelect>, c
     externalUrl: row.externalUrl,
     checks,
     changedFiles: parseDiffStats(row.diffStats).length,
-    baseBranch: row.baseBranch,
+    baseBranch: row.baseBranch ?? row.repository.targetBranch,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     mergedAt: row.mergedAt?.toISOString() ?? null,

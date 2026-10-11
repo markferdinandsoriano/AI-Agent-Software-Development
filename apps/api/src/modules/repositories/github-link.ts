@@ -14,7 +14,7 @@ import {
 } from '@aico/shared';
 import { recordAudit } from '../../lib/audit.ts';
 import { AppError, conflict, notFound } from '../../lib/errors.ts';
-import { type ActiveGitHub, activeGitHub, type GitHubAccess } from '../../lib/github.ts';
+import { type ActiveGitHub, activeGitHub, branchPageWithProtection, type GitHubAccess, NO_CHARGE, type ProxyCharge } from '../../lib/github.ts';
 import { lockProject } from '../../lib/locks.ts';
 import { isUniqueConstraintError } from '../../lib/prisma-errors.ts';
 import type { OrgContext } from '../../plugins/auth.ts';
@@ -88,6 +88,11 @@ async function resolveOnGitHub(client: GitHubClient, github: ActiveGitHub, row: 
   return { owner: github.connection.ownerLogin, name: row.name, defaultBranch: row.defaultBranch };
 }
 
+/** F1: the branch-page cache key of a repository: its GitHub id (stable across renames), else owner/name. */
+function repositoryCacheKey(row: RepositoryRow, repository: ResolvedGitHubRepository): string {
+  return row.githubRepositoryId !== null ? row.githubRepositoryId.toString() : `${repository.owner.toLowerCase()}/${repository.name}`;
+}
+
 /** The connection for a GitHub repository's owner (C-17): 404 `branches_unavailable` for local repositories. */
 async function githubFor(prisma: PrismaClient, access: GitHubAccess, ctx: OrgContext, row: RepositoryRow, localStatus: 404 | 409): Promise<ActiveGitHub> {
   if (row.provider !== 'github') throw branchesUnavailable(localStatus);
@@ -138,6 +143,7 @@ export async function linkRepository(
     if (!from) throw branchNotFound();
     // A branch that loses a concurrent link stays on GitHub (edge case 13, documented).
     await client.createBranch(found.ownerLogin, found.name, target.create.name, from.sha);
+    access.branchPages.invalidate(ctx.organizationId, found.id);
     return { repository: found, targetBranch: target.create.name, createdBranch: true };
   });
   const externalUrl = repository.htmlUrl.startsWith('https://') ? repository.htmlUrl : null;
@@ -253,23 +259,30 @@ export async function listRepositoryBranches(
   ctx: OrgContext,
   id: string,
   cursor: string | undefined,
+  charge: ProxyCharge = NO_CHARGE,
 ): Promise<RepositoryGitHubBranchListResponse> {
   const row = await findRepository(prisma, ctx, id);
   const github = await githubFor(prisma, access, ctx, row, 404);
   const page = Number(cursor ?? '1');
   return github.call(async (client) => {
     const repository = await resolveOnGitHub(client, github, row);
-    const branches = await client.listBranches(repository.owner, repository.name, page);
-    const items = await Promise.all(
-      branches.items.map(async (branch) => ({
-        name: branch.name,
-        sha: branch.sha,
-        protected: branch.protected,
-        protection: await client.protectionKind(repository.owner, repository.name, branch),
-        isDefault: branch.name === repository.defaultBranch,
-        isTarget: branch.name === row.targetBranch,
-      })),
-    );
+    // F1: protection read only where needed, at most 5 at once, every call charged, the page cached 30 s.
+    const branches = await branchPageWithProtection(access, client, {
+      organizationId: ctx.organizationId,
+      repositoryKey: repositoryCacheKey(row, repository),
+      owner: repository.owner,
+      repo: repository.name,
+      page,
+      charge,
+    });
+    const items = branches.items.map((branch) => ({
+      name: branch.name,
+      sha: branch.sha,
+      protected: branch.protected,
+      protection: branch.protection,
+      isDefault: branch.name === repository.defaultBranch,
+      isTarget: branch.name === row.targetBranch,
+    }));
     return { items, nextCursor: branches.hasNext && page < 9999 ? String(page + 1) : null };
   });
 }
@@ -291,6 +304,8 @@ export async function createRepositoryBranch(
     const head = 'branch' in body.from ? (await client.branch(repository.owner, repository.name, body.from.branch))?.sha : await client.commit(repository.owner, repository.name, body.from.sha);
     if (!head) throw branchNotFound();
     await client.createBranch(repository.owner, repository.name, body.name, head);
+    // The new branch shows at once: this repository's cached branch pages are dropped (F1).
+    access.branchPages.invalidate(ctx.organizationId, repositoryCacheKey(row, repository));
     return head;
   });
   await prisma.$transaction((tx) =>

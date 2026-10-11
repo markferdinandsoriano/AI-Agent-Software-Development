@@ -341,6 +341,19 @@ describe('runs wait while a linked repository is checked or switched (REQ-29, AC
     expect(s.github.calls).not.toContain('ensureRepository');
   });
 
+  it('stops waiting after 15 minutes of provisioning (no repository lane running): the run fails provider_unavailable (F2)', async () => {
+    const s = await setup({ status: 'provisioning' });
+    await plan(s);
+    await prisma.$executeRaw`UPDATE "Repository" SET "updatedAt" = now() - interval '16 minutes' WHERE id = ${s.repository.id}::uuid`;
+    const [job] = await s.orch.claim(1);
+    expect(await s.orch.process(job!)).toBe('blocked');
+    const api = await s.byKey('api');
+    expect(api.status).toBe('failed');
+    expect(await prisma.agentRun.findMany({ where: { taskId: api.id } })).toEqual([expect.objectContaining({ status: 'failed', failureDetail: 'provider_unavailable', retryable: false })]);
+    expect((await prisma.job.findUniqueOrThrow({ where: { id: job!.id } })).status).toBe('dead');
+    expect(s.github.calls).not.toContain('ensureRepository');
+  });
+
   it('a linked repository whose check failed fails the run with its detail, not retried, never provisioned (AC-34)', async () => {
     const s = await setup({ status: 'failed' });
     await s.orch.drain();

@@ -28,7 +28,7 @@ type Db = PrismaClient | Prisma.TransactionClient;
 const defectInclude = {
   project: { select: { id: true, name: true } },
   task: { select: { id: true, title: true, delegationKey: true, assigneeRole: true } },
-  pullRequest: { select: { id: true, number: true, status: true, baseBranch: true } },
+  pullRequest: { select: { id: true, number: true, status: true, baseBranch: true, repository: { select: { targetBranch: true } } } },
   release: { select: { id: true, version: true, candidate: true, tag: true } },
 } as const;
 type DefectRow = Prisma.DefectGetPayload<{ include: typeof defectInclude }>;
@@ -39,7 +39,10 @@ function toDefect(row: DefectRow): Defect {
     project: row.project,
     repositoryId: row.repositoryId,
     task: { id: row.task.id, title: row.task.title, key: row.task.delegationKey, role: row.task.assigneeRole },
-    pullRequest: row.pullRequest,
+    // F4: a null base branch (opened before ADR 0018) is read as the repository's target.
+    pullRequest: row.pullRequest
+      ? { id: row.pullRequest.id, number: row.pullRequest.number, status: row.pullRequest.status, baseBranch: row.pullRequest.baseBranch ?? row.pullRequest.repository.targetBranch }
+      : null,
     reviewId: row.reviewId,
     release: row.release,
     releaseReviewId: row.releaseReviewId,

@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { z } from 'zod';
 import { ARTIFACT_STORE_DRIVERS } from '@aico/artifact-store';
-import { isCredentialKeyText } from '@aico/git-provider/github';
+import { isCredentialKeyText, isTestCredentialKey } from '@aico/git-provider/github';
 import { DEFAULT_DAILY_LIMIT_USD, defaultEnvironmentsPerOrganization, DEPLOYMENTS_QUEUE, REPOSITORIES_QUEUE } from '@aico/shared';
 
 /** Mirrors what Fastify's `trustProxy` accepts: boolean, hop count, or a list of addresses/CIDRs/keywords. */
@@ -86,6 +86,17 @@ export const envSchema = z
       .or(z.literal('').transform(() => undefined)),
     /** The version stored with each encrypted token; bump it with a new key (old tokens then need replacing). */
     GIT_CREDENTIALS_KEY_VERSION: z.coerce.number().int().min(1).max(1_000_000).default(1),
+    /**
+     * S6: the previous key during a rotation, decrypt-only. A token still under it is re-encrypted with the current key on
+     * the next successful verify. Must match the worker's.
+     */
+    GIT_CREDENTIALS_KEY_PREVIOUS: z
+      .string()
+      .trim()
+      .refine(isCredentialKeyText, 'Must be base64 of exactly 32 bytes')
+      .optional()
+      .or(z.literal('').transform(() => undefined)),
+    GIT_CREDENTIALS_KEY_PREVIOUS_VERSION: z.coerce.number().int().min(1).max(1_000_000).optional(),
     /** Test only (fake GitHub server): refused unless NODE_ENV=test. */
     GITHUB_API_URL: z.url({ protocol: /^https?$/ }).optional(),
     /** Artifact store driver (ADR 0009): `filesystem`; `s3` is reserved and refused at startup. */
@@ -106,6 +117,19 @@ export const envSchema = z
     }
     if (env.GITHUB_API_URL !== undefined && env.NODE_ENV !== 'test') {
       ctx.addIssue({ code: 'custom', path: ['GITHUB_API_URL'], message: 'Only allowed when NODE_ENV=test' });
+    }
+    // S4: the published test key never protects real tokens.
+    for (const name of ['GIT_CREDENTIALS_KEY', 'GIT_CREDENTIALS_KEY_PREVIOUS'] as const) {
+      if (env.NODE_ENV === 'production' && isTestCredentialKey(env[name])) {
+        ctx.addIssue({ code: 'custom', path: [name], message: 'The test key is refused in production' });
+      }
+    }
+    if (env.GIT_CREDENTIALS_KEY_PREVIOUS !== undefined) {
+      if (env.GIT_CREDENTIALS_KEY_PREVIOUS_VERSION === undefined) {
+        ctx.addIssue({ code: 'custom', path: ['GIT_CREDENTIALS_KEY_PREVIOUS_VERSION'], message: 'Required with GIT_CREDENTIALS_KEY_PREVIOUS' });
+      } else if (env.GIT_CREDENTIALS_KEY_PREVIOUS_VERSION === env.GIT_CREDENTIALS_KEY_VERSION) {
+        ctx.addIssue({ code: 'custom', path: ['GIT_CREDENTIALS_KEY_PREVIOUS_VERSION'], message: 'Must differ from GIT_CREDENTIALS_KEY_VERSION' });
+      }
     }
     if (env.ARTIFACT_STORE_DRIVER === 's3') {
       ctx.addIssue({ code: 'custom', path: ['ARTIFACT_STORE_DRIVER'], message: 's3 is not implemented yet (ADR 0009); use filesystem' });

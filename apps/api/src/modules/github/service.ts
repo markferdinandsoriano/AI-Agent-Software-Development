@@ -15,12 +15,15 @@ import { recordAudit } from '../../lib/audit.ts';
 import { AppError, conflict, notFound } from '../../lib/errors.ts';
 import {
   activeGitHub,
+  branchPageWithProtection,
   type ConnectionRow,
   connectionPublicSelect,
   credentialsKeyMissing,
   type GitHubAccess,
   gitHubError,
   loadConnectionToken,
+  NO_CHARGE,
+  type ProxyCharge,
 } from '../../lib/github.ts';
 import { lockedActorRole, lockOrganization } from '../../lib/locks.ts';
 import type { OrgContext } from '../../plugins/auth.ts';
@@ -149,6 +152,9 @@ export async function verifyConnection(prisma: PrismaClient, access: GitHubAcces
   if (!loaded) throw notFound('GitHub connection');
   if (!access.credentialKey) throw credentialsKeyMissing();
   const { connection } = loaded;
+  const key = access.credentialKey;
+  // S6: a token decrypted with the previous key is stored again under the current key.
+  const reencrypted = loaded.token !== null && loaded.underPreviousKey ? encryptSecret(loaded.token, key, ctx.organizationId) : null;
   let detail: GitHubStatusDetail | null;
   let expiresAt: Date | null | undefined;
   if (loaded.token === null) {
@@ -179,6 +185,7 @@ export async function verifyConnection(prisma: PrismaClient, access: GitHubAcces
         statusDetail: detail,
         ...(detail === null ? { verifiedAt: new Date() } : {}),
         ...(expiresAt !== undefined ? { tokenExpiresAt: expiresAt } : {}),
+        ...(reencrypted ? { tokenCiphertext: reencrypted.ciphertext, tokenIv: reencrypted.iv, tokenTag: reencrypted.tag, keyVersion: reencrypted.keyVersion } : {}),
       },
     });
     if (updated.count === 0) throw conflict('The GitHub connection changed while it was being verified. Reload and try again.', { reason: 'concurrent_change' });
@@ -253,6 +260,7 @@ export async function listGitHubRepositoryBranches(
   ctx: OrgContext,
   githubRepositoryId: string,
   cursor: string | undefined,
+  charge: ProxyCharge = NO_CHARGE,
 ): Promise<GitHubRepositoryBranchListResponse> {
   const github = await activeGitHub(prisma, access, ctx);
   const page = Number(cursor ?? '1');
@@ -261,16 +269,22 @@ export async function listGitHubRepositoryBranches(
     if (!repository || repository.ownerLogin.toLowerCase() !== github.connection.ownerLogin.toLowerCase()) {
       throw new AppError(404, 'NOT_FOUND', 'GitHub could not find this repository under the connected owner.', { reason: 'github_not_found' });
     }
-    const branches = await client.listBranches(repository.ownerLogin, repository.name, page);
-    const items = await Promise.all(
-      branches.items.map(async (branch) => ({
-        name: branch.name,
-        sha: branch.sha,
-        protected: branch.protected,
-        protection: await client.protectionKind(repository.ownerLogin, repository.name, branch),
-        isDefault: branch.name === repository.defaultBranch,
-      })),
-    );
+    // F1: protection read only where needed, at most 5 at once, every call charged, the page cached 30 s.
+    const branches = await branchPageWithProtection(access, client, {
+      organizationId: ctx.organizationId,
+      repositoryKey: githubRepositoryId,
+      owner: repository.ownerLogin,
+      repo: repository.name,
+      page,
+      charge,
+    });
+    const items = branches.items.map((branch) => ({
+      name: branch.name,
+      sha: branch.sha,
+      protected: branch.protected,
+      protection: branch.protection,
+      isDefault: branch.name === repository.defaultBranch,
+    }));
     return { items, nextCursor: nextCursor(page, branches.hasNext) };
   });
 }
