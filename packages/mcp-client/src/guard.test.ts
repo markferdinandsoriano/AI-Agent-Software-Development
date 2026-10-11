@@ -44,10 +44,19 @@ describe('isBlockedAddress', () => {
     '3fff:fff:ffff::1',
     '2001:10::1',
     '2001:1f:ffff::1',
+    // Reserved: benchmarking, ORCHIDv2, segment routing SIDs, AS112-v6.
+    '2001:2::1',
+    '2001:2:0:ffff::1',
+    '2001:20::1',
+    '2001:2f:ffff::1',
+    '5f00::1',
+    '5f00:ffff::1',
+    '2620:4f:8000::1',
+    '2620:4f:8000:ffff::1',
     'not-an-ip',
   ])('blocks %s', (ip) => expect(isBlockedAddress(ip, { allowLoopback: false })).toBe(true));
 
-  it.each(['8.8.8.8', '1.1.1.1', '172.32.0.1', '100.128.0.1', '2606:4700:4700::1111', '::ffff:8.8.8.8', '::ffff:0:808:808', '3fff:1000::1', '2001:20::1'])('allows %s', (ip) =>
+  it.each(['8.8.8.8', '1.1.1.1', '172.32.0.1', '100.128.0.1', '2606:4700:4700::1111', '::ffff:8.8.8.8', '::ffff:0:808:808', '3fff:1000::1', '2001:3::1', '2001:30::1', '5f01::1', '2620:4f:8001::1'])('allows %s', (ip) =>
     expect(isBlockedAddress(ip, { allowLoopback: false })).toBe(false),
   );
 

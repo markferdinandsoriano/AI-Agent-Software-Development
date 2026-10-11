@@ -77,10 +77,14 @@ for (const [network, prefix] of [
   ['64:ff9b:1::', 48], // NAT64 local use
   ['100::', 64], // discard-only
   ['2001::', 32], // Teredo (embeds an IPv4 address)
+  ['2001:2::', 48], // benchmarking (RFC 5180)
   ['2001:10::', 28], // ORCHID (deprecated, not routable)
+  ['2001:20::', 28], // ORCHIDv2 (RFC 7343, not routable)
   ['2001:db8::', 32], // documentation
   ['3fff::', 20], // documentation (RFC 9637)
   ['2002::', 16], // 6to4 (embeds an IPv4 address)
+  ['2620:4f:8000::', 48], // AS112-v6 (RFC 7534; DNS sink, never an MCP server)
+  ['5f00::', 16], // segment routing SIDs (RFC 9602)
   ['fc00::', 7], // unique local
   ['fe80::', 10], // link-local
   ['fec0::', 10], // site-local (deprecated)
