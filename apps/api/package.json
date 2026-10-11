@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@aico/artifact-store": "workspace:*",
+    "@aico/credentials": "workspace:*",
     "@aico/database": "workspace:*",
     "@aico/orchestration": "workspace:*",
     "@aico/shared": "workspace:*",

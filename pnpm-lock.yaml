@@ -196,6 +196,9 @@ importers:
       '@aico/artifact-store':
         specifier: workspace:*
         version: link:../../packages/artifact-store
+      '@aico/credentials':
+        specifier: workspace:*
+        version: link:../../packages/credentials
       '@aico/database':
         specifier: workspace:*
         version: link:../../packages/database
