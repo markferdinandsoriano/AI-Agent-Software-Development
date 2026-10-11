@@ -34,10 +34,20 @@ describe('isBlockedAddress', () => {
     '2002:a00:1::1',
     '2001:db8::1',
     '::10.0.0.1',
+    // S6: IPv4-translated (SIIT) addresses carry their IPv4 address like mapped ones do.
+    '::ffff:0:127.0.0.1',
+    '::ffff:0:a00:1',
+    '::ffff:0:a9fe:a9fe',
+    '::ffff:0:c0a8:101',
+    // S6: documentation (RFC 9637) and ORCHID.
+    '3fff::1',
+    '3fff:fff:ffff::1',
+    '2001:10::1',
+    '2001:1f:ffff::1',
     'not-an-ip',
   ])('blocks %s', (ip) => expect(isBlockedAddress(ip, { allowLoopback: false })).toBe(true));
 
-  it.each(['8.8.8.8', '1.1.1.1', '172.32.0.1', '100.128.0.1', '2606:4700:4700::1111', '::ffff:8.8.8.8'])('allows %s', (ip) =>
+  it.each(['8.8.8.8', '1.1.1.1', '172.32.0.1', '100.128.0.1', '2606:4700:4700::1111', '::ffff:8.8.8.8', '::ffff:0:808:808', '3fff:1000::1', '2001:20::1'])('allows %s', (ip) =>
     expect(isBlockedAddress(ip, { allowLoopback: false })).toBe(false),
   );
 
@@ -45,6 +55,8 @@ describe('isBlockedAddress', () => {
     expect(isBlockedAddress('127.0.0.1', { allowLoopback: true })).toBe(false);
     expect(isBlockedAddress('::1', { allowLoopback: true })).toBe(false);
     expect(isBlockedAddress('::ffff:127.0.0.1', { allowLoopback: true })).toBe(false);
+    expect(isBlockedAddress('::ffff:0:127.0.0.1', { allowLoopback: true })).toBe(false);
+    expect(isBlockedAddress('::ffff:0:a00:1', { allowLoopback: true })).toBe(true);
     expect(isBlockedAddress('10.0.0.1', { allowLoopback: true })).toBe(true);
     expect(isBlockedAddress('169.254.169.254', { allowLoopback: true })).toBe(true);
   });
@@ -194,6 +206,16 @@ describe('createGuardedFetch', () => {
     const started = Date.now();
     await expect(f(`http://127.0.0.1:${port}/slow`)).rejects.toMatchObject({ kind: 'timeout' });
     expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
+  it('honours a fetch-wide signal from its options, with or without a request signal (F4)', async () => {
+    const controller = new AbortController();
+    const f = createGuardedFetch({ ...base, allowLoopback: true, timeoutMs: 5_000, signal: controller.signal });
+    setTimeout(() => controller.abort(), 100);
+    const started = Date.now();
+    await expect(f(`http://127.0.0.1:${port}/slow`, { signal: new AbortController().signal })).rejects.toThrow();
+    expect(Date.now() - started).toBeLessThan(2_000);
+    await expect(f(`http://127.0.0.1:${port}/slow`)).rejects.toThrow();
   });
 
   it('honours the caller abort signal', async () => {

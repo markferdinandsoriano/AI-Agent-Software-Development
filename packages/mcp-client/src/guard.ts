@@ -32,6 +32,11 @@ export interface GuardOptions {
   connectTimeoutMs?: number;
   /** When set, every request (redirects included) must stay on this origin, else `protocol` (legacy SSE endpoint). */
   sameOrigin?: string;
+  /**
+   * Aborts every request of this fetch (with the request's own signal, if any): the job's deadline, so a request still
+   * in flight when the job is given up is cut instead of running to its own timeout.
+   */
+  signal?: AbortSignal;
 }
 
 export type GuardedFetch = (input: string | URL, init?: RequestInit) => Promise<Response>;
@@ -72,7 +77,9 @@ for (const [network, prefix] of [
   ['64:ff9b:1::', 48], // NAT64 local use
   ['100::', 64], // discard-only
   ['2001::', 32], // Teredo (embeds an IPv4 address)
+  ['2001:10::', 28], // ORCHID (deprecated, not routable)
   ['2001:db8::', 32], // documentation
+  ['3fff::', 20], // documentation (RFC 9637)
   ['2002::', 16], // 6to4 (embeds an IPv4 address)
   ['fc00::', 7], // unique local
   ['fe80::', 10], // link-local
@@ -123,8 +130,11 @@ export function isBlockedAddress(ip: string, options: { allowLoopback: boolean }
   const groups = ipv6Groups(ip);
   if (!groups) return true;
   const zeros = (from: number, to: number) => groups.slice(from, to).every((group) => group === 0);
-  // IPv4-mapped (::ffff:a.b.c.d, also in hex form): the IPv4 rules decide.
-  if (zeros(0, 5) && groups[5] === 0xffff) return isBlockedV4(v4FromGroups(groups[6] as number, groups[7] as number), options.allowLoopback);
+  // IPv4-mapped (::ffff:a.b.c.d, also in hex form) and IPv4-translated (SIIT, ::ffff:0:a.b.c.d, RFC 6052/7915): the
+  // embedded IPv4 address decides, by the IPv4 rules.
+  const mapped = zeros(0, 5) && groups[5] === 0xffff;
+  const translated = zeros(0, 4) && groups[4] === 0xffff && groups[5] === 0;
+  if (mapped || translated) return isBlockedV4(v4FromGroups(groups[6] as number, groups[7] as number), options.allowLoopback);
   if (zeros(0, 7) && groups[7] === 1) return !options.allowLoopback;
   return BLOCKED_V6.check(groups.map((group) => group.toString(16)).join(':'), 'ipv6');
 }
@@ -281,7 +291,7 @@ export function createGuardedFetch(options: GuardOptions): GuardedFetch {
     let method = (init.method ?? 'GET').toUpperCase();
     let body = init.body ?? null;
     const headers = headerRecord(init.headers);
-    const callerSignal = init.signal;
+    const callerSignal = init.signal && options.signal ? AbortSignal.any([init.signal, options.signal]) : (init.signal ?? options.signal);
     for (let hop = 0; ; hop++) {
       if (sameOrigin !== null && url.origin !== sameOrigin) throw new McpError('protocol', 'The server pointed to another address');
       const addresses = await checkedAddresses(url, options);

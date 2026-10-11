@@ -69,6 +69,11 @@ export interface OpenMcpSessionOptions {
   callTimeoutMs?: number;
   maxResponseBytes?: number;
   maxTools?: number;
+  /**
+   * The caller's deadline: when it aborts, every request of the session in flight is cut (the guard aborts the HTTP
+   * request) and pending calls reject with `timeout`.
+   */
+  signal?: AbortSignal;
 }
 
 const CLIENT_INFO = { name: 'ai-company', version: '1.0.0' };
@@ -84,19 +89,42 @@ function optionalText(value: unknown, max: number): string | null {
   return text === '' ? null : text.slice(0, max);
 }
 
+/** String.prototype.toWellFormed (ES2024, Node ≥ 20): lone surrogates become U+FFFD. The TS lib here is older. */
+const wellFormed = (text: string): string => (text as unknown as { toWellFormed(): string }).toWellFormed();
+
+/** A JSON value with NUL removed from every key and string and every string well-formed (jsonb refuses both). */
+function cleanJson(value: unknown, depth: number): unknown {
+  if (depth > 64) throw new Error('Schema too deep');
+  if (typeof value === 'string') return wellFormed(stripNul(value));
+  if (value === null || typeof value === 'boolean') return value;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (Array.isArray(value)) return value.map((entry) => cleanJson(entry, depth + 1));
+  if (typeof value === 'object') {
+    // Object.fromEntries defines own properties, so a `__proto__` key stays a plain key.
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>)
+        .filter(([, entry]) => entry !== undefined)
+        .map(([key, entry]) => [wellFormed(stripNul(key)), cleanJson(entry, depth + 1)]),
+    );
+  }
+  throw new Error('Not a JSON value');
+}
+
+/**
+ * A tool's input schema as stored: cleaned value by value (never by editing serialized JSON, where removing an escape
+ * can change what the rest means), at most `toolInputSchemaMaxBytes`; anything else becomes `{type:'object',
+ * truncated:true}`.
+ */
 function boundedSchema(schema: unknown): Record<string, unknown> {
   const fallback = { type: 'object', truncated: true };
   if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return { type: 'object' };
-  let json: string;
   try {
-    json = JSON.stringify(schema);
+    const clean = cleanJson(schema, 0) as Record<string, unknown>;
+    if (Buffer.byteLength(JSON.stringify(clean), 'utf8') > MCP_LIMITS.toolInputSchemaMaxBytes) return fallback;
+    return clean;
   } catch {
     return fallback;
   }
-  // jsonb refuses \u0000 inside strings as well.
-  const clean = json.replaceAll('\\u0000', '');
-  if (Buffer.byteLength(clean, 'utf8') > MCP_LIMITS.toolInputSchemaMaxBytes) return fallback;
-  return JSON.parse(clean) as Record<string, unknown>;
 }
 
 function hint(value: unknown): boolean | null {
@@ -139,7 +167,10 @@ export async function openMcpSession(options: OpenMcpSessionOptions): Promise<Mc
     timeoutMs: callTimeoutMs,
     connectTimeoutMs,
     sameOrigin: url.origin,
+    ...(options.signal ? { signal: options.signal } : {}),
   });
+  const signal = options.signal;
+  const withSignal = <T extends { timeout: number }>(requestOptions: T): T & { signal?: AbortSignal } => (signal ? { ...requestOptions, signal } : requestOptions);
   const requestInit: RequestInit = options.accessToken === null ? {} : { headers: { Authorization: `Bearer ${options.accessToken}` } };
 
   const connect = async (kind: 'streamable_http' | 'sse'): Promise<Client> => {
@@ -151,7 +182,7 @@ export async function openMcpSession(options: OpenMcpSessionOptions): Promise<Mc
         ? new StreamableHTTPClientTransport(url, { fetch: guarded, requestInit, reconnectionOptions: { maxRetries: 0, initialReconnectionDelay: 1_000, maxReconnectionDelay: 1_000, reconnectionDelayGrowFactor: 1 } })
         : new SSEClientTransport(url, { fetch: guarded, requestInit });
     try {
-      await client.connect(transport, { timeout: connectTimeoutMs });
+      await client.connect(transport, withSignal({ timeout: connectTimeoutMs }));
       return client;
     } catch (error) {
       await client.close().catch(() => undefined);
@@ -159,16 +190,19 @@ export async function openMcpSession(options: OpenMcpSessionOptions): Promise<Mc
     }
   };
 
+  if (signal?.aborted) throw new McpError('timeout', 'The session was cancelled');
   let client: Client;
   let transport: McpSession['transport'] = 'streamable_http';
   try {
     client = await connect('streamable_http');
   } catch (error) {
+    if (signal?.aborted) throw new McpError('timeout', 'The session was cancelled');
     if (!suggestsLegacySse(error)) throw toMcpError(error);
     transport = 'sse';
     try {
       client = await connect('sse');
     } catch (sseError) {
+      if (signal?.aborted) throw new McpError('timeout', 'The session was cancelled');
       throw toMcpError(sseError);
     }
   }
@@ -177,7 +211,9 @@ export async function openMcpSession(options: OpenMcpSessionOptions): Promise<Mc
   let closed = false;
   const request = <T>(run: () => Promise<T>): Promise<T> => {
     if (closed) return Promise.reject(new McpError('protocol', 'The session is closed'));
+    if (signal?.aborted) return Promise.reject(new McpError('timeout', 'The session was cancelled'));
     return run().catch((error: unknown) => {
+      if (signal?.aborted) throw new McpError('timeout', 'The session was cancelled');
       throw toMcpError(error);
     });
   };
@@ -192,7 +228,7 @@ export async function openMcpSession(options: OpenMcpSessionOptions): Promise<Mc
       let cursor: string | undefined;
       let truncated = false;
       for (let page = 0; page < MCP_LIMITS.maxToolPages; page++) {
-        const result = await request(() => client.listTools(cursor === undefined ? {} : { cursor }, { timeout: callTimeoutMs }));
+        const result = await request(() => client.listTools(cursor === undefined ? {} : { cursor }, withSignal({ timeout: callTimeoutMs })));
         for (const tool of result.tools) {
           const name = stripNul(tool.name);
           if (name === '' || name.length > MCP_LIMITS.toolNameMax || seen.has(name)) continue;
@@ -221,7 +257,7 @@ export async function openMcpSession(options: OpenMcpSessionOptions): Promise<Mc
     },
 
     async callTool(name, args) {
-      const result = await request(() => client.callTool({ name, arguments: args }, undefined, { timeout: callTimeoutMs }));
+      const result = await request(() => client.callTool({ name, arguments: args }, undefined, withSignal({ timeout: callTimeoutMs })));
       const content = Array.isArray(result.content) ? (result.content as { type?: unknown; text?: unknown }[]) : [];
       const text = content
         .filter((part) => part.type === 'text' && typeof part.text === 'string')

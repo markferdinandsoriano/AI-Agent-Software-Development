@@ -57,6 +57,8 @@ export interface FakeMcpServer {
   readonly calls: FakeToolCall[];
   /** Every HTTP request to the MCP endpoint (authorized or not). */
   readonly requests: { method: string; authorized: boolean }[];
+  /** HTTP requests whose response is not closed yet (a client that aborts closes its request). */
+  readonly inFlight: number;
   readonly oauth: FakeOAuthServer | null;
   setTools(tools: FakeTool[]): void;
   /** Change the static token (rotations in tests). */
@@ -187,7 +189,10 @@ export async function startFakeMcpServer(options: FakeMcpServerOptions): Promise
     await transport.handleRequest(req, res, body);
   };
 
+  let inFlight = 0;
   const http = createServer((req, res) => {
+    inFlight++;
+    res.once('close', () => inFlight--);
     const url = new URL(req.url ?? '/', 'http://fake.invalid');
     const route = async () => {
       if (url.pathname === '/health') {
@@ -220,6 +225,9 @@ export async function startFakeMcpServer(options: FakeMcpServerOptions): Promise
     origin,
     calls,
     requests,
+    get inFlight() {
+      return inFlight;
+    },
     oauth,
     setTools(next) {
       tools = next;

@@ -46,6 +46,8 @@ export interface FakeOAuthServer {
   /** Every refresh token issued so far stops working. */
   revokeRefreshTokens(): void;
   setDeny(deny: boolean): void;
+  /** Delays every token endpoint answer by `ms` (a slow authorization server). */
+  setTokenDelay(ms: number): void;
   /** Handles an OAuth route; false when the request is not one. */
   handle(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean>;
 }
@@ -85,6 +87,7 @@ export function createFakeOAuth(options: FakeOAuthOptions & { origin: string; re
   const codes = new Map<string, PendingCode>();
   const accessTokens = new Map<string, number>();
   const refreshTokens = new Map<string, string>(); // refresh token → client id
+  let tokenDelayMs = 0;
   const stats: FakeOAuthStats = { registrations: 0, authorizations: 0, exchanges: 0, refreshes: 0, failedTokenRequests: 0 };
   let deny = options.deny ?? false;
   const resourcePath = new URL(options.resource).pathname;
@@ -155,6 +158,9 @@ export function createFakeOAuth(options: FakeOAuthOptions & { origin: string; re
     setDeny(value) {
       deny = value;
     },
+    setTokenDelay(ms) {
+      tokenDelayMs = ms;
+    },
     async handle(req, res, url) {
       const path = url.pathname;
       if (path === '/.well-known/oauth-protected-resource' || path === `/.well-known/oauth-protected-resource${resourcePath}`) {
@@ -212,6 +218,7 @@ export function createFakeOAuth(options: FakeOAuthOptions & { origin: string; re
       }
       if (path === '/token' && req.method === 'POST') {
         const form = new URLSearchParams(await readText(req));
+        if (tokenDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, tokenDelayMs));
         const client = authenticateClient(req, form);
         if (!client) {
           tokenError(res, 'invalid_client');

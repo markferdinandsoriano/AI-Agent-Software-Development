@@ -16,17 +16,38 @@ const REDACTED_FIELDS = [
   'stdout',
   'stderr',
   'systemInstructions',
-  // ADR 0019 (C-15): MCP and OAuth credentials, should one ever reach a log object. Specific names only: generic `code`
-  // and `state` would hide error codes and statuses.
+];
+/**
+ * ADR 0019 (C-15): MCP and OAuth credentials, should one ever reach a log object, in both spellings (camelCase, and the
+ * snake_case of OAuth token responses). Specific names only: generic `code` and `state` would hide error codes and
+ * statuses.
+ */
+const CREDENTIAL_FIELDS = [
   'token',
-  'accessToken',
-  'refreshToken',
-  'clientSecret',
+  'secret',
+  'bearer',
   'authorization',
   'verifier',
   'oauthCode',
+  'accessToken',
+  'refreshToken',
+  'clientSecret',
+  'codeVerifier',
+  'access_token',
+  'refresh_token',
+  'client_secret',
+  'code_verifier',
 ];
-const REDACT_PATHS = [...REDACTED_FIELDS, ...REDACTED_FIELDS.map((field) => `*.${field}`)];
+const REDACT_PATHS = [
+  ...REDACTED_FIELDS,
+  ...REDACTED_FIELDS.map((field) => `*.${field}`),
+  ...CREDENTIAL_FIELDS,
+  ...CREDENTIAL_FIELDS.map((field) => `*.${field}`),
+  ...CREDENTIAL_FIELDS.map((field) => `*.*.${field}`),
+  // An HTTP request object logged whole (e.g. `{ req }`): its headers sit three levels down.
+  'req.headers.authorization',
+  '*.req.headers.authorization',
+];
 
 export interface LoggerOptions {
   name: string;

@@ -131,6 +131,53 @@ describe('openMcpSession', () => {
     }
   });
 
+  it('the caller signal cuts a call in flight: the HTTP request is aborted, not left to its timeout (F4)', async () => {
+    const slow: FakeTool = { name: 'slow', handler: () => new Promise((resolve) => setTimeout(() => resolve('late'), 3_000)) };
+    const server = await start({ tools: [slow] });
+    const abort = new AbortController();
+    const session = await openMcpSession({ url: server.url, accessToken: null, allowLoopback: true, signal: abort.signal });
+    try {
+      const pending = session.callTool('slow', {}).catch((e: unknown) => e);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(server.inFlight).toBe(1);
+      abort.abort();
+      expect(await pending).toMatchObject({ kind: 'timeout' });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(server.inFlight).toBe(0);
+      await expect(session.listTools()).rejects.toMatchObject({ kind: 'timeout' });
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('keeps a schema whose strings hold escape-like text, strips NUL from keys and strings and repairs lone surrogates (S2)', async () => {
+    const schema = {
+      type: 'object',
+      properties: {
+        // A literal backslash-u sequence (as a regex source has), next to a real NUL and a lone surrogate.
+        pattern: { type: 'string', pattern: '[\\u0000-\\u001f]', description: 'a\u0000b \ud800 c' },
+        'k\u0000ey\udc00': { type: 'string', enum: ['x\u0000', '\\u0000'] },
+      },
+    };
+    const server = await start({ tools: [{ name: 'patterned', inputSchema: schema }] });
+    const session = await openMcpSession({ url: server.url, accessToken: null, allowLoopback: true });
+    try {
+      const [tool] = (await session.listTools()).tools;
+      expect(tool?.inputSchema).toEqual({
+        type: 'object',
+        properties: {
+          pattern: { type: 'string', pattern: '[\\u0000-\\u001f]', description: 'ab \ufffd c' },
+          'key\ufffd': { type: 'string', enum: ['x', '\\u0000'] },
+        },
+      });
+      const json = JSON.stringify(tool?.inputSchema);
+      expect(json).not.toMatch(/(?<!\\)\\u0000/);
+      expect(json).not.toMatch(/\\ud[89ab][0-9a-f]{2}|\\ud[c-f][0-9a-f]{2}/i);
+    } finally {
+      await session.close();
+    }
+  });
+
   it('close() is idempotent and a closed session refuses calls', async () => {
     const server = await start({ tools: [echo] });
     const session = await openMcpSession({ url: server.url, accessToken: null, allowLoopback: true });

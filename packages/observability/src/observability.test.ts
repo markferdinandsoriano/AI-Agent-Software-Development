@@ -67,6 +67,45 @@ describe('createLogger / runLogger', () => {
   });
 });
 
+describe('credential redaction (S5)', () => {
+  it('redacts snake_case and camelCase OAuth fields, secrets and bearer tokens at the root, one and two levels down', () => {
+    const out = capture();
+    const logger = createLogger({ name: 'worker', level: 'info', destination: out.stream });
+    const fields = {
+      secret: 's-1',
+      bearer: 'b-2',
+      client_secret: 'cs-3',
+      access_token: 'at-4',
+      refresh_token: 'rt-5',
+      code_verifier: 'cv-6',
+      clientSecret: 'cs-7',
+      accessToken: 'at-8',
+      refreshToken: 'rt-9',
+      codeVerifier: 'cv-10',
+    };
+    const suffixed = (suffix: string) => Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, `${value}-${suffix}`]));
+    logger.info(
+      {
+        ...fields,
+        body: suffixed('nested'),
+        response: { json: suffixed('deep') },
+        req: { method: 'POST', headers: { authorization: 'Bearer req-header-11', accept: 'application/json' } },
+        code: 'auth_rejected',
+        state: 'connected',
+      },
+      'x',
+    );
+    const line = JSON.stringify(out.lines()[0]);
+    for (const value of Object.values(fields)) {
+      expect(line).not.toContain(`"${value}"`);
+      expect(line).not.toContain(`${value}-nested`);
+      expect(line).not.toContain(`${value}-deep`);
+    }
+    expect(line).not.toContain('req-header-11');
+    expect(out.lines()[0]).toMatchObject({ code: 'auth_rejected', state: 'connected', req: { method: 'POST', headers: { accept: 'application/json', authorization: '[redacted]' } } });
+  });
+});
+
 describe('summarizeText', () => {
   it('keeps short text whole and hashes it', () => {
     expect(summarizeText('abc', 10)).toEqual({

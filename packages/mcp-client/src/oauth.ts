@@ -51,10 +51,11 @@ const OAUTH_CONNECT_TIMEOUT_MS = 15_000;
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 /** The guarded fetch for metadata, registration and token requests (any origin; addresses still checked). */
-export function createOAuthFetch(options: { allowLoopback: boolean; lookup?: LookupFn }): GuardedFetch {
+export function createOAuthFetch(options: { allowLoopback: boolean; lookup?: LookupFn; signal?: AbortSignal }): GuardedFetch {
   return createGuardedFetch({
     allowLoopback: options.allowLoopback,
     ...(options.lookup ? { lookup: options.lookup } : {}),
+    ...(options.signal ? { signal: options.signal } : {}),
     maxBodyBytes: METADATA_MAX_BYTES,
     timeoutMs: OAUTH_TIMEOUT_MS,
     connectTimeoutMs: OAUTH_CONNECT_TIMEOUT_MS,
