@@ -33,6 +33,8 @@ interface TreeContext {
   runs: readonly ProjectRun[];
   /** Phase 6: the live freeze, next window and capacity for the release block's phase sentences. */
   phase: PhaseContext;
+  /** ADR 0018: the project's repository (target branch, GitHub owner) for failure and merge copy. */
+  repository: ProjectDetail['repository'];
 }
 
 const LINK = 'inline-block py-0.5 underline underline-offset-4';
@@ -197,7 +199,7 @@ function TaskBlock({ task, ctx }: { task: ProjectTask; ctx: TreeContext }) {
         </div>
       ) : null}
       {task.status === 'succeeded' && task.hasOutput ? <TaskOutputDisclosure projectId={ctx.projectId} task={task} delegatedTasks={delegated} /> : null}
-      {runs.length > 0 ? <RunHistory task={task} runs={runs} manage={ctx.manage} /> : null}
+      {runs.length > 0 ? <RunHistory task={task} runs={runs} manage={ctx.manage} repository={ctx.repository} /> : null}
     </article>
   );
 }
@@ -303,6 +305,7 @@ export function TaskTree({ project, manage, phase = {} }: { project: ProjectDeta
     refs: { selfKind: '', inputs: project.tasks.flatMap((t) => t.artifacts) },
     runs: project.runs,
     phase,
+    repository: project.repository,
   };
   const finished = project.tasks.filter((task) => isTerminalTaskStatus(task.status)).length;
   const hasOutput = project.tasks.some((task) => task.status === 'succeeded' && task.hasOutput);

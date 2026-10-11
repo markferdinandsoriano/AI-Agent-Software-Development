@@ -55,7 +55,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
     label: 'Releases',
     icon: Tag,
     availableInPhase: null,
-    summary: 'Versions cut from main: their checks, staging verification, production approval, deployments and downloadable report.',
+    summary: 'Versions cut from each project’s target branch: their checks, staging verification, production approval, deployments and downloadable report.',
   },
   {
     href: '/environments',

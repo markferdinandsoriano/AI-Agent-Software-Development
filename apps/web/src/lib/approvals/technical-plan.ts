@@ -68,7 +68,8 @@ export interface PlanPolicy {
 }
 
 /** "What happens next" (§8): only the steps whose roles will run. */
-export function nextSteps(tasks: readonly Task[], policy: PlanPolicy | null): string[] {
+/** `targetBranch`: the project's repository's target branch, named only when the project already has a repository (GitHub ux §13 #19). */
+export function nextSteps(tasks: readonly Task[], policy: PlanPolicy | null, targetBranch: string | null = null): string[] {
   const steps: string[] = [];
   if (tasks.some((task) => task.runnable && isTestPlanTask(task))) {
     steps.push('The QA agent writes a test plan that traces test cases to the requirements and to each task.');
@@ -83,7 +84,9 @@ export function nextSteps(tasks: readonly Task[], policy: PlanPolicy | null): st
       const rounds = policy ? `up to ${plural(policy.maxRounds, 'fix round', 'fix rounds')}` : 'a limited number of fix rounds';
       steps.push(`The Security and QA agents review each pull request. Blocking findings go back to the coding agent for ${rounds}; if any remain, an owner or admin decides.`);
     }
-    steps.push('A pull request merges into main automatically once its quality gate passes and the tasks it depends on have merged.');
+    steps.push(
+      `A pull request merges into the project’s target branch${targetBranch ? ` (${targetBranch})` : ''} automatically once its quality gate passes and the tasks it depends on have merged.`,
+    );
   }
   return steps;
 }

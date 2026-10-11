@@ -44,7 +44,8 @@ export function TechnicalPlanCard({
   readiness = null,
 }: {
   approvalId: string;
-  project: { id: string; name: string; status: ProjectStatus };
+  /** ADR 0018: the project page passes the repository, so the steps name its target branch and a linked check shows. */
+  project: { id: string; name: string; status: ProjectStatus; repository?: { id: string; status: string; origin: string; targetBranch: string } | null };
   createdAt: string | null;
   payload: TechnicalPlanPayload;
   manage: boolean;
@@ -58,7 +59,8 @@ export function TechnicalPlanCard({
   const Sub = headingLevel === 'h2' ? 'h3' : 'h4';
   const onApprovals = headingLevel === 'h3';
   const runnable = payload.tasks.filter((task) => task.runnable).length;
-  const steps = nextSteps(payload.tasks, readiness?.policy ?? null);
+  const steps = nextSteps(payload.tasks, readiness?.policy ?? null, project.repository?.targetBranch ?? null);
+  const linkedWait = project.repository?.origin === 'linked' && project.repository.status !== 'ready' ? project.repository : null;
   const noQaAgent = payload.tasks.some((task) => isTestPlanTask(task) && !task.runnable);
   const reviewerLine = readiness ? missingReviewerLine(readiness.missing) : null;
   const cost = costNote(payload.tasks, readiness?.policy ?? null);
@@ -99,6 +101,14 @@ export function TechnicalPlanCard({
         </Alert>
       ) : null}
       <TechnicalPlanDetails plan={payload} projectName={project.name} headingLevel={Sub} />
+      {linkedWait ? (
+        <p className="max-w-prose text-sm">
+          Engineering tasks wait until the linked repository {linkedWait.status === 'failed' ? 'is fixed: it didn’t pass its check' : 'passes its check'}.{' '}
+          <Link href={`/repositories/${linkedWait.id}`} className={LINK}>
+            Open the repository
+          </Link>
+        </p>
+      ) : null}
       {steps.length > 0 ? (
         <div className="grid gap-1">
           <Sub className="text-sm font-semibold">What happens next</Sub>

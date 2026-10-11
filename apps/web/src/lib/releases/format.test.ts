@@ -90,21 +90,22 @@ describe('release vocabulary (Phase 6 ux §1.1–1.3)', () => {
   });
 
   it('explains release run failures, hiding reasons and next steps from viewers', () => {
-    expect(releaseFailureText({ failureDetail: 'release_build_failed', sha7: 'abc1234', step: 'build', manage: true })).toBe(
+    expect(releaseFailureText({ failureDetail: 'release_build_failed', sha7: 'abc1234', step: 'build', manage: true, targetBranch: 'main' })).toBe(
       'The release checks or the image build failed on main at commit abc1234 (Build). The merged changes don’t build or pass together, and no agent repairs main by itself. Nothing was deployed. Fix main, then retry the release task.',
     );
-    expect(releaseFailureText({ failureDetail: 'release_build_failed', sha7: 'abc1234', step: null, manage: false })).toBe(
-      'The release checks or the image build failed on main at commit abc1234. The merged changes don’t build or pass together, and no agent repairs main by itself. Nothing was deployed.',
+    expect(releaseFailureText({ failureDetail: 'release_build_failed', sha7: 'abc1234', step: null, manage: false, targetBranch: 'aico/shop' })).toBe(
+      'The release checks or the image build failed on aico/shop at commit abc1234. The merged changes don’t build or pass together, and no agent repairs aico/shop by itself. Nothing was deployed.',
     );
-    expect(releaseFailureText({ failureDetail: 'release_rejected', decidedBy: 'Olive', reason: 'Not now', manage: true })).toBe(
+    expect(releaseFailureText({ failureDetail: 'release_rejected', decidedBy: 'Olive', reason: 'Not now', manage: true, targetBranch: 'main' })).toBe(
       'Olive rejected the production release: “Not now”. The candidate stays on staging. Retrying cuts a new candidate from the latest main.',
     );
     expect(releaseFailureText({ failureDetail: 'release_rejected', decidedBy: 'Olive', reason: null, manage: false })).toBe(
-      'Olive rejected the production release. The candidate stays on staging. Retrying cuts a new candidate from the latest main.',
+      'Olive rejected the production release. The candidate stays on staging. Retrying cuts a new candidate from the latest commit of the target branch.',
     );
     expect(releaseFailureText({ failureDetail: 'production_deploy_failed', previousTag: 'v0.1.0' })).toContain('went back to v0.1.0 automatically');
     expect(releaseFailureText({ failureDetail: 'unknown_thing' })).toBeNull();
     expect(releaseFailureShort('verification_failed')).toBe('smoke tests kept failing on staging');
+    expect(releaseFailureShort('release_build_failed', 'aico/shop')).toBe('aico/shop didn’t build or pass its checks');
   });
 });
 

@@ -11,6 +11,11 @@ import { LINK, MONO, Sha } from './parts';
 
 const PROSE = 'max-w-prose whitespace-pre-wrap text-sm [overflow-wrap:anywhere]';
 
+/** The branch this pull request targets (ADR 0018, REQ-40): history, so a pull request merged before a retarget keeps it. */
+function Base({ pr }: { pr: PullRequestDetail }) {
+  return <span className={MONO}>{pr.baseBranch}</span>;
+}
+
 function taskHref(pr: PullRequestDetail, taskId: string) {
   return `/projects/${pr.project.id}#${taskAnchorId(taskId)}`;
 }
@@ -37,7 +42,7 @@ function AttemptTail({ pr, manage }: { pr: PullRequestDetail; manage: boolean })
   if (newer) {
     return (
       <>
-        The task ran again from the latest main as attempt {newer.attempt}:{' '}
+        The task ran again from the latest <Base pr={pr} /> as attempt {newer.attempt}:{' '}
         <Link href={`/pull-requests/${newer.id}`} className={LINK}>
           Pull request #{newer.number}
         </Link>
@@ -46,7 +51,11 @@ function AttemptTail({ pr, manage }: { pr: PullRequestDetail; manage: boolean })
   }
   const status = pr.task.status;
   if ((status === 'queued' || status === 'running' || status === 'pending') && pr.attempt < pr.maxAttempts) {
-    return <>The task runs again from the latest main as attempt {pr.attempt + 1} of {pr.maxAttempts}.</>;
+    return (
+      <>
+        The task runs again from the latest <Base pr={pr} /> as attempt {pr.attempt + 1} of {pr.maxAttempts}.
+      </>
+    );
   }
   if (status === 'failed') {
     return manage ? <>No attempts were left, so the task failed. An owner or admin can retry it on the project page.</> : <>No attempts were left, so the task failed.</>;
@@ -161,17 +170,25 @@ function MergeSentence({ pr, manage, rejection }: { pr: PullRequestDetail; manag
       return (
         <>
           {passed} Another pull request in this repository is merging now, and this one merges after it. Merges happen one at a time so each starts
-          from the latest main.
+          from the latest <Base pr={pr} />.
         </>
       );
     case 'rebasing':
-      return <>Main changed after this branch was created, so the branch is being updated with the latest main.</>;
+      return (
+        <>
+          <Base pr={pr} /> changed after this branch was created, so the branch is being updated with the latest <Base pr={pr} />.
+        </>
+      );
     case 'rerunning_checks':
-      return <>The branch was updated with the latest main, so install, build and test run again on {head} before it merges.</>;
+      return (
+        <>
+          The branch was updated with the latest <Base pr={pr} />, so install, build and test run again on {head} before it merges.
+        </>
+      );
     case 'merged':
       return (
         <>
-          Merged into main{pr.mergedAt ? <> <time dateTime={pr.mergedAt}>{formatDateTime(pr.mergedAt)}</time></> : null}
+          Merged into <Base pr={pr} />{pr.mergedAt ? <> <time dateTime={pr.mergedAt}>{formatDateTime(pr.mergedAt)}</time></> : null}
           {pr.mergedSha ? (
             <>
               {' '}
@@ -184,7 +201,7 @@ function MergeSentence({ pr, manage, rejection }: { pr: PullRequestDetail; manag
     case 'closed_conflict':
       return (
         <>
-          Closed without merging: this branch conflicted with changes merged into main. <AttemptTail pr={pr} manage={manage} />
+          Closed without merging: this branch conflicted with changes merged into <Base pr={pr} />. <AttemptTail pr={pr} manage={manage} />
         </>
       );
     case 'closed_cancelled':
@@ -236,11 +253,13 @@ export function MergeStateSection({ pr, manage, rejection = null }: { pr: PullRe
         Merge state
       </h2>
       <p className={PROSE}>
-        <span className="font-medium">Status:</span> {mergeShort(pr.mergeState)}. <MergeSentence pr={pr} manage={manage} rejection={rejection} />
+        <span className="font-medium">Status:</span> {mergeShort(pr.mergeState, pr.baseBranch)}. <MergeSentence pr={pr} manage={manage} rejection={rejection} />
         <AcceptedTail pr={pr} />
       </p>
       {pr.status === 'merged' && (pr.project.status === 'cancelled' || pr.project.status === 'cancelling') ? (
-        <p className="text-sm">This change stays in main: cancelling a project doesn’t undo merges.</p>
+        <p className="text-sm">
+          This change stays in <Base pr={pr} />: cancelling a project doesn’t undo merges.
+        </p>
       ) : null}
       {/* role="list": Safari drops list semantics from styled lists. */}
       {/* eslint-disable-next-line jsx-a11y/no-redundant-roles */}
@@ -281,7 +300,7 @@ export function PullRequestAbout({ pr }: { pr: PullRequestDetail }) {
         </dd>
         <dt className="text-muted-foreground">Branch</dt>
         <dd>
-          <span className={MONO}>{pr.branch}</span> into <span className={MONO}>{pr.repository.defaultBranch}</span>
+          <span className={MONO}>{pr.branch}</span> into <Base pr={pr} />
         </dd>
         <dt className="text-muted-foreground">Commit</dt>
         <dd>

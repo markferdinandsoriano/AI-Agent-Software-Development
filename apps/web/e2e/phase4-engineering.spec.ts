@@ -89,7 +89,7 @@ test('technical-plan approval runs design, backend and frontend; pull requests m
   await expect(technical.getByText(/won’t run now/)).toHaveCount(0);
   await expect(technical.getByRole('heading', { name: 'What happens next' })).toBeVisible();
   await expect(technical).toContainText('Before anything is pushed, the change is scanned for secrets.');
-  await expect(technical).toContainText('A pull request merges into main automatically once its quality gate passes');
+  await expect(technical).toContainText('A pull request merges into the project’s target branch automatically once its quality gate passes');
   await expect(technical).not.toContainText('The Security and QA agents review each pull request.');
   await expect(technical).toContainText('Approving starts paid runs for the UI/UX, frontend, backend, security and QA agents.');
   await accessibleInBothThemes(page);

@@ -86,9 +86,10 @@ export default async function ProjectPage({ params }: Props) {
       ? {
           releaseId: release?.releaseId ?? null,
           finalTag: release?.status === 'released' ? `v${release.version}` : null,
-          failureShort: releaseTask.status === 'failed' ? releaseFailureShort(latestReleaseRun?.failureDetail ?? null) : null,
+          failureShort: releaseTask.status === 'failed' ? releaseFailureShort(latestReleaseRun?.failureDetail ?? null, project.repository?.targetBranch) : null,
         }
       : undefined,
+    project.repository,
   );
   const technicalPlan = showsTechnicalPlanCard(project) && project.pendingApproval?.kind === 'technical_plan' ? project.pendingApproval : null;
   // Today's spend for the card's cost note, only when the card shows (2B spend line; never estimated).
@@ -140,6 +141,7 @@ export default async function ProjectPage({ params }: Props) {
               openPullRequests={project.tasks.some((task) => task.latestPullRequest?.status === 'open')}
               qualityGateTask={qualityGateTask}
               github={project.repository?.provider === 'github'}
+              targetBranch={project.repository?.targetBranch ?? null}
               releaseInFlight={release !== null && (release.status === 'building' || release.status === 'verifying' || release.status === 'verified')}
               productionDecisionTag={releaseTask?.status === 'awaiting_approval' && releaseTask.approvalKind === 'production_release' && release ? candidateTag(release.version, release.candidate) : null}
             />

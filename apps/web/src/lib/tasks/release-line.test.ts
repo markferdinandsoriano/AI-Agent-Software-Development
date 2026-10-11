@@ -16,7 +16,7 @@ describe('releaseCardLine (Phase 6 ux §12)', () => {
     expect(releaseCardLine(task({ release: { releaseId: 'r', version: '0.1.0', candidate: 2, status: 'released', phase: null } }), 'done', { freezeActive: false })).toBe('Released v0.1.0');
     expect(releaseCardLine(task({ release: null }), 'done', { freezeActive: false })).toBe('Finished without a new release');
     expect(releaseCardLine(task({ release: { releaseId: 'r', version: '0.1.0', candidate: 2, status: 'build_failed', phase: null } }), 'failed', { freezeActive: false })).toBe(
-      'Release main didn’t build or pass its checks',
+      'Release didn’t build or pass its checks',
     );
     expect(releaseCardLine(task({ kind: 'work' }), 'running', { freezeActive: false })).toBeNull();
   });

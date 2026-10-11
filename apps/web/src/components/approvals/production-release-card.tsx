@@ -230,7 +230,7 @@ export function ProductionReleaseCard(props: ProductionReleaseCardProps) {
     .join(' ');
   const rejectText = manual
     ? `The deployment request is rejected. Production keeps ${fallback}.`
-    : 'The release is marked rejected, its open release defects become obsolete, and the release task fails. The candidate stays on staging. An owner or admin can retry the release task; that cuts a new candidate from the latest main.';
+    : 'The release is marked rejected, its open release defects become obsolete, and the release task fails. The candidate stays on staging. An owner or admin can retry the release task; that cuts a new candidate from the latest commit of the target branch.';
   const who = decision(props);
   const focusAfter: FocusAfter = onApprovals ? 'next-approval' : 'release-status';
   const releaseHref = `/releases/${payload.releaseId}`;

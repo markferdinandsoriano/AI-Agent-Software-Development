@@ -1,4 +1,4 @@
-import { shortSha, stepLabel } from './format';
+import { branchOr, shortSha, stepLabel } from './format';
 
 /**
  * Live announcements for the Phase 4 pages (ux spec §3.4, §4.5, §5.8): what changed between two renders, once, in a
@@ -79,6 +79,8 @@ export interface PullRequestSnapshot {
   maxRounds?: number | null;
   acceptedBy?: string | null;
   rejectedBy?: string | null;
+  /** ADR 0018: the branch the pull request targets; "the target branch" when absent. */
+  baseBranch?: string | null;
 }
 
 const kindWord = (kind: string) => (kind === 'security' ? 'security' : kind === 'qa' ? 'QA' : kind);
@@ -120,13 +122,13 @@ function reviewSentences(previous: PullRequestSnapshot, next: PullRequestSnapsho
 
 const CHECK_WORDS: Record<string, string> = { passed: 'passed', failed: 'failed', timed_out: 'timed out', error: 'couldn’t run' };
 
-const MERGE_SENTENCES: Record<string, string> = {
+const MERGE_SENTENCES: Record<string, string | ((base: string) => string)> = {
   waiting_for_dependencies: 'Waiting for dependencies.',
   waiting_for_merge: 'Waiting for another merge.',
-  rebasing: 'Updating with main.',
+  rebasing: (base) => `Updating with ${base}.`,
   rerunning_checks: 'Re-running checks.',
   merged: 'Pull request merged.',
-  closed_conflict: 'Pull request closed: conflicted with main.',
+  closed_conflict: (base) => `Pull request closed: conflicted with ${base}.`,
   closed_cancelled: 'Pull request closed: project cancelled.',
   closed_failed: 'Pull request closed: run failed.',
   closed: 'Pull request closed.',
@@ -155,7 +157,8 @@ export function describePullRequestChanges(previous: PullRequestSnapshot, next: 
   const sentences = [...first, ...[...byHead].map(([head, parts]) => `Checks on commit ${shortSha(head)}: ${parts.join(', ')}.`)];
   const decided = decision !== null && (next.mergeState === 'closed_gate_rejected' || next.mergeState === 'awaiting_decision');
   if (!decided && previous.mergeState !== next.mergeState && Object.hasOwn(MERGE_SENTENCES, next.mergeState)) {
-    sentences.push(MERGE_SENTENCES[next.mergeState] as string);
+    const sentence = MERGE_SENTENCES[next.mergeState] as string | ((base: string) => string);
+    sentences.push(typeof sentence === 'function' ? sentence(branchOr(next.baseBranch)) : sentence);
   }
   if (next.newestAttempt !== null && next.newestAttempt !== previous.newestAttempt) {
     sentences.push(`The task opened a new pull request, #${next.newestAttempt}.`);

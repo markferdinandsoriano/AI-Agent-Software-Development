@@ -102,6 +102,7 @@ function Group({
   running,
   steps = PHASE4_CHECK_STEPS,
   round,
+  baseBranch,
 }: {
   group: CheckGroup;
   pullRequestId: string;
@@ -110,8 +111,9 @@ function Group({
   running: boolean;
   steps?: readonly CheckStep[];
   round?: number;
+  baseBranch?: string | null | undefined;
 }) {
-  const qualifier = checkGroupQualifier({ trigger: group.trigger, newest, prStatus, ...(round !== undefined ? { round } : {}) });
+  const qualifier = checkGroupQualifier({ trigger: group.trigger, newest, prStatus, baseBranch, ...(round !== undefined ? { round } : {}) });
   const headingId = `checks-${group.headSha}`;
   return (
     <section aria-labelledby={headingId} className="grid min-w-0 gap-2">
@@ -141,11 +143,14 @@ export function CheckHistorySection({
   pullRequestId,
   prStatus,
   roundsByHead,
+  baseBranch,
 }: {
   checkRuns: readonly CheckRun[];
   pullRequestId: string;
   prStatus: string;
   roundsByHead: ReadonlyMap<string, number>;
+  /** The branch the pull request targets ("after updating with {base}", GitHub ux §13). */
+  baseBranch?: string | null;
 }) {
   const groups = groupChecksByHead(checkRuns);
   const truncated = checkRuns.some((run) => run.logTruncated);
@@ -174,6 +179,7 @@ export function CheckHistorySection({
                 running={false}
                 steps={PULL_REQUEST_CHECK_STEPS}
                 round={roundsByHead.get(group.headSha)}
+                baseBranch={baseBranch}
               />
             ))}
           </div>
@@ -187,7 +193,19 @@ export function CheckHistorySection({
  * Checks grouped by head commit, newest open (Phase 4 ux §5.4); older groups sit in one closed disclosure. Keys are
  * CheckRun ids and head SHAs, so a live refresh keeps focus on a "Download log" link and keeps the disclosure open.
  */
-export function ChecksSection({ checkRuns, pullRequestId, prStatus, running }: { checkRuns: readonly CheckRun[]; pullRequestId: string; prStatus: string; running: boolean }) {
+export function ChecksSection({
+  checkRuns,
+  pullRequestId,
+  prStatus,
+  running,
+  baseBranch,
+}: {
+  checkRuns: readonly CheckRun[];
+  pullRequestId: string;
+  prStatus: string;
+  running: boolean;
+  baseBranch?: string | null;
+}) {
   const groups = groupChecksByHead(checkRuns);
   const [newest, ...earlier] = groups;
   const truncated = checkRuns.some((run) => run.logTruncated);
@@ -201,7 +219,7 @@ export function ChecksSection({ checkRuns, pullRequestId, prStatus, running }: {
       </p>
       {truncated ? <p className="text-sm text-muted-foreground">Logs over 256 KB keep their first and last parts; the file marks where text was removed.</p> : null}
       {newest ? (
-        <Group group={newest} pullRequestId={pullRequestId} newest prStatus={prStatus} running={running} />
+        <Group group={newest} pullRequestId={pullRequestId} newest prStatus={prStatus} running={running} baseBranch={baseBranch} />
       ) : (
         <p className="text-sm text-muted-foreground">{running ? 'Checks are starting.' : 'No checks have run on this pull request yet.'}</p>
       )}
@@ -212,7 +230,7 @@ export function ChecksSection({ checkRuns, pullRequestId, prStatus, running }: {
           </summary>
           <div className="grid gap-6 pb-3">
             {earlier.map((group) => (
-              <Group key={group.headSha} group={group} pullRequestId={pullRequestId} newest={false} prStatus={prStatus} running={false} />
+              <Group key={group.headSha} group={group} pullRequestId={pullRequestId} newest={false} prStatus={prStatus} running={false} baseBranch={baseBranch} />
             ))}
           </div>
         </details>

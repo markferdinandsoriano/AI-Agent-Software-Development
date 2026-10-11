@@ -21,7 +21,7 @@ export const metadata: Metadata = { title: 'Releases' };
 
 const TITLE = 'Releases';
 const DESCRIPTION =
-  'Each release is an image built from a commit on main after install, build, lint, test and the dependency audit passed there. It goes to staging first, then to production under the release policy.';
+  'Each release is an image built from a commit on the project’s target branch after install, build, lint, test and the dependency audit passed there. It goes to staging first, then to production under the release policy.';
 const LINK = 'underline underline-offset-4';
 
 type Props = { searchParams: Promise<Record<string, string | string[] | undefined>> };

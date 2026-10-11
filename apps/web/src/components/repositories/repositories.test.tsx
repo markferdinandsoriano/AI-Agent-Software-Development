@@ -141,11 +141,11 @@ describe('PullRequestTable and BranchList (ux §4.2–4.3)', () => {
     expect(checksCell).toHaveClass('hidden', 'sm:table-cell');
   });
 
-  it('lists main first, then one branch per pull request with its link and status word', () => {
+  it('lists the target branch first, then one branch per pull request with its link and status word (GitHub ux §6.4)', () => {
     const id = uuid();
-    render(<BranchList defaultBranch="main" branches={[{ name: 'task/api-1', pullRequestId: id, pullRequestNumber: 2, status: 'merged', headSha: sha('a') }]} partial />);
+    render(<BranchList targetBranch="aico/shop" branches={[{ name: 'task/api-1', pullRequestId: id, pullRequestNumber: 2, status: 'merged', headSha: sha('a') }]} partial />);
     const items = screen.getAllByRole('listitem');
-    expect(items[0]).toHaveTextContent('main· default branch');
+    expect(items[0]).toHaveTextContent('aico/shop· target branch');
     expect(items[1]).toHaveTextContent('task/api-1·PR #2· merged');
     expect(screen.getByRole('link', { name: 'PR #2' })).toHaveAttribute('href', `/pull-requests/${id}`);
     expect(screen.getByText(/Showing branches for the pull requests on this page\./)).toBeInTheDocument();
@@ -267,7 +267,7 @@ describe('MergeStateSection (ux §5.3)', () => {
     unmount();
     const cancelled = { ...merged, project: { ...merged.project, status: 'cancelled' as const } };
     const again = render(<MergeStateSection pr={cancelled} manage={false} />);
-    expect(screen.getByText('This change stays in main: cancelling a project doesn’t undo merges.')).toBeInTheDocument();
+    expect(screen.getByText(/cancelling a project doesn’t undo merges/)).toHaveTextContent('This change stays in main: cancelling a project doesn’t undo merges.');
     again.unmount();
     const newer = { id: uuid(), number: 6, status: 'open' as const, attempt: 2 };
     render(<MergeStateSection pr={pullRequestDetail({ status: 'closed', mergeState: 'closed_conflict', otherAttempts: [newer] })} manage />);

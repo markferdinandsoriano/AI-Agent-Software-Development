@@ -57,7 +57,7 @@ describe('describeRepositoryChanges (ux §4.5)', () => {
 });
 
 const sha = (c: string) => c.repeat(40);
-const pr = (overrides: Partial<PullRequestSnapshot> = {}): PullRequestSnapshot => ({ mergeState: 'checks_running', checks: [], newestAttempt: null, ...overrides });
+const pr = (overrides: Partial<PullRequestSnapshot> = {}): PullRequestSnapshot => ({ mergeState: 'checks_running', checks: [], newestAttempt: null, baseBranch: 'main', ...overrides });
 const chk = (id: string, step: string, status: string, headSha = sha('a')) => ({ id, step, status, headSha });
 
 describe('describePullRequestChanges (ux §5.8)', () => {
@@ -72,6 +72,8 @@ describe('describePullRequestChanges (ux §5.8)', () => {
     expect(describePullRequestChanges(pr({ mergeState: 'rebasing' }), pr({ mergeState: 'rerunning_checks' }))).toBe('Re-running checks.');
     expect(describePullRequestChanges(pr({ mergeState: 'rerunning_checks' }), pr({ mergeState: 'merged' }))).toBe('Pull request merged.');
     expect(describePullRequestChanges(pr(), pr({ mergeState: 'closed_conflict' }))).toBe('Pull request closed: conflicted with main.');
+    expect(describePullRequestChanges(pr(), pr({ mergeState: 'rebasing', baseBranch: 'aico/shop' }))).toBe('Updating with aico/shop.');
+    expect(describePullRequestChanges(pr(), pr({ mergeState: 'closed_conflict', baseBranch: null }))).toBe('Pull request closed: conflicted with the target branch.');
     expect(describePullRequestChanges(pr(), pr({ mergeState: 'closed_cancelled' }))).toBe('Pull request closed: project cancelled.');
     expect(describePullRequestChanges(pr(), pr({ mergeState: 'closed' }))).toBe('Pull request closed.');
     expect(describePullRequestChanges(pr({ mergeState: 'checks_running' }), pr({ mergeState: 'fixing' }))).toBe('');

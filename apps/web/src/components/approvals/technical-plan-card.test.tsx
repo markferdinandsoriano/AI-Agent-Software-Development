@@ -73,7 +73,7 @@ describe('TechnicalPlanCard (Phase 4 ux §6.2)', () => {
     expect(card).not.toHaveTextContent('Phase 5');
     expect(within(card).getByRole('heading', { name: 'What happens next' })).toBeInTheDocument();
     expect(within(card).getAllByRole('listitem').at(-1)).toHaveTextContent(
-      'A pull request merges into main automatically once its quality gate passes and the tasks it depends on have merged.',
+      'A pull request merges into the project’s target branch automatically once its quality gate passes and the tasks it depends on have merged.',
     );
     expect(card).toHaveTextContent('Approving starts paid runs for the UI/UX, frontend and backend agents. Each pull request also starts a security and a QA review run');
     expect(card).toHaveTextContent('Today: $0.123400 of $10.00 organization limit.');

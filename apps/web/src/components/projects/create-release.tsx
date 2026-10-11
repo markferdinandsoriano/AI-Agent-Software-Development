@@ -13,7 +13,7 @@ import { taskAnchorId } from '@/lib/projects/format';
  * "Create release" (Phase 6 ux §11.3, V-20): no dialog, the hint says what happens. Success moves focus to the new
  * release block; an error shows beside the button and takes focus.
  */
-export function CreateReleaseButton({ projectId, projectName, owner }: { projectId: string; projectName: string; owner: boolean }) {
+export function CreateReleaseButton({ projectId, projectName, owner, targetBranch }: { projectId: string; projectName: string; owner: boolean; targetBranch: string }) {
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
   const [state, formAction, pending] = useActionState(async (previous: ActionState, formData: FormData) => {
     const result = await createReleaseAction(previous, formData);
@@ -35,7 +35,7 @@ export function CreateReleaseButton({ projectId, projectName, owner }: { project
         </SubmitButton>
       </form>
       <p className="max-w-prose text-sm text-muted-foreground">
-        It runs the release checks on main, deploys to staging and verifies there. The project reopens until the release finishes. Production follows the release policy.
+        It runs the release checks on <code className="font-mono text-xs [overflow-wrap:anywhere]">{targetBranch}</code>, deploys to staging and verifies there. The project reopens until the release finishes. Production follows the release policy.
       </p>
     </div>
   );

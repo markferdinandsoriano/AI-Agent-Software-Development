@@ -14,9 +14,9 @@ const updatedAt = (pr: PullRequestSummary) => pr.mergedAt ?? pr.closedAt ?? pr.c
  * The phone line: "{status} · {merge short} · {checks}". The merge short is dropped when it only repeats the status
  * ("Merged · Merged", "Closed · Closed") and kept when it adds a reason ("Closed · Closed: project cancelled").
  */
-function phoneStateLine(pr: PullRequestSummary): string {
+function phoneStateLine(pr: PullRequestSummary, targetBranch: string | null): string {
   const status = pullRequestStatusBadge(pr.status).label;
-  const merge = mergeShort(pr.mergeState);
+  const merge = mergeShort(pr.mergeState, pr.baseBranch ?? targetBranch);
   const checks = checkSummaryText(pr.checks, pr.task.status === 'running');
   return (merge === status ? [status, checks] : [status, merge, checks]).join(' · ');
 }
@@ -26,7 +26,8 @@ function phoneStateLine(pr: PullRequestSummary): string {
  * header (a status, merge and checks line, then the branch); tablets add the state columns, which take over the checks
  * so they never show twice; desktops show all seven.
  */
-export function PullRequestTable({ items }: { items: readonly PullRequestSummary[] }) {
+/** `targetBranch`: the repository's, for pull requests recorded without a base branch (GitHub ux §13 #36). */
+export function PullRequestTable({ items, targetBranch = null }: { items: readonly PullRequestSummary[]; targetBranch?: string | null }) {
   return (
     <Table containerLabel="Pull requests">
       <TableHeader>
@@ -50,7 +51,7 @@ export function PullRequestTable({ items }: { items: readonly PullRequestSummary
                   <span className="tabular-nums">#{pr.number}</span> {pr.title}
                 </Link>
                 <span className="block text-xs text-muted-foreground sm:hidden">
-                  {phoneStateLine(pr)}
+                  {phoneStateLine(pr, targetBranch)}
                 </span>
                 <span className="hidden text-xs text-muted-foreground [overflow-wrap:anywhere] sm:block lg:hidden">
                   {pr.task.title} · Updated <time dateTime={at}>{formatDateTime(at)}</time>
@@ -60,7 +61,7 @@ export function PullRequestTable({ items }: { items: readonly PullRequestSummary
               <TableCell className={`${TABLET_UP} align-top`}>
                 <PullRequestStatusBadge status={pr.status} />
               </TableCell>
-              <TableCell className={`${TABLET_UP} align-top`}>{mergeShort(pr.mergeState)}</TableCell>
+              <TableCell className={`${TABLET_UP} align-top`}>{mergeShort(pr.mergeState, pr.baseBranch ?? targetBranch)}</TableCell>
               <TableCell className={`${TABLET_UP} align-top`}>
                 <CheckSummaryText summary={pr.checks} running={pr.task.status === 'running'} />
               </TableCell>
@@ -77,14 +78,17 @@ export function PullRequestTable({ items }: { items: readonly PullRequestSummary
   );
 }
 
-/** Branches derived from the pull requests (§4.3, U-2): `main` first, then one per pull request, newest first. */
-export function BranchList({ defaultBranch, branches, partial }: { defaultBranch: string; branches: readonly RepositoryBranch[]; partial: boolean }) {
+/**
+ * Agent branches (§4.3, U-2; GitHub ux §6.4, C-28): the target branch first, then one per pull request, newest first.
+ * Derived from the pull requests, not from GitHub (the GitHub branches section lists those).
+ */
+export function BranchList({ targetBranch, branches, partial }: { targetBranch: string; branches: readonly RepositoryBranch[]; partial: boolean }) {
   return (
     <div className="grid gap-2">
       <ul className="grid gap-1 text-sm">
         <li className="flex flex-wrap items-baseline gap-x-2">
-          <span className={MONO}>{defaultBranch}</span>
-          <span className="text-muted-foreground">· default branch</span>
+          <span className={MONO}>{targetBranch}</span>
+          <span className="text-muted-foreground">· target branch</span>
         </li>
         {branches.map((branch) => (
           <li key={branch.pullRequestId} className="flex flex-wrap items-baseline gap-x-2">
