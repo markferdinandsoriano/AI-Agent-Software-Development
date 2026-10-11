@@ -99,6 +99,11 @@ Spec: [`docs/superpowers/specs/2026-10-11-phase5-security-quality-design.md`](su
 - A coding run that fails because one review failed reruns everything on retry (coding call, gates, both reviews): a resume path that reruns only the reviews of the unchanged head would save the coding call and the gates (performance P-2 follow-up).
 - The secret scanner is line-based: split, concatenated and encoded secrets are not detected (ADR 0012); the security review is the second line.
 
+## Phase 6 follow-ups
+- Port reclamation (A-17): an environment keeps its port for life, and a port another process held at allocation is moved and never given back. Ports of environments that will never run again (a cancelled project, a deleted one when that exists) are never reclaimed; reclaim them, with an audit entry, when the range runs low.
+- The release report adds up cost records in the worker (one row per model call of the project). Past about 5,000 calls per project, move the by-stage and by-role sums into one SQL aggregate (performance F10).
+- The fair claim ranks a queue's due jobs with a window function over `COALESCE("projectId", id)`, which no index orders, so it reads every due job of the queue (1.3 ms for 1,200 queued jobs). The unused fair-claim index was dropped (F8). If queues grow to tens of thousands of due jobs, rewrite the candidates query as a per-project `LATERAL` (`SELECT DISTINCT "projectId"` by a recursive skip scan, then the oldest eight due jobs of each) over an index on `(queue, "projectId", "runAfter", id) WHERE status = 'queued'`.
+
 ## Phase 6: Autonomous Delivery
 Release orchestration, staging deployment and verification, approval policies, production deployment controls, release reports, multi-project execution.
 

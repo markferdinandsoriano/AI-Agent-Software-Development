@@ -42,3 +42,8 @@ The orchestrator computes the verdict; blocking findings (the quality policy's `
 - Fix rounds add engineering tasks to a project after planning, created by the orchestrator, not by an agent; they are bounded by policy and visible as children of the release task.
 - Release reviews add up to four model calls per candidate; they run only after the checks, the image and the smoke tests passed.
 - Rejected: a separate release workflow outside the task graph (duplicates queue, leases, cancel, retry and cost attribution, and AgentRun requires a task); a model-drafted changelog (can invent or omit scope); burning a version per failed attempt (versions would not mean "shipped"); a true two-approval rule (the approval machinery decides once; separation of duties covers the main conflict without deadlocking a one-owner organization); failing verification without fix rounds (every smoke failure would need a person to plan a fix); holding rollback behind approval or a freeze (makes recovery slower than the incident).
+
+## Amendments (2026-10-11, Phase 6 fix pass)
+- The approver role required to decide a production release is the stricter of the role snapshotted on the approval and the live policy's (S6-8): raising the role takes effect on pending approvals, lowering it does not.
+- A high or critical release defect that a release reviewer reports `fixed` counts as risk in the release's scope (S6-11): no platform probe or test confirmed the fix, so under `risk_accepted` production waits for a person.
+- Fix-task acceptance criteria are generic (`Resolve release defect <id> listed in inputs.releaseDefects`, S6-4); defect titles reach the coding agent only inside the inert inputs JSON.
