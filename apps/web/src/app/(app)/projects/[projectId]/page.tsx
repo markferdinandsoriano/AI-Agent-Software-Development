@@ -3,16 +3,18 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { z } from 'zod';
 import { Alert, Card, CardContent, CardHeader, CardTitle } from '@aico/ui';
+import { TechnicalPlanCard } from '@/components/approvals/technical-plan-card';
 import { HashFocus } from '@/components/artifacts/anchor';
 import { LiveLine } from '@/components/live/live-line';
 import { LiveRegion } from '@/components/live/live-region';
 import { ProjectControls } from '@/components/projects/project-controls';
 import { ProjectTotals } from '@/components/projects/project-totals';
-import { StatusBanner } from '@/components/projects/status-banner';
+import { showsTechnicalPlanCard, StatusBanner } from '@/components/projects/status-banner';
 import { ProjectStatusBadge } from '@/components/projects/status-badges';
 import { TaskTree } from '@/components/projects/task-tree';
 import { ApiErrorState } from '@/components/states/api-error-state';
 import { PageHeader } from '@/components/states/page-header';
+import { getUsage } from '@/lib/data/live-pages';
 import { getProject } from '@/lib/data/projects';
 import { formatDateTime } from '@/lib/format';
 import { canManage, getActiveRole } from '@/lib/permissions';
@@ -50,6 +52,10 @@ export default async function ProjectPage({ params }: Props) {
   const role = getActiveRole(me);
   const manage = role !== undefined && canManage(role);
   const outcome = outcomeNote(project.status, project.tasks, manage);
+  const technicalPlan = showsTechnicalPlanCard(project) && project.pendingApproval?.kind === 'technical_plan' ? project.pendingApproval : null;
+  // Today's spend for the card's cost note, only when the card shows (2B spend line; never estimated).
+  const usage = technicalPlan ? await getUsage('today') : null;
+  const limits = usage?.ok ? usage.data.limits : null;
   const snapshot = {
     project: project.status,
     tasks: project.tasks.map((task) => ({
@@ -60,8 +66,10 @@ export default async function ProjectPage({ params }: Props) {
       blockedReason: task.blockedReason,
       assigneeRole: task.assigneeRole,
       assigneeName: task.assignee?.name ?? null,
+      pullRequest: task.latestPullRequest ? { number: task.latestPullRequest.number, status: task.latestPullRequest.status } : null,
     })),
   };
+  const awaiting = project.tasks.some((task) => task.status === 'awaiting_approval');
 
   return (
     <>
@@ -86,7 +94,9 @@ export default async function ProjectPage({ params }: Props) {
               projectName={project.name}
               status={project.status}
               running={project.tasks.some((task) => task.status === 'running')}
-              awaiting={project.tasks.some((task) => task.status === 'awaiting_approval')}
+              awaiting={awaiting}
+              awaitingTechnicalPlan={awaiting && (project.pendingApproval?.kind ?? project.tasks.find((t) => t.status === 'awaiting_approval')?.approvalKind) === 'technical_plan'}
+              openPullRequests={project.tasks.some((task) => task.latestPullRequest?.status === 'open')}
             />
           ) : null
         }
@@ -94,9 +104,32 @@ export default async function ProjectPage({ params }: Props) {
       <div className="grid gap-6">
         <LiveLine className="-mt-4" />
         <StatusBanner project={project} manage={manage} />
+        {technicalPlan ? (
+          <section>
+            <TechnicalPlanCard
+              approvalId={technicalPlan.id}
+              project={project}
+              createdAt={technicalPlan.createdAt}
+              payload={technicalPlan.payload}
+              manage={manage}
+              spend={limits ? { spentTodayUsd: limits.organizationSpentTodayUsd, limitUsd: limits.organizationDailyLimitUsd } : null}
+              nextApprovalId={null}
+              headingLevel="h2"
+              focusAfter="tasks"
+            />
+          </section>
+        ) : null}
         {outcome ? (
           <Alert variant={outcome.tone} role="note">
             {outcome.text}
+            {outcome.repositoryLink && project.repositoryId ? (
+              <>
+                {' '}
+                <Link href={`/repositories/${project.repositoryId}`} className="inline-block py-0.5 underline underline-offset-4">
+                  Open the repository
+                </Link>
+              </>
+            ) : null}
             {outcome.artifactsLink ? (
               <>
                 {' '}

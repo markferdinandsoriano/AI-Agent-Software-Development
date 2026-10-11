@@ -5,6 +5,7 @@ export const DIFFABLE_CONFIG_FIELDS = [
   'model',
   'systemInstructions',
   'capabilities',
+  'skills',
   'maxTokensPerRun',
   'dailyCostLimitUsd',
 ] as const;
@@ -23,6 +24,7 @@ const FIELD_LABELS: Record<DiffableConfigField, string> = {
   model: 'Model',
   systemInstructions: 'System instructions',
   capabilities: 'Capabilities',
+  skills: 'Skills',
   maxTokensPerRun: 'Max tokens per run',
   dailyCostLimitUsd: 'Daily cost limit (USD)',
 };

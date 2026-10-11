@@ -128,3 +128,64 @@ describe('describeStatusChanges', () => {
     expect(describeStatusChanges(before, after)).toBe('Project cancelled.');
   });
 });
+
+describe('describeStatusChanges: Phase 4 (ux §7.5)', () => {
+  const el = { id: 'el', title: 'Write the technical plan', status: 'succeeded', parentTaskId: 'r', blockedReason: null, assigneeRole: 'ENGINEERING_LEAD', assigneeName: 'Eli Lead' };
+  const root = { id: 'r', title: 'Plan', status: 'succeeded', parentTaskId: null, assigneeRole: 'CEO' };
+  const eng = (id: string, title: string, status: string, extra: Partial<StatusSnapshot['tasks'][number]> = {}) => ({
+    id,
+    title,
+    status,
+    parentTaskId: 'el',
+    blockedReason: null,
+    assigneeRole: 'BACKEND',
+    ...extra,
+  });
+
+  it('names the technical plan when its tasks wait, are approved or are rejected', () => {
+    const waiting: StatusSnapshot = { project: 'active', tasks: [root, el, eng('a', 'API', 'awaiting_approval'), eng('b', 'Web', 'awaiting_approval')] };
+    const before: StatusSnapshot = { project: 'active', tasks: [root, { ...el, status: 'running' }, eng('a', 'API', 'awaiting_approval'), eng('b', 'Web', 'awaiting_approval')] };
+    expect(describeStatusChanges({ project: 'active', tasks: [root, { ...el, status: 'running' }] }, waiting)).toBe(
+      'Eli Lead proposed 2 engineering tasks. The technical plan is waiting for approval. “Write the technical plan” succeeded.',
+    );
+    expect(describeStatusChanges(before, { project: 'active', tasks: [root, el, eng('a', 'API', 'pending'), eng('b', 'Web', 'pending')] })).toBe(
+      'The technical plan was approved. “Write the technical plan” succeeded.',
+    );
+    expect(
+      describeStatusChanges(waiting, {
+        project: 'completed',
+        tasks: [root, el, eng('a', 'API', 'cancelled', { blockedReason: 'plan_rejected' }), eng('b', 'Web', 'cancelled', { blockedReason: 'plan_rejected' })],
+      }),
+    ).toBe('The technical plan was rejected. Project completed.');
+  });
+
+  it('announces opened, merged and closed pull requests (at most two), never checks; a merge replaces the task’s success', () => {
+    const before: StatusSnapshot = {
+      project: 'active',
+      tasks: [root, el, eng('a', 'API', 'running'), eng('b', 'Web', 'running', { pullRequest: { number: 1, status: 'open' } })],
+    };
+    const opened: StatusSnapshot = {
+      project: 'active',
+      tasks: [root, el, eng('a', 'API', 'running', { pullRequest: { number: 2, status: 'open' } }), eng('b', 'Web', 'running', { pullRequest: { number: 1, status: 'open' } })],
+    };
+    expect(describeStatusChanges(before, opened)).toBe('“API” opened pull request #2.');
+    const merged: StatusSnapshot = {
+      project: 'active',
+      tasks: [root, el, eng('a', 'API', 'succeeded', { pullRequest: { number: 2, status: 'merged' } }), eng('b', 'Web', 'running', { pullRequest: { number: 1, status: 'closed' } })],
+    };
+    expect(describeStatusChanges(opened, merged)).toBe('Pull request #2 for “API” merged. Pull request #1 for “Web” closed.');
+    const three: StatusSnapshot = {
+      project: 'active',
+      tasks: [
+        root,
+        el,
+        eng('a', 'API', 'running', { pullRequest: { number: 3, status: 'open' } }),
+        eng('b', 'Web', 'running', { pullRequest: { number: 4, status: 'open' } }),
+        eng('c', 'Docs', 'running', { pullRequest: { number: 5, status: 'open' } }),
+      ],
+    };
+    expect(describeStatusChanges({ ...three, tasks: three.tasks.map((t) => ({ ...t, pullRequest: null })) }, three)).toBe(
+      '“API” opened pull request #3. “Web” opened pull request #4. 1 more pull request changed.',
+    );
+  });
+});

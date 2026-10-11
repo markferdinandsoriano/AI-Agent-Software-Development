@@ -306,7 +306,7 @@ describe('TaskTree', () => {
     const qa = task({ parentTaskId: root.id, title: 'QA', status: 'blocked', blockedReason: 'role_not_runnable_until_phase_3', assigneeRole: 'QA', assignee: null });
     render(<TaskTree project={project({ tasks: [root, fe, qa] })} manage />);
     expect(within(screen.getByRole('article', { name: 'FE' })).getByRole('note')).toHaveTextContent(
-      'This task was recorded when Frontend Developer agents couldn’t run yet. It won’t start on its own. Frontend Developer tasks start in Phase 4.',
+      'This task was recorded when Frontend Developer agents couldn’t run yet. It won’t start on its own. Frontend Developer agents run now, so a new project can include this work.',
     );
     expect(within(screen.getByRole('article', { name: 'QA' })).getByRole('note')).toHaveTextContent('QA Engineer tasks start in Phase 5.');
   });
@@ -338,11 +338,13 @@ describe('TaskTree: Phase 3 planning', () => {
     );
   });
 
-  it('keeps the full phase note for a CEO delegation to a Phase 4 role', () => {
+  it('words a legacy CEO delegation to a role that runs now as a record (Phase 4 ux §8.1)', () => {
     render(<TaskTree project={planningProject()} manage />);
-    expect(within(screen.getByRole('article', { name: 'Build the web app' })).getByRole('note')).toHaveTextContent(
-      'Frontend Developer agents don’t run yet. Planning agents (Business Analyst, Product Manager and Engineering Team Lead) run now; Frontend Developer tasks start in Phase 4. The task is kept so you can see the full plan.',
+    const note = within(screen.getByRole('article', { name: 'Build the web app' })).getByRole('note');
+    expect(note).toHaveTextContent(
+      'This task was recorded when Frontend Developer agents couldn’t run yet. It won’t start on its own. Frontend Developer agents run now, so a new project can include this work.',
     );
+    expect(note).not.toHaveTextContent('Phase 4');
   });
 
   it('groups the Eng Lead’s engineering tasks as compact blocks with phase lines and resolved traces', () => {
@@ -352,7 +354,8 @@ describe('TaskTree: Phase 3 planning', () => {
     const list = screen.getByRole('list', { name: 'Engineering tasks from Eli Lead' });
     expect(within(list).getAllByRole('article')).toHaveLength(2);
     const leadItem = list.closest('li')!;
-    expect(within(leadItem).getByText(/^2 engineering tasks proposed in the technical plan\. None runs yet: 1 task runs in Phase 4 and 1 in Phase 5\./)).toBeInTheDocument();
+    expect(within(leadItem).getByText(/^2 engineering tasks proposed in the technical plan: 1 recorded before their roles could run and 1 in Phase 5\./)).toBeInTheDocument();
+    expect(within(list).getByRole('article', { name: 'Build the API' })).toHaveTextContent('Recorded before Backend Developer agents could run.');
     expect(within(leadItem).getByRole('link', { name: 'Read the technical plan' })).toHaveAttribute('href', `/artifacts/${plan!.artifacts[0]!.id}`);
 
     const qa = within(list).getByRole('article', { name: 'Test the release' });

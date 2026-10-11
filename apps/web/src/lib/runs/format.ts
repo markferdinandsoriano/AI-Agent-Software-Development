@@ -1,5 +1,7 @@
 import { artifactRefLabel } from '../artifacts/format';
 import { formatTokens, formatUsd, runStatusBadge } from '../projects/format';
+import { formatStepDuration, shortSha, stepLabel } from '../repositories/format';
+import { guardrailReasonText } from './engineering';
 
 /** "under 1 min", "7 min", "2 h 5 min": whole minutes, so the figure changes at most once a minute. */
 export function formatElapsed(startedAt: string, now: number): string {
@@ -21,6 +23,30 @@ function object(value: unknown): Record<string, unknown> {
 }
 const num = (value: unknown) => (typeof value === 'number' ? value : null);
 const str = (value: unknown) => (typeof value === 'string' ? value : null);
+const sha7 = (value: unknown) => {
+  const text = str(value);
+  return text && /^[0-9a-f]{7,40}$/.test(text) ? shortSha(text) : null;
+};
+
+const CHECK_VERBS: Record<string, string> = { passed: 'passed', failed: 'failed', timed_out: 'timed out', error: 'couldn’t run' };
+
+function guardrailReasons(value: unknown): { code: string; path?: string }[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    const reason = object(item);
+    const code = str(reason.code);
+    if (!code) return [];
+    const path = str(reason.path);
+    return [path ? { code, path } : { code }];
+  });
+}
+
+/** " The agent tried to reach {n} {file|files} outside its workspace and was refused." (a footprint, never alarming). */
+function denials(payload: Record<string, unknown>): string {
+  const count = num(payload.permissionDenials);
+  if (count === null || count <= 0) return '';
+  return ` The agent tried to reach ${count} ${count === 1 ? 'file' : 'files'} outside its workspace and was refused.`;
+}
 
 /**
  * One sentence per run event, built only from the preview fields the API returns (RUN_EVENT_PREVIEW_FIELDS). Never
@@ -52,7 +78,7 @@ export function describeRunEvent(event: { type: string; payload: Record<string, 
       const output = num(usage.outputTokens);
       const cost = str(p.costUsd);
       const parts = [input !== null && output !== null ? `${formatTokens(input)} in / ${formatTokens(output)} out` : null, cost ? formatUsd(cost) : null].filter(Boolean);
-      return parts.length > 0 ? `Model call finished: ${parts.join(', ')}.` : 'Model call finished.';
+      return `${parts.length > 0 ? `Model call finished: ${parts.join(', ')}.` : 'Model call finished.'}${denials(p)}`;
     }
     case 'output.validated':
       return 'Output accepted: it matches the required format.';
@@ -72,6 +98,39 @@ export function describeRunEvent(event: { type: string; payload: Record<string, 
       const version = num(p.version);
       return kind && version !== null ? `Document saved: ${artifactRefLabel({ kind, version })}.` : 'Document saved.';
     }
+    case 'workspace.prepared': {
+      const base = sha7(p.baseSha);
+      return base ? `Workspace prepared from main at commit ${base}.` : 'Workspace prepared.';
+    }
+    case 'diff.rejected': {
+      const reason = guardrailReasonText(guardrailReasons(p.reasons));
+      return p.second === true ? `Change rejected again: ${reason}.` : `Change rejected before commit: ${reason}. The agent gets one chance to fix it.`;
+    }
+    case 'commit.created': {
+      const count = num(p.fileCount);
+      const sha = sha7(p.sha);
+      if (count === null) return sha ? `Committed as ${sha}.` : 'Committed the change.';
+      return `Committed ${count} ${count === 1 ? 'file' : 'files'}${sha ? ` as ${sha}` : ''}.`;
+    }
+    case 'check.finished': {
+      const step = str(p.step);
+      const status = str(p.status);
+      const verb = status !== null && Object.hasOwn(CHECK_VERBS, status) ? CHECK_VERBS[status] : status;
+      const duration = num(p.durationMs);
+      if (!step || !verb) return 'A check finished.';
+      return `${stepLabel(step)} ${verb}${duration === null ? '' : ` in ${formatStepDuration(duration)}`}.`;
+    }
+    case 'pr.opened': {
+      const number = num(p.number);
+      return number === null ? 'Pull request opened.' : `Pull request #${number} opened.`;
+    }
+    case 'merge.finished': {
+      const merged = sha7(p.mergedSha);
+      if (p.alreadyMerged === true) return merged ? `Already merged into main as ${merged}; recorded.` : 'Already merged into main; recorded.';
+      return merged ? `Merged into main as ${merged}.` : 'Merged into main.';
+    }
+    case 'merge.conflict':
+      return 'Couldn’t update the branch with main: it conflicts. The pull request was closed.';
     case 'run.finished': {
       const status = str(p.status);
       return status ? `Run finished: ${runStatusBadge(status).label.toLowerCase()}.` : 'Run finished.';

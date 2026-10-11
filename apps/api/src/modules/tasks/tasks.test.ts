@@ -49,7 +49,8 @@ describe('GET /tasks', () => {
     const second = await startProject(app, owner, 'Second');
     const viewer = await createMemberSession(app, owner.organizationId, 'VIEWER');
 
-    // First: CEO, EL, PM, BA succeeded; the CEO's FRONTEND delegation and 5 engineering tasks blocked.
+    // First: CEO, EL, PM, BA succeeded; the CEO's SECURITY delegation and 5 engineering tasks blocked (no UI/UX,
+    // frontend or backend agent: no_eligible_agent; SECURITY and QA: phase 5).
     const all = await list(viewer, '?limit=100');
     expect(all.items.map((t) => t.projectName)).toEqual(['Second', ...Array.from({ length: 10 }, () => 'First')]);
     expect(all.counts).toMatchObject({ queued: 1, succeeded: 4, blocked: 6, pending: 0, awaiting_approval: 0 });
@@ -62,14 +63,11 @@ describe('GET /tasks', () => {
 
     // REQ-25, AC-18: the role filter narrows items and counts alike.
     const frontend = await list(viewer, `?projectId=${first.id}&assigneeRole=FRONTEND`);
-    expect(frontend.items.map((t) => [t.assigneeRole, t.blockedReason])).toEqual([
-      ['FRONTEND', 'role_not_runnable_until_phase_4'],
-      ['FRONTEND', 'role_not_runnable_until_phase_4'],
-    ]);
-    expect(frontend.counts).toMatchObject({ blocked: 2, succeeded: 0, queued: 0 });
+    expect(frontend.items.map((t) => [t.assigneeRole, t.blockedReason, t.latestPullRequest, t.approvalKind])).toEqual([['FRONTEND', 'no_eligible_agent', null, null]]);
+    expect(frontend.counts).toMatchObject({ blocked: 1, succeeded: 0, queued: 0 });
     const laterPhase = await list(viewer, '?assigneeRole=SECURITY&assigneeRole=QA');
-    expect(laterPhase.items.map((t) => t.blockedReason)).toEqual(['role_not_runnable_until_phase_5', 'role_not_runnable_until_phase_5']);
-    expect(laterPhase.counts.blocked).toBe(2);
+    expect(laterPhase.items.map((t) => t.blockedReason)).toEqual(Array.from({ length: 3 }, () => 'role_not_runnable_until_phase_5'));
+    expect(laterPhase.counts.blocked).toBe(3);
     expect((await app.inject({ method: 'GET', url: '/api/v1/tasks?assigneeRole=JANITOR', headers: authed(viewer.cookie) })).statusCode).toBe(400);
 
     const byAgent = await list(viewer, `?assigneeAgentId=${ba.id}`);

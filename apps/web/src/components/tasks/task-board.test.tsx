@@ -23,6 +23,8 @@ const card = (overrides: Partial<BoardTask> = {}): BoardTask => ({
   createdAt: '2026-10-10T09:00:00.000Z',
   updatedAt: '2026-10-10T09:05:00.000Z',
   finishedAt: null,
+  latestPullRequest: null,
+  approvalKind: null,
   ...overrides,
 });
 const zero: TaskStatusCounts = { pending: 0, awaiting_approval: 0, queued: 0, running: 0, succeeded: 0, failed: 0, blocked: 0, cancelled: 0 };
@@ -66,6 +68,30 @@ describe('TaskBoard', () => {
     expect(screen.getByRole('article', { name: 'Rejected one' })).toHaveTextContent('CancelledPlan rejected');
     expect(screen.getAllByText('No tasks.')).toHaveLength(4);
     expect(screen.getByText('Showing the newest 50 of 60. Filter by project, agent or role to see others.')).toBeInTheDocument();
+  });
+
+  it('adds each coding task’s pull request and the technical-plan wait (Phase 4 ux §12)', () => {
+    const pr = (number: number, mergeState: 'waiting_for_dependencies' | 'merged' | 'closed_conflict') => ({ id: uuid(), number, mergeState });
+    const running = card({ title: 'Web', assigneeRole: 'FRONTEND', latestPullRequest: pr(4, 'waiting_for_dependencies') });
+    const done = card({ title: 'API', status: 'succeeded', assigneeRole: 'BACKEND', latestPullRequest: pr(2, 'merged') });
+    const failed = card({ title: 'Docs', status: 'failed', assigneeRole: 'FRONTEND', latestPullRequest: pr(5, 'closed_conflict') });
+    const awaitingTech = card({ title: 'Design', status: 'awaiting_approval', assigneeRole: 'UI_UX', approvalKind: 'technical_plan' });
+    const awaitingPlan = card({ title: 'Spec', status: 'awaiting_approval', approvalKind: 'project_plan' });
+    const awaitingFallback = card({ title: 'Old web', status: 'awaiting_approval', assigneeRole: 'BACKEND' });
+    render(
+      <TaskBoard
+        columns={{ ...empty, running: [running], done: [done], failed: [failed], awaiting: [awaitingTech, awaitingPlan, awaitingFallback] }}
+        counts={{ ...zero, running: 1, succeeded: 1, failed: 1, awaiting_approval: 3 }}
+        initialColumn="running"
+      />,
+    );
+    expect(screen.getByRole('article', { name: 'Web' })).toHaveTextContent('Attempt 2 of 3 · PR #4: Waiting for dependencies');
+    expect(screen.getByRole('article', { name: 'API' })).toHaveTextContent('Merged as PR #2');
+    expect(screen.getByRole('article', { name: 'Docs' })).toHaveTextContent('FailedPR #5 closed');
+    expect(screen.getByRole('article', { name: 'Design' })).toHaveTextContent('Technical plan waiting for approval');
+    expect(screen.getByRole('article', { name: 'Spec' })).toHaveTextContent(/(?<!Technical )Plan waiting for approval/);
+    expect(screen.getByRole('article', { name: 'Old web' })).toHaveTextContent('Technical plan waiting for approval');
+    expect(within(screen.getByRole('article', { name: 'Web' })).getAllByRole('link')).toHaveLength(1);
   });
 
   it('is a focusable scroll region only at md and up', () => {

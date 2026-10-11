@@ -2,7 +2,18 @@ import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { expect, type Page, test } from '@playwright/test';
 import { E2E_ARTIFACT_STORE_DIR } from './artifact-store';
-import { expectAccessible, liveRegion, mainNav, registerPlanningTeam, signUp, submitProject, uniqueEmail, waitForProjectToFinish } from './helpers';
+import {
+  approveTechnicalPlan,
+  expectAccessible,
+  liveRegion,
+  mainNav,
+  registerEngineeringTeam,
+  registerPlanningTeam,
+  signUp,
+  submitProject,
+  uniqueEmail,
+  waitForProjectToFinish,
+} from './helpers';
 
 // The full planning chain on the deterministic fake transport (2.5 s per call): CEO → BA → PM → Eng Lead.
 
@@ -38,6 +49,7 @@ test('approving the plan runs the planning team; artifacts appear live, cross-li
   await expectAccessible(page);
 
   await registerPlanningTeam(page);
+  await registerEngineeringTeam(page);
   await page.goto('/projects/new');
   await expect(page.getByText('Chief Executive (CEO) will receive this brief.', { exact: false })).toBeVisible();
   await submitProject(page, { name: 'Spring plan', brief: 'Plan a booking app for spring.' });
@@ -48,7 +60,7 @@ test('approving the plan runs the planning team; artifacts appear live, cross-li
   const card = page.getByRole('article', { name: 'Plan for “Spring plan”' });
   await expect(card).toContainText('3 tasks will run when the plan is approved.');
   await expect(card).toContainText('After: “Specify requirements”, “Plan the backlog”');
-  await expect(card).toContainText('Build the web app · Frontend Developer · runs in Phase 4');
+  await expect(card).toContainText('Audit the release · Security Engineer · runs in Phase 5');
   await expect(card).toContainText('Planning tasks always run in this order: Business Analyst, then Product Manager, then Engineering Team Lead.');
   await expectAccessible(page);
   await card.getByRole('button', { name: 'Approve plan for “Spring plan”' }).click();
@@ -104,7 +116,7 @@ test('approving the plan runs the planning team; artifacts appear live, cross-li
   await expect(page.getByRole('heading', { level: 1, name: 'Write the technical plan' })).toBeVisible();
   await expect(page.getByRole('heading', { level: 2, name: 'Engineering tasks (5)' })).toBeVisible();
   const web = page.locator('[id="eng-web"]');
-  await expect(web).toContainText('Runs in Phase 4');
+  await expect(web).not.toContainText('Phase 4');
   await web.getByRole('link', { name: '“Build the briefs API”' }).click();
   await expect(page.locator('[id="eng-api"]')).toBeFocused();
   await expectAccessible(page);
@@ -139,7 +151,7 @@ test('approving the plan runs the planning team; artifacts appear live, cross-li
   const baEntry = timeline.getByRole('article', { name: 'Specify requirements' });
   await expect(baEntry.getByRole('link', { name: 'Requirements, version 1' })).toBeVisible();
   await expect(timeline.getByRole('article', { name: 'Write the technical plan' })).toContainText('Received:');
-  await timeline.getByText('5 engineering tasks handed to roles that run in Phase 4 and 5').click();
+  await timeline.getByText('5 engineering tasks handed off, 2 for roles that run in Phase 5').click();
   await expect(page.getByRole('list', { name: 'Engineering tasks from Eli Lead' }).getByRole('listitem')).toHaveCount(5);
   await expectAccessible(page);
   await switchTheme(page, 'Dark');
@@ -149,6 +161,8 @@ test('approving the plan runs the planning team; artifacts appear live, cross-li
   // Project detail: engineering tasks grouped under the Eng Lead.
   await page.getByRole('link', { name: 'Open project' }).click();
   await expect(page.getByRole('heading', { level: 1, name: 'Spring plan' })).toBeVisible();
+  // Phase 4: the engineering tasks wait for the technical plan; approve it so the project can finish.
+  await approveTechnicalPlan(page, 'Spring plan');
   await waitForProjectToFinish(page);
   const engineering = page.getByRole('list', { name: 'Engineering tasks from Eli Lead' });
   await expect(engineering.getByRole('article')).toHaveCount(5);
@@ -158,7 +172,7 @@ test('approving the plan runs the planning team; artifacts appear live, cross-li
 
   // Task Board role filter: counts follow it.
   await page.goto('/tasks');
-  await expect(page.getByRole('heading', { level: 2, name: /^Blocked, 6 tasks$/ })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 2, name: /^Blocked, 3 tasks$/ })).toBeVisible();
   await page.getByLabel('Role').selectOption('QA');
   await expect(page.getByRole('heading', { level: 2, name: /^Blocked, 1 task$/ })).toBeVisible();
   await expect(page.getByRole('article', { name: 'Test the release' })).toContainText('Runs in Phase 5');

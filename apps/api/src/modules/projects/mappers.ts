@@ -1,5 +1,20 @@
 import { Prisma } from '@aico/database';
-import type { ProjectAgentRef, ProjectDetail, ProjectRun, ProjectSummary, ProjectTask, StorageFailure } from '@aico/shared';
+import {
+  type ApprovalKind,
+  type EngineeringRunFields,
+  type GuardrailReasonCode,
+  GUARDRAIL_REASON_CODES,
+  type PendingApproval,
+  type ProjectAgentRef,
+  type ProjectDetail,
+  type ProjectRun,
+  type ProjectSummary,
+  type ProjectTask,
+  type RunFailureDetail,
+  type StorageFailure,
+  type TaskPullRequest,
+  type TaskPullRequestRef,
+} from '@aico/shared';
 
 export const ZERO_USD = '0.000000';
 
@@ -37,6 +52,34 @@ export const runInclude = {
   agent: { select: agentRefSelect },
   agentConfigVersion: { select: { version: true } },
 } as const;
+
+/** Phase 4 run fields (UX §9): the failure detail, the final guardrail reasons (codes and paths only) and the deadline. */
+export function engineeringRunFields(row: {
+  failureDetail: string | null;
+  guardrailReasons: Prisma.JsonValue;
+  runTimeoutSeconds: number | null;
+  failedStep: EngineeringRunFields['failedStep'];
+}): EngineeringRunFields {
+  const reasons = Array.isArray(row.guardrailReasons) ? row.guardrailReasons : [];
+  return {
+    failureDetail: row.failureDetail as RunFailureDetail | null,
+    guardrailReasons: reasons.flatMap((reason) => {
+      if (typeof reason !== 'object' || reason === null || Array.isArray(reason)) return [];
+      const code = (reason as { code?: unknown }).code;
+      const path = (reason as { path?: unknown }).path;
+      if (typeof code !== 'string' || !(GUARDRAIL_REASON_CODES as readonly string[]).includes(code)) return [];
+      return [{ code: code as GuardrailReasonCode, ...(typeof path === 'string' ? { path: path.slice(0, 500) } : {}) }];
+    }),
+    runTimeoutSeconds: row.runTimeoutSeconds,
+    failedStep: row.failedStep,
+  };
+}
+
+/** Engineering state of each task (Phase 4): its pull requests and the approval it waits for. */
+export interface TaskEngineering {
+  pullRequests: Map<string, { latest: TaskPullRequest; earlier: TaskPullRequestRef[] }>;
+  approvalKinds: Map<string, ApprovalKind>;
+}
 
 type ProjectRow = Prisma.ProjectGetPayload<{ include: typeof projectInclude }>;
 type TaskRow = Prisma.TaskGetPayload<{ include: typeof taskInclude; omit: typeof taskOmit }>;
@@ -83,7 +126,8 @@ export function toProjectSummary(
   };
 }
 
-function toTask(row: TaskRow): ProjectTask {
+function toTask(row: TaskRow, engineering: TaskEngineering): ProjectTask {
+  const prs = engineering.pullRequests.get(row.id);
   return {
     id: row.id,
     parentTaskId: row.parentTaskId,
@@ -103,6 +147,9 @@ function toTask(row: TaskRow): ProjectTask {
     artifacts: row.artifacts,
     traceIds: row.traceIds,
     estimate: row.estimate as ProjectTask['estimate'],
+    latestPullRequest: prs?.latest ?? null,
+    earlierPullRequests: prs?.earlier ?? [],
+    approvalKind: row.status === 'awaiting_approval' ? (engineering.approvalKinds.get(row.id) ?? null) : null,
     attempts: row.attempts,
     maxAttempts: row.maxAttempts,
     createdAt: row.createdAt.toISOString(),
@@ -135,6 +182,7 @@ function toRun(row: RunRow, usage: RunUsage): ProjectRun {
     retryable: row.retryable,
     costUnknown: row.costUnknown,
     createdAt: row.createdAt.toISOString(),
+    ...engineeringRunFields(row),
   };
 }
 
@@ -150,7 +198,9 @@ export function toProjectDetail(
   tasks: TaskRow[],
   runs: RunRow[],
   usageByRun: Map<string, RunUsage>,
-  pendingApprovalId: string | null,
+  pendingApproval: PendingApproval | null,
+  engineering: TaskEngineering,
+  repository: ProjectDetail['repository'],
 ): ProjectDetail {
   const totals = { ...EMPTY_USAGE };
   const mappedRuns = runs.map((run) => {
@@ -173,8 +223,11 @@ export function toProjectDetail(
     pausedReason: project.pausedReason,
     cancelledAt: project.cancelledAt?.toISOString() ?? null,
     cancelledBy: project.cancelledBy,
-    pendingApprovalId,
-    tasks: orderTasks(tasks).map(toTask),
+    pendingApprovalId: pendingApproval?.id ?? null,
+    pendingApproval,
+    repositoryId: repository?.id ?? null,
+    repository,
+    tasks: orderTasks(tasks).map((task) => toTask(task, engineering)),
     runs: mappedRuns,
     totals: {
       runCount: runs.length,

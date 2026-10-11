@@ -12,6 +12,8 @@ const envelopeSchema = z.object({
   total_cost_usd: z.number().nonnegative(),
   stop_reason: z.string().nullable().optional(),
   api_error_status: z.number().nullable().optional(),
+  /** Tool uses refused by the permission policy (Phase 4 coding runs): only the tool names are kept. */
+  permission_denials: z.array(z.object({ tool_name: z.string().optional() }).loose()).optional(),
   usage: z.object({
     input_tokens: z.number().int().nonnegative(),
     output_tokens: z.number().int().nonnegative(),
@@ -61,7 +63,16 @@ export function parseClaudeEnvelope(stdout: string): Omit<GenerateResult, 'costS
       costUsd,
     });
   }
+  const denials = envelope.permission_denials ?? [];
   return {
+    ...(envelope.permission_denials
+      ? {
+          permissionDenials: {
+            count: denials.length,
+            tools: [...new Set(denials.map((d) => (d.tool_name ?? 'unknown').slice(0, 40)))].slice(0, 10),
+          },
+        }
+      : {}),
     output: envelope.structured_output,
     rawText: envelope.result ?? JSON.stringify(envelope.structured_output),
     usage,

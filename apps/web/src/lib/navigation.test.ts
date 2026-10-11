@@ -18,7 +18,7 @@ describe('navigation', () => {
     ]);
   });
 
-  it('marks the Phase 1, 2A, 2B and 3 sections as available', () => {
+  it('marks every section as available, Repositories included (Phase 4)', () => {
     expect(NAV_ITEMS.filter((i) => i.availableInPhase === null).map((i) => i.slug)).toEqual([
       '',
       'organization',
@@ -26,6 +26,7 @@ describe('navigation', () => {
       'tasks',
       'activity',
       'conversations',
+      'repositories',
       'artifacts',
       'approvals',
       'budget',
@@ -37,20 +38,22 @@ describe('navigation', () => {
     const summary = (slug: string) => NAV_ITEMS.find((i) => i.slug === slug)?.summary;
     expect(summary('tasks')).toBe('Every task by status, across projects.');
     expect(summary('activity')).toBe('Runs in progress and recent runs, with tokens, cost and each run’s events.');
-    expect(summary('approvals')).toBe('The CEO agent’s plans, waiting for your decision before delegated work runs.');
+    expect(summary('approvals')).toBe('Project plans and technical plans, waiting for your decision before agents act on them.');
+    expect(summary('repositories')).toBe('Each project’s code repository: branches, pull requests, checks and merge state.');
     expect(summary('budget')).toBe('AI spend by project, agent, department and model, with the organization’s daily limit.');
     expect(summary('conversations')).toBe('Every handoff between agents in a project, in order, with the documents each one carried.');
     expect(summary('artifacts')).toBe(
-      'Requirements, backlogs and technical plans written by planning agents, with versions and Markdown downloads.',
+      'Documents written by agents: requirements, backlogs, technical plans, design specs and code-change summaries, with versions and Markdown downloads.',
     );
+    expect(NAV_ITEMS.some((i) => i.summary.includes('GitHub'))).toBe(false);
   });
 
-  it('labels each upcoming section with the phase that delivers it', () => {
-    expect(Object.fromEntries(UPCOMING_SECTIONS.map((i) => [i.slug, i.availableInPhase]))).toEqual({ repositories: '4' });
+  it('has no upcoming section left, so the placeholder route serves nothing', () => {
+    expect(UPCOMING_SECTIONS).toEqual([]);
   });
 
   it('finds upcoming sections by slug', () => {
-    expect(findUpcomingSection('repositories')?.label).toBe('Repositories');
+    expect(findUpcomingSection('repositories')).toBeUndefined();
     expect(findUpcomingSection('conversations')).toBeUndefined();
     expect(findUpcomingSection('artifacts')).toBeUndefined();
     expect(findUpcomingSection('tasks')).toBeUndefined();
@@ -65,5 +68,14 @@ describe('navigation', () => {
     expect(isActivePath('/organizations', '/organization')).toBe(false);
     expect(isActivePath('/projects/new', '/projects')).toBe(true);
     expect(isActivePath('/projects/0190a000-0000-7000-8000-000000000000', '/projects')).toBe(true);
+  });
+
+  it('marks Repositories active on its pages and on a pull request page (ux §2)', () => {
+    const id = '0190a000-0000-7000-8000-000000000000';
+    expect(isActivePath('/repositories', '/repositories')).toBe(true);
+    expect(isActivePath(`/repositories/${id}`, '/repositories')).toBe(true);
+    expect(isActivePath(`/pull-requests/${id}`, '/repositories')).toBe(true);
+    expect(isActivePath(`/pull-requests/${id}`, '/projects')).toBe(false);
+    expect(isActivePath('/pull-requestsx', '/repositories')).toBe(false);
   });
 });

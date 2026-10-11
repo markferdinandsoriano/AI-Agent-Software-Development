@@ -1,7 +1,16 @@
 import { type AgentConfigVersion, MODEL_CATALOG } from '@aico/shared';
 import { Badge } from '@aico/ui';
 
-/** All user-supplied strings (capabilities, system instructions) are rendered as text. */
+/** Stored links are validated as https on write; this guards legacy or hand-edited rows. */
+function isHttpsLink(value: string): boolean {
+  try {
+    return new URL(value).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+/** All user-supplied strings (capabilities, skills, system instructions) are rendered as text. */
 export function ConfigSummary({ config }: { config: AgentConfigVersion }) {
   const model = MODEL_CATALOG.find((m) => m.id === config.model)?.label ?? config.model;
   const rows: [string, string][] = [
@@ -28,6 +37,33 @@ export function ConfigSummary({ config }: { config: AgentConfigVersion }) {
                     <Badge variant="outline" className="break-all">
                       {capability}
                     </Badge>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              'None'
+            )}
+          </dd>
+        </div>
+        <div className="grid min-w-0 gap-1 sm:col-span-2">
+          <dt className="text-muted-foreground">Skills</dt>
+          <dd>
+            {config.skills.length > 0 ? (
+              <ul className="grid gap-1">
+                {config.skills.map((skill, index) => (
+                  <li key={`${index}-${skill}`} className="[overflow-wrap:anywhere]">
+                    {isHttpsLink(skill) ? (
+                      <a
+                        href={skill}
+                        target="_blank"
+                        rel="noopener noreferrer nofollow"
+                        className="text-primary underline underline-offset-2"
+                      >
+                        {skill}
+                      </a>
+                    ) : (
+                      skill
+                    )}
                   </li>
                 ))}
               </ul>

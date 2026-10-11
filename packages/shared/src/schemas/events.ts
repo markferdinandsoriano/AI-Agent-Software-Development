@@ -16,6 +16,12 @@ export const LIVE_EVENT_TYPES = [
   'budget.org_limit',
   /** Phase 3: an artifact row was inserted (ids only; refetch the artifact list or detail). */
   'artifact.created',
+  /** Phase 4: a repository was created or changed status (provisioning, ready, failed). */
+  'repository.status',
+  /** Phase 4: a pull request was opened or changed status (open, merged, closed). Refetch the repository or PR. */
+  'pull_request.status',
+  /** Phase 4: a check step finished on a pull request (status is the check's). */
+  'check_run.created',
 ] as const;
 export type LiveEventType = (typeof LIVE_EVENT_TYPES)[number];
 
@@ -51,7 +57,16 @@ export const liveEventSchema = z.object({
   agentId: z.uuid().optional(),
   /** `artifact.created` only. */
   artifactId: z.uuid().optional(),
-  /** The new status (project, task, run, approval) or agent state (enabled, disabled, suspended, archived). */
+  /** Phase 4: `repository.status`, `pull_request.status`, `check_run.created`. */
+  repositoryId: z.uuid().optional(),
+  /** Phase 4: `pull_request.status`, `check_run.created`. */
+  pullRequestId: z.uuid().optional(),
+  /** Phase 4: `check_run.created`. */
+  checkRunId: z.uuid().optional(),
+  /**
+   * The new status (project, task, run, approval, repository, pull request, check run) or agent state (enabled,
+   * disabled, suspended, archived).
+   */
   status: z.string().optional(),
   at: isoDateTimeSchema,
 });

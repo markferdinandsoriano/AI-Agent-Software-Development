@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { AGENT_ROLES, type AgentRole } from '../agents.ts';
 import { type ArtifactKind, PLANNING_ROLES, ROLE_ARTIFACT_KINDS } from '../orchestration.ts';
 import { hasNoNullCharacters, NULL_CHARACTER_MESSAGE } from './common.ts';
+import { diffStatsSchema } from './diff-stats.ts';
 
 /**
  * Structured outputs agents must return. Each schema converts to JSON Schema (passed to the model transport)
@@ -111,6 +112,8 @@ export const STABLE_ID_PATTERNS = {
   nonFunctional: /^NFR-[1-9][0-9]{0,3}$/,
   epic: /^EP-[1-9][0-9]{0,3}$/,
   story: /^ST-[1-9][0-9]{0,3}$/,
+  /** Design spec screens (Phase 4). */
+  screen: /^SC-[1-9][0-9]{0,3}$/,
   /** What a backlog story or epic may cite: a requirement id. */
   requirementRef: /^(US|FR|NFR)-[1-9][0-9]{0,3}$/,
   /** What an engineering task may trace to: a requirement or story id. */
@@ -280,6 +283,70 @@ export const engineeringLeadTechnicalPlanOutputSchema = z
   });
 export type EngineeringLeadTechnicalPlanOutput = z.infer<typeof engineeringLeadTechnicalPlanOutputSchema>;
 
+/** The UI/UX agent's design specification (Phase 4, `ui_ux.design_spec` v1). */
+export const uiUxDesignSpecOutputSchema = z
+  .strictObject({
+    summary: text(4000),
+    principles: z.array(text(2000)).max(20),
+    screens: z
+      .array(
+        z.strictObject({
+          id: idSchema(STABLE_ID_PATTERNS.screen),
+          name: text(200),
+          purpose: text(2000),
+          layout: text(4000),
+          components: z.array(text(200)).max(40),
+          states: z.array(text(2000)).max(20),
+          /** Backlog stories this screen serves; each must exist in the backlog input (acceptance check, REQ-6). */
+          storyIds: z.array(idSchema(STABLE_ID_PATTERNS.story)).max(20),
+        }),
+      )
+      .min(1)
+      .max(40),
+    components: z.array(z.strictObject({ name: text(200), purpose: text(2000), variants: z.array(text(200)).max(20) })).max(60),
+    accessibility: z.array(text(2000)).max(30),
+    openQuestions: z.array(text(2000)).max(20),
+  })
+  .superRefine((value, ctx) => {
+    reportDuplicateIds(
+      ctx,
+      value.screens.map((screen, i) => ({ id: screen.id, path: ['screens', i, 'id'] })),
+    );
+  });
+export type UiUxDesignSpecOutput = z.infer<typeof uiUxDesignSpecOutputSchema>;
+
+/** A repository-relative path an agent names (tests it added): forward slashes, no leading slash, no `..`. */
+const repoPathSchema = text(500).refine(
+  (value) => !value.startsWith('/') && !value.includes('\\') && value.split('/').every((part) => part !== '' && part !== '.' && part !== '..'),
+  { message: 'Must be a repository-relative path (no leading slash, no "." or ".." segments)' },
+);
+
+/**
+ * What a frontend or backend agent returns after editing its workspace (Phase 4, `engineer.code_change` v1). The
+ * files changed are taken from the workspace diff by the orchestrator, never from this claim; every `testsAdded` path
+ * must be among them.
+ */
+export const engineerCodeChangeOutputSchema = z.strictObject({
+  summary: text(4000),
+  approach: text(4000),
+  testsAdded: z.array(repoPathSchema).max(60),
+  followUps: z.array(text(2000)).max(20),
+});
+export type EngineerCodeChangeOutput = z.infer<typeof engineerCodeChangeOutputSchema>;
+
+/** What the orchestrator adds to an accepted code change when it stores it as a `code_change` artifact. */
+export const codeChangeDeliverySchema = z.strictObject({
+  pullRequestNumber: z.number().int().positive(),
+  branch: z.string().min(1).max(200),
+  mergedSha: z.string().regex(/^[0-9a-f]{40}$/),
+  files: diffStatsSchema,
+});
+export type CodeChangeDelivery = z.infer<typeof codeChangeDeliverySchema>;
+
+/** The stored `code_change` artifact: the agent's output plus the orchestrator's delivery record. */
+export const codeChangeArtifactSchema = engineerCodeChangeOutputSchema.extend({ delivery: codeChangeDeliverySchema });
+export type CodeChangeArtifact = z.infer<typeof codeChangeArtifactSchema>;
+
 /** Serialized CEO outputs larger than this are rejected (bounds the project detail and approval payloads). */
 export const MAX_AGENT_OUTPUT_BYTES = 64 * 1024;
 /** Planning documents (requirements, backlog, technical plan) may be larger (REQ-4). */
@@ -290,6 +357,8 @@ export const AGENT_OUTPUT_SCHEMAS = {
   'business_analyst.requirements': { version: 2, schema: businessAnalystRequirementsOutputSchema, maxBytes: MAX_PLANNING_OUTPUT_BYTES },
   'product_manager.backlog': { version: 1, schema: productManagerBacklogOutputSchema, maxBytes: MAX_PLANNING_OUTPUT_BYTES },
   'engineering_lead.technical_plan': { version: 1, schema: engineeringLeadTechnicalPlanOutputSchema, maxBytes: MAX_PLANNING_OUTPUT_BYTES },
+  'ui_ux.design_spec': { version: 1, schema: uiUxDesignSpecOutputSchema, maxBytes: MAX_PLANNING_OUTPUT_BYTES },
+  'engineer.code_change': { version: 1, schema: engineerCodeChangeOutputSchema, maxBytes: MAX_AGENT_OUTPUT_BYTES },
 } as const;
 export type AgentOutputSchemaId = keyof typeof AGENT_OUTPUT_SCHEMAS;
 export const AGENT_OUTPUT_SCHEMA_IDS = Object.keys(AGENT_OUTPUT_SCHEMAS) as [AgentOutputSchemaId, ...AgentOutputSchemaId[]];
@@ -305,6 +374,9 @@ export const ROLE_OUTPUT_SCHEMA_IDS = {
   BUSINESS_ANALYST: 'business_analyst.requirements',
   PRODUCT_MANAGER: 'product_manager.backlog',
   ENGINEERING_LEAD: 'engineering_lead.technical_plan',
+  UI_UX: 'ui_ux.design_spec',
+  FRONTEND: 'engineer.code_change',
+  BACKEND: 'engineer.code_change',
 } as const satisfies Partial<Record<AgentRole, AgentOutputSchemaId>>;
 
 /** The artifact kind a schema's accepted output is stored as; null for outputs that are not documents (CEO). */
@@ -316,6 +388,10 @@ export function artifactKindForSchema(id: AgentOutputSchemaId): ArtifactKind | n
       return ROLE_ARTIFACT_KINDS.PRODUCT_MANAGER;
     case 'engineering_lead.technical_plan':
       return ROLE_ARTIFACT_KINDS.ENGINEERING_LEAD;
+    case 'ui_ux.design_spec':
+      return ROLE_ARTIFACT_KINDS.UI_UX;
+    case 'engineer.code_change':
+      return ROLE_ARTIFACT_KINDS.FRONTEND;
     case 'ceo.delegation':
       return null;
   }
@@ -327,7 +403,10 @@ export type ParsedAgentOutput =
   | { schemaId: 'business_analyst.requirements'; version: 2; data: BusinessAnalystRequirementsOutput }
   | { schemaId: 'business_analyst.requirements'; version: 1; data: BusinessAnalystRequirementsV1Output }
   | { schemaId: 'product_manager.backlog'; version: 1; data: ProductManagerBacklogOutput }
-  | { schemaId: 'engineering_lead.technical_plan'; version: 1; data: EngineeringLeadTechnicalPlanOutput };
+  | { schemaId: 'engineering_lead.technical_plan'; version: 1; data: EngineeringLeadTechnicalPlanOutput }
+  | { schemaId: 'ui_ux.design_spec'; version: 1; data: UiUxDesignSpecOutput }
+  /** `delivery` is present on a stored `code_change` artifact (pull request, merge commit, diff stats); null on a bare output. */
+  | { schemaId: 'engineer.code_change'; version: 1; data: EngineerCodeChangeOutput; delivery: CodeChangeDelivery | null };
 
 /**
  * Parses a stored output: the current version first, then (for requirements) the legacy v1 shape that Phase 2 runs
@@ -352,6 +431,19 @@ export function parseAgentOutput(schemaId: string, output: unknown): ParsedAgent
     case 'engineering_lead.technical_plan': {
       const parsed = engineeringLeadTechnicalPlanOutputSchema.safeParse(output);
       return parsed.success ? { schemaId, version: 1, data: parsed.data } : null;
+    }
+    case 'ui_ux.design_spec': {
+      const parsed = uiUxDesignSpecOutputSchema.safeParse(output);
+      return parsed.success ? { schemaId, version: 1, data: parsed.data } : null;
+    }
+    case 'engineer.code_change': {
+      const stored = codeChangeArtifactSchema.safeParse(output);
+      if (stored.success) {
+        const { delivery, ...data } = stored.data;
+        return { schemaId, version: 1, data, delivery };
+      }
+      const parsed = engineerCodeChangeOutputSchema.safeParse(output);
+      return parsed.success ? { schemaId, version: 1, data: parsed.data, delivery: null } : null;
     }
     default:
       return null;
@@ -390,6 +482,11 @@ function findPlanRuleIssues(output: CeoDelegationOutput): string[] {
     const n = count(role);
     if (n > 1) issues.push(`delegations: Delegate at most one ${role} task per plan (found ${n}).`);
   }
+  for (const role of ['UI_UX', 'FRONTEND', 'BACKEND'] as const) {
+    if (count(role) > 0) {
+      issues.push(`delegations: Do not delegate ${role} work; the ENGINEERING_LEAD plans engineering tasks in its technical plan.`);
+    }
+  }
   if (count('BUSINESS_ANALYST') === 0) {
     for (const role of ['PRODUCT_MANAGER', 'ENGINEERING_LEAD'] as const) {
       if (count(role) > 0) issues.push(`delegations: A ${role} delegation needs a BUSINESS_ANALYST delegation in the same plan.`);
@@ -408,6 +505,29 @@ export interface OutputAcceptanceContext {
    * Lead: without it their output is rejected (fail closed, S2).
    */
   referenceIds?: readonly string[];
+  /**
+   * Coding runs (Phase 4): the task has acceptance criteria, so `testsAdded` must name at least one test file (which
+   * the orchestrator then checks against the real diff), unless `changedPaths` shows a documentation-only change.
+   */
+  requireTests?: boolean;
+  /**
+   * The paths the change really touches, from git (never the agent's claim). When every one is documentation
+   * (`isDocumentationPath`), no test is required. Absent or empty: nothing proves that, so the rule stays strict.
+   */
+  changedPaths?: readonly string[];
+}
+
+/**
+ * A documentation file, for the tests rule of coding runs: Markdown anywhere (`*.md`, `*.markdown`), a README with no
+ * extension or a plain-text one, or, under the root `docs/` (any depth), a text document (`.txt`, `.rst`, `.adoc`) or
+ * an image (`.png`, `.jpg`, `.jpeg`, `.gif`, `.svg`, `.webp`). Case-insensitive. Code files are never documentation,
+ * under `docs/` too (a generator script there can run in the build), JSDoc-only edits included.
+ */
+export function isDocumentationPath(path: string): boolean {
+  const lower = path.toLowerCase();
+  const base = lower.split('/').at(-1) ?? '';
+  if (/\.(md|markdown)$/.test(base) || /^readme(\.(txt|rst|adoc))?$/.test(base)) return true;
+  return lower.startsWith('docs/') && /\.(txt|rst|adoc|png|jpe?g|gif|svg|webp)$/.test(base);
 }
 
 const MISSING_REFERENCE_CONTEXT = '(root): The input artifacts this output must cite were not supplied, so its references cannot be checked.';
@@ -447,6 +567,24 @@ export function findOutputAcceptanceIssues(schemaId: AgentOutputSchemaId, output
       });
       return issues;
     }
+    case 'ui_ux.design_spec': {
+      if (!context.referenceIds) return [MISSING_REFERENCE_CONTEXT];
+      const allowed = new Set(context.referenceIds);
+      const issues: string[] = [];
+      (output as UiUxDesignSpecOutput).screens.forEach((screen, i) => {
+        for (const id of screen.storyIds) {
+          if (!allowed.has(id)) issues.push(`screens.${i}.storyIds: Unknown story id "${id}" (not in the input backlog).`);
+        }
+      });
+      return issues;
+    }
+    case 'engineer.code_change': {
+      const documentationOnly = (context.changedPaths?.length ?? 0) > 0 && (context.changedPaths ?? []).every(isDocumentationPath);
+      if (context.requireTests && !documentationOnly && (output as EngineerCodeChangeOutput).testsAdded.length === 0) {
+        return ['testsAdded: Name at least one test file you added or changed for the acceptance criteria.'];
+      }
+      return [];
+    }
   }
 }
 
@@ -465,6 +603,8 @@ export function artifactStableIds(schemaId: AgentOutputSchemaId, output: unknown
       const value = output as ProductManagerBacklogOutput;
       return value.epics.flatMap((epic) => [epic.id, ...epic.stories.map((s) => s.id)]);
     }
+    case 'ui_ux.design_spec':
+      return (output as UiUxDesignSpecOutput).screens.map((screen) => screen.id);
     default:
       return [];
   }
@@ -472,11 +612,17 @@ export function artifactStableIds(schemaId: AgentOutputSchemaId, output: unknown
 
 /**
  * The ids a role may cite, from its input artifacts (A-7): the PM cites requirement ids (US, FR, NFR); the Eng Lead
- * requirement and story ids (US, FR, NFR, ST).
+ * requirement and story ids (US, FR, NFR, ST); the UI/UX agent backlog story ids (ST, Phase 4 REQ-6).
  */
 export function allowedReferenceIds(role: AgentRole, inputs: readonly { kind: ArtifactKind; ids: readonly string[] }[]): string[] {
   const pattern =
-    role === 'PRODUCT_MANAGER' ? STABLE_ID_PATTERNS.requirementRef : role === 'ENGINEERING_LEAD' ? STABLE_ID_PATTERNS.traceRef : null;
+    role === 'PRODUCT_MANAGER'
+      ? STABLE_ID_PATTERNS.requirementRef
+      : role === 'ENGINEERING_LEAD'
+        ? STABLE_ID_PATTERNS.traceRef
+        : role === 'UI_UX'
+          ? STABLE_ID_PATTERNS.story
+          : null;
   if (!pattern) return [];
   const ids: string[] = [];
   for (const input of inputs) for (const id of input.ids) if (pattern.test(id) && !ids.includes(id)) ids.push(id);

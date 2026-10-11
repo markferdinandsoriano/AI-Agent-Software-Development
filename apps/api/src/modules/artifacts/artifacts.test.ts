@@ -98,7 +98,7 @@ describe('GET /artifacts (REQ-20, AC-14)', () => {
     expect(second.items.map((a) => a.id)).toEqual([backlog.id, requirements.id]);
     expect(second.nextCursor).toBeNull();
 
-    expect((await get(viewer, '/artifacts?kind=design_spec')).statusCode).toBe(400);
+    expect((await get(viewer, '/artifacts?kind=architecture')).statusCode).toBe(400);
     expect((await get(viewer, '/artifacts?allVersions=maybe')).statusCode).toBe(400);
   });
 });
@@ -193,7 +193,7 @@ describe('GET /projects/:id/handoffs (REQ-24, AC-16)', () => {
       ['agent', 'CEO', 'BUSINESS_ANALYST', 'succeeded'],
       ['agent', 'CEO', 'PRODUCT_MANAGER', 'succeeded'],
       ['agent', 'CEO', 'ENGINEERING_LEAD', 'succeeded'],
-      ['agent', 'CEO', 'FRONTEND', 'blocked'],
+      ['agent', 'CEO', 'SECURITY', 'blocked'],
       ...['UI_UX', 'BACKEND', 'FRONTEND', 'SECURITY', 'QA'].map((role) => ['agent', 'ENGINEERING_LEAD', role, 'blocked']),
     ]);
     const [root, ba, pm, el, fe] = timeline.items;
@@ -202,7 +202,7 @@ describe('GET /projects/:id/handoffs (REQ-24, AC-16)', () => {
     expect(ba).toMatchObject({ artifactsIn: [], artifactsOut: [ref(requirements)] });
     expect(pm).toMatchObject({ artifactsIn: [ref(requirements)], artifactsOut: [ref(backlog)] });
     expect(el).toMatchObject({ artifactsIn: [ref(requirements), ref(backlog)], artifactsOut: [ref(plan)] });
-    expect(fe).toMatchObject({ to: { role: 'FRONTEND', agent: null }, latestRun: null, task: { blockedReason: 'role_not_runnable_until_phase_4' } });
+    expect(fe).toMatchObject({ to: { role: 'SECURITY', agent: null }, latestRun: null, task: { blockedReason: 'role_not_runnable_until_phase_5' } });
     // Engineering tasks follow the Eng Lead entry, each after the tasks it depends on.
     const keys = timeline.items.slice(5).map((h) => h.task.delegationKey);
     expect(keys).toEqual(['design-ui', 'api', 'web', 'security-review', 'qa']);
@@ -221,11 +221,14 @@ describe('project detail and board fields (REQ-25, AC-18)', () => {
     expect(engineering.find((t) => t.delegationKey === 'web')).toMatchObject({
       traceIds: ['ST-1', 'ST-2'],
       estimate: 'm',
-      blockedReason: 'role_not_runnable_until_phase_4',
+      // Phase 4: without a frontend agent the task cannot run, which fails the project.
+      blockedReason: 'no_eligible_agent',
       artifacts: [],
+      latestPullRequest: null,
+      earlierPullRequests: [],
     });
     expect(detail.tasks[0]).toMatchObject({ traceIds: [], estimate: null });
-    expect(detail.status).toBe('completed');
+    expect(detail.status).toBe('failed');
   });
 
   it('reports a storage failure kind on runs (input_integrity)', async () => {

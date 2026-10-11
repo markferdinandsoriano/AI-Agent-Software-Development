@@ -129,11 +129,35 @@ function About({ artifact }: { artifact: ArtifactDetail }) {
             </ul>
           )}
         </dd>
+        {artifact.pullRequest ? (
+          <>
+            <dt className="text-muted-foreground">Pull request</dt>
+            <dd>
+              <Link href={`/pull-requests/${artifact.pullRequest.id}`} className={LINK}>
+                #{artifact.pullRequest.number} in {artifact.pullRequest.repositoryName}
+              </Link>
+            </dd>
+            <dt className="text-muted-foreground">Result</dt>
+            {/* A code change is stored once its pull request merged (ADR 0009, Phase 4). */}
+            <dd>Merged</dd>
+          </>
+        ) : null}
         <dt className="text-muted-foreground">Integrity</dt>
         <dd>Content matched its stored fingerprint when this page loaded.</dd>
       </dl>
     </section>
   );
+}
+
+/** The AI caveat at the point of reading, worded per kind (Phase 3 ux §4.1; Phase 4 ux §11.2–11.3). */
+export function caveatFor(kind: string): string {
+  if (kind === 'design_spec') {
+    return 'Written by an AI agent and checked only for format and for story ids that exist in the backlog. Review it before acting on it.';
+  }
+  if (kind === 'code_change') {
+    return 'Written by an AI agent. The files changed come from the commit, not from the agent; the summary, approach and test list are the agent’s own account. Review them before relying on them.';
+  }
+  return 'Written by an AI agent and checked only for format and for references to ids that exist. Review it before acting on it.';
 }
 
 /** One verified artifact (ux spec §4.1): header, versions, provenance, caveat, then the document. */
@@ -144,9 +168,7 @@ export function ArtifactDetailView({ artifact }: { artifact: ArtifactDetail }) {
       <div className="grid min-w-0 gap-6">
         {artifact.versions.length > 1 ? <VersionNav artifact={artifact} /> : null}
         <About artifact={artifact} />
-        <p className="max-w-prose text-sm text-muted-foreground">
-          Written by an AI agent and checked only for format and for references to ids that exist. Review it before acting on it.
-        </p>
+        <p className="max-w-prose text-sm text-muted-foreground">{caveatFor(artifact.kind)}</p>
         <ArtifactContent schemaId={artifact.schemaId} content={artifact.content} selfKind={artifact.kind} inputs={artifact.inputArtifacts} />
         <Link href="/artifacts" className="w-fit py-1 text-sm underline underline-offset-4">
           Back to artifacts

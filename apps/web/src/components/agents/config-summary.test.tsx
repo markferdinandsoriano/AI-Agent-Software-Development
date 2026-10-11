@@ -11,6 +11,7 @@ const config: AgentConfigVersion = {
   model: 'claude-haiku-5-5',
   systemInstructions: 'Plan.',
   capabilities: [],
+  skills: [],
   maxTokensPerRun: 5000,
   dailyCostLimitUsd: '1.00',
   createdAt: '2026-10-09T12:00:00.000Z',

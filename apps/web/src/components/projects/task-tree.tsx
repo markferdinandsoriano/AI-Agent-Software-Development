@@ -27,6 +27,7 @@ interface TreeContext {
   pendingApprovalId: string | null;
   /** Every artifact in the project: "Traces to" ids resolve against the requirements and backlog (ux spec §6.3). */
   refs: RefContext;
+  runs: readonly ProjectRun[];
 }
 
 const LINK = 'inline-block py-0.5 underline underline-offset-4';
@@ -191,7 +192,7 @@ function TaskBlock({ task, ctx }: { task: ProjectTask; ctx: TreeContext }) {
         </div>
       ) : null}
       {task.status === 'succeeded' && task.hasOutput ? <TaskOutputDisclosure projectId={ctx.projectId} task={task} delegatedTasks={delegated} /> : null}
-      {runs.length > 0 ? <RunHistory task={task} runs={runs} /> : null}
+      {runs.length > 0 ? <RunHistory task={task} runs={runs} manage={ctx.manage} /> : null}
     </article>
   );
 }
@@ -202,7 +203,7 @@ function EngineeringGroup({ lead, tasks, ctx }: { lead: ProjectTask; tasks: Proj
   return (
     <>
       <p className="text-sm text-muted-foreground">
-        {projectEngineeringIntro(tasks.map((t) => ({ role: t.assigneeRole })))}
+        {projectEngineeringIntro(tasks.map((t) => ({ role: t.assigneeRole, blockedReason: t.blockedReason })))}
         {plan ? (
           <>
             {' '}
@@ -215,7 +216,7 @@ function EngineeringGroup({ lead, tasks, ctx }: { lead: ProjectTask; tasks: Proj
       <ol aria-label={`Engineering tasks from ${name}`} className="grid gap-3 border-l border-border pl-3 sm:pl-4">
         {tasks.map((child) => (
           <li key={child.id}>
-            <EngineeringTaskBlock task={child} tasksById={ctx.tasksById} refs={ctx.refs} />
+            <EngineeringTaskBlock task={child} ctx={ctx} />
           </li>
         ))}
       </ol>
@@ -276,13 +277,15 @@ export function TaskTree({ project, manage }: { project: ProjectDetail; manage: 
     projectStatus: project.status,
     pendingApprovalId: project.pendingApprovalId,
     refs: { selfKind: '', inputs: project.tasks.flatMap((t) => t.artifacts) },
+    runs: project.runs,
   };
   const finished = project.tasks.filter((task) => isTerminalTaskStatus(task.status)).length;
   const hasOutput = project.tasks.some((task) => task.status === 'succeeded' && task.hasOutput);
 
   return (
     <section aria-labelledby="tasks-heading" className="grid gap-3">
-      <h2 id="tasks-heading" className="text-lg font-semibold">
+      {/* Focus lands here after the technical plan is decided on this page (Phase 4 ux §6.5). */}
+      <h2 id="tasks-heading" tabIndex={-1} className="text-lg font-semibold outline-none focus-visible:outline-2 focus-visible:outline-ring">
         Tasks
       </h2>
       <p className="text-sm text-muted-foreground tabular-nums">
@@ -295,6 +298,11 @@ export function TaskTree({ project, manage }: { project: ProjectDetail; manage: 
         <Link href={`/conversations?projectId=${project.id}`} className={LINK}>
           Handoff timeline
         </Link>
+        {project.repositoryId ? (
+          <Link href={`/repositories/${project.repositoryId}`} className={LINK}>
+            Repository
+          </Link>
+        ) : null}
       </p>
       {hasOutput ? (
         <p className="text-sm text-muted-foreground">

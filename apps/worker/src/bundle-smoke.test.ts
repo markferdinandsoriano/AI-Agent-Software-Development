@@ -22,6 +22,9 @@ function baseEnv(overrides: Record<string, string>): NodeJS.ProcessEnv {
     WORKER_QUEUE: `smoke-${randomUUID()}`,
     WORKER_CONCURRENCY: '1',
     LOG_LEVEL: 'info',
+    // Phase 4: private repository and workspace roots (never the repo's .data).
+    WORKER_GIT_REPOS_DIR: path.join(scratch, 'repos'),
+    WORKER_WORKSPACE_DIR: path.join(scratch, 'workspaces'),
     ...overrides,
   };
 }
@@ -75,8 +78,9 @@ describe('built worker bundle', () => {
     }
     const [code] = exited ? [child.exitCode] : ((await once(child, 'exit')) as [number | null]);
     expect(code).toBe(0);
-    // REQ-17: the startup probe created the store root, private to this user.
+    // REQ-17: the startup probe created the store root, private to this user; Phase 4 roots exist too.
     expect(existsSync(artifacts)).toBe(true);
+    expect(existsSync(path.join(scratch, 'workspaces'))).toBe(true);
     expect(statSync(artifacts).mode & 0o777).toBe(0o700);
   });
 
@@ -90,6 +94,15 @@ describe('built worker bundle', () => {
     } finally {
       chmodSync(locked, 0o700);
     }
+  });
+
+  it('exits 1 without starting when the github provider lacks its token, never printing secrets (U-4, AC-16)', async () => {
+    const github = await runToExit(baseEnv({ NODE_ENV: 'development', WORKER_GIT_PROVIDER: 'github', GITHUB_OWNER: 'aico-sandbox', WORKER_MODEL_TRANSPORT: 'fake' }));
+    expect(github.code).toBe(1);
+    expect(github.stderr).toMatch(/GITHUB_TOKEN/);
+    const production = await runToExit(baseEnv({ NODE_ENV: 'production', WORKER_SANDBOX_DRIVER: 'fake', WORKER_MODEL_TRANSPORT: 'claude-cli' }));
+    expect(production.code).toBe(1);
+    expect(production.stderr).toMatch(/WORKER_SANDBOX_DRIVER/);
   });
 
   it('exits 1 when the reserved s3 driver is selected or the root is relative', async () => {

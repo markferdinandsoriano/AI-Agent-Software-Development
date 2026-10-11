@@ -34,7 +34,7 @@ export default async function NewProjectPage() {
   const agents = await loadAllAgents();
   return (
     <div className="max-w-3xl">
-      <PageHeader title={TITLE} description="Write a brief. The CEO agent plans the work; your Business Analyst, Product Manager and Engineering Team Lead then write the requirements, backlog and technical plan." />
+      <PageHeader title={TITLE} description="Write a brief. The CEO agent plans the work; your Business Analyst, Product Manager and Engineering Team Lead write the requirements, backlog and technical plan; then UI/UX, frontend and backend agents build it." />
       <ReadinessNotes agents={agents.ok ? agents.data.agents : null} />
       <Card>
         <CardContent className="pt-5">

@@ -251,7 +251,7 @@ describe('database integrity', () => {
     };
     await prisma.job.create({ data: job });
     await expect(prisma.job.create({ data: job })).rejects.toMatchObject({ code: 'P2002' });
-    const { id: _id, createdAt: _c, updatedAt: _u, ...copy } = run;
+    const { id: _id, createdAt: _c, updatedAt: _u, guardrailReasons: _g, ...copy } = run;
     await expect(prisma.agentRun.create({ data: copy })).rejects.toMatchObject({ code: 'P2002' });
   });
 

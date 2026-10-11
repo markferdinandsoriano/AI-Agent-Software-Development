@@ -25,6 +25,7 @@ function agent(role: Agent['role'], overrides: Partial<Agent> = {}, dailyCostLim
       model: 'claude-haiku-5-5',
       systemInstructions: 'x',
       capabilities: [],
+      skills: [],
       maxTokensPerRun,
       dailyCostLimitUsd,
       createdAt: at,
@@ -53,7 +54,7 @@ describe('ReadinessNotes', () => {
         'No Product Manager and Engineering Team Lead agent is available. The CEO will still plan the project, but those tasks will be blocked, the planning steps after them won’t run, and the project will fail.',
       ),
     ).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Register agent' })).toBeInTheDocument();
+    expect(screen.getAllByRole('link', { name: 'Register agent' })[0]).toHaveAttribute('href', '/organization/agents/new');
     rerender(<ReadinessNotes agents={[agent('CEO'), agent('BUSINESS_ANALYST'), agent('PRODUCT_MANAGER')]} />);
     expect(
       screen.getByText(
@@ -81,13 +82,33 @@ describe('ReadinessNotes', () => {
   });
 
   it('names the CEO and its daily limit when ready', () => {
-    const team = () => [agent('BUSINESS_ANALYST'), agent('PRODUCT_MANAGER'), agent('ENGINEERING_LEAD')];
+    const team = () => [agent('BUSINESS_ANALYST'), agent('PRODUCT_MANAGER'), agent('ENGINEERING_LEAD'), agent('UI_UX'), agent('FRONTEND'), agent('BACKEND')];
     const { rerender } = render(<ReadinessNotes agents={[agent('CEO', {}, '1.00'), ...team()]} />);
     expect(screen.getByText('Chief Executive (CEO) will receive this brief. Daily cost limit: $1.00.')).toBeInTheDocument();
     rerender(<ReadinessNotes agents={[agent('CEO'), ...team()]} />);
     expect(
       screen.getByText('Chief Executive (CEO) will receive this brief. No daily cost limit set; the worker’s default daily limit applies.'),
     ).toBeInTheDocument();
+  });
+
+  it('notes missing engineering agents after the planning note, at most two notes in all (Phase 4 ux §8.2)', () => {
+    const planning = [agent('CEO'), agent('BUSINESS_ANALYST'), agent('PRODUCT_MANAGER'), agent('ENGINEERING_LEAD')];
+    const { rerender } = render(<ReadinessNotes agents={[...planning, agent('UI_UX')]} />);
+    expect(screen.getByText('Some engineering agents aren’t available')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'No Frontend Developer and Backend Developer agent is available. Planning still runs, but the engineering tasks for those roles will be blocked and the project will fail.',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/will receive this brief/)).not.toBeInTheDocument();
+    rerender(<ReadinessNotes agents={[...planning, agent('UI_UX'), agent('FRONTEND', { archivedAt: at })]} />);
+    expect(screen.getByText(/^No Frontend Developer and Backend Developer agent is available\./)).toBeInTheDocument();
+    rerender(<ReadinessNotes agents={[...planning, agent('UI_UX'), agent('FRONTEND')]} />);
+    expect(screen.getByText(/^No Backend Developer agent is available\. .*for that role will be blocked/)).toBeInTheDocument();
+    rerender(<ReadinessNotes agents={[agent('CEO'), agent('BUSINESS_ANALYST', {}, null, 1_000)]} />);
+    expect(screen.getByText('Some planning agents aren’t available')).toBeInTheDocument();
+    expect(screen.getByText('Some engineering agents aren’t available')).toBeInTheDocument();
+    expect(screen.queryByText('A token limit may stop planning')).not.toBeInTheDocument();
   });
 
   it('shows nothing when the agents could not be loaded', () => {

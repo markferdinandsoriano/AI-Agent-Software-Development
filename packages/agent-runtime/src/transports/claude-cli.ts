@@ -22,12 +22,20 @@ export function cliEnvironment(source: Record<string, string | undefined>): Reco
   return env;
 }
 
+/** The file tools a coding call gets (ADR 0010): no shell, no web, no MCP. */
+export const CODING_TOOLS = 'Read,Write,Edit,Glob,Grep';
+
 /**
  * The exact argv (ADR 0007): no tools (`--tools ""`), no MCP servers (`--strict-mcp-config`), no setting sources
  * (`--setting-sources ""`), no session files, a spend cap. That user memory (~/.claude/CLAUDE.md and its imports)
  * stays out of the prompt is verified by probe, not guaranteed by a flag: see ADR 0007 (re-probe on CLI upgrades).
+ *
+ * With a workspace (Phase 4 coding, ADR 0010): the file tools only, edits accepted without prompting, and still no
+ * MCP, settings or session; never `--add-dir`, so the CLI's policy confines reads and writes to the working directory
+ * (the workspace). Probed 2026-10-10: reads and writes outside are refused (`permission_denials`).
  */
-export function buildClaudeArgs(request: Pick<GenerateRequest, 'model' | 'system' | 'outputJsonSchema' | 'maxBudgetUsd'>): string[] {
+export function buildClaudeArgs(request: Pick<GenerateRequest, 'model' | 'system' | 'outputJsonSchema' | 'maxBudgetUsd' | 'workspace'>): string[] {
+  const tools = request.workspace ? ['--tools', CODING_TOOLS, '--permission-mode', 'acceptEdits'] : ['--tools', ''];
   return [
     '-p',
     '--output-format',
@@ -38,8 +46,7 @@ export function buildClaudeArgs(request: Pick<GenerateRequest, 'model' | 'system
     request.system,
     '--json-schema',
     JSON.stringify(request.outputJsonSchema),
-    '--tools',
-    '',
+    ...tools,
     '--strict-mcp-config',
     '--setting-sources',
     '',
@@ -85,6 +92,12 @@ export class ClaudeCliTransport implements ModelTransport {
 
   async generate(request: GenerateRequest): Promise<GenerateResult> {
     if (request.signal.aborted) throw new TransportError('aborted', 'The run was stopped before the model call.');
+    if (request.workspace) {
+      // The caller owns the workspace (created before, deleted after the run); it is the CLI's only reachable directory.
+      if (!path.isAbsolute(request.workspace.dir)) throw new TransportError('model_error', 'The workspace must be an absolute path.');
+      const stdout = await this.spawnCli(request, request.workspace.dir);
+      return { ...parseClaudeEnvelope(stdout), costSource: 'transport_reported' };
+    }
     const cwd = await mkdtemp(path.join(this.options.tmpRoot, 'aico-run-'));
     try {
       const stdout = await this.spawnCli(request, cwd);

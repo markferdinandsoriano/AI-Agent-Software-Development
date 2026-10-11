@@ -3,9 +3,12 @@ import {
   type ArtifactKind,
   type BusinessAnalystRequirementsOutput,
   type BusinessAnalystRequirementsV1Output,
+  type CodeChangeDelivery,
+  type EngineerCodeChangeOutput,
   type EngineeringLeadTechnicalPlanOutput,
   parseAgentOutput,
   type ProductManagerBacklogOutput,
+  type UiUxDesignSpecOutput,
 } from '@aico/shared';
 
 /**
@@ -62,7 +65,61 @@ const KIND_LABELS: Record<ArtifactKind, string> = {
   requirements: 'Requirements specification',
   backlog: 'Product backlog',
   technical_plan: 'Technical plan',
+  design_spec: 'Design specification',
+  code_change: 'Code change',
 };
+
+function designSpec(doc: UiUxDesignSpecOutput): string[] {
+  return [
+    ...section('Summary', [e(doc.summary)]),
+    ...section('Principles', list(doc.principles)),
+    ...section(
+      'Screens',
+      doc.screens.flatMap((screen) => [
+        `### ${e(screen.id)}: ${e(screen.name)}`,
+        '',
+        `Purpose: ${e(screen.purpose)}`,
+        '',
+        `Layout: ${e(screen.layout)}`,
+        '',
+        `Stories: ${screen.storyIds.length === 0 ? '_None._' : e(screen.storyIds.join(', '))}`,
+        '',
+        'Components:',
+        '',
+        ...list(screen.components),
+        '',
+        'States:',
+        '',
+        ...list(screen.states),
+        '',
+      ]),
+    ),
+    ...section('Components', table(['Name', 'Purpose', 'Variants'], doc.components.map((c) => [c.name, c.purpose, c.variants.join(', ')]))),
+    ...section('Accessibility', list(doc.accessibility)),
+    ...section('Open questions', list(doc.openQuestions)),
+  ];
+}
+
+function codeChange(doc: EngineerCodeChangeOutput, delivery: CodeChangeDelivery | null): string[] {
+  return [
+    ...section('Summary', [e(doc.summary)]),
+    ...section('Approach', [e(doc.approach)]),
+    ...section('Tests added', list(doc.testsAdded)),
+    ...section('Follow-ups', list(doc.followUps)),
+    ...(delivery
+      ? section('Delivery', [
+          `- Pull request: #${delivery.pullRequestNumber}`,
+          `- Branch: ${e(delivery.branch)}`,
+          `- Merged as: ${delivery.mergedSha}`,
+          '',
+          ...table(
+            ['File', 'Change', 'Added', 'Deleted'],
+            delivery.files.map((f) => [f.path, f.change, f.binary ? 'binary' : String(f.additions), f.binary ? 'binary' : String(f.deletions)]),
+          ),
+        ])
+      : []),
+  ];
+}
 
 function requirementsV2(doc: BusinessAnalystRequirementsOutput): string[] {
   return [
@@ -232,6 +289,8 @@ export function renderArtifactMarkdown(meta: MarkdownMeta, content: unknown): st
   else if (parsed.schemaId === 'business_analyst.requirements') body = parsed.version === 2 ? requirementsV2(parsed.data) : requirementsV1(parsed.data);
   else if (parsed.schemaId === 'product_manager.backlog') body = backlog(parsed.data);
   else if (parsed.schemaId === 'engineering_lead.technical_plan') body = technicalPlan(parsed.data);
+  else if (parsed.schemaId === 'ui_ux.design_spec') body = designSpec(parsed.data);
+  else if (parsed.schemaId === 'engineer.code_change') body = codeChange(parsed.data, parsed.delivery);
   else body = ['_The stored content does not match a known document format._'];
   return `${[...header, ...body].join('\n').replace(/\n{3,}/g, '\n\n').trimEnd()}\n`;
 }

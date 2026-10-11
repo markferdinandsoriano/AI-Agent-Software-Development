@@ -8,19 +8,22 @@ import {
   departmentListResponseSchema,
   memberListResponseSchema,
   projectDetailSchema,
+  repositoryListResponseSchema,
 } from '@aico/shared';
 import {
   authed,
   createAgentViaApi,
   createMemberSession,
   createTestApp,
+  registerEngineeringTeam,
+  registerPlanningTeam,
   setOrganization,
   signUp,
   startProject,
   testPrisma,
   uniqueEmail,
 } from '../test/helpers.ts';
-import { runProjectWork } from '../test/orchestration.ts';
+import { runEngineeringWork, runProjectWork } from '../test/orchestration.ts';
 
 let app: FastifyInstance;
 beforeAll(async () => {
@@ -350,5 +353,40 @@ describe('organization isolation', () => {
       payload: { dailyCostLimitUsd: '1.00' },
     });
     expect(response.statusCode).toBe(403);
+  });
+});
+
+describe('Phase 4 isolation and read sweeps (REQ-27, AC-17)', () => {
+  it('returns 404 for another organization’s repository, pull request and check run, leaks nothing in lists, and lets viewers read', async () => {
+    const owner = await signUp(app, { organizationName: 'A4' });
+    await setOrganization(owner.organizationId, { requirePlanApproval: false });
+    await registerPlanningTeam(app, owner);
+    await registerEngineeringTeam(app, owner);
+    const project = await startProject(app, owner);
+    await runEngineeringWork(project.id);
+    const a = {
+      owner,
+      repository: await testPrisma.repository.findUniqueOrThrow({ where: { projectId: project.id } }),
+      prs: await testPrisma.pullRequest.findMany({ where: { projectId: project.id }, orderBy: { number: 'asc' }, include: { checkRuns: { orderBy: { id: 'asc' } } } }),
+    };
+    const get = (session: { cookie: string }, url: string) => app.inject({ method: 'GET', url: `/api/v1${url}`, headers: authed(session.cookie) });
+    const b = await signUp(app, { organizationName: 'B' });
+    const check = a.prs[0]!.checkRuns[0]!;
+    for (const url of [`/repositories/${a.repository.id}`, `/pull-requests/${a.prs[0]!.id}`, `/check-runs/${check.id}/log`]) {
+      expect((await get(b, url)).statusCode, url).toBe(404);
+    }
+    const listing = await get(b, '/repositories');
+    expect(repositoryListResponseSchema.parse(listing.json()).items).toEqual([]);
+    expect((await get(b, `/repositories?cursor=${a.repository.id}`)).body).not.toContain(a.repository.id);
+    const viewer = await createMemberSession(app, a.owner.organizationId, 'VIEWER');
+    for (const url of ['/repositories', `/repositories/${a.repository.id}`, `/pull-requests/${a.prs[0]!.id}`, `/check-runs/${check.id}/log`]) {
+      expect((await get(viewer, url)).statusCode, url).toBe(200);
+    }
+    // No mutation routes exist on the new resources.
+    for (const method of ['POST', 'PATCH', 'PUT', 'DELETE'] as const) {
+      for (const url of [`/repositories/${a.repository.id}`, `/pull-requests/${a.prs[0]!.id}`, `/check-runs/${check.id}/log`]) {
+        expect((await app.inject({ method, url: `/api/v1${url}`, headers: authed(a.owner.cookie) })).statusCode, `${method} ${url}`).toBe(404);
+      }
+    }
   });
 });

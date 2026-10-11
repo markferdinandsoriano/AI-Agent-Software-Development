@@ -1,5 +1,6 @@
 import type { Prisma } from '@aico/database';
 import {
+  approvalTaskIds,
   type ErrorCode,
   isRetryableTask,
   MAX_ACTIVE_PROJECTS_PER_ORGANIZATION,
@@ -172,6 +173,12 @@ export async function cancelProject(
     where: { organizationId: input.organizationId, subjectType: 'project', subjectId: input.projectId, status: 'pending' },
     data: { status: 'cancelled', decidedAt: now },
   });
+  // Open pull requests of tasks that are not running are closed now (REQ-24); a running task's run closes its own
+  // when the heartbeat aborts it, and a merge that already happened stays recorded.
+  await tx.pullRequest.updateMany({
+    where: { organizationId: input.organizationId, projectId: input.projectId, status: 'open', task: { status: { not: 'running' } } },
+    data: { status: 'closed', closedReason: 'cancelled', closedAt: now, phase: null },
+  });
   await tx.project.update({
     where: { id: input.projectId },
     data: { status: 'cancelling', cancelledAt: now, cancelledById: input.userId, pausedAt: null, pausedById: null, pausedReason: null },
@@ -299,8 +306,8 @@ export async function decideApproval(
   });
   if (!ref) throw notFound('Approval');
   await lockedProject(tx, input.organizationId, ref.subjectId);
-  const [approval] = await tx.$queryRaw<{ status: string }[]>`
-    SELECT status::text AS status FROM "Approval" WHERE id = ${input.approvalId}::uuid FOR NO KEY UPDATE`;
+  const [approval] = await tx.$queryRaw<{ status: string; payload: unknown }[]>`
+    SELECT status::text AS status, payload FROM "Approval" WHERE id = ${input.approvalId}::uuid FOR NO KEY UPDATE`;
   const target = input.decision === 'approve' ? 'approved' : 'rejected';
   if (approval?.status === target) return { changed: false, projectId: ref.subjectId };
   if (approval?.status !== 'pending') {
@@ -314,9 +321,12 @@ export async function decideApproval(
     where: { id: input.approvalId },
     data: { status: target, decidedById: input.userId, decidedAt: now, reason: input.decision === 'reject' ? (input.reason ?? null) : null },
   });
-  // awaiting_approval → pending | cancelled are state-machine transitions (state-machine.ts).
+  // Only the tasks this approval lists move (REQ-10): a project can wait on a project_plan and a technical_plan
+  // approval. awaiting_approval → pending | cancelled are state-machine transitions (state-machine.ts).
+  const payload = approval.payload as { tasks?: { taskId?: unknown }[] } | null;
+  const taskIds = approvalTaskIds({ tasks: (payload?.tasks ?? []).filter((t): t is { taskId: string } => typeof t.taskId === 'string') });
   await tx.task.updateMany({
-    where: { projectId: ref.subjectId, status: 'awaiting_approval' },
+    where: { projectId: ref.subjectId, status: 'awaiting_approval', id: { in: taskIds } },
     data: input.decision === 'approve' ? { status: 'pending' } : { status: 'cancelled', blockedReason: 'plan_rejected', finishedAt: now },
   });
   await resolveProject(tx, { projectId: ref.subjectId, queue: input.queue ?? ORCHESTRATION_QUEUE });

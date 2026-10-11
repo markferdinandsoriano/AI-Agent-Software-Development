@@ -2,7 +2,9 @@ import { z } from 'zod';
 import { AGENT_ROLES } from '../agents.ts';
 import { TASK_BLOCKED_REASONS, TASK_STATUSES } from '../orchestration.ts';
 import { isoDateTimeSchema, paginationQuerySchema, repeatableQueryParam } from './common.ts';
+import { approvalKindSchema } from './approvals.ts';
 import { projectAgentRefSchema } from './projects.ts';
+import { boardPullRequestSchema } from './repositories.ts';
 
 /** GET /tasks (Task Board). Cross-organization filter ids yield an empty page, never an error. */
 export const taskListQuerySchema = paginationQuerySchema.extend({
@@ -31,6 +33,10 @@ export const boardTaskSchema = z.object({
   createdAt: isoDateTimeSchema,
   updatedAt: isoDateTimeSchema,
   finishedAt: isoDateTimeSchema.nullable(),
+  /** Coding tasks (Phase 4): the latest pull request; null otherwise. */
+  latestPullRequest: boardPullRequestSchema.nullable(),
+  /** For `awaiting_approval` tasks: which approval they wait for. */
+  approvalKind: approvalKindSchema.nullable(),
 });
 export type BoardTask = z.infer<typeof boardTaskSchema>;
 

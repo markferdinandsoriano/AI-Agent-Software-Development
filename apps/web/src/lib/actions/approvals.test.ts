@@ -45,6 +45,23 @@ describe('approvePlanAction', () => {
   });
 });
 
+describe('technical-plan decisions (Phase 4 ux §6.5)', () => {
+  it.each([
+    ['APPROVAL_ALREADY_DECIDED', 409, 'This technical plan was already decided, or its project was cancelled. The page has been refreshed.'],
+    ['FORBIDDEN', 403, 'Only owners and admins can decide technical plans. Your role may have changed; reload the page.'],
+    ['NOT_FOUND', 404, 'This approval no longer exists. The page has been refreshed.'],
+  ])('words %s for a technical plan', async (code, status, message) => {
+    failWith(code, status);
+    expect(await approvePlanAction(idleState, form({ approvalId, projectId, kind: 'technical_plan' }))).toMatchObject({ status: 'error', message });
+    expect(await rejectPlanAction(idleState, form({ approvalId, projectId, kind: 'technical_plan', reason: 'Too broad.' }))).toMatchObject({ status: 'error', message });
+  });
+  it('revalidates the repositories too', async () => {
+    vi.mocked(apiSend).mockResolvedValue({ ok: true, data: {} } as never);
+    await approvePlanAction(idleState, form({ approvalId, projectId, kind: 'technical_plan' }));
+    expect(revalidatePath).toHaveBeenCalledWith('/repositories');
+  });
+});
+
 describe('rejectPlanAction', () => {
   it('validates the reason with the shared schema and keeps it', async () => {
     expect(await rejectPlanAction(idleState, form({ approvalId, projectId, reason: '   ' }))).toMatchObject({

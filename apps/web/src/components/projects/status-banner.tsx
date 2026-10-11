@@ -25,15 +25,26 @@ function byline(verb: string, at: string | null, by: { name: string } | null): R
 
 function planLink(project: ProjectDetail, manage: boolean) {
   const href = project.pendingApprovalId ? `/approvals#approval-${project.pendingApprovalId}` : '/approvals';
+  const technical = pendingKind(project) === 'technical_plan';
   return (
     <Link href={href} className={LINK}>
-      {manage ? 'Review the plan' : 'View the plan'}
+      {manage ? 'Review the' : 'View the'} {technical ? 'technical plan' : 'plan'}
     </Link>
   );
 }
 
 function hasPendingPlan(project: ProjectDetail): boolean {
   return project.pendingApprovalId !== null || project.tasks.some((task) => task.status === 'awaiting_approval');
+}
+
+/** Which plan is waiting: from the embedded approval, or (fallback) the awaiting tasks' approval kind. */
+export function pendingKind(project: ProjectDetail): 'project_plan' | 'technical_plan' {
+  return project.pendingApproval?.kind ?? project.tasks.find((task) => task.status === 'awaiting_approval')?.approvalKind ?? 'project_plan';
+}
+
+/** The technical-plan card renders on the page itself (Phase 4 ux §6.1); the banner is only its fallback. */
+export function showsTechnicalPlanCard(project: ProjectDetail): boolean {
+  return project.pendingApproval?.kind === 'technical_plan';
 }
 
 interface Banner {
@@ -55,6 +66,7 @@ function bannerFor(project: ProjectDetail, manage: boolean): Banner | null {
             {byline('Cancelled', project.cancelledAt, project.cancelledBy)}
             No task in this project will run again. Results and costs recorded before the cancel are kept below.
             {stopped ? ' If a model call was stopped mid-way, its cost isn’t known and isn’t included.' : null}
+            {project.tasks.some((task) => task.latestPullRequest?.status === 'merged') ? ' Changes merged into main before the cancel stay there.' : null}
           </>
         ),
       };
@@ -67,7 +79,11 @@ function bannerFor(project: ProjectDetail, manage: boolean): Banner | null {
       };
     case 'paused': {
       const plan = hasPendingPlan(project) ? (
-        <> A plan is also waiting for approval; approved tasks start when the project is resumed. {planLink(project, manage)}</>
+        <>
+          {' '}
+          A {pendingKind(project) === 'technical_plan' ? 'technical plan' : 'plan'} is also waiting for approval; approved tasks start when the project is
+          resumed. {planLink(project, manage)}
+        </>
       ) : null;
       if (project.pausedReason === 'org_budget_exceeded') {
         return {
@@ -110,6 +126,19 @@ function bannerFor(project: ProjectDetail, manage: boolean): Banner | null {
     case 'active': {
       if (!hasPendingPlan(project)) return null;
       const count = project.tasks.filter((task) => task.status === 'awaiting_approval').length;
+      if (pendingKind(project) === 'technical_plan') {
+        if (showsTechnicalPlanCard(project)) return null;
+        return {
+          variant: 'info',
+          title: 'Technical plan waiting for approval',
+          body: (
+            <>
+              The Engineering Team Lead’s plan has {count} engineering {count === 1 ? 'task' : 'tasks'} ready to run. No code is written until an owner or
+              admin approves it. {planLink(project, manage)}
+            </>
+          ),
+        };
+      }
       return {
         variant: 'info',
         title: 'Plan waiting for approval',

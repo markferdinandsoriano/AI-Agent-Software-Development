@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { AgentRole } from '@aico/shared';
+import type { AgentRole, TaskBlockedReason } from '@aico/shared';
 import {
   artifactRefLabel,
   backlogCountSentence,
@@ -23,6 +23,10 @@ describe('kind words', () => {
     expect(kindLabel('requirements')).toBe('Requirements');
     expect(kindLabel('backlog')).toBe('Backlog');
     expect(kindLabel('technical_plan')).toBe('Technical plan');
+    expect(kindLabel('design_spec')).toBe('Design spec');
+    expect(kindLabel('code_change')).toBe('Code change');
+    expect(kindLower('design_spec')).toBe('design spec');
+    expect(kindLower('code_change')).toBe('code change');
     expect(kindLabel('design')).toBe('design');
     expect(kindLower('technical_plan')).toBe('technical plan');
     expect(artifactRefLabel({ kind: 'backlog', version: 2 })).toBe('Backlog, version 2');
@@ -34,10 +38,10 @@ describe('kind words', () => {
 });
 
 describe('phaseForRole', () => {
-  it('names the phase a role runs in, or null for roles that run now', () => {
-    expect(phaseForRole('FRONTEND')).toBe(4);
-    expect(phaseForRole('UI_UX')).toBe(4);
-    expect(phaseForRole('BACKEND')).toBe(4);
+  it('names Phase 5 for security and QA, and null for roles that run now (UI/UX, frontend and backend run from Phase 4)', () => {
+    expect(phaseForRole('FRONTEND')).toBeNull();
+    expect(phaseForRole('UI_UX')).toBeNull();
+    expect(phaseForRole('BACKEND')).toBeNull();
     expect(phaseForRole('SECURITY')).toBe(5);
     expect(phaseForRole('QA')).toBe(5);
     expect(phaseForRole('PRODUCT_MANAGER')).toBeNull();
@@ -106,19 +110,26 @@ describe('pageCountSentence', () => {
 });
 
 describe('engineering intros', () => {
-  const t = (role: AgentRole) => ({ role });
+  const t = (role: AgentRole, blockedReason: TaskBlockedReason | null = null) => ({ role, blockedReason });
   it('words the technical plan intro and omits zero parts', () => {
     expect(engineeringTasksIntro([t('UI_UX'), t('BACKEND'), t('FRONTEND'), t('SECURITY'), t('QA')])).toBe(
-      '5 engineering tasks. None runs yet: 3 for Frontend, Backend and UI/UX run in Phase 4, and 2 for Security and QA run in Phase 5.',
+      '5 engineering tasks: 3 for UI/UX, Frontend and Backend run in this phase, and 2 for Security and QA run in Phase 5.',
     );
-    expect(engineeringTasksIntro([t('FRONTEND')])).toBe('1 engineering task. None runs yet: 1 for Frontend, Backend and UI/UX runs in Phase 4.');
-    expect(engineeringTasksIntro([t('QA'), t('QA')])).toBe('2 engineering tasks. None runs yet: 2 for Security and QA run in Phase 5.');
+    expect(engineeringTasksIntro([t('FRONTEND')])).toBe('1 engineering task: 1 for UI/UX, Frontend and Backend runs in this phase.');
+    expect(engineeringTasksIntro([t('QA'), t('QA')])).toBe('2 engineering tasks: 2 for Security and QA run in Phase 5.');
     expect(engineeringTasksIntro([])).toBe('0 engineering tasks.');
   });
-  it('words the project page intro and omits zero parts', () => {
+  it('words the project page intro (ux §7.2) and omits zero parts', () => {
     expect(projectEngineeringIntro([t('UI_UX'), t('BACKEND'), t('QA')])).toBe(
-      '3 engineering tasks proposed in the technical plan. None runs yet: 2 tasks run in Phase 4 and 1 in Phase 5.',
+      '3 engineering tasks proposed in the technical plan: 2 run in this phase and 1 in Phase 5.',
     );
-    expect(projectEngineeringIntro([t('QA')])).toBe('1 engineering task proposed in the technical plan. None runs yet: 1 task runs in Phase 5.');
+    expect(projectEngineeringIntro([t('FRONTEND')])).toBe('1 engineering task proposed in the technical plan: 1 runs in this phase.');
+    expect(projectEngineeringIntro([t('QA')])).toBe('1 engineering task proposed in the technical plan: 1 runs in Phase 5.');
+    expect(projectEngineeringIntro([])).toBe('0 engineering tasks proposed in the technical plan.');
+  });
+  it('words legacy projects (rows recorded before engineering roles ran) without "Phase 4"', () => {
+    expect(
+      projectEngineeringIntro([t('BACKEND', 'role_not_runnable_until_phase_4'), t('FRONTEND', 'role_not_runnable_until_phase_4'), t('QA', 'role_not_runnable_until_phase_5')]),
+    ).toBe('3 engineering tasks proposed in the technical plan: 2 recorded before their roles could run and 1 in Phase 5.');
   });
 });

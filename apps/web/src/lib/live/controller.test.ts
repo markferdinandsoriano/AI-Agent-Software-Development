@@ -79,10 +79,46 @@ describe('LiveEventsController', () => {
     expect(refresh).not.toHaveBeenCalled();
   });
 
-  it('refreshes once, 300 ms after the last matching event, and ignores events no page wants', async () => {
+  it('refreshes a live page once when the stream first opens, since events before the open were missed', async () => {
+    controller.subscribe({ matches: () => false, poll: true });
     controller.start();
     latest().open();
+    await vi.advanceTimersByTimeAsync(299);
+    expect(refresh).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('refreshes once when a live page subscribes after the stream already opened (the page hydrated late)', async () => {
+    controller.subscribe({ matches: () => true, poll: false });
+    controller.start();
+    latest().open();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(refresh).not.toHaveBeenCalled();
+    controller.subscribe({ matches: () => false, poll: true });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    controller.subscribe({ matches: () => false, poll: true });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not refresh on first open when only the nav badge listens', async () => {
+    controller.subscribe({ matches: () => true, poll: false });
+    controller.start();
+    latest().open();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it('refreshes once, 300 ms after the last matching event, and ignores events no page wants', async () => {
     controller.subscribe({ matches: (e) => e.projectId === PROJECT, poll: true });
+    controller.start();
+    latest().open();
+    await vi.advanceTimersByTimeAsync(300); // the first-open refresh
+    refresh.mockClear();
     latest().emit('task.status', event({ projectId: '0190a000-0000-7000-8000-0000000000ff' }));
     await vi.advanceTimersByTimeAsync(1000);
     expect(refresh).not.toHaveBeenCalled();
@@ -94,9 +130,11 @@ describe('LiveEventsController', () => {
   });
 
   it('ignores malformed frames', async () => {
+    controller.subscribe({ matches: () => true, poll: true });
     controller.start();
     latest().open();
-    controller.subscribe({ matches: () => true, poll: true });
+    await vi.advanceTimersByTimeAsync(300); // the first-open refresh
+    refresh.mockClear();
     latest().emit('task.status', { nope: true });
     await vi.advanceTimersByTimeAsync(1000);
     expect(refresh).not.toHaveBeenCalled();
@@ -143,9 +181,11 @@ describe('LiveEventsController', () => {
   });
 
   it('never polls while the stream is healthy', async () => {
+    controller.subscribe({ matches: () => true, poll: true });
     controller.start();
     latest().open();
-    controller.subscribe({ matches: () => true, poll: true });
+    await vi.advanceTimersByTimeAsync(300); // the first-open refresh
+    refresh.mockClear();
     await vi.advanceTimersByTimeAsync(120_000);
     expect(refresh).not.toHaveBeenCalled();
   });

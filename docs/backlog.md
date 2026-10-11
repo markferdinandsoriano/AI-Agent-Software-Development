@@ -34,6 +34,7 @@ Monorepo, shared contract, PostgreSQL and Prisma with integrity constraints, ses
 - ~~Project detail payload and 3 s polling~~ — done in Phase 2B (SSE via LISTEN/NOTIFY, outputs on demand).
 - ~~`createMany` for delegated tasks~~ — done in Phase 2B.
 - Re-probe the `claude` CLI on every upgrade to confirm user memory (`~/.claude/CLAUDE.md`) stays out of agent prompts (ADR 0007).
+- Load agent skill links during agent execution: fetch and snapshot the linked SKILL.md at run time, with SSRF protections and size limits. Today links are stored and shown only.
 
 ## Phase 2B follow-ups
 - SSE has no replay; pages refetch on reconnect. Add replay (event ids backed by a table) only if a consumer needs history.
@@ -64,8 +65,21 @@ Monorepo, shared contract, PostgreSQL and Prisma with integrity constraints, ses
 ## Phase 3: Autonomous Project Planning
 Business Analyst, Product Manager and Engineering Lead workflows; requirements specification, prioritized backlog, epics and tasks with acceptance criteria, technical plan, dependency tracking; artifacts in object storage; Artifacts page.
 
+## Phase 4 follow-ups
+- A task blocked `no_eligible_agent` is not reassigned when an agent of its role is registered later; retry needs an assignee (the analysis's future work).
+- Cancelling a project closes the open pull requests of its non-running tasks in the database only; on GitHub those (crash leftovers) stay open until the next attempt supersedes them or someone closes them.
+- Install has registry network (`npm ci --ignore-scripts`): a registry mirror or a vendored cache would remove it (ADR 0010).
+- Coding runs are slow and costly compared to planning; measure the manual real run (cost, duration) and consider per-project caps.
+- Bare repositories under `WORKER_GIT_REPOS_DIR` are never deleted; add retention with project deletion when that exists.
+- The project detail carries the full pending technical_plan payload (about 60 KB typical, bounded near 1 MB by 40 tasks): move it to `GET /approvals/:id` and send only the approval id and kind with the project.
+- Shared npm caches under `WORKER_NPM_CACHE_DIR` (one per lockfile) are never pruned.
+
 ## Phase 4: Autonomous Engineering
 Isolated execution sandboxes; GitHub App integration (repositories, branches, pushes, PRs, CI status, branch protection); frontend and backend coding agents; build and test execution; Repositories page.
+
+## Phase 4 code-review follow-ups
+- `findTaskCommit` scans only the newest 500 commits on `main`; with the local driver a retry after more than 500 later merges would rerun an already merged task. Theoretical today (retries follow within minutes).
+- `escapeForGitHub` backslash-escapes characters in PR titles that GitHub then renders literally (cosmetic).
 
 ## Phase 5: Security and Quality Assurance
 Security and QA agents; dependency, secret and static scanning; test plan generation and execution; defect creation and remediation loops with retry limits; PR quality gates.

@@ -68,7 +68,13 @@ export function TaskOutputDisclosure({ projectId, task, delegatedTasks }: { proj
             Try again
           </Button>
         ) : load.state === 'loaded' ? (
-          <TaskOutput outputSchemaId={load.outputSchemaId} output={load.output} delegatedTasks={delegatedTasks} artifacts={task.artifacts} />
+          <TaskOutput
+            outputSchemaId={load.outputSchemaId}
+            output={load.output}
+            delegatedTasks={delegatedTasks}
+            artifacts={task.artifacts}
+            pullRequest={task.latestPullRequest}
+          />
         ) : null}
       </div>
     </div>

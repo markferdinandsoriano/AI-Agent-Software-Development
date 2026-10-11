@@ -1,12 +1,14 @@
 import { expect, type Page, test } from '@playwright/test';
 import {
-  CHAIN_COST,
+  approveTechnicalPlan,
+  ENGINEERING_CHAIN_COST,
   expectAccessible,
   invitationLink,
   liveRegion,
   mainNav,
   PASSWORD,
   registerAgent,
+  registerEngineeringTeam,
   registerPlanningTeam,
   signUp,
   submitProject,
@@ -21,7 +23,7 @@ async function useDarkTheme(page: Page) {
 }
 
 test('owner submits a brief, approves the CEO’s plan and watches the planning team complete it (fake transport)', async ({ page }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(240_000);
   await signUp(page, { name: 'Olive Owner', email: uniqueEmail('owner'), company: 'Projects Co' });
 
   await mainNav(page).getByRole('link', { name: 'Projects', exact: true }).click();
@@ -43,6 +45,7 @@ test('owner submits a brief, approves the CEO’s plan and watches the planning 
   await expect(page.getByLabel(/^Brief/)).toHaveValue('A brief with nobody to take it.');
 
   await registerPlanningTeam(page);
+  await registerEngineeringTeam(page);
 
   await page.goto('/projects/new');
   await expect(page.getByText('Chief Executive (CEO) will receive this brief. Daily cost limit: $1.00.')).toBeVisible();
@@ -75,15 +78,19 @@ test('owner submits a brief, approves the CEO’s plan and watches the planning 
 
   await page.getByRole('link', { name: 'Spring launch' }).first().click();
   await expect(page.getByRole('heading', { level: 1, name: 'Spring launch' })).toBeVisible();
+  await approveTechnicalPlan(page, 'Spring launch');
   await waitForProjectToFinish(page);
   const live = liveRegion(page);
   await expect(live).toContainText('Project completed.');
-  const outcome = page.getByRole('note').filter({ hasText: 'Completed. The planning documents are saved, and 6 tasks are waiting for roles that run in Phase 4 or 5' });
+  const outcome = page.getByRole('note').filter({
+    hasText: 'Completed. 2 pull requests merged into main. 3 tasks are waiting for roles that run in Phase 5; they’re listed below as blocked.',
+  });
+  await expect(outcome.getByRole('link', { name: 'Open the repository' })).toBeVisible();
   await expect(outcome).toBeVisible();
   await expect(outcome.getByRole('link', { name: 'View this project’s artifacts' })).toBeVisible();
 
   const totals = page.getByRole('region', { name: 'Cost and usage' });
-  await expect(totals).toContainText(CHAIN_COST);
+  await expect(totals).toContainText(ENGINEERING_CHAIN_COST);
   await expect(totals).toContainText('Test transport');
 
   const ceoTask = page.getByRole('article', { name: 'Spring launch' });
@@ -103,10 +110,10 @@ test('owner submits a brief, approves the CEO’s plan and watches the planning 
   await baTask.getByText('Functional requirements (2)').click();
   await expect(baTask).toContainText('The system stores each submitted brief.');
 
-  const webTask = page.getByRole('article', { name: 'Build the web app' });
-  await expect(webTask).toContainText('Blocked');
-  await expect(webTask.getByRole('note')).toContainText('Frontend Developer agents don’t run yet.');
-  await expect(webTask.getByRole('note')).toContainText('Frontend Developer tasks start in Phase 4.');
+  const auditTask = page.getByRole('article', { name: 'Audit the release' });
+  await expect(auditTask).toContainText('Blocked');
+  await expect(auditTask.getByRole('note')).toContainText('Security Engineer agents don’t run yet.');
+  await expect(auditTask.getByRole('note')).toContainText('Security Engineer tasks start in Phase 5.');
 
   // The dependency link moves focus to the task it names.
   const pmTask = page.getByRole('article', { name: 'Plan the backlog' });
@@ -129,7 +136,7 @@ test('owner submits a brief, approves the CEO’s plan and watches the planning 
   await page.goto('/projects');
   const row = page.getByRole('row', { name: /Spring launch/ });
   await expect(row).toContainText('Completed');
-  await expect(row).toContainText(CHAIN_COST);
+  await expect(row).toContainText(ENGINEERING_CHAIN_COST);
   await expectAccessible(page);
   await page.goto('/projects/new');
   await expectAccessible(page);

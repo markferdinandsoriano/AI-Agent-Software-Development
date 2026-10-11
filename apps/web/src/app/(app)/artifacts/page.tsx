@@ -21,7 +21,7 @@ export const metadata: Metadata = { title: 'Artifacts' };
 
 const TITLE = 'Artifacts';
 const DESCRIPTION =
-  'Documents written by your planning agents: requirements, backlogs and technical plans. Each one is a fixed version you can read and download.';
+  'Documents written by your agents: requirements, backlogs and technical plans, design specs, and summaries of code changes. Each one is a fixed version you can read and download.';
 const LINK = 'underline underline-offset-4';
 
 type Props = { searchParams: Promise<{ projectId?: string; kind?: string; cursor?: string }> };
@@ -69,8 +69,8 @@ export default async function ArtifactsPage({ searchParams }: Props) {
           title="No artifacts yet"
           description={
             manage
-              ? 'Artifacts appear when the Business Analyst, Product Manager and Engineering Team Lead finish their planning tasks. Start a project and approve the CEO’s plan to begin.'
-              : 'Artifacts appear when planning agents finish their work on a project.'
+              ? 'Artifacts appear when agents finish their work: planning documents first, then design specs and code-change summaries. Start a project and approve its plans to begin.'
+              : 'Artifacts appear when agents finish their work on a project.'
           }
           action={
             manage ? (

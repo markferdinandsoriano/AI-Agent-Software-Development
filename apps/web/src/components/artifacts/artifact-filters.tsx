@@ -19,6 +19,8 @@ export function ArtifactFilters({ projects, projectId, kind }: { projects: Optio
         <option value="requirements">Requirements</option>
         <option value="backlog">Backlog</option>
         <option value="technical_plan">Technical plan</option>
+        <option value="design_spec">Design spec</option>
+        <option value="code_change">Code change</option>
       </FilterSelect>
       {projectId || kind ? (
         <Link href="/artifacts" className="py-2 text-sm underline underline-offset-4">

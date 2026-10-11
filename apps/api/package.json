@@ -32,7 +32,10 @@
   "devDependencies": {
     "@aico/agent-runtime": "workspace:*",
     "@aico/config": "workspace:*",
+    "@aico/execution-sandbox": "workspace:*",
+    "@aico/git-provider": "workspace:*",
     "@aico/observability": "workspace:*",
+    "@aico/test-support": "workspace:*",
     "@types/node": "24.19.1",
     "tsup": "8.5.1",
     "tsx": "4.23.15",

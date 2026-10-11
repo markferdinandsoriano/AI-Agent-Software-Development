@@ -11,6 +11,7 @@ import {
   validateAgentOutput,
 } from '@aico/agent-runtime';
 import { type ArtifactStore, ArtifactStoreError, artifactStorageKey, uuidv7 } from '@aico/artifact-store';
+import { describeTemplate, type ProjectTemplateSummary } from '@aico/git-provider';
 import { Prisma, type PrismaClient } from '@aico/database';
 import { type Logger, newTraceId, runLogger } from '@aico/observability';
 import {
@@ -24,6 +25,8 @@ import {
   artifactStableIds,
   blockedReasonForRole,
   type CeoDelegationOutput,
+  codeChangeArtifactSchema,
+  isCodingRole,
   type EngineeringLeadTechnicalPlanOutput,
   type OutputAcceptanceContext,
   AUDIT_ACTIONS,
@@ -34,6 +37,7 @@ import {
   taskIdempotencyKey,
 } from '@aico/shared';
 import { backoffMs } from './backoff.ts';
+import { type CodingOutcome, type EngineeringOptions, EngineeringPipeline } from './engineering.ts';
 import { type HeartbeatResult, HeartbeatPolicy } from './heartbeat.ts';
 import { checkPostCall, checkPreCall, effectiveDailyLimit, orgLimitReached, runBudgetUsd } from './budget.ts';
 import {
@@ -84,16 +88,29 @@ export interface OrchestratorOptions {
    * call took 194 s on haiku.
    */
   planningRunTimeoutMs?: number;
+  /** Whole-run deadline of a FRONTEND or BACKEND coding run (default 3600 s), including checks and merge. */
+  codingRunTimeoutMs?: number;
+  /**
+   * Git provider, sandbox and workspaces for coding runs (Phase 4). Without it, a FRONTEND or BACKEND run fails at once
+   * (`tool_error`, not retryable): the worker is not configured for engineering.
+   */
+  engineering?: EngineeringOptions;
   /** Transport cap for agents without a daily limit (A-6). */
   defaultRunBudgetUsd?: string;
   /** Daily limit applied to agents without their own (WORKER_DEFAULT_DAILY_LIMIT_USD); null disables it. */
   defaultDailyLimitUsd?: string | null;
+  /**
+   * The project template directory, described to Engineering Lead and coding runs (`inputs.projectTemplate`). Default:
+   * the template next to @aico/git-provider's sources; a bundled worker passes it explicitly.
+   */
+  projectTemplateDir?: string;
 }
 
 export const DEFAULT_LEASE_MS = 120_000;
 export const DEFAULT_HEARTBEAT_MS = 30_000;
 export const DEFAULT_RUN_TIMEOUT_MS = 300_000;
 export const DEFAULT_PLANNING_RUN_TIMEOUT_MS = 900_000;
+export const DEFAULT_CODING_RUN_TIMEOUT_MS = 3_600_000;
 /** Re-exported from @aico/shared (A-7: the API reports the same default limit the worker enforces). */
 export { DEFAULT_DAILY_LIMIT_USD, DEFAULT_RUN_BUDGET_USD };
 /**
@@ -139,6 +156,8 @@ export interface StartedRun {
   organizationId: string;
   projectId: string;
   taskId: string;
+  /** The run's attempt number (unique per task). */
+  attempt: number;
   agentId: string;
   agentConfigVersionId: string;
   role: AgentRole;
@@ -165,6 +184,8 @@ export interface ExecutedRun {
    * budget_exceeded (max_tokens_per_run) with no model call, and the agent is suspended like after an over-limit call.
    */
   preflightBudget: { estimatedTokens: number } | null;
+  /** Coding runs: the pull request, the merge and the failure detail (Phase 4). */
+  engineering?: CodingOutcome;
 }
 
 export type StartOutcome = StartedRun | { kind: 'finished' | 'skipped' | 'lost' | 'deferred' | 'cancelled' };
@@ -196,8 +217,12 @@ export class Orchestrator {
   private readonly heartbeatMs: number;
   private readonly runTimeoutMs: number;
   private readonly planningRunTimeoutMs: number;
+  private readonly codingRunTimeoutMs: number;
+  /** Null when the worker is not configured for coding runs. */
+  readonly engineering: EngineeringPipeline | null;
   private readonly defaultRunBudgetUsd: string;
   private readonly defaultDailyLimitUsd: string | null;
+  private projectTemplateSummary: ProjectTemplateSummary | null | undefined;
 
   constructor(options: OrchestratorOptions) {
     this.options = options;
@@ -210,8 +235,23 @@ export class Orchestrator {
     this.heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
     this.runTimeoutMs = options.runTimeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
     this.planningRunTimeoutMs = options.planningRunTimeoutMs ?? DEFAULT_PLANNING_RUN_TIMEOUT_MS;
+    this.codingRunTimeoutMs = options.codingRunTimeoutMs ?? DEFAULT_CODING_RUN_TIMEOUT_MS;
+    this.engineering = options.engineering ? new EngineeringPipeline(options.prisma, options.artifactStore, options.logger, options.engineering) : null;
     this.defaultRunBudgetUsd = options.defaultRunBudgetUsd ?? DEFAULT_RUN_BUDGET_USD;
     this.defaultDailyLimitUsd = options.defaultDailyLimitUsd === undefined ? DEFAULT_DAILY_LIMIT_USD : options.defaultDailyLimitUsd;
+  }
+
+  /** The template description (read once); null, with a warning, when the template cannot be read. */
+  private projectTemplate(): ProjectTemplateSummary | null {
+    if (this.projectTemplateSummary === undefined) {
+      try {
+        this.projectTemplateSummary = describeTemplate(this.options.projectTemplateDir);
+      } catch (error) {
+        this.logger.warn({ err: error instanceof Error ? error.message : String(error) }, 'Project template unreadable; runs get no template description');
+        this.projectTemplateSummary = null;
+      }
+    }
+    return this.projectTemplateSummary;
   }
 
   withWorkerId(workerId: string): Orchestrator {
@@ -276,9 +316,13 @@ export class Orchestrator {
     return this.completeRun(job, started, executed);
   }
 
-  /** The run deadline for a role: PM and Eng Lead runs get the longer planning deadline. */
+  /**
+   * The run deadline for a role: PM, Eng Lead and UI/UX runs get the longer planning deadline; FRONTEND and BACKEND the
+   * coding deadline (their model calls, checks and merge, REQ-23).
+   */
   runTimeoutMsFor(role: AgentRole): number {
-    return role === 'PRODUCT_MANAGER' || role === 'ENGINEERING_LEAD' ? this.planningRunTimeoutMs : this.runTimeoutMs;
+    if (isCodingRole(role)) return this.codingRunTimeoutMs;
+    return role === 'PRODUCT_MANAGER' || role === 'ENGINEERING_LEAD' || role === 'UI_UX' ? this.planningRunTimeoutMs : this.runTimeoutMs;
   }
 
   /**
@@ -306,6 +350,41 @@ export class Orchestrator {
         };
       }
     }
+    if (isCodingRole(started.role)) {
+      if (!this.engineering) {
+        return {
+          result: {
+            status: 'failed',
+            failure: { category: 'tool_error', message: 'This worker is not configured for engineering runs (git provider and sandbox).', retryable: false },
+            calls: [],
+            events: [],
+            costUnknown: false,
+          },
+          acceptanceContext,
+          preflightBudget: null,
+        };
+      }
+      const { result, outcome } = await this.engineering.run(
+        {
+          runId: started.runId,
+          traceId: started.traceId,
+          organizationId: started.organizationId,
+          projectId: started.projectId,
+          taskId: started.taskId,
+          attempt: started.attempt,
+          role: started.role,
+          model: started.model,
+          systemInstructions: started.systemInstructions,
+          budgetUsd: started.budgetUsd,
+          handoff: loaded.handoff,
+          acceptanceContext,
+          timeoutMs: this.runTimeoutMsFor(started.role),
+        },
+        this.transport,
+        signal,
+      );
+      return { result, acceptanceContext, preflightBudget: null, engineering: outcome };
+    }
     const result = await runAgentTask({
       handoff: loaded.handoff,
       acceptanceContext: loaded.acceptanceContext,
@@ -323,7 +402,9 @@ export class Orchestrator {
   private async loadInputs(
     started: StartedRun,
   ): Promise<{ ok: true; handoff: TaskHandoff; acceptanceContext: OutputAcceptanceContext } | { ok: false; result: AgentRunResult }> {
-    const citesInputs = started.role === 'PRODUCT_MANAGER' || started.role === 'ENGINEERING_LEAD';
+    const citesInputs = started.role === 'PRODUCT_MANAGER' || started.role === 'ENGINEERING_LEAD' || started.role === 'UI_UX';
+    // Coding runs get no context here: their tests rule (with acceptance criteria, name a test unless the change is
+    // documentation only) needs the real diff, so the engineering pipeline applies it after collecting the change (R-3).
     if (started.inputArtifacts.length === 0) {
       return { ok: true, handoff: started.handoff, acceptanceContext: citesInputs ? { referenceIds: [] } : {} };
     }
@@ -531,7 +612,9 @@ export class Orchestrator {
         return { kind: 'finished' as const };
       }
 
-      const run = await tx.agentRun.create({ data: { ...runBase, status: 'running', startedAt: now } });
+      const run = await tx.agentRun.create({
+        data: { ...runBase, status: 'running', startedAt: now, runTimeoutSeconds: Math.round(this.runTimeoutMsFor(task.assigneeRole) / 1000) },
+      });
       await transitionTask(tx, task.id, 'queued', 'running', { attempts: attempt });
       const budgetUsd = runBudgetUsd({
         spentTodayUsd: spent,
@@ -566,6 +649,7 @@ export class Orchestrator {
         organizationId: task.organizationId,
         projectId: task.projectId,
         taskId: task.id,
+        attempt,
         agentId: agent.id,
         agentConfigVersionId: config.id,
         role: task.assigneeRole,
@@ -594,7 +678,7 @@ export class Orchestrator {
   ): Promise<{ handoff: TaskHandoff; inputArtifacts: InputArtifactRef[] }> {
     const { task } = input;
     const parent = task.parentTaskId
-      ? await tx.task.findUnique({ where: { id: task.parentTaskId }, select: { output: true } })
+      ? await tx.task.findUnique({ where: { id: task.parentTaskId }, select: { output: true, assigneeRole: true } })
       : null;
     const dependencies = await tx.taskDependency.findMany({
       where: { taskId: task.id, dependsOn: { status: 'succeeded' } },
@@ -614,13 +698,40 @@ export class Orchestrator {
       },
       orderBy: { dependsOnTaskId: 'asc' },
     });
-    const ceoSummary = (parent?.output as Partial<CeoDelegationOutput> | null)?.summary;
-    const summary = [`Project "${task.project.name}".`, ceoSummary ? `CEO plan: ${ceoSummary}` : 'You are the first agent on this project.'].join(' ');
+    // Engineering tasks are children of the Eng Lead task: its summary is the technical plan's (REQ-7).
+    const parentSummary = (parent?.output as { summary?: unknown } | null)?.summary;
+    const parentLabel = parent?.assigneeRole === 'ENGINEERING_LEAD' ? 'Technical plan' : 'CEO plan';
+    const summary = [
+      `Project "${task.project.name}".`,
+      typeof parentSummary === 'string' ? `${parentLabel}: ${parentSummary}` : 'You are the first agent on this project.',
+    ].join(' ');
     const requiredInputs: Record<string, unknown> = task.parentTaskId === null ? {} : { projectBrief: task.project.brief };
+    // What the repository already has and which paths agents cannot change: the Eng Lead plans no scaffolding of it,
+    // coding agents work inside it.
+    if (task.assigneeRole === 'ENGINEERING_LEAD' || task.assigneeRole === 'FRONTEND' || task.assigneeRole === 'BACKEND') {
+      const template = this.projectTemplate();
+      if (template) requiredInputs.projectTemplate = template;
+    }
     // REQ-9: refs only here (inside the transaction); content is loaded through the store after commit. A dependency
     // with an artifact is passed only as that artifact, never also as its raw output.
-    const inputArtifacts: InputArtifactRef[] = dependencies
-      .flatMap((d) => d.dependsOn.artifacts)
+    // Engineering runs (REQ-6, REQ-7) also get the parent's latest technical plan, and UI/UX the project's latest backlog.
+    const artifactSelect = { id: true, kind: true, version: true, title: true, schemaId: true, storageKey: true, sha256: true, sizeBytes: true } as const;
+    const extra = [];
+    if (parent?.assigneeRole === 'ENGINEERING_LEAD' && task.parentTaskId) {
+      const plan = await tx.artifact.findFirst({ where: { taskId: task.parentTaskId, kind: 'technical_plan' }, orderBy: { version: 'desc' }, select: artifactSelect });
+      if (plan) extra.push(plan);
+    }
+    if (task.assigneeRole === 'UI_UX') {
+      const backlog = await tx.artifact.findFirst({
+        where: { projectId: task.projectId, organizationId: task.organizationId, kind: 'backlog' },
+        orderBy: { id: 'desc' },
+        select: artifactSelect,
+      });
+      if (backlog) extra.push(backlog);
+    }
+    const seen = new Set<string>();
+    const inputArtifacts: InputArtifactRef[] = [...dependencies.flatMap((d) => d.dependsOn.artifacts), ...extra]
+      .filter((a) => !seen.has(a.id) && seen.add(a.id))
       .map((a) => ({
         artifactId: a.id,
         kind: a.kind,
@@ -674,8 +785,8 @@ export class Orchestrator {
    */
   async completeRun(job: ClaimedJob, started: StartedRun, executed: ExecutedRun): Promise<ProcessOutcome> {
     const { result } = executed;
-    const { result: checked, stored } = await this.prepareAcceptance(started, result, executed.acceptanceContext);
-    const outcome = await this.recordCompletion(job, started, checked, stored, executed.preflightBudget);
+    const { result: checked, stored } = await this.prepareAcceptance(started, result, executed.acceptanceContext, executed.engineering);
+    const outcome = await this.recordCompletion(job, started, checked, stored, executed.preflightBudget, executed.engineering);
     if (result.calls.length > 0) await this.enforceOrganizationLimit(started.organizationId, result);
     return outcome;
   }
@@ -691,6 +802,7 @@ export class Orchestrator {
     started: StartedRun,
     result: AgentRunResult,
     acceptanceContext: OutputAcceptanceContext,
+    engineering?: CodingOutcome,
   ): Promise<{ result: AgentRunResult; stored: StoredArtifact | null }> {
     if (result.status !== 'succeeded') return { result, stored: null };
     const schemaId = started.handoff.expectedOutput.schemaId;
@@ -714,10 +826,30 @@ export class Orchestrator {
     }
     const kind = artifactKindForSchema(schemaId);
     if (!kind) return { result: { ...result, output: check.value }, stored: null };
+    // A code change is stored with the orchestrator's delivery record (merged pull request, diff stats); a coding run
+    // reports success only once its pull request is merged.
+    let content: unknown = check.value;
+    if (kind === 'code_change') {
+      const merged = engineering?.merged;
+      const parsed = merged
+        ? codeChangeArtifactSchema.safeParse({
+            ...(check.value as object),
+            delivery: { pullRequestNumber: merged.number, branch: merged.branch, mergedSha: merged.sha, files: merged.diffStats },
+          })
+        : null;
+      if (!parsed?.success) {
+        log.error({ taskId: started.taskId }, 'A coding run succeeded without a recorded merge');
+        return {
+          result: { ...result, status: 'failed', output: undefined, failure: { category: 'tool_error', message: 'The change was not merged.', retryable: true } },
+          stored: null,
+        };
+      }
+      content = parsed.data;
+    }
     const artifactId = uuidv7();
     const storageKey = artifactStorageKey({ organizationId: started.organizationId, projectId: started.projectId, artifactId });
     try {
-      const { sha256, size } = await this.artifactStore.put(storageKey, Buffer.from(JSON.stringify(check.value), 'utf8'));
+      const { sha256, size } = await this.artifactStore.put(storageKey, Buffer.from(JSON.stringify(content), 'utf8'));
       return {
         result: { ...result, output: check.value },
         stored: { artifactId, kind, schemaId, schemaVersion: AGENT_OUTPUT_SCHEMAS[schemaId].version, storageKey, sha256, sizeBytes: size },
@@ -742,6 +874,7 @@ export class Orchestrator {
     result: AgentRunResult,
     stored: StoredArtifact | null,
     preflightBudget: ExecutedRun['preflightBudget'],
+    engineering?: CodingOutcome,
   ): Promise<ProcessOutcome> {
     const log = runLogger(this.logger, { organizationId: started.organizationId, runId: started.runId, traceId: started.traceId });
     const outcome = await this.prisma.$transaction(async (tx): Promise<ProcessOutcome> => {
@@ -774,8 +907,15 @@ export class Orchestrator {
 
       const task = await tx.task.findUniqueOrThrow({ where: { id: started.taskId } });
       const run = await tx.agentRun.findUniqueOrThrow({ where: { id: started.runId } });
+      const engineeringData: Prisma.AgentRunUpdateInput = engineering
+        ? {
+            failureDetail: result.status === 'succeeded' ? null : engineering.failureDetail,
+            guardrailReasons: (result.status === 'succeeded' ? [] : engineering.guardrailReasons) as unknown as Prisma.InputJsonValue,
+            failedStep: result.status === 'succeeded' ? null : engineering.failedStep,
+          }
+        : {};
       const finishRun = (data: Prisma.AgentRunUpdateInput) =>
-        tx.agentRun.update({ where: { id: started.runId }, data: { finishedAt: new Date(), costUnknown: result.costUnknown, ...data } });
+        tx.agentRun.update({ where: { id: started.runId }, data: { finishedAt: new Date(), costUnknown: result.costUnknown, ...engineeringData, ...data } });
       const finished = (payload: Record<string, unknown>) => writeEvents(tx, eventCtx, [{ type: 'run.finished', payload }]);
       const resolve = () => resolveProject(tx, { projectId: started.projectId, queue: this.queue });
 
@@ -814,7 +954,10 @@ export class Orchestrator {
       // cancelled project is not accepted, even if valid (A-9); its cost is recorded above and the agent budget
       // still applies.
       const project = await tx.project.findUniqueOrThrow({ where: { id: started.projectId }, select: { status: true } });
-      if (project.status === 'cancelling' || project.status === 'cancelled') {
+      // A coding run whose pull request was merged is accepted even for a cancelling project: the merge is the truth
+      // and is never undone (REQ-24); the project still becomes cancelled once nothing runs.
+      const mergedTruth = result.status === 'succeeded' && engineering?.merged != null;
+      if ((project.status === 'cancelling' || project.status === 'cancelled') && !mergedTruth) {
         await finishRun({
           status: 'cancelled',
           failureCategory: 'cancelled_by_owner',
@@ -888,12 +1031,14 @@ export class Orchestrator {
           ]);
         }
         if (started.role === 'ENGINEERING_LEAD') {
+          if (!stored) throw new Error('An Engineering Lead output is always stored as a technical_plan artifact');
           await createEngineeringTasks(tx, {
             organizationId: started.organizationId,
             projectId: started.projectId,
             parentTaskId: task.id,
             engineeringLeadAgentId: started.agentId,
             output: result.output as EngineeringLeadTechnicalPlanOutput,
+            technicalPlanArtifactId: stored.artifactId,
           });
         }
         if (started.role === 'CEO') {
@@ -988,6 +1133,7 @@ export class Orchestrator {
   async reapExpiredLeases(limit = 20): Promise<number> {
     let reaped = 0;
     for (const jobId of await expiredLeaseJobIds(this.prisma, this.queue, limit)) {
+      const abandoned: string[] = [];
       const done = await this.prisma.$transaction(async (tx) => {
         const locked = await lockJob(tx, jobId);
         if (!locked || locked.status !== 'leased' || !locked.expired) return false;
@@ -1001,6 +1147,7 @@ export class Orchestrator {
         await lockProject(tx, task.projectId);
         const project = await tx.project.findUniqueOrThrow({ where: { id: task.projectId }, select: { status: true } });
         const stale = await tx.agentRun.findMany({ where: { taskId: task.id, status: 'running' } });
+        abandoned.push(...stale.map((run) => run.id));
         if (project.status === 'cancelling' || project.status === 'cancelled') {
           // The worker died while the owner was cancelling: finish the cancel (E9).
           for (const run of stale) {
@@ -1047,6 +1194,8 @@ export class Orchestrator {
       if (done) {
         reaped++;
         this.logger.warn({ jobId }, 'Reclaimed a job whose lease expired');
+        // The stopped worker's workspace, git dir and containers for those runs (QA-1), after the commit.
+        for (const runId of abandoned) await this.engineering?.cleanupRun(runId);
       }
     }
     return reaped;

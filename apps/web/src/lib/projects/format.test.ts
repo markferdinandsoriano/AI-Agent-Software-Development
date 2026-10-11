@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { GUARDRAIL_LIMITS, RUN_FAILURE_DETAILS } from '@aico/shared';
 import {
   failureExplanation,
   formatDuration,
@@ -120,6 +121,104 @@ describe('failureExplanation', () => {
   });
 });
 
+describe('failureExplanation: engineering runs (Phase 4 ux §9)', () => {
+  const run = (failureDetail: string | null, extra: Record<string, unknown> = {}) => ({
+    status: 'failed',
+    failureCategory: 'tool_error',
+    failureMessage: null as string | null,
+    failureDetail,
+    guardrailReasons: [] as { code: string; path?: string }[],
+    runTimeoutSeconds: 3600,
+    failedStep: null as string | null,
+    ...extra,
+  });
+  const queued = { latest: true, taskStatus: 'queued', attempts: 1, maxAttempts: 3, manage: true, role: 'BACKEND' as const };
+  const failed = { ...queued, taskStatus: 'failed', attempts: 3 };
+  it('explains a guardrail rejection with its reasons', () => {
+    expect(
+      failureExplanation(run('guardrail_rejected', { failureCategory: 'validation_error', guardrailReasons: [{ code: 'protected_path', path: '.github/ci.yml' }, { code: 'too_many_files' }], failureMessage: 'The change broke the change rules.' }), queued),
+    ).toBe(
+      'Why it failed: The agent’s change was rejected before it was committed, even after one correction: it changed a protected file (.github/ci.yml). Agents can’t change CI, dependency or agent-configuration files; it changed more than 60 files. Nothing was pushed, so main is unchanged. Retrying runs the task again from the latest main. Details: The change broke the change rules.',
+    );
+  });
+  it('names the failed step and what happens next, for owners and viewers', () => {
+    const message = "Build failed (exit code 2) on the agent's change, also after the correction.";
+    expect(failureExplanation(run('checks_failed', { failureMessage: message, failedStep: 'build' }), queued)).toBe(
+      `Why it failed: Build failed on the agent’s change, and failed again after one correction. Nothing was merged. The task runs again automatically (attempt 2 of 3). Details: ${message}`,
+    );
+    // The step comes from the contract's `failedStep`, never from the message text.
+    expect(failureExplanation(run('checks_failed', { failureMessage: 'Build failed on the agent.', failedStep: 'test' }), failed)).toBe(
+      'Why it failed: Test failed on the agent’s change, and failed again after one correction. Nothing was merged. No attempts are left. An owner or admin can retry the task. Details: Build failed on the agent.',
+    );
+    expect(failureExplanation(run('checks_failed', { failureMessage: null, failedStep: null }), { ...failed, manage: false })).toBe(
+      'Why it failed: A check failed on the agent’s change, and failed again after one correction. Nothing was merged. No attempts are left.',
+    );
+    expect(failureExplanation(run('check_infrastructure', { failureMessage: 'Install could not run in the sandbox.', failedStep: 'install' }))).toBe(
+      'Why it failed: Install couldn’t run (the package registry or container runtime was unavailable). Nothing was merged. Details: Install could not run in the sandbox.',
+    );
+  });
+  it('uses the conflict form of the retry tail', () => {
+    expect(failureExplanation(run('merge_conflict'), queued)).toBe(
+      'Why it failed: The change conflicted with work merged into main while this task ran, so its pull request was closed. It runs again from the latest main as a new attempt.',
+    );
+    expect(failureExplanation(run('merge_conflict'), failed)).toBe(
+      'Why it failed: The change conflicted with work merged into main while this task ran, so its pull request was closed. No attempts are left, so the task failed.',
+    );
+  });
+  it('words provider and sandbox failures, the not-retryable ones without a tail', () => {
+    expect(failureExplanation(run('provider_unavailable'), queued)).toContain('The Git provider didn’t respond or asked to slow down. Nothing was merged. The task runs again');
+    expect(failureExplanation(run('provider_refused'), queued)).toBe(
+      'Why it failed: GitHub refused the worker’s access: the token is missing, expired, or lacks permission for this repository. An operator must fix the worker’s GitHub token; retrying before then fails the same way.',
+    );
+    expect(failureExplanation(run('repository_not_adopted'), queued)).toBe(
+      'Why it failed: A repository with this name already exists and wasn’t created by AI Company, so it wasn’t used. Rename or remove it, then retry.',
+    );
+    expect(failureExplanation(run('provider_not_found'))).toContain('GitHub couldn’t find the repository or the owner set for the worker.');
+    expect(failureExplanation(run('branch_protection_unavailable'))).toContain('GitHub wouldn’t apply branch protection');
+    expect(failureExplanation(run('sandbox_unavailable'), { ...queued, latest: false })).toBe(
+      'Why it failed: The isolated container for checks couldn’t start on the worker. Nothing was merged.',
+    );
+  });
+  it('explains a provider mismatch without a retry tail, because retrying fails the same way (CR-3)', () => {
+    const text =
+      'Why it failed: This project’s repository was created with a different Git provider than the worker now uses. Switch the worker back to that provider, or ask an admin to move the repository.';
+    expect(failureExplanation(run('provider_mismatch'), queued)).toBe(text);
+    expect(failureExplanation(run('provider_mismatch'), failed)).toBe(text);
+  });
+  it('has its own text for every failure detail in the contract', () => {
+    const fallback = failureExplanation(run(null));
+    for (const detail of RUN_FAILURE_DETAILS) {
+      const text = failureExplanation(run(detail, { failureCategory: 'validation_error' }));
+      expect(text, detail).not.toBe(fallback);
+      expect(text, detail).not.toBe(failureExplanation(run(null, { failureCategory: 'validation_error' })));
+    }
+  });
+  it('words the guardrail limits from the shared contract', () => {
+    const reasons = [{ code: 'file_too_large', path: 'big.bin' }, { code: 'too_many_files' }, { code: 'diff_too_large' }];
+    expect(failureExplanation(run('guardrail_rejected', { failureCategory: 'validation_error', guardrailReasons: reasons }))).toContain(
+      `a file is over 1 MB (big.bin); it changed more than ${GUARDRAIL_LIMITS.maxFiles} files; it changed more than 400 KB in total.`,
+    );
+  });
+  it('falls back to the category text for engineering runs without a detail', () => {
+    expect(failureExplanation(run(null))).toBe(
+      'Why it failed: A step outside the model failed: preparing the workspace, running checks, or talking to the Git provider.',
+    );
+    expect(failureExplanation(run(null, { failureCategory: 'validation_error' }), queued)).toBe(
+      'Why it failed: The agent’s change didn’t pass the change rules or the required format, even after one correction.',
+    );
+    expect(failureExplanation(run(null, { status: 'timed_out', failureCategory: 'timeout' }), queued)).toBe(
+      'Why it failed: The coding run took longer than its time limit (60 min) and was stopped. Its container was stopped and its workspace removed.',
+    );
+    expect(failureExplanation(run(null, { status: 'timed_out', failureCategory: 'timeout', runTimeoutSeconds: null }), queued)).toBe(
+      'Why it failed: The coding run took longer than its time limit and was stopped. Its container was stopped and its workspace removed.',
+    );
+    // A planning run keeps the Phase 2A wording.
+    expect(failureExplanation(run(null, { status: 'timed_out', failureCategory: 'timeout' }), { role: 'PRODUCT_MANAGER' })).toBe(
+      'Why it failed: The run took too long and was stopped.',
+    );
+  });
+});
+
 describe('outcomeNote', () => {
   const t = (status: string, blockedReason: string | null = null, artifacts: unknown[] = []) => ({ status, blockedReason, parentTaskId: 'root', artifacts });
   const doc = [{ id: 'a' }];
@@ -134,19 +233,41 @@ describe('outcomeNote', () => {
     });
     expect(outcomeNote('completed', [t('succeeded', null, doc)], true)?.artifactsLink).toBe(true);
   });
-  it('counts tasks waiting for Phase 4 and 5 roles, with the artifacts sentence and link when documents exist', () => {
+  it('counts tasks waiting for Phase 5 roles, with the artifacts sentence and link when documents exist', () => {
     expect(
-      outcomeNote('completed', [t('succeeded', null, doc), t('blocked', 'role_not_runnable_until_phase_4'), t('blocked', 'role_not_runnable_until_phase_5')], true),
+      outcomeNote('completed', [t('succeeded', null, doc), t('blocked', 'dependency_not_runnable_until_phase_5'), t('blocked', 'role_not_runnable_until_phase_5')], true),
     ).toEqual({
       tone: 'info',
-      text: 'Completed. The planning documents are saved, and 2 tasks are waiting for roles that run in Phase 4 or 5; they’re listed below as blocked.',
+      text: 'Completed. The planning documents are saved, and 2 tasks are waiting for roles that run in Phase 5; they’re listed below as blocked.',
       artifactsLink: true,
     });
-    expect(outcomeNote('completed', [t('succeeded'), t('blocked', 'role_not_runnable_until_phase_4')], false)).toEqual({
+    expect(outcomeNote('completed', [t('succeeded'), t('blocked', 'role_not_runnable_until_phase_5')], false)).toEqual({
       tone: 'info',
-      text: 'Completed. 1 task is waiting for roles that run in Phase 4 or 5; it’s listed below as blocked.',
+      text: 'Completed. 1 task is waiting for roles that run in Phase 5; it’s listed below as blocked.',
       artifactsLink: false,
     });
+  });
+  it('words legacy Phase 4 rows as a record, never “Phase 4”', () => {
+    expect(outcomeNote('completed', [t('succeeded'), t('blocked', 'role_not_runnable_until_phase_4'), t('blocked', 'role_not_runnable_until_phase_5')], false)?.text).toBe(
+      'Completed. 2 tasks are kept as a record: recorded before their roles could run, or waiting for roles that run in Phase 5; they’re listed below as blocked.',
+    );
+  });
+  it('counts merged pull requests and links the repository (Phase 4 ux §7.4)', () => {
+    const pr = (status: string) => ({ status: 'succeeded', blockedReason: null, latestPullRequest: { status } });
+    expect(outcomeNote('completed', [t('succeeded', null, doc), pr('merged'), pr('merged'), t('blocked', 'role_not_runnable_until_phase_5')], true)).toEqual({
+      tone: 'info',
+      text: 'Completed. 2 pull requests merged into main. 1 task is waiting for roles that run in Phase 5; it’s listed below as blocked.',
+      artifactsLink: true,
+      repositoryLink: true,
+    });
+    expect(outcomeNote('completed', [pr('merged')], true)?.text).toBe('Completed. 1 pull request merged into main.');
+  });
+  it('explains a completed project whose technical plan was rejected', () => {
+    const lead = { id: 'el', status: 'succeeded', blockedReason: null, parentTaskId: 'root', assigneeRole: 'ENGINEERING_LEAD', artifacts: doc };
+    const rejected = { status: 'cancelled', blockedReason: 'plan_rejected', parentTaskId: 'el', assigneeRole: 'BACKEND' };
+    expect(outcomeNote('completed', [lead, rejected, { ...rejected }], true)?.text).toBe(
+      'Completed. The technical plan was rejected, so its 2 engineering tasks didn’t run. The planning documents are saved.',
+    );
   });
   it('words legacy Phase 3 blocks as recorded, and counts all three reasons when mixed', () => {
     expect(outcomeNote('completed', [t('succeeded'), t('blocked', 'role_not_runnable_until_phase_3')], true)?.text).toBe(
@@ -157,7 +278,7 @@ describe('outcomeNote', () => {
     ).toBe('Completed. 2 delegated tasks were recorded for roles that couldn’t run yet; they’re listed below as blocked.');
     expect(
       outcomeNote('completed', [t('blocked', 'role_not_runnable_until_phase_3'), t('blocked', 'role_not_runnable_until_phase_5', [])], false)?.text,
-    ).toBe('Completed. 2 tasks are waiting for roles that run in Phase 4 or 5; they’re listed below as blocked.');
+    ).toBe('Completed. 2 tasks are kept as a record: recorded before their roles could run, or waiting for roles that run in Phase 5; they’re listed below as blocked.');
   });
   it('explains a completed project whose plan was rejected', () => {
     expect(outcomeNote('completed', [t('succeeded'), t('cancelled', 'plan_rejected')], true)?.text).toBe(

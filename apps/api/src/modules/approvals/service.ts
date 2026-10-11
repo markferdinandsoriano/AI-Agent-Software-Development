@@ -7,6 +7,7 @@ import {
   type ApprovalStatus,
   AUDIT_ACTIONS,
   projectPlanPayloadSchema,
+  technicalPlanPayloadSchema,
 } from '@aico/shared';
 import { recordAudit } from '../../lib/audit.ts';
 import { runControl } from '../../lib/control.ts';
@@ -26,20 +27,21 @@ async function toApprovals(db: Db, ctx: OrgContext, rows: ApprovalRow[]): Promis
   return rows.map((row) => {
     const project = byId.get(row.subjectId);
     if (!project) throw new Error(`Approval ${row.id} has no project in its organization`);
-    // The payload is a snapshot written by the orchestrator; parse it so a malformed row can never leak extra keys.
-    return {
+    // The payload is a snapshot written by the orchestrator; parse it by kind so a malformed row can never leak extra keys.
+    const base = {
       id: row.id,
-      kind: row.kind,
       subjectType: row.subjectType,
       subjectId: row.subjectId,
       project,
       status: row.status,
-      payload: projectPlanPayloadSchema.parse(row.payload),
       createdAt: row.createdAt.toISOString(),
       decidedBy: row.decidedBy,
       decidedAt: row.decidedAt?.toISOString() ?? null,
       reason: row.reason,
     };
+    return row.kind === 'technical_plan'
+      ? { ...base, kind: 'technical_plan' as const, payload: technicalPlanPayloadSchema.parse(row.payload) }
+      : { ...base, kind: 'project_plan' as const, payload: projectPlanPayloadSchema.parse(row.payload) };
   });
 }
 

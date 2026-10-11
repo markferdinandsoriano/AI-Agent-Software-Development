@@ -4,23 +4,73 @@ import { projectSentence } from '../projects/announce';
 import { runStatusBadge } from '../projects/format';
 import { BOARD_COLUMNS } from '../tasks/board';
 
-/** Which page a live subscription belongs to; each has its own event filter (ux spec §1.4). */
-export type LiveScope = 'project' | 'conversations' | 'tasks' | 'activity' | 'approvals' | 'budget' | 'artifacts' | 'nav';
+/** Which page a live subscription belongs to; each has its own event filter (ux spec §1.4, Phase 4 ux §2.1). */
+export type LiveScope =
+  | 'project'
+  | 'conversations'
+  | 'tasks'
+  | 'activity'
+  | 'approvals'
+  | 'budget'
+  | 'artifacts'
+  | 'repositories'
+  | 'repository'
+  | 'pullRequest'
+  | 'nav';
+
+/** The record a page follows. A `string` is a project id (project and conversations pages). */
+export interface LiveTarget {
+  projectId?: string;
+  repositoryId?: string;
+  pullRequestId?: string;
+  /** Pull request page: its task first, then the tasks it depends on. */
+  taskIds?: readonly string[];
+}
 
 /** Conversations follows one project (ux spec §1.2): these types, filtered to its `projectId`. */
 const CONVERSATION_TYPES: readonly LiveEventType[] = ['task.status', 'run.status', 'artifact.created', 'project.status'];
 
-const SCOPE_TYPES: Record<Exclude<LiveScope, 'project' | 'conversations'>, readonly LiveEventType[]> = {
+const SCOPE_TYPES: Record<Exclude<LiveScope, 'project' | 'conversations' | 'repository' | 'pullRequest'>, readonly LiveEventType[]> = {
   artifacts: ['artifact.created'],
-  tasks: ['task.status', 'project.status', 'approval.status'],
+  tasks: ['task.status', 'project.status', 'approval.status', 'pull_request.status'],
+  repositories: ['repository.status', 'pull_request.status'],
   activity: ['run.status', 'run.cost'],
   approvals: ['approval.status', 'project.status'],
   budget: ['run.cost', 'budget.org_limit', 'agent.status'],
   nav: ['approval.status'],
 };
 
-export function liveFilter(scope: LiveScope, projectId?: string): (event: LiveEvent) => boolean {
+const REPOSITORY_TYPES: readonly LiveEventType[] = ['repository.status', 'pull_request.status', 'check_run.created'];
+
+/**
+ * An event without the id a page filters on refreshes that page anyway (Phase 4 ux §2.1 fallback): at most one
+ * refresh per debounce window.
+ */
+const sameOrMissing = (value: string | undefined, wanted: string | undefined) => value === undefined || value === wanted;
+
+export function liveFilter(scope: LiveScope, target: string | LiveTarget = {}): (event: LiveEvent) => boolean {
+  const { projectId, repositoryId, pullRequestId, taskIds = [] } = typeof target === 'string' ? { projectId: target } : target;
   if (scope === 'project') return (event) => event.type === 'budget.org_limit' || (projectId !== undefined && event.projectId === projectId);
+  if (scope === 'repository') {
+    return (event) => REPOSITORY_TYPES.includes(event.type) && repositoryId !== undefined && sameOrMissing(event.repositoryId, repositoryId);
+  }
+  if (scope === 'pullRequest') {
+    return (event) => {
+      if (pullRequestId === undefined) return false;
+      switch (event.type) {
+        case 'pull_request.status':
+          // This pull request, or a newer attempt of the same task.
+          return event.pullRequestId === undefined || event.pullRequestId === pullRequestId || (event.taskId !== undefined && event.taskId === taskIds[0]);
+        case 'check_run.created':
+          return sameOrMissing(event.pullRequestId, pullRequestId);
+        case 'task.status':
+        case 'run.status':
+          return event.taskId === undefined || taskIds.includes(event.taskId);
+        default:
+          return false;
+      }
+    };
+  }
   if (scope === 'conversations') {
     return (event) => projectId !== undefined && event.projectId === projectId && CONVERSATION_TYPES.includes(event.type);
   }
@@ -91,9 +141,11 @@ export function describeActivityChanges(previous: ActivitySnapshot, next: Activi
 // Approvals ----------------------------------------------------------------------------------------------------
 
 export interface ApprovalsSnapshot {
-  items: { id: string; project: string; status: string }[];
+  /** `kind` is absent on project plans recorded by older snapshots; it reads as a project plan. */
+  items: { id: string; project: string; status: string; kind?: string }[];
 }
 
+/** The project-plan sentences are unchanged; technical plans say so (Phase 4 ux §6.7). */
 export function describeApprovalChanges(previous: ApprovalsSnapshot, next: ApprovalsSnapshot): string {
   const before = new Map(previous.items.map((item) => [item.id, item.status]));
   const decided: string[] = [];
@@ -101,14 +153,16 @@ export function describeApprovalChanges(previous: ApprovalsSnapshot, next: Appro
   for (const item of next.items) {
     const old = before.get(item.id);
     if (old === item.status) continue;
+    const technical = item.kind === 'technical_plan';
+    const plan = technical ? 'Technical plan' : 'Plan';
     if (item.status === 'pending') {
-      if (old === undefined) created.push(`New plan waiting for approval: “${item.project}”.`);
+      if (old === undefined) created.push(`New ${technical ? 'technical plan' : 'plan'} waiting for approval: “${item.project}”.`);
       continue;
     }
     if (old !== 'pending') continue;
-    if (item.status === 'approved') decided.push(`Plan for “${item.project}” approved.`);
-    else if (item.status === 'rejected') decided.push(`Plan for “${item.project}” rejected.`);
-    else if (item.status === 'cancelled') decided.push(`Plan for “${item.project}” was withdrawn because the project was cancelled.`);
+    if (item.status === 'approved') decided.push(`${plan} for “${item.project}” approved.`);
+    else if (item.status === 'rejected') decided.push(`${plan} for “${item.project}” rejected.`);
+    else if (item.status === 'cancelled') decided.push(`${plan} for “${item.project}” was withdrawn because the project was cancelled.`);
   }
   return capped([...decided, ...created], (n) => `${n} more ${n === 1 ? 'approval' : 'approvals'} changed.`).join(' ');
 }

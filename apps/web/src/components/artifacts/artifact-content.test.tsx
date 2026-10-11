@@ -157,13 +157,13 @@ describe('ArtifactContent: technical plan', () => {
     expect(screen.getByRole('heading', { level: 4, name: 'Brief' })).toBeInTheDocument();
     expect(screen.getByRole('region', { name: 'Non-functional approach' })).toHaveTextContent('axe on every page.');
     expect(
-      screen.getByText('3 engineering tasks. None runs yet: 2 for Frontend, Backend and UI/UX run in Phase 4, and 1 for Security and QA runs in Phase 5.'),
+      screen.getByText('3 engineering tasks: 2 for UI/UX, Frontend and Backend run in this phase, and 1 for Security and QA runs in Phase 5.'),
     ).toBeInTheDocument();
     const web = document.getElementById('eng-web')!;
     expect(web).toHaveAttribute('tabindex', '-1');
     expect(within(web).getByText('Frontend Developer')).toBeInTheDocument();
     expect(within(web).getByText('Estimate: M')).toBeInTheDocument();
-    expect(within(web).getByText('Runs in Phase 4')).toBeInTheDocument();
+    expect(within(web).queryByText(/Runs in Phase/)).not.toBeInTheDocument();
     expect(within(web).getByText('Key: web')).toBeInTheDocument();
     expect(within(web).getByRole('link', { name: '“Design the pages”' })).toHaveAttribute('href', '#eng-design-ui');
     expect(within(web).getByRole('link', { name: 'ST-1' })).toHaveAttribute('href', `/artifacts/${backlogId}#ST-1`);
@@ -179,5 +179,75 @@ describe('ArtifactContent: fallback', () => {
     const region = screen.getByRole('region', { name: 'Document content as text' });
     expect(region).toHaveAttribute('tabindex', '0');
     expect(region).toHaveTextContent('"nope": true');
+  });
+});
+
+describe('ArtifactContent: design spec (Phase 4 ux §11.2)', () => {
+  const spec = {
+    summary: 'Two responsive pages <i>now</i>.',
+    principles: ['One primary action per screen.'],
+    screens: [
+      {
+        id: 'SC-1',
+        name: 'Submit a brief',
+        purpose: 'Let the owner describe the work.',
+        layout: 'Single column\nwith a form.',
+        components: ['Text area', 'Status label'],
+        states: ['Empty', 'Submitting'],
+        storyIds: ['ST-1', 'ST-9'],
+      },
+    ],
+    components: [
+      { name: 'Status label', purpose: 'Shows a status as text.', variants: ['pending', 'done'] },
+      { name: 'Card', purpose: 'Groups content.', variants: [] },
+    ],
+    accessibility: ['Every input has a visible label.'],
+    openQuestions: [],
+  };
+
+  it('renders screens with anchors, linked components and stories, the components table and empty lists', () => {
+    const { container } = render(<ArtifactContent schemaId="ui_ux.design_spec" content={spec} selfKind="design_spec" inputs={[backlogRef]} />);
+    expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual([
+      'Summary',
+      'Principles (1)',
+      'Screens (1)',
+      'Components (2)',
+      'Accessibility (1)',
+      'Open questions (0)',
+    ]);
+    expect(container.querySelector('i')).toBeNull();
+    const screenBlock = document.getElementById('SC-1')!;
+    expect(screenBlock).toHaveAttribute('tabindex', '-1');
+    expect(within(screenBlock).getByRole('heading', { level: 3 })).toHaveTextContent('SC-1 · Submit a brief');
+    expect(within(screenBlock).getByRole('link', { name: 'Status label' })).toHaveAttribute('href', '#component-0');
+    expect(within(screenBlock).queryByRole('link', { name: 'Text area' })).not.toBeInTheDocument();
+    expect(within(screenBlock).getByRole('link', { name: 'ST-1' })).toHaveAttribute('href', `/artifacts/${backlogId}#ST-1`);
+    const table = screen.getByRole('region', { name: 'Components' });
+    expect(document.getElementById('component-0')).toHaveTextContent('Status label');
+    expect(table).toHaveTextContent('pending, done');
+    expect(table).toHaveTextContent('—');
+    expect(screen.getByText('None listed.')).toBeInTheDocument();
+  });
+});
+
+describe('ArtifactContent: code change (Phase 4 ux §11.3)', () => {
+  it('renders the agent’s account and the files changed from the delivery record', () => {
+    const content = {
+      summary: 'Added the briefs endpoint.',
+      approach: 'A Fastify route.',
+      testsAdded: ['api/src/briefs.test.ts'],
+      followUps: ['Paginate briefs.'],
+      delivery: {
+        pullRequestNumber: 2,
+        branch: 'task/api-1',
+        mergedSha: 'a'.repeat(40),
+        files: [{ path: 'api/src/briefs.ts', change: 'added', additions: 20, deletions: 0, bytes: 400, binary: false }],
+      },
+    };
+    render(<ArtifactContent schemaId="engineer.code_change" content={content} selfKind="code_change" inputs={[]} />);
+    expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['Summary', 'Approach', 'Tests added (1)', 'Files changed (1)', 'Follow-ups (1)']);
+    expect(screen.getByText('api/src/briefs.test.ts')).toBeInTheDocument();
+    expect(screen.getByText('1 file · 20 lines added · 0 lines removed. Counted by the system from the commit, not reported by the agent.')).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Files changed' })).toHaveTextContent('api/src/briefs.ts');
   });
 });

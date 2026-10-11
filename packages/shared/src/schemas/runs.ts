@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { AGENT_EVENT_TYPES, MODEL_TRANSPORTS, RUN_FAILURE_CATEGORIES, RUN_STATUSES } from '../orchestration.ts';
 import { isoDateTimeSchema, paginationQuerySchema, repeatableQueryParam } from './common.ts';
-import { projectAgentRefSchema, storageFailureSchema, usdCostSchema } from './projects.ts';
+import { engineeringRunFieldsSchema, projectAgentRefSchema, storageFailureSchema, usdCostSchema } from './projects.ts';
 
 /** GET /runs (Agent Activity). `status=running` lists what is running now. */
 export const runListQuerySchema = paginationQuerySchema.extend({
@@ -40,7 +40,7 @@ export const activityRunSchema = z.object({
   /** True when a call was stopped mid-flight: its cost is unknown and not included in `costUsd` (A-3). */
   costUnknown: z.boolean(),
   createdAt: isoDateTimeSchema,
-});
+}).extend(engineeringRunFieldsSchema.shape);
 export type ActivityRun = z.infer<typeof activityRunSchema>;
 
 /** Newest first. */
@@ -97,6 +97,24 @@ export const RUN_EVENT_PREVIEW_FIELDS = [
   'version',
   'sizeBytes',
   'sha256',
+  // Phase 4 engineering runs: workspace.prepared, diff.rejected, commit.created, check.finished, pr.opened,
+  // merge.finished, merge.conflict (ids, shas, counts and reason codes only; `reasons[].path` is agent-chosen text).
+  'baseSha',
+  'sha',
+  'fileCount',
+  'reasons',
+  'second',
+  'step',
+  'exitCode',
+  'trigger',
+  'checkRunId',
+  'pullRequestId',
+  'number',
+  'mergedSha',
+  'alreadyMerged',
+  // model.result of a coding call: how many tool uses the CLI refused (outside the workspace) and which tools.
+  'permissionDenials',
+  'permissionDeniedTools',
 ] as const;
 
 /**

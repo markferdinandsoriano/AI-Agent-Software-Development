@@ -158,7 +158,7 @@ const agentConfig = {
 export async function createAgentViaApi(
   app: FastifyInstance,
   session: TestSession,
-  role: 'CEO' | 'BUSINESS_ANALYST' | 'PRODUCT_MANAGER' | 'ENGINEERING_LEAD' | 'QA',
+  role: 'CEO' | 'BUSINESS_ANALYST' | 'PRODUCT_MANAGER' | 'ENGINEERING_LEAD' | 'UI_UX' | 'FRONTEND' | 'BACKEND' | 'QA',
   overrides: { name?: string; dailyCostLimitUsd?: string | null; maxTokensPerRun?: number | null } = {},
 ): Promise<{ id: string; departmentId: string }> {
   const departments = (await app.inject({ method: 'GET', url: '/api/v1/departments', headers: authed(session.cookie) })).json() as {
@@ -169,6 +169,9 @@ export async function createAgentViaApi(
     BUSINESS_ANALYST: 'Business Analysis',
     PRODUCT_MANAGER: 'Product Management',
     ENGINEERING_LEAD: 'Engineering',
+    UI_UX: 'UI/UX',
+    FRONTEND: 'Frontend Development',
+    BACKEND: 'Backend Development',
     QA: 'Quality Assurance',
   }[role];
   const department = departments.items.find((d) => d.name === departmentName) ?? departments.items[0]!;
@@ -186,6 +189,11 @@ export async function createAgentViaApi(
 /** The Phase 3 planning team: CEO, Business Analyst, Product Manager and Engineering Lead (C-9). */
 export async function registerPlanningTeam(app: FastifyInstance, session: TestSession): Promise<void> {
   for (const role of ['CEO', 'BUSINESS_ANALYST', 'PRODUCT_MANAGER', 'ENGINEERING_LEAD'] as const) await createAgentViaApi(app, session, role);
+}
+
+/** The Phase 4 engineering team: UI/UX, frontend and backend agents. */
+export async function registerEngineeringTeam(app: FastifyInstance, session: TestSession): Promise<void> {
+  for (const role of ['UI_UX', 'FRONTEND', 'BACKEND'] as const) await createAgentViaApi(app, session, role);
 }
 
 /** Sets organization settings directly (tests that predate or bypass PATCH /organization/settings). */

@@ -39,6 +39,39 @@ describe('describeRunEvent', () => {
   });
 });
 
+describe('describeRunEvent: engineering runs (Phase 4 ux §10)', () => {
+  const d = (type: string, payload: Record<string, unknown>) => describeRunEvent({ type, payload }, 'Fern Frontend');
+  const sha = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
+  it('words each step of a coding run from ids, shas and counts', () => {
+    expect(d('workspace.prepared', { baseSha: sha })).toBe('Workspace prepared from main at commit a1b2c3d.');
+    expect(d('workspace.prepared', {})).toBe('Workspace prepared.');
+    expect(d('diff.rejected', { reasons: [{ code: 'protected_path', path: 'package.json' }], second: false })).toBe(
+      'Change rejected before commit: it changed a protected file (package.json). Agents can’t change CI, dependency or agent-configuration files. The agent gets one chance to fix it.',
+    );
+    expect(d('diff.rejected', { reasons: [{ code: 'empty_diff' }, { code: 'weird' }], second: true })).toBe(
+      'Change rejected again: it didn’t change any file; it broke a change rule.',
+    );
+    expect(d('commit.created', { sha, fileCount: 2 })).toBe('Committed 2 files as a1b2c3d.');
+    expect(d('commit.created', { sha, fileCount: 1 })).toBe('Committed 1 file as a1b2c3d.');
+    expect(d('check.finished', { step: 'build', status: 'passed', durationMs: 42_000 })).toBe('Build passed in 42 s.');
+    expect(d('check.finished', { step: 'test', status: 'timed_out', durationMs: 300_000 })).toBe('Test timed out in 5 min 0 s.');
+    expect(d('check.finished', { step: 'install', status: 'error' })).toBe('Install couldn’t run.');
+    expect(d('pr.opened', { number: 4 })).toBe('Pull request #4 opened.');
+    expect(d('merge.finished', { mergedSha: sha, alreadyMerged: false })).toBe('Merged into main as a1b2c3d.');
+    expect(d('merge.finished', { mergedSha: sha, alreadyMerged: true })).toBe('Already merged into main as a1b2c3d; recorded.');
+    expect(d('merge.conflict', { number: 4 })).toBe('Couldn’t update the branch with main: it conflicts. The pull request was closed.');
+  });
+  it('appends permission denials to a model result as a footprint', () => {
+    expect(d('model.result', { usage: { inputTokens: 10, outputTokens: 5 }, costUsd: '0.020000', permissionDenials: 2 })).toBe(
+      'Model call finished: 10 in / 5 out, $0.020000. The agent tried to reach 2 files outside its workspace and was refused.',
+    );
+    expect(d('model.result', { costUsd: '0.020000', permissionDenials: 0 })).toBe('Model call finished: $0.020000.');
+  });
+  it('never renders a SHA that isn’t hexadecimal', () => {
+    expect(d('workspace.prepared', { baseSha: '<script>' })).toBe('Workspace prepared.');
+  });
+});
+
 describe('formatElapsed', () => {
   const start = '2026-10-10T09:00:00.000Z';
   it('shows whole minutes only', () => {

@@ -12,6 +12,7 @@ import { assemblePrompt, correctivePrompt, systemPromptFor } from './prompt.ts';
 import {
   type AgentRunResult,
   type CallRecord,
+  type GenerateRequest,
   type ModelTransport,
   type RuntimeEvent,
   type TaskHandoff,
@@ -35,7 +36,34 @@ export interface RunAgentTaskInput {
    * from the full input artifacts. A failed check is an invalid output (corrective call).
    */
   acceptanceContext?: OutputAcceptanceContext;
+  /** Coding runs: the workspace the model's file tools are confined to (owned by the caller). */
+  workspace?: GenerateRequest['workspace'];
+  /** Each call gets the remaining run time, capped by this (WORKER_CODING_CALL_TIMEOUT_SECONDS). */
+  callTimeoutMs?: number;
+  /**
+   * Coding runs (REQ-3): after an output passes Zod and the acceptance checks, the orchestrator checks the workspace
+   * change (diff guardrails, commit, sandbox checks). A correctable failure uses the run's single corrective call,
+   * shared with schema failures; a second failure of any kind ends the run with the hook's failure.
+   */
+  postValidate?: (output: unknown, context: PostValidateContext) => Promise<PostValidateResult>;
 }
+
+export interface PostValidateContext {
+  callIndex: number;
+  /** True when no corrective call is left after this one. */
+  lastCall: boolean;
+  /** Adds an agent event to the run (ids, counts and codes only). */
+  emit(type: RuntimeEvent['type'], payload: Record<string, unknown>): void;
+}
+
+export type RunFailure = NonNullable<AgentRunResult['failure']>;
+
+export type PostValidateResult =
+  | { ok: true }
+  /** Correctable: `issues` go into the corrective prompt (inert JSON); `failure` ends the run if no call is left. */
+  | { ok: false; issues: string[]; failure: RunFailure }
+  /** Not correctable (git or provider failure, abort): ends the run now. */
+  | { ok: false; fatal: true; failure: RunFailure; status?: 'failed' | 'cancelled' | 'timed_out' };
 
 /** One initial call plus at most one corrective call (ADR 0006, A-3). */
 export const MAX_MODEL_CALLS = 2;
@@ -92,10 +120,12 @@ async function run(input: RunAgentTaskInput, state: { costUnknown: boolean }): P
   let remainingMicros = toMicros(input.maxBudgetUsd);
   let prompt = assemblePrompt(handoff);
   let lastIssues: string[] = [];
+  let lastHookFailure: RunFailure | null = null;
 
   for (let callIndex = 0; callIndex < MAX_MODEL_CALLS; callIndex++) {
-    const timeoutMs = deadline - Date.now();
-    if (timeoutMs <= 0) {
+    const remaining = deadline - Date.now();
+    const timeoutMs = input.callTimeoutMs === undefined ? remaining : Math.min(remaining, input.callTimeoutMs);
+    if (remaining <= 0) {
       return { status: 'timed_out', failure: { category: 'timeout', message: 'The run timed out.', retryable: true }, calls, events };
     }
     const maxBudgetUsd = fromMicros(remainingMicros);
@@ -119,6 +149,8 @@ async function run(input: RunAgentTaskInput, state: { costUnknown: boolean }): P
         maxBudgetUsd,
         timeoutMs,
         signal: input.signal,
+        agentRole: input.role,
+        ...(input.workspace ? { workspace: input.workspace } : {}),
       });
       calls.push({
         callIndex,
@@ -136,14 +168,34 @@ async function run(input: RunAgentTaskInput, state: { costUnknown: boolean }): P
         stopReason: result.stopReason,
         durationMs: Date.now() - started,
         output: summarizeText(result.rawText, PREVIEW_CHARS),
+        ...(result.permissionDenials ? { permissionDenials: result.permissionDenials.count, permissionDeniedTools: result.permissionDenials.tools } : {}),
       });
 
       const validation = validateAgentOutput(schemaId, result.output, input.acceptanceContext);
       if (validation.ok) {
         emit('output.validated', { callIndex, schemaId, outputSha256: sha256(JSON.stringify(validation.value)) });
-        return { status: 'succeeded', output: validation.value, calls, events };
+        if (!input.postValidate) return { status: 'succeeded', output: validation.value, calls, events };
+        let checked: PostValidateResult;
+        try {
+          checked = await input.postValidate(validation.value, { callIndex, lastCall: callIndex + 1 >= MAX_MODEL_CALLS, emit });
+        } catch {
+          return {
+            status: 'failed',
+            failure: { category: 'tool_error', message: 'A step after the model call failed unexpectedly.', retryable: true },
+            calls,
+            events,
+          };
+        }
+        if (checked.ok) return { status: 'succeeded', output: validation.value, calls, events };
+        if ('fatal' in checked) return { status: checked.status ?? 'failed', failure: checked.failure, calls, events };
+        lastHookFailure = checked.failure;
+        lastIssues = [];
+        if (remainingMicros <= 0n || callIndex + 1 >= MAX_MODEL_CALLS) break;
+        prompt = correctivePrompt(assemblePrompt(handoff), checked.issues, 'workspace');
+        continue;
       }
       lastIssues = validation.issues;
+      lastHookFailure = null;
       emit('output.rejected', { callIndex, schemaId, issues: validation.issues });
       if (remainingMicros <= 0n) break;
       prompt = correctivePrompt(assemblePrompt(handoff), validation.issues);
@@ -195,6 +247,7 @@ async function run(input: RunAgentTaskInput, state: { costUnknown: boolean }): P
     }
   }
 
+  if (lastHookFailure) return { status: 'failed', failure: lastHookFailure, calls, events };
   return {
     status: 'failed',
     failure: {

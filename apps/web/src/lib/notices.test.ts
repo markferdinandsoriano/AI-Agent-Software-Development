@@ -15,6 +15,15 @@ describe('noticeMessage', () => {
     expect(noticeTone('agent-created')).toBe('success');
   });
 
+  it('carries the two log download failures as error notices (Phase 4 ux §5.4.1)', () => {
+    expect(noticeMessage('log-download-failed')).toBe('The log couldn’t be downloaded. Try again.');
+    expect(noticeMessage('log-unavailable')).toBe(
+      'This log failed its integrity check or is missing, so it isn’t offered for download. Other logs aren’t affected.',
+    );
+    expect(noticeTone('log-download-failed')).toBe('error');
+    expect(noticeTone('log-unavailable')).toBe('error');
+  });
+
   it.each([null, 'toString', '__proto__', 'constructor', 'hasOwnProperty', 'unknown', '<script>', '%3Cscript%3E', ''])('ignores %s', (raw) => {
     expect(noticeMessage(raw)).toBeNull();
     expect(isNoticeKey(raw)).toBe(false);

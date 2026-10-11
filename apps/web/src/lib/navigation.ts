@@ -30,9 +30,16 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { href: '/tasks', slug: 'tasks', label: 'Task Board', icon: SquareKanban, availableInPhase: null, summary: 'Every task by status, across projects.' },
   { href: '/activity', slug: 'activity', label: 'Agent Activity', icon: Activity, availableInPhase: null, summary: 'Runs in progress and recent runs, with tokens, cost and each run’s events.' },
   { href: '/conversations', slug: 'conversations', label: 'Agent Conversations', icon: MessagesSquare, availableInPhase: null, summary: 'Every handoff between agents in a project, in order, with the documents each one carried.' },
-  { href: '/repositories', slug: 'repositories', label: 'Repositories', icon: GitBranch, availableInPhase: '4', summary: 'Connected GitHub repositories, branches and pull requests.' },
-  { href: '/artifacts', slug: 'artifacts', label: 'Artifacts', icon: FileText, availableInPhase: null, summary: 'Requirements, backlogs and technical plans written by planning agents, with versions and Markdown downloads.' },
-  { href: '/approvals', slug: 'approvals', label: 'Approvals', icon: ShieldCheck, availableInPhase: null, summary: 'The CEO agent’s plans, waiting for your decision before delegated work runs.' },
+  { href: '/repositories', slug: 'repositories', label: 'Repositories', icon: GitBranch, availableInPhase: null, summary: 'Each project’s code repository: branches, pull requests, checks and merge state.' },
+  {
+    href: '/artifacts',
+    slug: 'artifacts',
+    label: 'Artifacts',
+    icon: FileText,
+    availableInPhase: null,
+    summary: 'Documents written by agents: requirements, backlogs, technical plans, design specs and code-change summaries, with versions and Markdown downloads.',
+  },
+  { href: '/approvals', slug: 'approvals', label: 'Approvals', icon: ShieldCheck, availableInPhase: null, summary: 'Project plans and technical plans, waiting for your decision before agents act on them.' },
   { href: '/budget', slug: 'budget', label: 'Budget and Usage', icon: Wallet, availableInPhase: null, summary: 'AI spend by project, agent, department and model, with the organization’s daily limit.' },
   { href: '/settings', slug: 'settings', label: 'Settings', icon: Settings, availableInPhase: null, summary: 'Members, invitations and audit log.' },
 ];
@@ -43,7 +50,13 @@ export function findUpcomingSection(slug: string): NavItem | undefined {
   return UPCOMING_SECTIONS.find((item) => item.slug === slug);
 }
 
+/** Routes that belong to another section's nav item: a pull request page sits under Repositories (Phase 4 ux §2). */
+const SECTION_ALIASES: Readonly<Record<string, string>> = { '/pull-requests': '/repositories' };
+
+const within = (pathname: string, href: string) => pathname === href || pathname.startsWith(`${href}/`);
+
 export function isActivePath(pathname: string, href: string): boolean {
   if (href === '/') return pathname === '/';
-  return pathname === href || pathname.startsWith(`${href}/`);
+  if (within(pathname, href)) return true;
+  return Object.entries(SECTION_ALIASES).some(([alias, target]) => target === href && within(pathname, alias));
 }
