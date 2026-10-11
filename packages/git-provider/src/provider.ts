@@ -13,6 +13,12 @@ export type GitProviderFailure =
   /** A same-named repository exists without the template marker (S-L5): never adopted. */
   | 'repository_not_adopted';
 
+/**
+ * A finer reason inside a failure, for callers that must tell refusals apart (the run's `failureDetail` stays the
+ * failure). `tag_conflict`: createTag found the tag already at another commit (a `provider_refused`, not retryable).
+ */
+export type GitProviderFailureReason = 'tag_conflict';
+
 export class GitProviderError extends Error {
   constructor(
     readonly failure: GitProviderFailure,
@@ -20,6 +26,8 @@ export class GitProviderError extends Error {
     readonly retryable: boolean,
     /** Seconds the provider asked us to wait (rate limits). */
     readonly retryAfterSeconds: number | null = null,
+    /** Set only where a caller must distinguish this refusal from others (a token refusal has none). */
+    readonly reason: GitProviderFailureReason | null = null,
   ) {
     super(message);
     this.name = 'GitProviderError';
@@ -85,8 +93,9 @@ export interface GitProvider {
   deleteBranch(input: { name: string; branch: string; workspace: GitWorkspace }): Promise<void>;
   /**
    * Phase 6 (REQ-27, A-39): creates the lightweight tag `tag` at `sha`, create-only. An existing tag at the same sha is
-   * reused (`created: false`); at another sha it is a `provider_refused` error (not retryable). Local: `update-ref` with
-   * the zero old value in the bare repository (pushes to refs/tags are refused by the hook); GitHub: the refs API.
+   * reused (`created: false`); at another sha it is a `provider_refused` error (not retryable) with `reason:
+   * 'tag_conflict'`; any other refusal (a token refused) has no reason. Local: `update-ref` with the zero old value in the
+   * bare repository (pushes to refs/tags are refused by the hook); GitHub: the refs API.
    */
   createTag(input: { name: string; tag: string; sha: string; signal?: AbortSignal }): Promise<{ created: boolean }>;
   /**

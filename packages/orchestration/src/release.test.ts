@@ -2,12 +2,12 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { FAKE_OUTPUTS, FakeTransport, type FakeResponder, type FakeScenario } from '@aico/agent-runtime';
 import { createPrismaClient, ensureEnvironmentRow, type Prisma } from '@aico/database';
 import { TEST_DATABASE_URL } from '@aico/database/testing';
 import { deployScriptsDir, FakeDeploymentRunner, type FakeDeploymentOptions, FakeSandboxRunner, type FakeSandboxResponder } from '@aico/execution-sandbox';
-import { LocalGitProvider } from '@aico/git-provider';
+import { GitProviderError, LocalGitProvider } from '@aico/git-provider';
 import { createLogger } from '@aico/observability';
 import type { ArtifactStore } from '@aico/artifact-store';
 import {
@@ -1089,5 +1089,18 @@ describe('candidate tags left by a crashed cut (CR-4)', () => {
     expect(run).toMatchObject({ status: 'failed', failureDetail: 'provider_refused', retryable: false });
     expect(await prisma.release.count({ where: { projectId: s.project.id } })).toBe(0);
     expect(s.tags()).toEqual(['v0.1.0-rc.1', 'v0.1.0-rc.2', 'v0.1.0-rc.3', 'v0.1.0-rc.4', 'v0.1.0-rc.5']);
+  });
+
+  it('fails at once on a refused token: one createTag call, no candidate skipped (CR-6)', async () => {
+    const s = await setup();
+    await plantTags(s, []);
+    const createTag = vi.spyOn(s.local, 'createTag').mockRejectedValue(new GitProviderError('provider_refused', "GitHub refused the worker's token while creating the release tag.", false));
+    await s.orch.drain(1);
+    expect(createTag).toHaveBeenCalledTimes(1);
+    expect(createTag.mock.calls[0]?.[0]).toMatchObject({ tag: 'v0.1.0-rc.1' });
+    const run = await prisma.agentRun.findFirstOrThrow({ where: { taskId: (await s.byKey('release')).id, parentRunId: null } });
+    expect(run).toMatchObject({ status: 'failed', failureDetail: 'provider_refused', retryable: false });
+    expect(await prisma.release.count({ where: { projectId: s.project.id } })).toBe(0);
+    expect(s.tags()).toEqual([]);
   });
 });

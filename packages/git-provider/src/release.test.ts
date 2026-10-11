@@ -37,7 +37,7 @@ describe('release tags on the local provider (REQ-27, AC-12)', () => {
     expect(await provider.tagSha(projectId, 'v0.1.0-rc.1')).toBe(info.mainSha);
     expect(await provider.createTag({ name: projectId, tag: 'v0.1.0-rc.1', sha: info.mainSha })).toEqual({ created: false });
     const other = 'f'.repeat(40);
-    await expect(provider.createTag({ name: projectId, tag: 'v0.1.0-rc.1', sha: other })).rejects.toMatchObject({ failure: 'provider_refused', retryable: false });
+    await expect(provider.createTag({ name: projectId, tag: 'v0.1.0-rc.1', sha: other })).rejects.toMatchObject({ failure: 'provider_refused', retryable: false, reason: 'tag_conflict' });
     await expect(provider.createTag({ name: projectId, tag: 'latest', sha: info.mainSha })).rejects.toThrow(/Invalid tag/);
     expect((await provider.publishRelease()).created).toBe(false);
   });
@@ -131,7 +131,18 @@ describe('GitHub tags and releases (REQ-70, REQ-71, AC-36)', () => {
     const other = mock((call) => (call.method === 'POST' ? { status: 422 } : { status: 200, body: { object: { sha: 'b'.repeat(40) } } }));
     const error = await other.provider.createTag({ name: 'r', tag: 'v0.1.0', sha }).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(GitProviderError);
-    expect(error).toMatchObject({ failure: 'provider_refused', retryable: false });
+    expect(error).toMatchObject({ failure: 'provider_refused', retryable: false, reason: 'tag_conflict' });
+  });
+
+  it('reports a refused token on createTag as a provider_refused without the tag_conflict reason (CR-6)', async () => {
+    for (const status of [401, 403]) {
+      const refused = mock(() => ({ status }));
+      const error = await refused.provider.createTag({ name: 'r', tag: 'v0.1.0-rc.1', sha }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(GitProviderError);
+      expect(error).toMatchObject({ failure: 'provider_refused', retryable: false, reason: null });
+      // No lookup of the tag: the token refusal ends the call.
+      expect(refused.calls).toHaveLength(1);
+    }
   });
 
   it('publishes one release whose body is the escaped changelog, reuses an existing one and reports 5xx as retryable', async () => {

@@ -145,7 +145,7 @@ export class LocalGitProvider implements GitProvider {
     } catch {
       const existing = await this.tagSha(input.name, input.tag);
       if (existing === input.sha) return { created: false };
-      if (existing) throw new GitProviderError('provider_refused', `The tag ${input.tag} already exists at another commit.`, false);
+      if (existing) throw new GitProviderError('provider_refused', `The tag ${input.tag} already exists at another commit.`, false, null, 'tag_conflict');
       throw new GitProviderError('provider_unavailable', `The tag ${input.tag} could not be created.`, true);
     }
   }

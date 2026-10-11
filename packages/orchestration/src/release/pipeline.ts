@@ -409,7 +409,8 @@ export class ReleasePipeline {
         await this.provider.createTag({ name: repository.name, tag, sha: main });
         break;
       } catch (error) {
-        if (!(error instanceof GitProviderError && error.failure === 'provider_refused') || skipped + 1 >= MAX_CANDIDATE_TAG_SKIPS) throw error;
+        // CR-6: only a tag at another commit moves on; any other refusal (a revoked token) fails the cut at once.
+        if (!(error instanceof GitProviderError && error.failure === 'provider_refused' && error.reason === 'tag_conflict') || skipped + 1 >= MAX_CANDIDATE_TAG_SKIPS) throw error;
         this.logger.warn({ organizationId: input.organizationId, runId: input.runId, traceId: input.traceId, tag }, 'A candidate tag without a release exists at another commit; using the next candidate number');
         candidate += 1;
         tag = candidateTag(version, candidate);

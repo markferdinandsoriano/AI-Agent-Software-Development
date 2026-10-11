@@ -295,7 +295,7 @@ export class GitHubGitProvider implements GitProvider {
     const sha = existing.status === 404 ? null : (existing.data?.object?.sha ?? null);
     if (sha === input.sha) return { created: false };
     if (sha === null) throw new GitProviderError('provider_unavailable', `GitHub refused to create the tag ${input.tag}.`, false);
-    throw new GitProviderError('provider_refused', `The tag ${input.tag} already exists on GitHub at another commit.`, false);
+    throw new GitProviderError('provider_refused', `The tag ${input.tag} already exists on GitHub at another commit.`, false, null, 'tag_conflict');
   }
 
   /**
