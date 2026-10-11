@@ -4,7 +4,7 @@ import type { Logger } from '@aico/observability';
 import { AUDIT_ACTIONS } from '@aico/shared';
 import { enqueueDeployJob, productionGate, readReleasePolicyOf, reserveEnvironmentSlot } from '../delivery-rules.ts';
 import { describeError } from '../describe-error.ts';
-import { type ClaimedDeployJob, claimDeployJobs, expiredLeaseJobIds, finishJob, lockJob, renewDeployLease, requeueJob } from '../queue.ts';
+import { type ClaimedDeployJob, claimDeployJobs, expiredLeaseJobIds, finishJob, lockJob, renewJobLease, requeueJob } from '../queue.ts';
 import { writePendingFinalReports } from '../release/report.ts';
 import { type DeploymentOperations, hostnameOf } from './operations.ts';
 
@@ -156,7 +156,7 @@ export class DeploymentLane {
         return 'capacity';
       }
     }
-    const heartbeat = setInterval(() => void renewDeployLease(prisma, job, this.leaseMs).catch(() => undefined), Math.max(1_000, Math.floor((this.options.heartbeatMs ?? this.leaseMs / 4))));
+    const heartbeat = setInterval(() => void renewJobLease(prisma, job, this.leaseMs).catch(() => undefined), Math.max(1_000, Math.floor((this.options.heartbeatMs ?? this.leaseMs / 4))));
     try {
       // An operation in flight is not stopped by a shutdown (REQ-85): its own lease and reconcile cover a crash.
       const result = await this.options.operations.execute(deployment.id, { signal: new AbortController().signal, postSwitchCheck: production && deployment.action === 'deploy' });

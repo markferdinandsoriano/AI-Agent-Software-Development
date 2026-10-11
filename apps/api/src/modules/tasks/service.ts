@@ -74,7 +74,7 @@ function toBoardTask(row: BoardRow, extras: Awaited<ReturnType<typeof boardExtra
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     finishedAt: row.finishedAt?.toISOString() ?? null,
-    latestPullRequest: latest ? { id: latest.id, number: latest.number, mergeState: latest.mergeState, ...(latest.baseBranch ? { baseBranch: latest.baseBranch } : {}) } : null,
+    latestPullRequest: latest ? { id: latest.id, number: latest.number, mergeState: latest.mergeState, baseBranch: latest.baseBranch } : null,
     approvalKind,
     release: release ? { releaseId: release.releaseId, version: release.version, candidate: release.candidate, status: release.status, phase: release.phase } : null,
   };

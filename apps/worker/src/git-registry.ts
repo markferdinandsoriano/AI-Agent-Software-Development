@@ -4,7 +4,6 @@ import {
   CredentialDecryptError,
   decryptSecret,
   type FetchLike,
-  type GitHubPermission,
   type GitProvider,
   GitHubGitProvider,
   GitProviderError,
@@ -174,7 +173,6 @@ export class WorkerGitProviderRegistry implements GitProviderResolver {
       gitTransport: !this.options.testMode,
       requestTimeoutMs: this.options.requestTimeoutMs ?? PIPELINE_REQUEST_TIMEOUT_MS,
       onTokenRejected: () => this.markInvalid(connection, 'token_rejected'),
-      onPermissionMissing: (permission: GitHubPermission) => this.markInvalid(connection, `permission_missing:${permission}`),
       ...(this.options.fetch ? { fetch: this.options.fetch } : {}),
     });
     this.cache.set(connection.organizationId, { connectionId: connection.id, updatedAt: connection.updatedAt.getTime(), provider });

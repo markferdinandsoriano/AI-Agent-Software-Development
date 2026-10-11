@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { FAKE_OUTPUTS, FakeTransport, type FakeResponder } from '@aico/agent-runtime';
+import { FAKE_OUTPUTS, FakeTransport, type FakeResponder, objectiveFromPrompt } from '@aico/agent-runtime';
 import { createPrismaClient, type Prisma } from '@aico/database';
 import { TEST_DATABASE_URL } from '@aico/database/testing';
 import { FakeSandboxRunner } from '@aico/execution-sandbox';
@@ -158,7 +158,19 @@ async function connect(organizationId: string, userId: string) {
   });
 }
 
-async function setup(options: { targetBranch?: string; status?: 'ready' | 'provisioning' | 'failed'; release?: boolean; lint?: boolean; noRepository?: boolean; connected?: boolean } = {}) {
+async function setup(
+  options: {
+    targetBranch?: string;
+    status?: 'ready' | 'provisioning' | 'failed';
+    release?: boolean;
+    lint?: boolean;
+    noRepository?: boolean;
+    connected?: boolean;
+    plan?: ReturnType<typeof onlyBackend>;
+    respond?: FakeResponder;
+    sandboxDelayMs?: number;
+  } = {},
+) {
   const root = mkdtempSync(path.join(scratch, 'run-'));
   const bare = path.join(root, 'remote.git');
   execFileSync('git', ['init', '--quiet', '--bare', bare]);
@@ -167,8 +179,9 @@ async function setup(options: { targetBranch?: string; status?: 'ready' | 'provi
   git(bare, ['update-ref', 'refs/heads/aico/todo-app', head]);
   const github = new FakeLinkedProvider(bare);
   const resolver = new ConnectionResolver(github, new LocalGitProvider({ reposDir: path.join(root, 'repos') }));
-  const plan = onlyBackend();
-  const respond: FakeResponder = (request) => (request.outputSchemaId === 'engineering_lead.technical_plan' ? { kind: 'output', output: plan } : { kind: 'fixture' });
+  const plan = options.plan ?? onlyBackend();
+  const respond: FakeResponder = (request, i) =>
+    request.outputSchemaId === 'engineering_lead.technical_plan' ? { kind: 'output', output: plan } : (options.respond?.(request, i) ?? { kind: 'fixture' });
   const transport = new FakeTransport({ respond });
   const orch = new Orchestrator({
     prisma,
@@ -177,7 +190,7 @@ async function setup(options: { targetBranch?: string; status?: 'ready' | 'provi
     logger,
     queue: uniqueQueue('linked'),
     workerId: 'w1',
-    engineering: { gitProviders: resolver, sandbox: new FakeSandboxRunner(), workspaceRoot: path.join(root, 'work'), stepTimeoutMs: 60_000, mergePollMs: 20 },
+    engineering: { gitProviders: resolver, sandbox: new FakeSandboxRunner({ delayMs: options.sandboxDelayMs ?? 0 }), workspaceRoot: path.join(root, 'work'), stepTimeoutMs: 60_000, mergePollMs: 20 },
   });
   const company = await createCompany(prisma, { org: { requirePlanApproval: false, release: { ...DEFAULT_RELEASE_POLICY, enabled: options.release ?? false } } });
   const ctx = { organizationId: company.organizationId, userId: company.userId, departmentId: company.departmentId };
@@ -313,6 +326,30 @@ describe('new repositories follow the organization (AC-30, REQ-35)', () => {
     const local = await setup({ noRepository: true, connected: false });
     await local.orch.drain();
     expect(await local.reload()).toMatchObject({ provider: 'local', githubOwner: null, targetBranch: 'main' });
+  });
+});
+
+describe('merge conflicts on a linked repository name its target branch (CR-3)', () => {
+  it('the second of two sibling pull requests on the same line reruns from the latest aico/todo-app', async () => {
+    const base = FAKE_OUTPUTS['engineering_lead.technical_plan'];
+    const be = base.engineeringTasks[1]!;
+    const twoBackends = { ...base, engineeringTasks: [{ ...be, key: 'one', objective: 'one', dependsOn: [] }, { ...be, key: 'two', objective: 'two', dependsOn: [] }] };
+    const sameLine: FakeResponder = (request) => {
+      if (request.outputSchemaId !== 'engineer.code_change') return { kind: 'fixture' };
+      const tag = objectiveFromPrompt(request.prompt) === 'one' ? 'one' : 'two';
+      return {
+        kind: 'files',
+        files: { 'api/src/app.ts': `export const ${tag} = 1;\n`, [`api/src/${tag}.test.ts`]: "import { it } from 'vitest';\nit('ok', () => {});\n" },
+        output: { summary: tag, approach: tag, testsAdded: [`api/src/${tag}.test.ts`], followUps: [] },
+      };
+    };
+    const s = await setup({ plan: twoBackends, respond: sameLine, sandboxDelayMs: 150 });
+    await plan(s);
+    const jobs = await s.orch.claim(2);
+    expect(jobs).toHaveLength(2);
+    expect((await Promise.all(jobs.map((job) => s.orch.process(job)))).sort()).toEqual(['retry', 'succeeded']);
+    const run = await prisma.agentRun.findFirstOrThrow({ where: { projectId: s.project.id, failureDetail: 'merge_conflict' } });
+    expect(run.failureMessage).toBe('The change conflicted with work merged into aico/todo-app while this task ran; it reruns from the latest aico/todo-app.');
   });
 });
 

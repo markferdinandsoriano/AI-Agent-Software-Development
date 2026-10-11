@@ -384,4 +384,3 @@ export async function setTargetBranch(
     return loadRepositorySummary(tx, ctx.organizationId, current.id);
   });
 }
-

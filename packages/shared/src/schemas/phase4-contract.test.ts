@@ -261,7 +261,7 @@ describe('repositories, pull requests and checks', () => {
   });
 
   it('accepts only https external URLs', () => {
-    const pr = { id, repositoryId: id, number: 1, branch: 'b', status: 'open', closedReason: null, mergeState: 'checks_running', checkSummary: summarizeChecks([]), mergedAt: null, gateState: 'pending', openDefectCount: 0, baseBranch: null };
+    const pr = { id, repositoryId: id, number: 1, branch: 'b', status: 'open', closedReason: null, mergeState: 'checks_running', checkSummary: summarizeChecks([]), mergedAt: null, gateState: 'pending', openDefectCount: 0, baseBranch: 'main' };
     expect(taskPullRequestSchema.safeParse({ ...pr, externalUrl: 'https://github.com/o/r/pull/1' }).success).toBe(true);
     for (const bad of ['http://github.com/o/r/pull/1', 'javascript:alert(1)', 'data:text/html,x']) {
       expect(taskPullRequestSchema.safeParse({ ...pr, externalUrl: bad }).success, bad).toBe(false);

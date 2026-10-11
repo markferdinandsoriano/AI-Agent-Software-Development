@@ -78,11 +78,21 @@ export class FakeGitHub {
   maxInFlight = 0;
   private inFlight = 0;
 
+  /** AC-58: calls whose path contains a key wait that long; `onDelayed` fires when such a call starts waiting. */
+  readonly delays = new Map<string, number>();
+  onDelayed: (() => void) | null = null;
+
   readonly fetch: GitHubFetch = async (url, init) => {
     this.inFlight++;
     this.maxInFlight = Math.max(this.maxInFlight, this.inFlight);
     try {
       if (this.delayMs > 0) await new Promise((resolve) => setTimeout(resolve, this.delayMs));
+      const path = new URL(url).pathname;
+      const delay = [...this.delays.entries()].find(([fragment]) => path.includes(fragment))?.[1];
+      if (delay !== undefined) {
+        this.onDelayed?.();
+        await new Promise((resolve) => setTimeout(resolve, delay));
+      }
       return await this.respond(url, init);
     } finally {
       this.inFlight--;

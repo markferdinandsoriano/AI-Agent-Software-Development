@@ -185,8 +185,8 @@ export const pullRequestSummarySchema = z.object({
   checks: checkSummarySchema,
   /** Number of changed files (diff stats). */
   changedFiles: z.number().int().nonnegative(),
-  /** ADR 0018 (C-27): the branch it targets; null when not recorded (use the repository's `targetBranch`). */
-  baseBranch: z.string().nullable(),
+  /** ADR 0018 (C-27): the branch it targets (recorded at open; the repository's target branch for older pull requests). */
+  baseBranch: z.string(),
   createdAt: isoDateTimeSchema,
   updatedAt: isoDateTimeSchema,
   mergedAt: isoDateTimeSchema.nullable(),
@@ -398,7 +398,7 @@ export const pullRequestDetailSchema = pullRequestSummarySchema.extend({
     targetBranch: z.string(),
     externalUrl: externalUrlSchema.nullable(),
   }),
-  /** The branch it targets ("into <baseBranch>"); the repository's target branch when not recorded (REQ-40). */
+  /** The branch it targets ("into <baseBranch>"), recorded at open; the repository's target branch for older ones (REQ-40). */
   baseBranch: z.string(),
   project: z.object({ id: z.uuid(), name: z.string(), status: z.enum(PROJECT_STATUSES) }),
   runId: z.uuid(),
@@ -482,8 +482,8 @@ export const taskPullRequestSchema = z.object({
   gateState: z.enum(TASK_GATE_STATES),
   /** Phase 5: open defects of this pull request. */
   openDefectCount: z.number().int().nonnegative(),
-  /** ADR 0018: the branch it targets; null when not recorded (use the repository's target branch). */
-  baseBranch: z.string().nullable(),
+  /** ADR 0018 (C-27): the branch it targets (recorded at open; the repository's target branch for older pull requests). */
+  baseBranch: z.string(),
 });
 export type TaskPullRequest = z.infer<typeof taskPullRequestSchema>;
 
@@ -501,8 +501,8 @@ export const boardPullRequestSchema = z.object({
   id: z.uuid(),
   number: z.number().int().positive(),
   mergeState: z.enum(MERGE_STATES),
-  /** ADR 0018: the branch it targets (the repository's target branch when not recorded). Always set by the API. */
-  baseBranch: z.string().optional(),
+  /** ADR 0018 (C-27): the branch it targets (recorded at open; the repository's target branch for older pull requests). */
+  baseBranch: z.string(),
 });
 export type BoardPullRequest = z.infer<typeof boardPullRequestSchema>;
 

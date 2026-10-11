@@ -1798,7 +1798,7 @@ export class EngineeringPipeline {
         if (merged.conflict) {
           pr.emit('merge.conflict', { number, baseSha: main, baseBranch: repository.targetBranch });
           throw new Fatal(
-            { category: 'tool_error', message: 'The change conflicted with work merged into main while this task ran; it reruns from the latest main.', retryable: true },
+            { category: 'tool_error', message: `The change conflicted with work merged into ${repository.targetBranch} while this task ran; it reruns from the latest ${repository.targetBranch}.`, retryable: true },
             'merge_conflict',
           );
         }
@@ -1830,7 +1830,7 @@ export class EngineeringPipeline {
         await this.updateBody(pr.pullRequestId, input, repository, { title: pr.title, delegationKey: pr.delegationKey, traceIds: pr.traceIds, codeChange: pr.codeChange }, signal);
         if (checks.failed) {
           throw new Fatal(
-            { category: 'tool_error', message: `${STEP_WORDS[checks.failed.step]} ${checks.failed.status === 'timed_out' ? 'timed out' : 'failed'} after updating the branch with main.`, retryable: true },
+            { category: 'tool_error', message: `${STEP_WORDS[checks.failed.step]} ${checks.failed.status === 'timed_out' ? 'timed out' : 'failed'} after updating the branch with ${repository.targetBranch}.`, retryable: true },
             checks.failed.status === 'error' ? 'check_infrastructure' : 'checks_failed',
             'failed',
             checks.failed.step,

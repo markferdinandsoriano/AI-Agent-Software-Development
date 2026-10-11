@@ -48,8 +48,6 @@ export interface GitHubProviderOptions {
   gitTransport?: boolean;
   /** Called once when GitHub answers 401 (the token is revoked or expired): the worker marks the connection invalid. */
   onTokenRejected?: () => Promise<void> | void;
-  /** Called once when GitHub refuses for a named missing permission (403): the worker marks the connection invalid. */
-  onPermissionMissing?: (permission: GitHubPermission) => Promise<void> | void;
 }
 
 const OWNER_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
@@ -176,15 +174,12 @@ export class GitHubGitProvider implements GitProvider {
     throw new GitProviderError('provider_unavailable', `GitHub rejected the request while ${what} (status ${status}).`, false);
   }
 
-  /** REQ-26: reports a rejected token or a named missing permission once (the worker invalidates the connection). */
+  /** REQ-26: reports a rejected token once (the worker invalidates the connection). A 403 only fails the call (CR-4). */
   private async notify(error: GitProviderError): Promise<void> {
     if (this.notified) return;
     if (error.reason === 'token_rejected' && this.options.onTokenRejected) {
       this.notified = true;
       await Promise.resolve(this.options.onTokenRejected()).catch(() => undefined);
-    } else if (error.reason === 'permission_missing' && error.permission && this.options.onPermissionMissing) {
-      this.notified = true;
-      await Promise.resolve(this.options.onPermissionMissing(error.permission)).catch(() => undefined);
     }
   }
 

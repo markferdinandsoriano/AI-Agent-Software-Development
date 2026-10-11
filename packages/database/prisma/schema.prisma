@@ -824,13 +824,13 @@ model Job {
   updatedAt      DateTime     @updatedAt @db.Timestamptz(3)
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   project        Project?     @relation(fields: [projectId], references: [id], onDelete: Restrict)
-  /// The fair claim (ADR 0017) ranks due jobs over the claim index above; a per-project LATERAL rewrite with its own
-  /// index is in docs/backlog.md (F8).
 
   /// Partial indexes: done/dead jobs accumulate but are never polled, so they stay out of the claim and reaper indexes.
   /// Predicates are written in PostgreSQL's normalized form (IN becomes = ANY) so `migrate dev` sees no drift.
   @@index([queue, status, runAfter], where: raw("status = ANY (ARRAY['queued'::\"JobStatus\", 'leased'::\"JobStatus\"])"))
   @@index([queue, status, leaseExpiresAt], where: raw("status = 'leased'::\"JobStatus\""))
+  /// The fair claim (ADR 0017) ranks due jobs over the claim index above; a per-project LATERAL rewrite with its own
+  /// index is in docs/backlog.md (F8).
 }
 
 /// An accepted planning output stored in the artifact store (ADR 0009). Content is never in this row: `storageKey`
@@ -1143,63 +1143,63 @@ model DependencyAudit {
 /// A release candidate (Phase 6, ADR 0016): one attempt to ship `version` at `commitSha`, tagged `tag` at cut, with the
 /// image the orchestrator built. Written by the orchestrator only; a terminal status never changes (trigger).
 model Release {
-  id                  String          @id @default(uuid(7)) @db.Uuid
-  organizationId      String          @db.Uuid
-  projectId           String          @db.Uuid
-  repositoryId        String          @db.Uuid
-  taskId              String          @db.Uuid
-  runId               String          @db.Uuid
-  version             String
-  candidate           Int
-  tag                 String
-  finalTag            String?
-  commitSha           String
-  baseReleaseId       String?         @db.Uuid
-  status              ReleaseStatus   @default(building)
+  id                String          @id @default(uuid(7)) @db.Uuid
+  organizationId    String          @db.Uuid
+  projectId         String          @db.Uuid
+  repositoryId      String          @db.Uuid
+  taskId            String          @db.Uuid
+  runId             String          @db.Uuid
+  version           String
+  candidate         Int
+  tag               String
+  finalTag          String?
+  commitSha         String
+  baseReleaseId     String?         @db.Uuid
+  status            ReleaseStatus   @default(building)
   /// RELEASE_PHASES value while not terminal.
-  phase               String?
+  phase             String?
   /// releasePolicySnapshotSchema: the release policy and the quality policy's blockSeverity at cut.
-  policy              Json
+  policy            Json
   /// `{ entries: [...], totalCount }` (at most 200 entries).
-  changelog           Json
-  imageId             String?
-  imageRef            String?
-  imageSizeBytes      Int?
-  imageRemovedAt      DateTime?       @db.Timestamptz(3)
-  manifestKey         String?         @unique
-  manifestSha256      String?
-  manifestSizeBytes   Int?
-  verdict             String?
+  changelog         Json
+  imageId           String?
+  imageRef          String?
+  imageSizeBytes    Int?
+  imageRemovedAt    DateTime?       @db.Timestamptz(3)
+  manifestKey       String?         @unique
+  manifestSha256    String?
+  manifestSizeBytes Int?
+  verdict           String?
   /// Phase 6: fingerprints of the advisories this release's audit reported (REQ-65).
-  auditFingerprints   Json            @default("[]")
+  auditFingerprints Json            @default("[]")
   /// Fix rounds of this release cycle used before this candidate (A-3).
-  fixRound            Int             @default(0)
+  fixRound          Int             @default(0)
   /// RUN_FAILURE_DETAILS value of a failed candidate.
-  failureDetail       String?
-  releasedAt          DateTime?       @db.Timestamptz(3)
+  failureDetail     String?
+  releasedAt        DateTime?       @db.Timestamptz(3)
   /// F9: set with the final ReleaseReport row (same transaction); a terminal release without it still needs its report.
-  finalReportAt       DateTime?       @db.Timestamptz(3)
+  finalReportAt       DateTime?     @db.Timestamptz(3)
   /// F9: failed attempts at writing the final report; pending reports are tried fewest failures first, so a release
   /// that keeps failing never holds back the others.
-  finalReportAttempts Int             @default(0)
-  finalReportFailedAt DateTime?       @db.Timestamptz(3)
-  createdAt           DateTime        @default(now()) @db.Timestamptz(3)
-  updatedAt           DateTime        @updatedAt @db.Timestamptz(3)
-  organization        Organization    @relation(fields: [organizationId], references: [id], onDelete: Restrict)
-  project             Project         @relation(fields: [projectId], references: [id], onDelete: Restrict)
-  repository          Repository      @relation(fields: [repositoryId], references: [id], onDelete: Restrict)
-  task                Task            @relation(fields: [taskId], references: [id], onDelete: Restrict)
-  run                 AgentRun        @relation(fields: [runId], references: [id], onDelete: Restrict)
-  baseRelease         Release?        @relation("ReleaseBase", fields: [baseReleaseId], references: [id], onDelete: Restrict)
-  laterReleases       Release[]       @relation("ReleaseBase")
-  checkRuns           CheckRun[]
-  defects             Defect[]
-  reviews             ReleaseReview[]
-  reports             ReleaseReport[]
-  deployments         Deployment[]    @relation("DeploymentRelease")
-  deploymentsFrom     Deployment[]    @relation("DeploymentFromRelease")
-  currentIn           Environment[]   @relation("EnvironmentCurrentRelease")
-  previousIn          Environment[]   @relation("EnvironmentPreviousRelease")
+  finalReportAttempts Int           @default(0)
+  finalReportFailedAt DateTime?     @db.Timestamptz(3)
+  createdAt         DateTime        @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime        @updatedAt @db.Timestamptz(3)
+  organization      Organization    @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  project           Project         @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  repository        Repository      @relation(fields: [repositoryId], references: [id], onDelete: Restrict)
+  task              Task            @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  run               AgentRun        @relation(fields: [runId], references: [id], onDelete: Restrict)
+  baseRelease       Release?        @relation("ReleaseBase", fields: [baseReleaseId], references: [id], onDelete: Restrict)
+  laterReleases     Release[]       @relation("ReleaseBase")
+  checkRuns         CheckRun[]
+  defects           Defect[]
+  reviews           ReleaseReview[]
+  reports           ReleaseReport[]
+  deployments       Deployment[]    @relation("DeploymentRelease")
+  deploymentsFrom   Deployment[]    @relation("DeploymentFromRelease")
+  currentIn         Environment[]   @relation("EnvironmentCurrentRelease")
+  previousIn        Environment[]   @relation("EnvironmentPreviousRelease")
 
   @@unique([projectId, version, candidate])
   @@unique([repositoryId, tag])

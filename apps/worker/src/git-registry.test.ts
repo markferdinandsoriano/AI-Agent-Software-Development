@@ -206,15 +206,20 @@ describe('WorkerGitProviderRegistry (REQ-25)', () => {
     expect(await fresh.resolveRepository({ githubRepositoryId: '46' })).toMatchObject({ name: 'app' });
   });
 
-  it('a 403 naming a permission marks it invalid with the permission', async () => {
+  it('a 403 naming a permission fails the call with the permission but leaves the connection active (CR-4)', async () => {
     const c = await company();
     const row = await connect(c.organizationId, c.userId);
     const github = new FakeGitHub().token('octo', TOKEN);
     github.repository('Octo', 'app', { id: 45 });
-    github.forbidden.set('/protection', 'administration');
+    github.forbidden.set('/pulls', 'pull_requests');
     const provider = await registry(github).instance.forRepository(repo(c.organizationId, 'octo'));
-    await expect(provider.protectBranch({ name: 'app', branch: 'aico/x' })).rejects.toMatchObject({ failure: 'branch_protection_unavailable' });
-    expect(await prisma.gitHubConnection.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({ status: 'invalid', statusDetail: 'permission_missing:administration' });
+    const error = await provider.openPullRequest({ name: 'app', branch: 'task/api-1', title: 't', body: 'b', baseBranch: 'main' }).catch((e: unknown) => e);
+    expect(error).toMatchObject({ failure: 'provider_refused', reason: 'permission_missing', permission: 'pull_requests' });
+    expect(await prisma.gitHubConnection.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({ status: 'active', statusDetail: null });
+    // Only the verify probes (API) invalidate a connection for a missing permission; a 401 here still does.
+    github.revoke(TOKEN);
+    await expect(provider.resolveRepository({ githubRepositoryId: '45' })).rejects.toMatchObject({ reason: 'token_rejected' });
+    expect(await prisma.gitHubConnection.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({ status: 'invalid', statusDetail: 'token_rejected' });
   });
 
   it('under NODE_ENV=test a connection needs a fake GitHub and never gets git transport (C-33, AC-43)', async () => {
@@ -239,6 +244,10 @@ describe('worker credentials configuration (REQ-9, REQ-10, AC-12, AC-13)', () =>
     expect(() => loadWorkerEnv({ ...base, NODE_ENV: 'production', GIT_CREDENTIALS_KEY: TEST_CREDENTIAL_KEY_BASE64 })).toThrow(/test key/);
     expect(() => loadWorkerEnv({ ...base, GIT_CREDENTIALS_KEY_PREVIOUS: Buffer.alloc(32, 4).toString('base64') })).toThrow(/GIT_CREDENTIALS_KEY_PREVIOUS_VERSION/);
     expect(loadWorkerEnv({ ...base, NODE_ENV: 'test' }).WORKER_REPOSITORY_CONCURRENCY).toBe(1);
+    // CR-1: empty values (KEY= in .env) count as unset, like the API.
+    expect(
+      loadWorkerEnv({ ...base, NODE_ENV: 'test', GIT_CREDENTIALS_KEY: '', GIT_CREDENTIALS_KEY_VERSION: '', GIT_CREDENTIALS_KEY_PREVIOUS: ' ', GIT_CREDENTIALS_KEY_PREVIOUS_VERSION: '' }),
+    ).toMatchObject({ GIT_CREDENTIALS_KEY: undefined, GIT_CREDENTIALS_KEY_VERSION: 1, GIT_CREDENTIALS_KEY_PREVIOUS: undefined, GIT_CREDENTIALS_KEY_PREVIOUS_VERSION: undefined });
     expect(loadWorkerEnv({ ...base, NODE_ENV: 'test', WORKER_REPOSITORY_CONCURRENCY: '3' }).WORKER_REPOSITORY_CONCURRENCY).toBe(3);
     expect(() => loadWorkerEnv({ ...base, WORKER_REPOSITORY_CONCURRENCY: '9' })).toThrow(/WORKER_REPOSITORY_CONCURRENCY/);
     await expect(assertWorkerCredentialKey({ NODE_ENV: 'production' }, null, async () => 1)).rejects.toThrow(/GIT_CREDENTIALS_KEY/);

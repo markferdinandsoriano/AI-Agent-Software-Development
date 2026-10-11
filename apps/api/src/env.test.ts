@@ -102,6 +102,12 @@ describe('loadEnv GitHub connection (ADR 0018, AC-12, AC-13)', () => {
     expect(loadEnv({ ...prod, GIT_CREDENTIALS_KEY: Buffer.alloc(32, 3).toString('base64') }).GIT_CREDENTIALS_KEY).toBeDefined();
     expect(loadEnv({ ...minimal, GIT_CREDENTIALS_KEY: TEST_CREDENTIAL_KEY_BASE64 }).GIT_CREDENTIALS_KEY).toBe(TEST_CREDENTIAL_KEY_BASE64);
     expect(() => loadEnv({ ...minimal, GIT_CREDENTIALS_KEY_PREVIOUS: Buffer.alloc(32, 4).toString('base64') })).toThrow(/GIT_CREDENTIALS_KEY_PREVIOUS_VERSION/);
+    expect(loadEnv({ ...minimal, GIT_CREDENTIALS_KEY: '', GIT_CREDENTIALS_KEY_VERSION: '', GIT_CREDENTIALS_KEY_PREVIOUS: '', GIT_CREDENTIALS_KEY_PREVIOUS_VERSION: '' })).toMatchObject({
+      GIT_CREDENTIALS_KEY: undefined,
+      GIT_CREDENTIALS_KEY_VERSION: 1,
+      GIT_CREDENTIALS_KEY_PREVIOUS: undefined,
+      GIT_CREDENTIALS_KEY_PREVIOUS_VERSION: undefined,
+    });
     expect(() => loadEnv({ ...minimal, GIT_CREDENTIALS_KEY_PREVIOUS: Buffer.alloc(32, 4).toString('base64'), GIT_CREDENTIALS_KEY_PREVIOUS_VERSION: '1' })).toThrow(/must differ/i);
   });
 

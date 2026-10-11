@@ -142,14 +142,14 @@ export async function connect(prisma: PrismaClient, access: GitHubAccess, ctx: O
   });
 }
 
+/** GitHub calls of one verification: the token's user, the owner, one repository, four permission probes (C-22). */
+export const VERIFY_GITHUB_CALLS = 7;
+
 /**
  * POST /github/connection/verify (ADMIN, REQ-6): re-runs the checks with the stored token. A refusal or an undecryptable
  * token sets `invalid` with its detail and still answers 200; a GitHub outage or rate limit changes nothing. Written only
  * when the connection did not change meanwhile (409 otherwise).
  */
-/** GitHub calls of one verification: the token's user, the owner, one repository, four permission probes (C-22). */
-export const VERIFY_GITHUB_CALLS = 7;
-
 export async function verifyConnection(
   prisma: PrismaClient,
   access: GitHubAccess,

@@ -35,6 +35,9 @@ const webOriginSchema = z.url().refine((value) => {
   return (url.protocol === 'http:' || url.protocol === 'https:') && url.origin !== 'null';
 }, 'Must be an http(s) origin');
 
+/** An empty value (KEY= in a .env file) counts as unset. */
+const blankAsUnset = (value: unknown) => (typeof value === 'string' && value.trim() === '' ? undefined : value);
+
 export const envSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -85,7 +88,7 @@ export const envSchema = z
       .optional()
       .or(z.literal('').transform(() => undefined)),
     /** The version stored with each encrypted token; bump it with a new key (old tokens then need replacing). */
-    GIT_CREDENTIALS_KEY_VERSION: z.coerce.number().int().min(1).max(1_000_000).default(1),
+    GIT_CREDENTIALS_KEY_VERSION: z.preprocess(blankAsUnset, z.coerce.number().int().min(1).max(1_000_000).default(1)),
     /**
      * S6: the previous key during a rotation, decrypt-only. A token still under it is re-encrypted with the current key on
      * the next successful verify. Must match the worker's.
@@ -96,7 +99,7 @@ export const envSchema = z
       .refine(isCredentialKeyText, 'Must be base64 of exactly 32 bytes')
       .optional()
       .or(z.literal('').transform(() => undefined)),
-    GIT_CREDENTIALS_KEY_PREVIOUS_VERSION: z.coerce.number().int().min(1).max(1_000_000).optional(),
+    GIT_CREDENTIALS_KEY_PREVIOUS_VERSION: z.preprocess(blankAsUnset, z.coerce.number().int().min(1).max(1_000_000).optional()),
     /** Test only (fake GitHub server): refused unless NODE_ENV=test. */
     GITHUB_API_URL: z.url({ protocol: /^https?$/ }).optional(),
     /** Artifact store driver (ADR 0009): `filesystem`; `s3` is reserved and refused at startup. */

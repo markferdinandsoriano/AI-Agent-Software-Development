@@ -230,7 +230,6 @@ export function githubLimit(kind: 'connect' | 'proxy', minimumRole: MemberRole) 
   };
 }
 
-
 /** A branch of a GitHub branch page with its protection kind (C-23, S2). */
 export type BranchWithProtection = GitHubBranch & { protection: BranchProtectionKind };
 type BranchPage = { items: BranchWithProtection[]; hasNext: boolean };

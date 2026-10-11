@@ -289,13 +289,16 @@ export async function applyRepositoryJobFailure(
   }
 }
 
-/** Extends a deploy job's lease; false when it is gone. */
-export async function renewDeployLease(prisma: PrismaClient, job: { id: string; leaseToken: string }, leaseMs: number): Promise<boolean> {
+/** Extends a lane job's lease (deploy and repository jobs); false when it is gone. */
+export async function renewJobLease(prisma: PrismaClient, job: { id: string; leaseToken: string }, leaseMs: number): Promise<boolean> {
   const count = await prisma.$executeRaw`
     UPDATE "Job" SET "leaseExpiresAt" = now() + ${leaseMs} * interval '1 millisecond', "updatedAt" = now()
     WHERE id = ${job.id}::uuid AND "leaseToken" = ${job.leaseToken}::uuid AND status = 'leased'`;
   return count === 1;
 }
+
+/** @deprecated Renamed renewJobLease (CR-7). */
+export const renewDeployLease = renewJobLease;
 
 /**
  * Extends a held lease and reads the task's project status in the same round trip, so the heartbeat can stop a run

@@ -619,6 +619,7 @@ describe('merge serialization, conflicts and crash recovery (AC-13)', () => {
     expect(conflicted.closedReason).toBe('conflict');
     const run = await prisma.agentRun.findFirstOrThrow({ where: { taskId: conflicted.taskId } });
     expect(run).toMatchObject({ failureCategory: 'tool_error', retryable: true, failureDetail: 'merge_conflict' });
+    expect(run.failureMessage).toBe('The change conflicted with work merged into main while this task ran; it reruns from the latest main.');
     expect(await prisma.agentEvent.count({ where: { runId: run.id, type: 'merge.conflict' } })).toBe(1);
     // The next attempt starts from the new main and merges.
     await s.makeDue();

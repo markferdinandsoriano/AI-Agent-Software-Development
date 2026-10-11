@@ -68,9 +68,9 @@ export const githubPageCursorSchema = z.string().regex(/^[1-9][0-9]{0,3}$/, 'Exp
 export const githubPageQuerySchema = z.object({ cursor: githubPageCursorSchema.optional() });
 export type GitHubPageQuery = z.infer<typeof githubPageQuerySchema>;
 
-/** A GitHub repository id: GitHub's numeric id as a decimal string. */
-/** S3: a positive decimal that fits the database's BIGINT (≤ 9223372036854775807). */
+/** S3: the largest GitHub repository id the database's BIGINT holds. */
 export const GITHUB_REPOSITORY_ID_MAX = 9223372036854775807n;
+/** A GitHub repository id: GitHub's numeric id as a decimal string, positive and within BIGINT (S3). */
 export const githubRepositoryIdSchema = z
   .string()
   .regex(/^[1-9][0-9]{0,18}$/, 'Expected a GitHub repository id')

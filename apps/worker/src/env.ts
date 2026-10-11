@@ -16,6 +16,16 @@ import {
 } from '@aico/shared';
 
 const int = (min: number, max: number) => z.coerce.number().int().min(min).max(max);
+/** CR-1: an empty value (KEY= in a .env file) counts as unset, like the API. */
+const blankAsUnset = (value: unknown) => (typeof value === 'string' && value.trim() === '' ? undefined : value);
+const credentialKey = z.preprocess(
+  blankAsUnset,
+  z
+    .string()
+    .trim()
+    .refine((value) => isCredentialKeyText(value), 'Expected base64 of exactly 32 bytes')
+    .optional(),
+);
 const queueName = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/, 'Lowercase letters, digits, - and _ (at most 64)');
 const commaList = (item: RegExp, message: string) =>
   z
@@ -97,20 +107,12 @@ export const workerEnvSchema = z
      */
     WORKER_GIT_PROVIDER: z.enum(['local', 'github']).default('local'),
     /** ADR 0018: base64 of 32 bytes; decrypts organizations' GitHub tokens. Must match the API's. Required in production when a connection exists. */
-    GIT_CREDENTIALS_KEY: z
-      .string()
-      .trim()
-      .refine((value) => isCredentialKeyText(value), 'Expected base64 of exactly 32 bytes')
-      .optional(),
+    GIT_CREDENTIALS_KEY: credentialKey,
     /** The key's version stored with each encrypted token (rotation). Must match the API's. */
-    GIT_CREDENTIALS_KEY_VERSION: int(1, 1_000_000).default(1),
+    GIT_CREDENTIALS_KEY_VERSION: z.preprocess(blankAsUnset, int(1, 1_000_000).default(1)),
     /** S6: the previous key during a rotation, decrypt-only (the API re-encrypts on verify). Must match the API's. */
-    GIT_CREDENTIALS_KEY_PREVIOUS: z
-      .string()
-      .trim()
-      .refine((value) => isCredentialKeyText(value), 'Expected base64 of exactly 32 bytes')
-      .optional(),
-    GIT_CREDENTIALS_KEY_PREVIOUS_VERSION: int(1, 1_000_000).optional(),
+    GIT_CREDENTIALS_KEY_PREVIOUS: credentialKey,
+    GIT_CREDENTIALS_KEY_PREVIOUS_VERSION: z.preprocess(blankAsUnset, int(1, 1_000_000).optional()),
     /** ADR 0018 (F3): repository link and retarget operations at once on the repository lane. */
     WORKER_REPOSITORY_CONCURRENCY: int(1, 4).default(DEFAULT_REPOSITORY_CONCURRENCY),
     /** Test-only: a fake GitHub REST server for connection-based providers (refused unless NODE_ENV=test). */

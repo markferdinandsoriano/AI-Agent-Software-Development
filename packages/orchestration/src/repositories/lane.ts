@@ -7,7 +7,7 @@ import { backoffMs } from '../backoff.ts';
 import { scriptsOf } from '../check-support.ts';
 import { describeError } from '../describe-error.ts';
 import { type GitProviderResolver, GitProviderResolutionError } from '../git-providers.ts';
-import { applyRepositoryJobFailure, type ClaimedRepositoryJob, claimRepositoryJobs, expiredLeaseJobIds, finishJob, lockJob, renewDeployLease, requeueJob } from '../queue.ts';
+import { applyRepositoryJobFailure, type ClaimedRepositoryJob, claimRepositoryJobs, expiredLeaseJobIds, finishJob, lockJob, renewJobLease, requeueJob } from '../queue.ts';
 
 /**
  * ADR 0018 repository lane (C-3, REQ-18, REQ-24, REQ-36): `repository` jobs (`link`, `retarget`) on their own queue,
@@ -204,7 +204,13 @@ export class RepositoryLane {
       await this.finish(job, 'dead', 'Repository not found');
       return 'missing';
     }
-    const heartbeat = setInterval(() => void renewDeployLease(prisma, job, this.leaseMs).catch(() => undefined), Math.max(1_000, Math.floor(this.options.heartbeatMs ?? this.leaseMs / 4)));
+    const heartbeat = setInterval(
+      () =>
+        void renewJobLease(prisma, job, this.leaseMs).catch((error: unknown) =>
+          this.options.logger.warn({ jobId: job.id, repositoryId: repository.id, err: describeError(error) }, 'Could not renew the repository job lease'),
+        ),
+      Math.max(1_000, Math.floor(this.options.heartbeatMs ?? this.leaseMs / 4)),
+    );
     try {
       return job.payload.operation === 'link' ? await this.link(job, repository) : await this.retarget(job, repository, job.payload.branch);
     } finally {
@@ -288,7 +294,13 @@ export class RepositoryLane {
       await prisma.$transaction((tx) => requeueJob(tx, job.id, { delayMs: MERGE_LEASE_BUSY_RETRY_MS, refundAttempt: true, lastError: 'A merge holds the repository' }), TX_OPTIONS);
       return 'busy';
     }
-    const renew = setInterval(() => void this.renewMergeLease(repository.id, token).catch(() => undefined), Math.max(1_000, Math.floor(this.mergeLeaseMs / 3)));
+    const renew = setInterval(
+      () =>
+        void this.renewMergeLease(repository.id, token).catch((error: unknown) =>
+          this.options.logger.warn({ jobId: job.id, repositoryId: repository.id, err: describeError(error) }, 'Could not renew the repository merge lease'),
+        ),
+      Math.max(1_000, Math.floor(this.mergeLeaseMs / 3)),
+    );
     try {
       // Re-checked under the lease (REQ-24): an agent pull request opened, or a coding or release run started, meanwhile.
       if (await this.busy(repository)) throw new RetargetBusy();

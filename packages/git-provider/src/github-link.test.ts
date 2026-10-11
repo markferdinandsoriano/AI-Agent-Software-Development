@@ -176,12 +176,12 @@ describe('failure reasons and the connection callbacks (C-16, REQ-26)', () => {
     expect(await failure(rejected.closePullRequest({ name: 'app', number: 1 }))).toMatchObject({ failure: 'provider_refused', reason: 'token_rejected', retryable: false });
     await failure(rejected.closePullRequest({ name: 'app', number: 1 }));
     expect(onTokenRejected).toHaveBeenCalledTimes(1);
-    const onPermissionMissing = vi.fn();
-    const missing = provider(mockFetch(() => ({ status: 403, headers: { 'x-accepted-github-permissions': 'pull_requests=write' } })).fetch, { onPermissionMissing });
+    // CR-4: a run's 403 fails the run (github_permission_missing) but never invalidates the connection; only a 401 does.
+    const missing = provider(mockFetch(() => ({ status: 403, headers: { 'x-accepted-github-permissions': 'pull_requests=write' } })).fetch, { onTokenRejected });
     const error = await failure(missing.openPullRequest({ name: 'app', branch: 'task/api-1', title: 't', body: 'b', baseBranch: 'aico/x' }));
     expect(error).toMatchObject({ failure: 'provider_refused', reason: 'permission_missing', retryable: false });
     expect(error.permission).toBe('pull_requests');
-    expect(onPermissionMissing).toHaveBeenCalledWith('pull_requests');
+    expect(onTokenRejected).toHaveBeenCalledTimes(1);
     // A secondary rate limit is still a rate limit, never a missing permission.
     expect(await failure(provider(mockFetch(() => ({ status: 403, headers: { 'retry-after': '5' } })).fetch).closePullRequest({ name: 'app', number: 1 }))).toMatchObject({
       failure: 'provider_unavailable',

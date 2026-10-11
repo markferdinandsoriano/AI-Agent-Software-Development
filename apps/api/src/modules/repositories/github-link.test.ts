@@ -488,3 +488,53 @@ describe('target branch and GitHub causes in board, run and approval views (cont
     expect(detail.runs.find((r) => r.id === invalid.runId)).toMatchObject({ connectionStatusDetail: 'permission_missing:contents' });
   });
 });
+
+describe('no database lock is held during a GitHub call (AC-58, REQ-58)', () => {
+  /** Locks the organization and project rows in a fresh transaction and returns how long that waited. */
+  async function lockWaitMs(organizationId: string, projectId: string): Promise<number> {
+    const started = performance.now();
+    await testPrisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Organization" WHERE id = ${organizationId}::uuid FOR NO KEY UPDATE`;
+      await tx.$queryRaw`SELECT id FROM "Project" WHERE id = ${projectId}::uuid FOR NO KEY UPDATE`;
+    });
+    return performance.now() - started;
+  }
+
+  /** Starts `request`, waits until its delayed GitHub call is in flight, then measures a concurrent lock. */
+  async function measure(fragment: string, request: () => Promise<{ statusCode: number }>, ids: { organizationId: string; projectId: string }) {
+    const delayed = new Promise<void>((resolve) => {
+      fake.onDelayed = resolve;
+    });
+    fake.delays.set(fragment, 5_000);
+    try {
+      const pending = request();
+      await delayed;
+      const waited = await lockWaitMs(ids.organizationId, ids.projectId);
+      return { waited, response: await pending };
+    } finally {
+      fake.delays.delete(fragment);
+      fake.onDelayed = null;
+    }
+  }
+
+  it('link: a 5 s GitHub call holds no project or organization lock', async () => {
+    const s = await setup('lock-link');
+    const { waited, response } = await measure(`/repositories/${s.repo.id}`, () => link(s.owner, s.project.id, { githubRepositoryId: String(s.repo.id), targetBranch: { existing: 'develop' } }), {
+      organizationId: s.owner.organizationId,
+      projectId: s.project.id,
+    });
+    expect(waited).toBeLessThan(100);
+    expect(response.statusCode).toBe(201);
+  }, 20_000);
+
+  it('set target branch: a 5 s GitHub call holds no project or organization lock', async () => {
+    const s = await setup('lock-retarget');
+    const id = await linkedReady(s);
+    const { waited, response } = await measure('/branches/main', () => put(app, s.owner, `/repositories/${id}/target-branch`, { branch: 'main' }), {
+      organizationId: s.owner.organizationId,
+      projectId: s.project.id,
+    });
+    expect(waited).toBeLessThan(100);
+    expect(response.statusCode).toBe(202);
+  }, 20_000);
+});
