@@ -13,6 +13,7 @@ export default function Loading() {
         <Skeleton key={i} className="h-10" />
       ))}
       <Skeleton className="h-24" />
+      <Skeleton className="h-40" />
     </div>
   );
 }

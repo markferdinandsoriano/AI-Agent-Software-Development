@@ -1,0 +1,210 @@
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { GitHubRepositoryBranch, GitHubRepositoryItem } from '@aico/shared';
+import { linkRepositoryAction } from '@/lib/actions/github';
+import { LinkRepositoryDialog } from './link-repository-dialog';
+
+vi.mock('@/lib/actions/github', () => ({ linkRepositoryAction: vi.fn() }));
+const push = vi.fn();
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push, refresh: vi.fn() }) }));
+
+const PROJECT = '01900000-0000-7000-8000-000000000031';
+const sha = 'a'.repeat(40);
+const repo = (id: string, fullName: string, overrides: Partial<GitHubRepositoryItem> = {}): GitHubRepositoryItem => ({
+  id,
+  fullName,
+  name: fullName.split('/')[1] ?? fullName,
+  defaultBranch: 'main',
+  private: true,
+  linkedProject: null,
+  linkedProjectId: null,
+  ...overrides,
+});
+const branch = (name: string, overrides: Partial<GitHubRepositoryBranch> = {}): GitHubRepositoryBranch => ({ name, sha, protected: false, protection: 'none', isDefault: false, ...overrides });
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+interface Routes {
+  projects?: unknown;
+  repositories?: unknown[];
+  branches?: unknown;
+}
+function stubRoutes(routes: Routes) {
+  const pages = [...(routes.repositories ?? [{ items: [repo('1', 'acme/shop'), repo('2', 'acme/blog', { linkedProject: { id: PROJECT, name: 'Blog' }, linkedProjectId: PROJECT })], nextCursor: null }])];
+  const fetchMock = vi.fn(async (url: string) => {
+    if (url === '/api/github/linkable-projects') return json(routes.projects ?? { items: [{ id: PROJECT, name: 'Todo App!', slug: 'todo-app', status: 'active' }] });
+    if (url.startsWith('/api/github/repositories/') && url.includes('/branches')) return json(routes.branches ?? { items: [branch('main', { isDefault: true }), branch('release', { protected: true, protection: 'other' }), branch('dev')], nextCursor: null });
+    if (url.startsWith('/api/github/repositories')) {
+      const next = pages.length > 1 ? pages.shift() : pages[0];
+      return json(next);
+    }
+    return json({ error: { code: 'NOT_FOUND', message: 'x' } }, 404);
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  return fetchMock;
+}
+
+async function open(user: ReturnType<typeof userEvent.setup>, props: Partial<Parameters<typeof LinkRepositoryDialog>[0]> = {}) {
+  render(<LinkRepositoryDialog ownerLogin="acme" {...props} />);
+  await user.click(screen.getByRole('button', { name: props.triggerLabel ?? 'Link repository…' }));
+  const dialog = screen.getByRole('dialog', { name: 'Link a GitHub repository' });
+  await within(dialog).findByLabelText('Filter loaded repositories');
+  return dialog;
+}
+
+beforeEach(() => {
+  vi.mocked(linkRepositoryAction).mockReset();
+  push.mockReset();
+});
+afterEach(() => vi.unstubAllGlobals());
+
+describe('Link repository dialog (GitHub ux §4)', () => {
+  it('lists linkable projects and reachable repositories, a linked one disabled with its reason (AC-49)', async () => {
+    stubRoutes({});
+    const user = userEvent.setup();
+    const dialog = await open(user);
+    const project = await within(dialog).findByLabelText(/^Project/);
+    expect(project).toHaveAccessibleDescription('Open projects without a repository whose engineering work hasn’t started.');
+    await user.selectOptions(project, PROJECT);
+    expect(within(dialog).getByLabelText(/^New branch name/)).toHaveValue('aico/todo-app');
+    const shop = within(dialog).getByRole('radio', { name: 'acme/shop' });
+    expect(shop).toHaveAccessibleDescription('Private · default branch main');
+    const blog = within(dialog).getByRole('radio', { name: 'acme/blog' });
+    expect(blog).toBeDisabled();
+    expect(blog).toHaveAccessibleDescription('Linked to Blog');
+    expect(within(dialog).getByText('2 repositories loaded.')).toBeInTheDocument();
+    expect(dialog).toHaveTextContent('What happens when you link');
+    expect(dialog).toHaveTextContent('Workflows in this repository run on agents’ branches with the repository’s secrets.');
+  });
+
+  it('filters loaded repositories without a request and says when nothing matches', async () => {
+    const fetchMock = stubRoutes({});
+    const user = userEvent.setup();
+    const dialog = await open(user);
+    const calls = fetchMock.mock.calls.length;
+    await user.type(within(dialog).getByLabelText('Filter loaded repositories'), 'BLO');
+    expect(within(dialog).queryByRole('radio', { name: 'acme/shop' })).not.toBeInTheDocument();
+    expect(within(dialog).getByRole('radio', { name: 'acme/blog' })).toBeInTheDocument();
+    await user.clear(within(dialog).getByLabelText('Filter loaded repositories'));
+    await user.type(within(dialog).getByLabelText('Filter loaded repositories'), 'zzz');
+    expect(within(dialog).getByText('No loaded repository matches “zzz”.')).toBeInTheDocument();
+    expect(fetchMock.mock.calls.length).toBe(calls);
+  });
+
+  it('loads more repositories and announces the count inside the dialog', async () => {
+    stubRoutes({ repositories: [{ items: [repo('1', 'acme/shop')], nextCursor: '2' }, { items: [repo('3', 'acme/docs')], nextCursor: null }] });
+    const user = userEvent.setup();
+    const dialog = await open(user);
+    await user.click(within(dialog).getByRole('button', { name: 'Load more repositories' }));
+    expect(await within(dialog).findByRole('radio', { name: 'acme/docs' })).toBeInTheDocument();
+    expect(within(dialog).getByText('1 more loaded, 2 in total.')).toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: 'Load more repositories' })).not.toBeInTheDocument();
+    await waitFor(() => expect(within(dialog).getByRole('radio', { name: 'acme/docs' })).toHaveFocus());
+  });
+
+  it('offers existing branches, refusing ones protected by other rules and warning about the default branch (A-3)', async () => {
+    stubRoutes({});
+    const user = userEvent.setup();
+    const dialog = await open(user);
+    await user.click(within(dialog).getByRole('radio', { name: 'Use an existing branch' }));
+    expect(within(dialog).getByText('Choose a repository first.')).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('radio', { name: 'acme/shop' }));
+    const select = await within(dialog).findByLabelText(/^Branch \*/);
+    expect(within(select).getByRole('option', { name: 'release — protected on GitHub by other rules, can’t be used' })).toBeDisabled();
+    await user.selectOptions(select, 'main');
+    expect(within(dialog).getByText('Agents will merge into your default branch')).toBeInTheDocument();
+    await user.selectOptions(select, 'dev');
+    expect(within(dialog).queryByText('Agents will merge into your default branch')).not.toBeInTheDocument();
+    expect(dialog).toHaveTextContent('AI Company will protect dev. Pushes to it will need a pull request whose aico/checks passed.');
+    // Switching back keeps the new branch name (G-5).
+    await user.click(within(dialog).getByRole('radio', { name: 'Create a new branch (recommended)' }));
+    expect(within(dialog).getByLabelText(/^New branch name/)).toBeInTheDocument();
+  });
+
+  it('validates on submit without calling the API, focusing the first invalid field', async () => {
+    stubRoutes({});
+    const user = userEvent.setup();
+    const dialog = await open(user);
+    await within(dialog).findByLabelText(/^Project/);
+    await user.click(within(dialog).getByRole('button', { name: 'Link repository' }));
+    expect(await within(dialog).findByText('Choose a project.')).toBeInTheDocument();
+    expect(within(dialog).getByText('Choose a repository.')).toBeInTheDocument();
+    expect(within(dialog).getByText('Required.')).toBeInTheDocument();
+    expect(linkRepositoryAction).not.toHaveBeenCalled();
+    await waitFor(() => expect(within(dialog).getByLabelText(/^Project/)).toHaveFocus());
+  });
+
+  it('turns branch_exists into “Use the existing branch”, which selects it and focuses the Branch select (§4.6)', async () => {
+    stubRoutes({ branches: { items: [branch('main', { isDefault: true }), branch('aico/todo-app')], nextCursor: null } });
+    vi.mocked(linkRepositoryAction).mockResolvedValue({
+      status: 'error',
+      message: 'Check the highlighted fields and try again.',
+      fieldErrors: { newBranchName: ['A branch named aico/todo-app already exists in acme/shop.'] },
+      values: {},
+      reason: 'branch_exists',
+    });
+    const user = userEvent.setup();
+    const dialog = await open(user);
+    await user.selectOptions(await within(dialog).findByLabelText(/^Project/), PROJECT);
+    await user.click(within(dialog).getByRole('radio', { name: 'acme/shop' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Link repository' }));
+    expect(await within(dialog).findByText('A branch named aico/todo-app already exists in acme/shop.')).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Use the existing branch aico/todo-app' }));
+    await waitFor(() => expect(within(dialog).getByLabelText(/^Branch \*/)).toHaveFocus());
+    expect(within(dialog).getByLabelText(/^Branch \*/)).toHaveValue('aico/todo-app');
+  });
+
+  it('navigates to the new repository after a successful link', async () => {
+    stubRoutes({});
+    vi.mocked(linkRepositoryAction).mockResolvedValue({ status: 'success', message: 'acme/shop linked to “Todo App!”. Checking it now.', data: { repositoryId: 'r1' }, announced: true });
+    const user = userEvent.setup();
+    const dialog = await open(user);
+    await user.selectOptions(await within(dialog).findByLabelText(/^Project/), PROJECT);
+    await user.click(within(dialog).getByRole('radio', { name: 'acme/shop' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Link repository' }));
+    await waitFor(() => expect(push).toHaveBeenCalledWith('/repositories/r1'));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    const data = vi.mocked(linkRepositoryAction).mock.calls[0]![1];
+    expect(Object.fromEntries(data.entries())).toMatchObject({ projectId: PROJECT, githubRepositoryId: '1', targetMode: 'create', newBranchName: 'aico/todo-app', defaultBranch: 'main' });
+  });
+
+  it('fixes the project when opened from a project page, and keeps choices after Escape', async () => {
+    stubRoutes({});
+    const user = userEvent.setup();
+    const dialog = await open(user, { fixedProject: { id: PROJECT, name: 'Todo App!', status: 'active' }, triggerLabel: 'Link a GitHub repository…' });
+    expect(within(dialog).getByText('Project:')).toBeInTheDocument();
+    expect(within(dialog).queryByLabelText(/^Project/)).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole('radio', { name: 'acme/shop' }));
+    await user.keyboard('{Escape}');
+    expect(screen.getByRole('button', { name: 'Link a GitHub repository…' })).toHaveFocus();
+    await user.click(screen.getByRole('button', { name: 'Link a GitHub repository…' }));
+    expect(within(screen.getByRole('dialog')).getByRole('radio', { name: 'acme/shop' })).toBeChecked();
+  });
+
+  it('replaces the form when nothing can be linked or the connection is broken', async () => {
+    stubRoutes({ projects: { items: [] } });
+    const user = userEvent.setup();
+    render(<LinkRepositoryDialog ownerLogin="acme" />);
+    await user.click(screen.getByRole('button', { name: 'Link repository…' }));
+    expect(await screen.findByText(/No project can be linked right now/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'New project' })).toHaveAttribute('href', '/projects/new');
+    expect(screen.queryByRole('button', { name: 'Link repository' })).not.toBeInTheDocument();
+  });
+
+  it('says the connection isn’t working instead of listing repositories', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) =>
+        url === '/api/github/linkable-projects'
+          ? json({ items: [{ id: PROJECT, name: 'Todo', slug: 'todo', status: 'active' }] })
+          : json({ error: { code: 'GITHUB_CONNECTION_INVALID', message: 'x', details: { statusDetail: 'token_rejected' } } }, 409),
+      ),
+    );
+    const user = userEvent.setup();
+    render(<LinkRepositoryDialog ownerLogin="acme" />);
+    await user.click(screen.getByRole('button', { name: 'Link repository…' }));
+    expect(await screen.findByText(/The GitHub connection isn’t working, so repositories can’t be listed/)).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Close' })).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: 'Link repository' })).not.toBeInTheDocument();
+  });
+});

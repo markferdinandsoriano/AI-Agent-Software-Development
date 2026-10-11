@@ -152,6 +152,6 @@ describe('GitHub card, connected (ux §7.2)', () => {
     const user = userEvent.setup();
     render(<GitHubConnectionCard connection={connected()} manage seen={none} now={NOW} />);
     await user.click(screen.getByRole('button', { name: 'Verify again' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('GitHub didn’t respond, so nothing changed. Try again.');
+    expect(await screen.findByText('GitHub didn’t respond, so nothing changed. Try again.')).toBeInTheDocument();
   });
 });

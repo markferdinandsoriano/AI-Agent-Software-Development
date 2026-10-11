@@ -1,4 +1,4 @@
-import { branchOr, shortSha, stepLabel } from './format';
+import { branchOr, repositoryFailureShort, retargetFailureText, shortSha, stepLabel } from './format';
 
 /**
  * Live announcements for the Phase 4 pages (ux spec §3.4, §4.5, §5.8): what changed between two renders, once, in a
@@ -17,18 +17,57 @@ function capped(changes: string[], max: number, more: (n: number) => string): st
 export interface RepositoryListSnapshot {
   /** Only the newest page announces: rows never move on an older (cursor) page. */
   newest: boolean;
-  items: { id: string; project: string; status: string }[];
+  items: RepositoryRowSnapshot[];
+}
+
+/** One repository's announced facts (GitHub ux §3.6); the ADR 0018 fields are optional for older snapshots. */
+export interface RepositoryRowSnapshot {
+  id: string;
+  project: string;
+  status: string;
+  name?: string;
+  origin?: string;
+  targetBranch?: string;
+  pendingTargetBranch?: string | null;
+  failureDetail?: string | null;
+  incompatibleReason?: string | null;
+  githubOwner?: string | null;
+  retargetFailureDetail?: string | null;
+}
+
+/** "{name}: agents now work against {target}." / "{name}: the target branch stayed {target}." when a switch finished. */
+function retargetSentence(before: RepositoryRowSnapshot, after: RepositoryRowSnapshot, prefix: string): string | null {
+  if (!before.pendingTargetBranch || after.pendingTargetBranch) return null;
+  if (after.targetBranch === before.pendingTargetBranch) return `${prefix}agents now work against ${after.targetBranch}.`;
+  return `${prefix}the target branch stayed ${branchOr(after.targetBranch)}.`;
 }
 
 export function describeRepositoryListChanges(previous: RepositoryListSnapshot, next: RepositoryListSnapshot): string {
   if (!next.newest) return '';
-  const before = new Map(previous.items.map((item) => [item.id, item.status]));
+  const before = new Map(previous.items.map((item) => [item.id, item]));
   const changes: string[] = [];
   for (const item of next.items) {
     const old = before.get(item.id);
-    if (old === undefined) changes.push(`New repository for “${item.project}”.`);
-    else if (old !== item.status && item.status === 'ready') changes.push(`Repository for “${item.project}” is ready.`);
-    else if (old !== item.status && item.status === 'failed') changes.push(`Repository for “${item.project}” couldn’t be set up.`);
+    const linked = item.origin === 'linked';
+    const name = item.name ?? 'The repository';
+    if (old === undefined) {
+      changes.push(linked ? `${name} linked to “${item.project}”. Checking it now.` : `New repository for “${item.project}”.`);
+      continue;
+    }
+    const retarget = retargetSentence(old, item, `${name}: `);
+    if (retarget) {
+      changes.push(retarget);
+      continue;
+    }
+    if (old.status === item.status) continue;
+    if (item.status === 'ready') changes.push(linked ? `${name} for “${item.project}” is ready.` : `Repository for “${item.project}” is ready.`);
+    else if (item.status === 'failed') {
+      changes.push(
+        linked
+          ? `${name} for “${item.project}” didn’t pass its check: ${repositoryFailureShort(item.failureDetail ?? null, { origin: 'linked', target: item.targetBranch ?? null, githubOwner: item.githubOwner ?? null, incompatibleReason: item.incompatibleReason ?? null })}.`
+          : `Repository for “${item.project}” couldn’t be set up.`,
+      );
+    }
   }
   return capped(changes, MAX_SENTENCES, (n) => `${n} more ${n === 1 ? 'repository' : 'repositories'} changed.`).join(' ');
 }
@@ -38,6 +77,29 @@ export function describeRepositoryListChanges(previous: RepositoryListSnapshot, 
 export interface RepositorySnapshot {
   status: string;
   pullRequests: { id: string; number: number; title: string; status: string }[];
+  // ADR 0018 (GitHub ux §6.7); optional for older snapshots.
+  name?: string;
+  origin?: string;
+  targetBranch?: string;
+  pendingTargetBranch?: string | null;
+  failureDetail?: string | null;
+  incompatibleReason?: string | null;
+  githubOwner?: string | null;
+  retargetFailureDetail?: string | null;
+}
+
+/** The link check and retarget sentences (GitHub ux §6.7 items 1–2); null when neither finished. */
+function linkAndRetargetSentence(previous: RepositorySnapshot, next: RepositorySnapshot): string | null {
+  const context = { origin: next.origin ?? null, target: next.targetBranch ?? null, githubOwner: next.githubOwner ?? null, incompatibleReason: next.incompatibleReason ?? null };
+  if (previous.pendingTargetBranch && !next.pendingTargetBranch) {
+    if (next.targetBranch === previous.pendingTargetBranch) return `Agents now work against ${next.targetBranch}.`;
+    return `The target branch stayed ${branchOr(next.targetBranch)}: ${retargetFailureText(next.retargetFailureDetail ?? null, { ...context, target: previous.pendingTargetBranch })}.`;
+  }
+  if (next.origin !== 'linked' || previous.status !== 'provisioning' || previous.status === next.status) return null;
+  const name = next.name ?? 'The repository';
+  if (next.status === 'ready') return `${name} passed its check. Agents work against ${branchOr(next.targetBranch)}.`;
+  if (next.status === 'failed') return `${name} didn’t pass its check: ${repositoryFailureShort(next.failureDetail ?? null, context)}.`;
+  return null;
 }
 
 export function describeRepositoryChanges(previous: RepositorySnapshot, next: RepositorySnapshot): string {
@@ -54,11 +116,13 @@ export function describeRepositoryChanges(previous: RepositorySnapshot, next: Re
     if (pr.status === 'merged') changed.push(`Pull request #${pr.number} merged.`);
     else if (pr.status === 'closed') changed.push(`Pull request #${pr.number} closed.`);
   }
+  const linkOrRetarget = linkAndRetargetSentence(previous, next);
   const sentences = [
+    ...(linkOrRetarget ? [linkOrRetarget] : []),
     ...opened.slice(0, MAX_SENTENCES),
     ...capped(changed, MAX_SENTENCES, (n) => `${n} more ${n === 1 ? 'pull request' : 'pull requests'} changed.`),
   ];
-  if (previous.status !== next.status) {
+  if (!linkOrRetarget && previous.status !== next.status && !previous.pendingTargetBranch) {
     if (next.status === 'ready') sentences.push('The repository is ready.');
     else if (next.status === 'failed') sentences.push('The repository couldn’t be set up.');
   }

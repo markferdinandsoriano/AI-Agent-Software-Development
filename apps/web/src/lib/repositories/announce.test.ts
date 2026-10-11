@@ -5,6 +5,7 @@ import {
   describeRepositoryListChanges,
   type PullRequestSnapshot,
   type RepositoryListSnapshot,
+  type RepositoryRowSnapshot,
   type RepositorySnapshot,
 } from './announce';
 
@@ -112,3 +113,44 @@ describe('describePullRequestChanges: the quality gate (Phase 5 ux §3.6)', () =
     expect(describePullRequestChanges(gate(), gate({ reviews: [rev('q2', 'qa', 1, 'changes_requested', 1)] }))).toBe('QA review, round 1: changes requested, 1 blocking.');
   });
 });
+
+describe('GitHub repository announcements (GitHub ux §3.6, §6.7)', () => {
+  const row = (overrides: Partial<RepositoryRowSnapshot> = {}): RepositoryRowSnapshot => ({
+    id: 'r1',
+    project: 'Shop',
+    status: 'provisioning',
+    name: 'shop',
+    origin: 'linked',
+    targetBranch: 'aico/shop',
+    pendingTargetBranch: null,
+    failureDetail: null,
+    incompatibleReason: null,
+    githubOwner: 'acme',
+    retargetFailureDetail: null,
+    ...overrides,
+  });
+  const list = (...items: RepositoryRowSnapshot[]) => ({ newest: true, items });
+
+  it('announces a new link, its check result and a finished switch on the list', () => {
+    expect(describeRepositoryListChanges(list(), list(row()))).toBe('shop linked to “Shop”. Checking it now.');
+    expect(describeRepositoryListChanges(list(row()), list(row({ status: 'ready' })))).toBe('shop for “Shop” is ready.');
+    expect(describeRepositoryListChanges(list(row()), list(row({ status: 'failed', failureDetail: 'link_incompatible', incompatibleReason: 'no_lockfile' })))).toBe(
+      'shop for “Shop” didn’t pass its check: no package-lock.json.',
+    );
+    const switching = row({ status: 'provisioning', pendingTargetBranch: 'feature/x' });
+    expect(describeRepositoryListChanges(list(switching), list(row({ status: 'ready', targetBranch: 'feature/x' })))).toBe('shop: agents now work against feature/x.');
+    expect(describeRepositoryListChanges(list(switching), list(row({ status: 'ready', retargetFailureDetail: 'provider_refused' })))).toBe('shop: the target branch stayed aico/shop.');
+  });
+
+  it('announces the check and the switch first on the repository page', () => {
+    const base = { status: 'provisioning', pullRequests: [], name: 'shop', origin: 'linked', targetBranch: 'aico/shop', githubOwner: 'acme' };
+    expect(describeRepositoryChanges(base, { ...base, status: 'ready' })).toBe('shop passed its check. Agents work against aico/shop.');
+    expect(describeRepositoryChanges(base, { ...base, status: 'failed', failureDetail: 'target_branch_missing' })).toBe('shop didn’t pass its check: aico/shop no longer exists on GitHub.');
+    const switching = { ...base, pendingTargetBranch: 'feature/x' };
+    expect(describeRepositoryChanges(switching, { ...base, status: 'ready', targetBranch: 'feature/x' })).toBe('Agents now work against feature/x.');
+    expect(describeRepositoryChanges(switching, { ...base, status: 'ready', retargetFailureDetail: 'target_branch_busy' })).toBe(
+      'The target branch stayed aico/shop: an agent pull request opened before the switch, so it was cancelled to keep that pull request’s base.',
+    );
+  });
+});
+

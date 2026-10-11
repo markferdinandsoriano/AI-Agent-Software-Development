@@ -34,26 +34,29 @@ export function VerifyButton() {
   );
 }
 
-/** A dialog whose success closes it, announces, and moves focus to the "GitHub" heading (ux §11). */
+/**
+ * A dialog whose success closes it, announces, and moves focus to the "GitHub" heading (ux §11). The announcement is
+ * made once the dialog has closed: while it is open the rest of the page is hidden from assistive technology.
+ */
 function useConnectionDialog(action: (previous: ActionState, formData: FormData) => Promise<ActionState>) {
   const [open, setOpen] = useState(false);
-  const succeeded = useRef(false);
+  const succeeded = useRef<string | null>(null);
   const [state, formAction, pending] = useActionState(async (previous: ActionState, formData: FormData) => {
     const result = await action(previous, formData);
     if (result.status === 'success') {
-      succeeded.current = true;
+      succeeded.current = result.message;
       setOpen(false);
-      announcePolite(result.message);
     }
     return result;
   }, idleState);
   const onOpenChange = (next: boolean) => {
-    if (next) succeeded.current = false;
+    if (next) succeeded.current = null;
     setOpen(next);
   };
   const onCloseAutoFocus = (event: Event) => {
-    if (!succeeded.current) return;
+    if (succeeded.current === null) return;
     event.preventDefault();
+    announcePolite(succeeded.current);
     focusWhenReady(GITHUB_HEADING_ID);
   };
   return { open, onOpenChange, onCloseAutoFocus, state, formAction, pending };
