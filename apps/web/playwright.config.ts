@@ -1,6 +1,7 @@
 import { E2E_DATABASE_URL } from '@aico/database/testing';
 import { defineConfig, devices } from '@playwright/test';
 import { E2E_ARTIFACT_STORE_DIR, E2E_ENV_DIR, E2E_GIT_REPOS_DIR, E2E_WORKSPACE_DIR } from './e2e/artifact-store';
+import { E2E_CREDENTIALS_KEY, FAKE_GITHUB_URL } from './e2e/fake-github';
 
 /**
  * Phase 6: the API enqueues deploys on the worker's deployments lane, so both use the same private queue (never the
@@ -10,6 +11,12 @@ import { E2E_ARTIFACT_STORE_DIR, E2E_ENV_DIR, E2E_GIT_REPOS_DIR, E2E_WORKSPACE_D
 const E2E_DEPLOY_QUEUE = 'deployments-e2e';
 const E2E_MAX_RUNNING_ENVIRONMENTS = '4';
 const E2E_MAX_ENVIRONMENTS_PER_ORG = '3';
+/**
+ * ADR 0018: GitHub is a local fake (e2e/fake-github.ts, REST only, refused outside NODE_ENV=test), the API and the
+ * worker share a fixed test credentials key and a private repositories queue (link and retarget jobs).
+ */
+const E2E_REPOSITORY_QUEUE = 'repositories-e2e';
+const GITHUB_E2E_ENV = { GITHUB_API_URL: FAKE_GITHUB_URL, GIT_CREDENTIALS_KEY: E2E_CREDENTIALS_KEY, WORKER_REPOSITORY_QUEUE: E2E_REPOSITORY_QUEUE };
 
 export default defineConfig({
   testDir: './e2e',
@@ -24,6 +31,13 @@ export default defineConfig({
     { name: 'mobile', use: { ...devices['Pixel 7'] }, testMatch: /responsive\.spec\.ts/ },
   ],
   webServer: [
+    {
+      command: 'node e2e/fake-github.ts',
+      url: `${FAKE_GITHUB_URL}/__health`,
+      reuseExistingServer: false,
+      timeout: 30_000,
+      env: { NODE_ENV: 'test' },
+    },
     {
       command: 'pnpm --filter @aico/api start',
       url: 'http://127.0.0.1:4100/api/v1/health',
@@ -42,6 +56,7 @@ export default defineConfig({
         WORKER_DEPLOY_QUEUE: E2E_DEPLOY_QUEUE,
         WORKER_MAX_RUNNING_ENVIRONMENTS: E2E_MAX_RUNNING_ENVIRONMENTS,
         WORKER_MAX_ENVIRONMENTS_PER_ORG: E2E_MAX_ENVIRONMENTS_PER_ORG,
+        ...GITHUB_E2E_ENV,
         LOG_LEVEL: 'warn',
       },
     },
@@ -89,6 +104,7 @@ export default defineConfig({
         WORKER_MAX_ENVIRONMENTS_PER_ORG: E2E_MAX_ENVIRONMENTS_PER_ORG,
         WORKER_ENV_DIR: E2E_ENV_DIR,
         WORKER_ENV_HEALTH_INTERVAL_MS: '5000',
+        ...GITHUB_E2E_ENV,
         LOG_LEVEL: 'warn',
       },
     },
