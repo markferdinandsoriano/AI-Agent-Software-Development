@@ -7,3 +7,6 @@ export * from './provider.ts';
 export * from './secrets.ts';
 export * from './template.ts';
 export * from './workspace.ts';
+export * from './compatibility.ts';
+export * from './credentials.ts';
+export * from './github-client.ts';
