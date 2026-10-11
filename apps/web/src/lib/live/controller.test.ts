@@ -79,6 +79,26 @@ describe('LiveEventsController', () => {
     expect(refresh).not.toHaveBeenCalled();
   });
 
+  it('refreshes a live page once when the stream first opens, since events before the open were missed', async () => {
+    controller.subscribe({ matches: () => false, poll: true });
+    controller.start();
+    latest().open();
+    await vi.advanceTimersByTimeAsync(299);
+    expect(refresh).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not refresh on first open when only the nav badge listens', async () => {
+    controller.subscribe({ matches: () => true, poll: false });
+    controller.start();
+    latest().open();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
   it('refreshes once, 300 ms after the last matching event, and ignores events no page wants', async () => {
     controller.start();
     latest().open();
