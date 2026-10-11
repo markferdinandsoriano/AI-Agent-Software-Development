@@ -1,14 +1,16 @@
 'use client';
 
-import { announcePolite } from '@/components/live/polite-announcer';
 import { approveProductionAction, rejectProductionAction } from '@/lib/actions/approvals';
-import type { ActionState } from '@/lib/actions/state';
 import { type FocusAfter, focusNext, ReasonDialog } from './approval-actions';
 
 /**
  * Approve and deploy… / Reject… (Phase 6 ux §10.3–10.5): both outline triggers in dialogs. Approve needs a reason only
  * when open blocking defects are accepted (V-19); reject always does. After a decision focus goes to the next card or
  * the pending heading (Approvals) or the "Where it is" heading (release page).
+ *
+ * The result is announced once, by the page's LiveRegion (§10.7 on /approvals: "Production release {tag} approved.";
+ * the release page: "Production release approved by {name}."), not here: the region is the page's first child in every
+ * branch, so it survives this card unmounting after the decision, and announcing here as well said it twice.
  */
 export function ProductionReleaseActions({
   approvalId,
@@ -43,11 +45,6 @@ export function ProductionReleaseActions({
   focusAfter: FocusAfter;
 }) {
   const fields = { approvalId, projectId, releaseId, approverRole, accepts: accepts > 0 ? '1' : '0', ...(environmentId ? { environmentId } : {}) };
-  const announce = (verb: string) => (action: (p: ActionState, f: FormData) => Promise<ActionState>) => async (previous: ActionState, formData: FormData) => {
-    const result = await action(previous, formData);
-    if (result.status === 'success') announcePolite(`Production release ${tag} ${verb}.`);
-    return result;
-  };
   const onSuccess = () => focusNext(nextApprovalId, focusAfter);
   return (
     <div className="flex flex-col gap-2 sm:flex-row">
@@ -67,7 +64,7 @@ export function ProductionReleaseActions({
           submitLabel="Approve and deploy"
           submitVariant="primary"
           pendingLabel="Approving…"
-          action={announce('approved')(approveProductionAction)}
+          action={approveProductionAction}
           fields={fields}
           onSuccess={onSuccess}
         />
@@ -82,7 +79,7 @@ export function ProductionReleaseActions({
         submitLabel={manual ? 'Reject deployment' : 'Reject release'}
         submitVariant="destructive"
         pendingLabel="Rejecting…"
-        action={announce('rejected')(rejectProductionAction)}
+        action={rejectProductionAction}
         fields={fields}
         onSuccess={onSuccess}
       />
