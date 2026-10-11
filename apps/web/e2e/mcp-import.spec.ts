@@ -1,4 +1,4 @@
-import { type Browser, expect, type Page, test } from '@playwright/test';
+import { type Browser, expect, type Locator, type Page, test } from '@playwright/test';
 import { expectAccessible, INVITATION_LINK, invitationLink, mainNav, PASSWORD, registerPlanningTeam, signUp, uniqueEmail } from './helpers';
 import { FAKE_MCP_TOKEN, FAKE_MCP_URL } from './ports';
 
@@ -158,6 +158,65 @@ test('an owner connects a ClickUp MCP server with a token and imports three task
     await expect(page.getByRole('heading', { level: 1, name: 'Task Board' })).toBeVisible();
     await expect(page.getByRole('link', { name: 'Import tasks', exact: true })).toBeVisible();
   });
+});
+
+/** Presses Tab until `target` holds focus (keyboard only; fails when it is not reached within `max` presses). */
+async function tabTo(page: Page, target: Locator, max = 60) {
+  for (let i = 0; i < max; i += 1) {
+    await page.keyboard.press('Tab');
+    if (await target.evaluate((element) => element === document.activeElement).catch(() => false)) return;
+  }
+  throw new Error(`Tab did not reach ${target.toString()} within ${max} presses`);
+}
+
+test('the import flow works by keyboard alone, and each step change focuses its heading', async ({ page }) => {
+  test.setTimeout(120_000);
+  await signUp(page, { name: 'Olive Owner', email: uniqueEmail('owner'), company: 'Keyboard Import Co' });
+  await addTokenServer(page, 'Keys ClickUp');
+  // Sync Sprint backlog first, so the select step lists its five tasks.
+  await page.getByRole('link', { name: 'Keys ClickUp', exact: true }).click();
+  const boards = page.getByRole('region', { name: 'Boards on Keys ClickUp' });
+  await expect(boards).toBeVisible({ timeout: 30_000 });
+  const backlog = boards.getByRole('row').filter({ hasText: 'Sprint backlog' });
+  await backlog.getByRole('button', { name: 'Refresh Sprint backlog from ClickUp' }).click();
+  await expect(backlog.getByRole('cell').first()).toHaveText('5', { timeout: 30_000 });
+
+  await page.goto('/tasks/import');
+  const heading = (name: string) => page.getByRole('heading', { level: 2, name, exact: true });
+  await expect(heading('Choose a board')).toBeVisible();
+
+  // Source: Tab into the board group (no board chosen yet), arrows to Sprint backlog, then Continue with Enter.
+  const sprint = page.getByRole('radio', { name: 'Sprint backlog' });
+  await tabTo(page, page.getByRole('radio').first());
+  for (let i = 0; i < 3 && !(await sprint.isChecked()); i += 1) await page.keyboard.press('ArrowDown');
+  await expect(sprint).toBeChecked();
+  await expect(sprint).toBeFocused();
+  await tabTo(page, page.getByRole('button', { name: 'Continue to select tasks' }));
+  await page.keyboard.press('Enter');
+
+  // Select: focus on the step heading; Space checks a task; Continue to review with Enter.
+  await expect(heading('Select tasks')).toBeFocused();
+  const task = page.getByRole('checkbox', { name: 'Add a sign-up form e2e0001', exact: true });
+  await tabTo(page, task);
+  await page.keyboard.press('Space');
+  await expect(task).toBeChecked();
+  await expect(page.getByText('1 selected (max 50).')).toBeVisible();
+  await tabTo(page, page.getByRole('button', { name: 'Continue to review (1)' }));
+  await page.keyboard.press('Enter');
+
+  // Review: focus on the step heading; Back with Enter returns to Select with its heading focused and the task kept.
+  await expect(heading('Review and create')).toBeFocused();
+  await expect(page.getByRole('region', { name: 'Brief preview' })).toBeVisible({ timeout: 30_000 });
+  await tabTo(page, page.getByRole('button', { name: 'Back', exact: true }));
+  await page.keyboard.press('Enter');
+  await expect(heading('Select tasks')).toBeFocused();
+  await expect(task).toBeChecked();
+
+  // Select → Back with Space returns to Source with its heading focused.
+  await tabTo(page, page.getByRole('button', { name: 'Back', exact: true }));
+  await page.keyboard.press('Space');
+  await expect(heading('Choose a board')).toBeFocused();
+  await expectAccessible(page);
 });
 
 test('OAuth sign-in: Continue to sign in goes to the provider and back, and the server reaches Connected', async ({ page }) => {

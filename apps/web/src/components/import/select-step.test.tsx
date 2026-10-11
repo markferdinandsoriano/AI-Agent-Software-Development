@@ -130,6 +130,38 @@ describe('SelectStep', () => {
     expect(readBoard(board.id).ids).toEqual([kept.id]);
   });
 
+  it('lifts the cap when a sync drops one of 50 selected across two pages, so another task can be chosen', async () => {
+    const user = userEvent.setup();
+    const firstPage = Array.from({ length: 25 }, (_, i) => externalItem({ title: `Newer ${i}` }));
+    const spare = externalItem({ title: 'Spare task' });
+    const olderPage = Array.from({ length: 25 }, (_, i) => externalItem({ title: `Older ${i}` }));
+    const board = externalBoard({ lastSyncedAt: fresh(), syncStatus: 'syncing' });
+    writeSelection(board.id, createSelection(50, [...firstPage, ...olderPage].map((item) => item.id)));
+    const removed = olderPage[3]!;
+    respond({
+      first: { items: [...firstPage, spare], nextCursor: 'c2' },
+      c2: { items: olderPage.filter((item) => item !== removed) },
+      ids: { items: [...firstPage, ...olderPage].map((item) => (item === removed ? { ...item, removed: true } : item)) },
+    });
+    const { rerender } = render(<SelectStep {...props({ board })} />);
+    expect(await screen.findByRole('checkbox', { name: /Spare task/ })).toBeDisabled();
+    expect(screen.getByText('50 selected (max 50).')).toBeInTheDocument();
+
+    rerender(<SelectStep {...props({ board: { ...board, syncStatus: 'ok', lastSyncedAt: new Date(Date.now() + 1000).toISOString() } })} />);
+    expect(await screen.findByText('49 selected (max 50). 1 selected task was removed from ClickUp and dropped from your selection.')).toBeInTheDocument();
+    expect(readBoard(board.id).ids).toHaveLength(49);
+    expect(screen.queryByText('50 selected, the most one import takes. Clear some to choose others.')).not.toBeInTheDocument();
+    for (const box of screen.getAllByRole('checkbox')) {
+      expect(box).toBeEnabled();
+      expect(box).not.toHaveAttribute('aria-describedby');
+    }
+
+    await user.click(screen.getByRole('checkbox', { name: /Spare task/ }));
+    expect(screen.getByRole('checkbox', { name: /Spare task/ })).toBeChecked();
+    expect(screen.getByText('50 selected (max 50).')).toBeInTheDocument();
+    expect(readBoard(board.id).ids).toContain(spare.id);
+  });
+
   it('asks for at least one task before review, and focuses the reason', async () => {
     const user = userEvent.setup();
     respond({ first: { items: [externalItem()] } });

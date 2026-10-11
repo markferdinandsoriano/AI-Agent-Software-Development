@@ -8,7 +8,9 @@ import {
   setMcpConnectionEnabledAction,
   testMcpConnectionAction,
 } from '@/lib/actions/integrations';
+import type * as Integrations from '@/lib/actions/integrations';
 import type { ActionState } from '@/lib/actions/state';
+import { apiSendNoContent } from '@/lib/api/client';
 import { mcpDetail } from '../../../test/mcp-fixtures';
 import { ConnectionActions } from './connection-actions';
 import { StatusSection } from './status-section';
@@ -22,7 +24,12 @@ vi.mock('@/lib/actions/integrations', () => ({
   deleteMcpConnectionAction: vi.fn(),
   reauthorizeMcpConnectionAction: vi.fn(),
 }));
+// The real delete action runs in one test; its API call and navigation are stubbed.
+vi.mock('@/lib/api/client', () => ({ apiSend: vi.fn(), apiSendNoContent: vi.fn() }));
+vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
+vi.mock('next/navigation', () => ({ redirect: vi.fn() }));
 
+type IntegrationsModule = typeof Integrations;
 const idle = { status: 'idle' } as ActionState;
 beforeEach(() => {
   for (const action of [testMcpConnectionAction, setMcpConnectionEnabledAction, renameMcpConnectionAction, changeBoardTypeAction, deleteMcpConnectionAction]) {
@@ -141,6 +148,29 @@ describe('ConnectionActions', () => {
     expect(within(dialog).getByRole('textbox', { name: 'Type the server name to confirm' })).toHaveAccessibleDescription(/That doesn’t match\. Type ClickUp exactly\./);
     await user.click(within(dialog).getByRole('button', { name: 'Keep server' }));
     await vi.waitFor(() => expect(screen.getByRole('button', { name: 'More actions for ClickUp' })).toHaveFocus());
+  });
+
+  it('keeps Delete server enabled while the name is empty, and answers a submit with the field error (house pattern, V-1)', async () => {
+    const user = userEvent.setup();
+    const actual = await vi.importActual<IntegrationsModule>('@/lib/actions/integrations');
+    vi.mocked(deleteMcpConnectionAction).mockImplementation(actual.deleteMcpConnectionAction);
+    vi.mocked(apiSendNoContent).mockReset();
+    render(<ConnectionActions connection={mcpDetail({ name: 'ClickUp' })} signInShown={false} />);
+    await user.click(screen.getByRole('button', { name: 'More actions for ClickUp' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Delete…' }));
+    const dialog = screen.getByRole('dialog', { name: 'Delete ClickUp?' });
+    const field = within(dialog).getByRole('textbox', { name: 'Type the server name to confirm' });
+    await vi.waitFor(() => expect(field).toHaveFocus());
+    expect(field).toHaveValue('');
+    const submit = within(dialog).getByRole('button', { name: 'Delete server' });
+    expect(submit).toBeEnabled();
+    expect(submit).not.toHaveAttribute('aria-disabled');
+    await user.click(submit);
+    const retyped = await within(dialog).findByRole('textbox', { name: 'Type the server name to confirm', description: /That doesn’t match\. Type ClickUp exactly\./ });
+    await vi.waitFor(() => expect(retyped).toHaveFocus());
+    expect(retyped).toHaveAttribute('aria-invalid', 'true');
+    expect(apiSendNoContent).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog', { name: 'Delete ClickUp?' })).toBeInTheDocument();
   });
 });
 

@@ -133,6 +133,15 @@ describe('server page actions', () => {
   });
 
   it('deletes only with the exact typed name, and treats 404 as deleted', async () => {
+    for (const typed of ['', '   ']) {
+      expect(await deleteMcpConnectionAction(idleState, form({ connectionId: id, name: 'ClickUp', confirmName: typed }))).toMatchObject({
+        status: 'error',
+        fieldErrors: { confirmName: ['That doesn’t match. Type ClickUp exactly.'] },
+      });
+    }
+    expect(await deleteMcpConnectionAction(idleState, form({ connectionId: id, name: 'ClickUp' }))).toMatchObject({
+      fieldErrors: { confirmName: ['That doesn’t match. Type ClickUp exactly.'] },
+    });
     expect(await deleteMcpConnectionAction(idleState, form({ connectionId: id, name: 'ClickUp', confirmName: 'clickup' }))).toMatchObject({
       fieldErrors: { confirmName: ['That doesn’t match. Type ClickUp exactly.'] },
     });
