@@ -171,6 +171,7 @@ docs/             Architecture, decisions (ADRs), backlog, specs and plans
 
 ## Known limitations
 
+- **e2e and MCP:** the e2e suite fronts the fake MCP server with HTTPS (the API accepts `https:` server URLs only), using a self-signed certificate generated with the `openssl` CLI into `.data/mcp-tls-e2e`; e2e ports can be moved with `E2E_WEB_PORT`, `E2E_API_PORT`, `E2E_WORKER_PORT` and `E2E_FAKE_MCP_PORT`.
 - **MCP Servers and task board import (ADR 0019):** only remote MCP servers over HTTPS (no local `stdio` servers). Importing works for **ClickUp** only in this release; Linear, Jira and GitHub Issues servers connect as "Tools only" until their responses are recorded and their adapters enabled. Imports are one-way and create a new project; nothing is written back to the external board, and tickets can't be added to an existing project. Boards refresh on demand (at most every 15 minutes while someone browses); there is no background sync or webhook. Ticket text from outside the organization reaches agents through the project brief, quoted as data; the plan approval sits between it and any code. Agents can't use MCP tools yet (next sub-project).
 
 - Email delivery is not configured. Invitations are not emailed: the inviter copies a single-use link that is shown once in the UI and shares it manually.

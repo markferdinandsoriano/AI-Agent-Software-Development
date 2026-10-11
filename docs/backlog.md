@@ -110,6 +110,7 @@ Spec: [`docs/superpowers/specs/2026-10-11-phase5-security-quality-design.md`](su
 - Add imported tickets to an existing project (needs a re-plan flow); two-way sync (status and comments back to the source); webhooks instead of on-demand refresh.
 - Converge the GitHub repository connection (ADR 0018, `GIT_CREDENTIALS_KEY` inside `packages/git-provider`) onto `@aico/credentials` so the platform has one credential scheme and one key to rotate; consolidate the sidebar *MCP Servers* and *Settings → Integrations* entry points.
 - Integrations lane: a minimum interval between jobs on one connection (security S1 follow-up; the per-organization in-flight cap of 1 and sign-in-first ordering already stop cross-tenant starvation). Purge of item tombstones is bounded per sync (1,000 rows older than 30 days).
+- Check pre-existing Server Components that import constants from `'use client'` modules (`environments/[environmentId]/page.tsx`, `environment-detail.tsx`, `approvals/page.tsx`, `settings/release/page.tsx`, `defect-detail.tsx`): in a production build such imports are client references, not values (the same bug crashed `/mcp`, fixed in fb1cf29).
 - An importer for unknown MCP servers (model-assisted, read-only tools only) if adapters become the bottleneck.
 
 ## Phase 6: Autonomous Delivery
