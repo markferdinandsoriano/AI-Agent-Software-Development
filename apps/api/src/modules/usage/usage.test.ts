@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { Prisma } from '@aico/database';
-import { errorResponseSchema, usageResponseSchema, usageSubscriptionsResponseSchema, type UsageTotals } from '@aico/shared';
+import { errorResponseSchema, projectDetailSchema, taskListResponseSchema, usageResponseSchema, usageSubscriptionsResponseSchema, type UsageTotals } from '@aico/shared';
 import {
   authed,
   createAgentViaApi,
@@ -261,4 +261,39 @@ describe('GET /usage/subscriptions (REQ-36, AC-27, AC-44)', () => {
     expect(card?.exhaustedUntil).not.toBeNull();
     expect(card?.windows?.five_hour).toMatchObject({ limited: true, limitType: 'gpt-5.6-terra', source: 'error' });
   });
+});
+
+/**
+ * REQ-51, AC-40. Kept in this file with the other window-writing tests: the window rows are host-scoped, so tests that
+ * write them must not run in parallel files.
+ */
+describe('what a queued task waits for (REQ-51, AC-40)', () => {
+  const list = async (session: { cookie: string }) => {
+    const response = await app.inject({ method: 'GET', url: '/api/v1/tasks', headers: authed(session.cookie) });
+    expect(response.statusCode, response.body).toBe(200);
+    return taskListResponseSchema.parse(response.json());
+  };
+
+  it('derives waitingFor for a queued task whose assignee’s provider is exhausted, for every member, and drops it after the reset', async () => {
+    const owner = await signUp(app);
+    await setOrganization(owner.organizationId, { requirePlanApproval: false });
+    await createAgentViaApi(app, owner, 'CEO', { provider: 'openai', model: 'gpt-5.6-terra' });
+    const project = await startProject(app, owner);
+    const viewer = await createMemberSession(app, owner.organizationId, 'VIEWER');
+    expect((await list(viewer)).items[0]?.waitingFor).toBeNull();
+
+    const resetsAt = new Date(Date.now() + 2 * 3_600_000);
+    await testPrisma.providerUsageWindow.create({
+      data: { provider: 'openai', window: 'five_hour', utilization: '1.0000', resetsAt, status: null, limited: false, source: 'event', observedAt: new Date(), cliVersion: null },
+    });
+    const board = await list(viewer);
+    expect(board.items.find((t) => t.id === project.rootTaskId)?.waitingFor).toEqual({ provider: 'openai', window: 'five_hour', resetsAt: resetsAt.toISOString() });
+    const detail = projectDetailSchema.parse((await app.inject({ method: 'GET', url: `/api/v1/projects/${project.id}`, headers: authed(viewer.cookie) })).json());
+    expect(detail.tasks.find((t) => t.id === project.rootTaskId)?.waitingFor).toMatchObject({ provider: 'openai', window: 'five_hour' });
+
+    // After the reset the note is gone, with no write to the task.
+    await testPrisma.providerUsageWindow.updateMany({ where: { provider: 'openai' }, data: { resetsAt: new Date(Date.now() - 1000) } });
+    expect((await list(viewer)).items.find((t) => t.id === project.rootTaskId)?.waitingFor).toBeNull();
+  });
+
 });
