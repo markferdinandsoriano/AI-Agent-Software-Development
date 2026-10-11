@@ -106,6 +106,7 @@ export type ReleaseOutcome =
       /** ADR 0018: `branch_exists` under provider_refused, the permission under github_permission_missing. */
       reason?: RunFailureReason | null;
       permission?: GitHubPermission | null;
+      statusDetail?: string | null;
     };
 
 export interface ReleaseRunInput {
@@ -183,7 +184,7 @@ export class ReleasePipeline {
       const known = error instanceof Fatal || error instanceof GitProviderError || error instanceof GitProviderResolutionError;
       if (!known && !signal.aborted) log.error({ error: describeError(error) }, 'Release run failed');
       return {
-        outcome: { kind: 'failed', failure: fatal.failure, detail: fatal.detail, status: fatal.status, block: fatal.block, reason: fatal.extra.reason ?? null, permission: fatal.extra.permission ?? null },
+        outcome: { kind: 'failed', failure: fatal.failure, detail: fatal.detail, status: fatal.status, block: fatal.block, reason: fatal.extra.reason ?? null, permission: fatal.extra.permission ?? null, statusDetail: fatal.extra.statusDetail ?? null },
         events,
       };
     } finally {

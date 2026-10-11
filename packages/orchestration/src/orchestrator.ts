@@ -253,11 +253,14 @@ async function testPlanSecretCheck(output: unknown, ctx: PostValidateContext): P
 const CODING_SCHEMA = 'engineer.code_change';
 
 /** A failed release run's detail, with its finer reason and permission only where the detail allows them (DB check). */
-function releaseFailure(outcome: Extract<ReleaseOutcome, { kind: 'failed' }>): Pick<Prisma.AgentRunUpdateInput, 'failureDetail' | 'failureReason' | 'failurePermission'> {
+function releaseFailure(
+  outcome: Extract<ReleaseOutcome, { kind: 'failed' }>,
+): Pick<Prisma.AgentRunUpdateInput, 'failureDetail' | 'failureReason' | 'failurePermission' | 'failureStatusDetail'> {
   return {
     failureDetail: outcome.detail,
     failureReason: outcome.detail === 'provider_refused' ? (outcome.reason ?? null) : null,
     failurePermission: outcome.detail === 'github_permission_missing' ? (outcome.permission ?? null) : null,
+    failureStatusDetail: outcome.detail === 'github_connection_invalid' ? (outcome.statusDetail ?? null) : null,
   };
 }
 
@@ -1496,6 +1499,8 @@ export class Orchestrator {
             // ADR 0018: the finer reason and the missing permission, only with the detail they belong to (DB check).
             failureReason: result.status !== 'succeeded' && engineering.failureDetail === 'provider_refused' ? engineering.failureReason : null,
             failurePermission: result.status !== 'succeeded' && engineering.failureDetail === 'github_permission_missing' ? engineering.failurePermission : null,
+            failureIncompatibleReason: result.status !== 'succeeded' && engineering.failureDetail === 'link_incompatible' ? engineering.failureIncompatibleReason : null,
+            failureStatusDetail: result.status !== 'succeeded' && engineering.failureDetail === 'github_connection_invalid' ? engineering.failureStatusDetail : null,
             guardrailReasons: (result.status === 'succeeded' ? [] : engineering.guardrailReasons) as unknown as Prisma.InputJsonValue,
             failedStep: result.status === 'succeeded' ? null : engineering.failedStep,
           }
@@ -1569,7 +1574,7 @@ export class Orchestrator {
       if (decision) {
         await suspendForBudget();
         await tx.pullRequest.updateMany({ where: { id: decision.pullRequestId, status: 'open' }, data: { phase: 'awaiting_decision' } });
-        await finishRun({ status: 'needs_input', failureDetail: null, failureReason: null, failurePermission: null, guardrailReasons: [], failedStep: null });
+        await finishRun({ status: 'needs_input', failureDetail: null, failureReason: null, failurePermission: null, failureIncompatibleReason: null, failureStatusDetail: null, guardrailReasons: [], failedStep: null });
         await transitionTask(tx, task.id, 'running', 'awaiting_approval');
         const approval = await tx.approval.create({
           data: {
@@ -1618,7 +1623,7 @@ export class Orchestrator {
       // Phase 5 (REQ-32, REQ-41): a reviewer or the organization could not pay: the task is blocked, not retried.
       if (result.status !== 'succeeded' && result.status !== 'cancelled' && engineering?.block) {
         const failure = result.failure ?? { category: 'tool_error' as const, message: 'A required reviewer was unavailable.', retryable: false };
-        await finishRun({ status: 'failed', failureCategory: failure.category, failureMessage: failure.message, retryable: false, failureDetail: 'review_unavailable', failureReason: null, failurePermission: null });
+        await finishRun({ status: 'failed', failureCategory: failure.category, failureMessage: failure.message, retryable: false, failureDetail: 'review_unavailable', failureReason: null, failurePermission: null, failureIncompatibleReason: null, failureStatusDetail: null });
         await blockTask(tx, task.id, 'running', engineering.block);
         await finishJob(tx, job.id, 'done');
         await finished({ status: 'failed', failureCategory: failure.category, accepted: false, retry: false });

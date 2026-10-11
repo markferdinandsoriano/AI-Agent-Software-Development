@@ -497,7 +497,13 @@ export const taskPullRequestRefSchema = z.object({
 export type TaskPullRequestRef = z.infer<typeof taskPullRequestRefSchema>;
 
 /** A board card's pull request (GET /tasks). */
-export const boardPullRequestSchema = z.object({ id: z.uuid(), number: z.number().int().positive(), mergeState: z.enum(MERGE_STATES) });
+export const boardPullRequestSchema = z.object({
+  id: z.uuid(),
+  number: z.number().int().positive(),
+  mergeState: z.enum(MERGE_STATES),
+  /** ADR 0018: the branch it targets (the repository's target branch when not recorded). Always set by the API. */
+  baseBranch: z.string().optional(),
+});
 export type BoardPullRequest = z.infer<typeof boardPullRequestSchema>;
 
 /** Default attempt limit, re-exported for clients rendering "attempt n of max" without a task row. */

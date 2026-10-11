@@ -19,3 +19,14 @@ WHERE r."provider" = 'github' AND r."githubOwner" IS NULL AND c."organizationId"
 -- created it); the worker records it when provisioning succeeds.
 ALTER TABLE "Repository" ADD CONSTRAINT "Repository_github_owner_check" CHECK (
   "provider" <> 'github' OR "githubOwner" IS NOT NULL OR "status" <> 'ready');
+
+-- Runs record the finer cause of two GitHub failures for the UI: the compatibility rule of a `link_incompatible` run and
+-- the connection's status detail of a `github_connection_invalid` run.
+ALTER TABLE "AgentRun" ADD COLUMN "failureIncompatibleReason" TEXT,
+ADD COLUMN "failureStatusDetail" TEXT;
+
+ALTER TABLE "AgentRun" ADD CONSTRAINT "AgentRun_github_cause_check" CHECK (
+  ("failureIncompatibleReason" IS NULL OR ("failureDetail" = 'link_incompatible' AND "failureIncompatibleReason" IN ('no_package_json',
+    'package_json_invalid', 'no_lockfile', 'not_npm', 'missing_script_build', 'missing_script_test')))
+  AND ("failureStatusDetail" IS NULL OR ("failureDetail" = 'github_connection_invalid' AND ("failureStatusDetail" IN ('token_rejected',
+    'owner_not_found', 'key_unavailable') OR "failureStatusDetail" ~ '^permission_missing:(administration|contents|pull_requests|statuses)$'))));

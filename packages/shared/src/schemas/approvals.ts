@@ -143,6 +143,8 @@ export const productionReleasePayloadSchema = z.object({
   projectName: z.string(),
   /** Where the project's repository lives (`github`: tags and a GitHub release are published on promotion). */
   repositoryProvider: z.enum(REPOSITORY_PROVIDERS),
+  /** ADR 0018: the repository's target branch the release was cut from. Absent in payloads written before ADR 0018. */
+  targetBranch: z.string().optional(),
   trigger: z.enum(['release_pipeline', 'manual']),
   deploymentId: z.uuid().nullable(),
   requestedBy: z.object({ id: z.uuid(), name: z.string() }).nullable(),

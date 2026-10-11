@@ -34,6 +34,8 @@ const runSelect = {
   failedStep: true,
   failureReason: true,
   failurePermission: true,
+  failureIncompatibleReason: true,
+  failureStatusDetail: true,
   purpose: true,
   parentRunId: true,
   round: true,

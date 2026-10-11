@@ -285,7 +285,7 @@ export async function buildProductionPayload(
 ): Promise<ProductionReleasePayload> {
   const release = await tx.release.findUniqueOrThrow({
     where: { id: input.releaseId },
-    select: { id: true, projectId: true, version: true, candidate: true, tag: true, commitSha: true, imageId: true, status: true, verdict: true, project: { select: { name: true } }, repository: { select: { provider: true } } },
+    select: { id: true, projectId: true, version: true, candidate: true, tag: true, commitSha: true, imageId: true, status: true, verdict: true, project: { select: { name: true } }, repository: { select: { provider: true, targetBranch: true } } },
   });
   const staging = await tx.environment.findUnique({ where: { projectId_name: { projectId: release.projectId, name: 'staging' } }, select: { port: true } });
   const reviews = await tx.releaseReview.findMany({ where: { releaseId: release.id }, orderBy: { createdAt: 'desc' }, select: { kind: true, verdict: true } });
@@ -300,6 +300,8 @@ export async function buildProductionPayload(
     imageId: release.imageId ?? `sha256:${'0'.repeat(64)}`,
     projectName: release.project.name,
     repositoryProvider: release.repository.provider,
+    // ADR 0018: the branch the release was cut from (the repository's target branch).
+    targetBranch: release.repository.targetBranch,
     trigger: input.deployment ? 'manual' : 'release_pipeline',
     deploymentId: input.deployment?.id ?? null,
     requestedBy: input.deployment?.requestedBy ?? null,

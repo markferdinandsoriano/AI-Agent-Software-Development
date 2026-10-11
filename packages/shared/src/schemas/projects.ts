@@ -11,6 +11,7 @@ import {
   REPOSITORY_STATUSES,
   REPOSITORY_ORIGINS,
   GITHUB_PERMISSIONS,
+  INCOMPATIBLE_REASONS,
   RUN_FAILURE_REASONS,
   RUN_FAILURE_CATEGORIES,
   RUN_PURPOSES,
@@ -27,6 +28,7 @@ import {
 import { AGENT_OUTPUT_SCHEMA_IDS, ESTIMATES } from './agent-outputs.ts';
 import { artifactRefSchema } from './artifact-ref.ts';
 import { approvalKindSchema, pendingApprovalSchema } from './approvals.ts';
+import { githubStatusDetailSchema } from './github.ts';
 import { taskPullRequestRefSchema, taskPullRequestSchema } from './repositories.ts';
 import {
   hasNoNullCharacters,
@@ -177,6 +179,10 @@ export const engineeringRunFieldsSchema = z.object({
   failureReason: z.enum(RUN_FAILURE_REASONS).nullable(),
   /** ADR 0018: `github_permission_missing` runs: the token permission GitHub refused. */
   failurePermission: z.enum(GITHUB_PERMISSIONS).nullable(),
+  /** ADR 0018: `link_incompatible` runs: the compatibility rule the linked repository failed; null otherwise. */
+  incompatibleReason: z.enum(INCOMPATIBLE_REASONS).nullable().optional(),
+  /** ADR 0018: `github_connection_invalid` runs: why the connection was invalid (connection `statusDetail`); null otherwise. */
+  connectionStatusDetail: githubStatusDetailSchema.nullable().optional(),
   /** Phase 5 (ADR 0013): `task` for a top-level run, `security_review` or `qa_review` for a nested review run. */
   purpose: z.enum(RUN_PURPOSES),
   /** The coding run a review run belongs to; null for top-level runs. */

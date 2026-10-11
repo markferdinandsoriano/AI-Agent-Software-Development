@@ -1,6 +1,9 @@
 import { Prisma } from '@aico/database';
 import {
   GITHUB_PERMISSIONS,
+  githubStatusDetailSchema,
+  INCOMPATIBLE_REASONS,
+  type IncompatibleReason,
   type GitHubPermission,
   RUN_FAILURE_REASONS,
   type RunFailureReason,
@@ -72,6 +75,8 @@ export function engineeringRunFields(
     failedStep: EngineeringRunFields['failedStep'];
     failureReason: string | null;
     failurePermission: string | null;
+    failureIncompatibleReason?: string | null;
+    failureStatusDetail?: string | null;
     purpose: EngineeringRunFields['purpose'];
     parentRunId: string | null;
     round: number;
@@ -101,6 +106,13 @@ export function engineeringRunFields(
     failedStep: row.failedStep,
     failureReason: (RUN_FAILURE_REASONS as readonly string[]).includes(row.failureReason ?? '') ? (row.failureReason as RunFailureReason) : null,
     failurePermission: (GITHUB_PERMISSIONS as readonly string[]).includes(row.failurePermission ?? '') ? (row.failurePermission as GitHubPermission) : null,
+    // ADR 0018: the finer cause of a link_incompatible or github_connection_invalid run.
+    incompatibleReason:
+      row.failureDetail === 'link_incompatible' && (INCOMPATIBLE_REASONS as readonly string[]).includes(row.failureIncompatibleReason ?? '')
+        ? (row.failureIncompatibleReason as IncompatibleReason)
+        : null,
+    connectionStatusDetail:
+      row.failureDetail === 'github_connection_invalid' ? (githubStatusDetailSchema.safeParse(row.failureStatusDetail).data ?? null) : null,
     purpose: row.purpose,
     parentRunId: row.parentRunId,
     round: row.round,

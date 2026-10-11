@@ -47,6 +47,8 @@ import {
   type DiffStat,
   type EngineerCodeChangeOutput,
   type GitHubPermission,
+  INCOMPATIBLE_REASONS,
+  type IncompatibleReason,
   type EngineerRemediationOutput,
   findOutputAcceptanceIssues,
   isDocumentationPath,
@@ -133,6 +135,9 @@ export interface CodingOutcome {
   failureReason: RunFailureReason | null;
   /** ADR 0018: the token permission GitHub named under `github_permission_missing`. */
   failurePermission: GitHubPermission | null;
+  /** ADR 0018: the compatibility rule under `link_incompatible`; the connection's status detail under `github_connection_invalid`. */
+  failureIncompatibleReason: IncompatibleReason | null;
+  failureStatusDetail: string | null;
   guardrailReasons: GuardrailReason[];
   /** The check step whose failure ended the run. */
   failedStep: CheckStep | null;
@@ -198,19 +203,21 @@ const TX_OPTIONS = { timeout: 15_000, maxWait: 10_000 } as const;
  */
 export function providerFatal(error: unknown, fallback: string): Fatal {
   if (error instanceof GitProviderResolutionError) {
-    return new Fatal({ category: 'tool_error', message: error.message, retryable: false }, error.detail);
+    return new Fatal({ category: 'tool_error', message: error.message, retryable: false }, error.detail, 'failed', null, null, {
+      statusDetail: error.detail === 'github_connection_invalid' ? error.statusDetail : null,
+    });
   }
   if (error instanceof GitProviderError) {
     const failure = { category: 'tool_error' as const, message: error.message, retryable: error.retryable };
     switch (error.reason) {
       case 'token_rejected':
-        return new Fatal({ ...failure, retryable: false }, 'github_connection_invalid');
+        return new Fatal({ ...failure, retryable: false }, 'github_connection_invalid', 'failed', null, null, { statusDetail: 'token_rejected' });
       case 'permission_missing':
         return new Fatal({ ...failure, retryable: false }, 'github_permission_missing', 'failed', null, null, { permission: error.permission });
       case 'branch_exists':
         return new Fatal({ ...failure, retryable: false }, 'provider_refused', 'failed', null, null, { reason: 'branch_exists' });
       case 'link_incompatible':
-        return new Fatal({ ...failure, retryable: false }, 'link_incompatible');
+        return new Fatal({ ...failure, retryable: false }, 'link_incompatible', 'failed', null, null, { incompatibleReason: error.incompatibleReason });
       default:
         return new Fatal(failure, error.failure);
     }
@@ -328,6 +335,8 @@ export class EngineeringPipeline {
       failureDetail: null,
       failureReason: null,
       failurePermission: null,
+      failureIncompatibleReason: null,
+      failureStatusDetail: null,
       guardrailReasons: [],
       failedStep: null,
       noChange: null,
@@ -628,6 +637,8 @@ export class EngineeringPipeline {
             outcome.failureDetail = error.detail;
             outcome.failureReason = error.extra.reason ?? null;
             outcome.failurePermission = error.extra.permission ?? null;
+            outcome.failureIncompatibleReason = error.extra.incompatibleReason ?? null;
+            outcome.failureStatusDetail = error.extra.statusDetail ?? null;
             if (error.failedStep) outcome.failedStep = error.failedStep;
             return { ok: false, fatal: true, failure: error.failure, status: error.status };
           }
@@ -649,6 +660,8 @@ export class EngineeringPipeline {
           outcome.failureDetail = null;
           outcome.failureReason = null;
           outcome.failurePermission = null;
+          outcome.failureIncompatibleReason = null;
+          outcome.failureStatusDetail = null;
           outcome.guardrailReasons = [];
           outcome.failedStep = null;
         }
@@ -800,6 +813,8 @@ export class EngineeringPipeline {
       if (fatal.detail) outcome.failureDetail = fatal.detail;
       if (fatal.detail) outcome.failureReason = fatal.extra.reason ?? null;
       if (fatal.detail) outcome.failurePermission = fatal.extra.permission ?? null;
+      if (fatal.detail) outcome.failureIncompatibleReason = fatal.extra.incompatibleReason ?? null;
+      if (fatal.detail) outcome.failureStatusDetail = fatal.extra.statusDetail ?? null;
       if (fatal.failedStep) outcome.failedStep = fatal.failedStep;
       if (fatal.block) outcome.block = fatal.block;
       outcome.decision = null;
@@ -1258,7 +1273,10 @@ export class EngineeringPipeline {
     if (row.origin === 'linked') {
       if (row.status === 'failed') {
         const detail = RUN_FAILURE_DETAILS.find((d) => d === row?.failureDetail) ?? 'link_incompatible';
-        throw new Fatal({ category: 'tool_error', message: 'The linked repository did not pass its check; an admin must fix it first.', retryable: false }, detail);
+        const incompatibleReason = INCOMPATIBLE_REASONS.find((r) => r === row?.incompatibleReason) ?? null;
+        throw new Fatal({ category: 'tool_error', message: 'The linked repository did not pass its check; an admin must fix it first.', retryable: false }, detail, 'failed', null, null, {
+          incompatibleReason: detail === 'link_incompatible' ? incompatibleReason : null,
+        });
       }
       if (row.status !== 'ready') {
         throw new Fatal({ category: 'tool_error', message: 'The linked repository is being checked or switched; the task will be retried.', retryable: true }, null);

@@ -359,7 +359,7 @@ describe('runs wait while a linked repository is checked or switched (REQ-29, AC
     await s.orch.drain();
     const api = await s.byKey('api');
     expect(api.status).toBe('failed');
-    expect(await prisma.agentRun.findFirstOrThrow({ where: { taskId: api.id } })).toMatchObject({ failureDetail: 'link_incompatible', retryable: false });
+    expect(await prisma.agentRun.findFirstOrThrow({ where: { taskId: api.id } })).toMatchObject({ failureDetail: 'link_incompatible', failureIncompatibleReason: 'missing_script_test', retryable: false });
     expect(await prisma.agentRun.count({ where: { taskId: api.id } })).toBe(1);
     expect(s.github.calls).not.toContain('ensureRepository');
   });
@@ -393,7 +393,7 @@ describe('pipeline safety on linked repositories (REQ-30, REQ-34, C-18, C-21)', 
     s.github.failOpen = new GitProviderError('provider_refused', 'GitHub rejected the token while opening the pull request.', false, null, 'token_rejected');
     await s.orch.drain();
     const api = await s.byKey('api');
-    expect(await prisma.agentRun.findFirstOrThrow({ where: { taskId: api.id } })).toMatchObject({ failureDetail: 'github_connection_invalid', retryable: false, failureReason: null });
+    expect(await prisma.agentRun.findFirstOrThrow({ where: { taskId: api.id } })).toMatchObject({ failureDetail: 'github_connection_invalid', failureStatusDetail: 'token_rejected', retryable: false, failureReason: null });
     const t = await setup();
     t.github.failOpen = new GitProviderError('provider_refused', 'GitHub refused the token.', false, null, 'permission_missing', { permission: 'pull_requests' });
     await t.orch.drain();

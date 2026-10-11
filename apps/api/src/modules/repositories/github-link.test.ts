@@ -4,12 +4,15 @@ import {
   createBranchResponseSchema,
   DEFAULT_RELEASE_POLICY,
   errorResponseSchema,
+  projectDetailSchema,
   pullRequestDetailSchema,
   repositoryDetailSchema,
   repositoryGitHubBranchListResponseSchema,
   repositoryJobPayloadSchema,
   repositoryListResponseSchema,
   repositorySummarySchema,
+  runListResponseSchema,
+  taskListResponseSchema,
 } from '@aico/shared';
 import { createMemberSession, signUp, testPrisma, type TestSession } from '../../../test/helpers.ts';
 import { FakeGitHub, sha } from '../../../test/github.ts';
@@ -455,5 +458,31 @@ describe('GitHub branch pages: fan-out, cache and budget (F1); strict platform p
     const linked = await link(s.owner, s.project.id, { githubRepositoryId: '9999999999999999999', targetBranch: { existing: 'main' } });
     expect(linked.statusCode).toBe(400);
     expect(errorOf(linked.body).code).toBe('VALIDATION_FAILED');
+  });
+});
+
+describe('target branch and GitHub causes in board, run and approval views (contract additions)', () => {
+  it('board pull requests carry baseBranch; runs carry incompatibleReason and connectionStatusDetail with their failure', async () => {
+    const s = await setup('views');
+    const id = await linkedReady(s);
+    const pr = await openPullRequest(s, id);
+    // A pull request without a recorded base branch reads as the repository's target (F4).
+    const board = taskListResponseSchema.parse((await get(app, s.owner, `/tasks?projectId=${s.project.id}`)).json());
+    expect(board.items.find((t) => t.id === pr.taskId)?.latestPullRequest).toMatchObject({ id: pr.id, baseBranch: 'develop' });
+    await testPrisma.pullRequest.update({ where: { id: pr.id }, data: { baseBranch: 'main' } });
+    const recorded = taskListResponseSchema.parse((await get(app, s.owner, `/tasks?projectId=${s.project.id}`)).json());
+    expect(recorded.items.find((t) => t.id === pr.taskId)?.latestPullRequest).toMatchObject({ baseBranch: 'main' });
+    const failed = await startCoding(app, s.owner, s.project.id, 'succeeded');
+    await testPrisma.agentRun.update({ where: { id: failed.runId }, data: { status: 'failed', failureDetail: 'link_incompatible', failureIncompatibleReason: 'not_npm' } });
+    const invalid = await startCoding(app, s.owner, s.project.id, 'succeeded');
+    await testPrisma.agentRun.update({ where: { id: invalid.runId }, data: { status: 'failed', failureDetail: 'github_connection_invalid', failureStatusDetail: 'permission_missing:contents' } });
+    // The database keeps each cause with its own failure detail only.
+    await expect(testPrisma.agentRun.update({ where: { id: invalid.runId }, data: { failureIncompatibleReason: 'not_npm' } })).rejects.toThrow();
+    const runs = runListResponseSchema.parse((await get(app, s.owner, `/runs?projectId=${s.project.id}`)).json());
+    expect(runs.items.find((r) => r.id === failed.runId)).toMatchObject({ failureDetail: 'link_incompatible', incompatibleReason: 'not_npm', connectionStatusDetail: null });
+    expect(runs.items.find((r) => r.id === invalid.runId)).toMatchObject({ failureDetail: 'github_connection_invalid', incompatibleReason: null, connectionStatusDetail: 'permission_missing:contents' });
+    const detail = projectDetailSchema.parse((await get(app, s.owner, `/projects/${s.project.id}`)).json());
+    expect(detail.runs.find((r) => r.id === failed.runId)).toMatchObject({ incompatibleReason: 'not_npm' });
+    expect(detail.runs.find((r) => r.id === invalid.runId)).toMatchObject({ connectionStatusDetail: 'permission_missing:contents' });
   });
 });

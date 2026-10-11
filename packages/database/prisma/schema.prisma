@@ -682,6 +682,10 @@ model AgentRun {
   failureReason          String?
   /// ADR 0018: the token permission GitHub refused (`github_permission_missing` runs).
   failurePermission      String?
+  /// ADR 0018: `link_incompatible` runs: which compatibility rule the linked repository failed.
+  failureIncompatibleReason String?
+  /// ADR 0018: `github_connection_invalid` runs: why the connection was invalid (token_rejected, key_unavailable, …).
+  failureStatusDetail    String?
   /// Phase 5 (ADR 0013): the coding run a review run belongs to; null for top-level runs.
   parentRunId            String?             @db.Uuid
   purpose                AgentRunPurpose     @default(task)
