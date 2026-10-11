@@ -185,7 +185,9 @@ export function ReviewStep({
   } else if (details.state === 'error') {
     previewArea = (
       <div className="grid justify-items-start gap-2">
-        <p className="text-sm">{details.message}</p>
+        <p role="alert" className="text-sm">
+          {details.message}
+        </p>
         <Button
           variant="outline"
           size="sm"
@@ -202,7 +204,9 @@ export function ReviewStep({
   } else if (preview.state === 'error') {
     previewArea = (
       <div className="grid justify-items-start gap-2">
-        <p className="text-sm">Couldn’t build the preview.</p>
+        <p role="alert" className="text-sm">
+          Couldn’t build the preview.
+        </p>
         <Button variant="outline" size="sm" onClick={() => void runPreview()}>
           Try again
         </Button>

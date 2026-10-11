@@ -8,20 +8,24 @@ import { SyncLine } from '@/components/mcp/board-list';
 import { ExternalAnchor, ExternalText } from '@/components/mcp/parts';
 import { syncBoardAction } from '@/lib/actions/integrations';
 import { autoRefreshed, CLEARED_NOTE, setBoardNotice, type SelectedTask, useImportBoard, writeSelection } from '@/lib/import/store';
-import { httpsUrl, providerLabel } from '@/lib/integrations/format';
+import { httpsUrl, providerLabel, tasksWord } from '@/lib/integrations/format';
 import type { ImportConnection } from './import-flow';
 
 const MAX = INTEGRATION_LIMITS.importMaxItems;
 const SEARCH_DELAY_MS = 400;
+/** The page count is spoken once a page or filter change settles, like the tool find field's count. */
+const PAGE_ANNOUNCE_DELAY_MS = 500;
 export const LIMIT_NOTE_ID = 'limit-note';
 const CAPTION_ID = 'tasks-caption';
 
 type Load =
   | { state: 'loading'; previous: ExternalItem[] | null; statuses: string[]; nextCursor: string | null }
-  | { state: 'loaded'; items: ExternalItem[]; statuses: string[]; nextCursor: string | null }
+  | { state: 'loaded'; items: ExternalItem[]; statuses: string[]; nextCursor: string | null; view: string }
   | { state: 'error'; statuses: string[] };
 
 const toTask = (item: ExternalItem): SelectedTask => ({ id: item.id, key: item.key, title: item.title });
+/** Which page of which search a load shows; a change of view (not a live refresh of the same one) is announced. */
+const viewOf = (q: string, status: string, cursor: string | null) => JSON.stringify([q, status, cursor]);
 
 async function fetchItems(boardId: string, query: { q?: string; status?: string; cursor?: string | null; ids?: string[]; includeRemoved?: boolean }) {
   const params = new URLSearchParams();
@@ -113,7 +117,7 @@ export function SelectStep({ connection, board, onBack, onContinue }: { connecti
     }));
     try {
       const page = await fetchItems(board.id, { q, status, cursor });
-      if (mine === request.current) setLoad({ state: 'loaded', items: page.items, statuses: page.statuses, nextCursor: page.nextCursor });
+      if (mine === request.current) setLoad({ state: 'loaded', items: page.items, statuses: page.statuses, nextCursor: page.nextCursor, view: viewOf(q, status, cursor) });
     } catch {
       if (mine === request.current) setLoad((current) => ({ state: 'error', statuses: current.statuses }));
     }
@@ -214,6 +218,21 @@ export function SelectStep({ connection, board, onBack, onContinue }: { connecti
   const selectedTasks = selection.ids().map((id) => stored.tasks[id] ?? { id, key: null, title: 'Selected task' });
   const statuses = load.statuses;
   const pageNumber = cursors.length;
+  const pageText = load.state === 'loaded' ? `Page ${pageNumber}, ${tasksWord(load.items.length)}` : null;
+  const loadedView = load.state === 'loaded' ? load.view : null;
+
+  // After paging or a filter change lands, say "Page N, M tasks" (polite, debounced). Nothing while loading, nothing on
+  // the first page load, and nothing for a live refresh of the same view.
+  const [spokenPage, setSpokenPage] = useState('');
+  const announcedView = useRef(viewOf('', '', null));
+  useEffect(() => {
+    if (loadedView === null || pageText === null || loadedView === announcedView.current) return;
+    const timer = setTimeout(() => {
+      announcedView.current = loadedView;
+      setSpokenPage(pageText);
+    }, PAGE_ANNOUNCE_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [loadedView, pageText]);
 
   let tableArea: ReactNode;
   if (load.state === 'error') {
@@ -496,6 +515,9 @@ export function SelectStep({ connection, board, onBack, onContinue }: { connecti
           </p>
         ) : null}
       </div>
+      <span role="status" data-testid="page-status" className="sr-only">
+        {load.state === 'loaded' ? spokenPage : ''}
+      </span>
       {tableArea}
       {load.state !== 'error' && (cursor !== null || load.nextCursor) ? (
         <nav aria-label="Task pages" className="flex flex-wrap gap-2">

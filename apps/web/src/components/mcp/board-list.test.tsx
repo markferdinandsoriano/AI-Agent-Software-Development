@@ -40,6 +40,8 @@ describe('BoardList', () => {
     const open = within(table).getByRole('link', { name: 'Open Sprint <b>12</b> in ClickUp (opens in a new tab)' });
     expect(open).toHaveAttribute('target', '_blank');
     expect(open).toHaveAttribute('rel', 'noopener noreferrer');
+    // Icon-only: a 24 px target at least (SC 2.5.8).
+    expect(open).toHaveClass('min-h-6', 'min-w-6');
     expect(within(table).queryByRole('link', { name: /Open Backlog/ })).not.toBeInTheDocument();
     expect(within(table).getByText('1,234')).toBeInTheDocument();
     expect(within(table).getByText(/with gaps: 3 tasks couldn’t be read and are missing\./)).toBeInTheDocument();

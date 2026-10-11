@@ -138,4 +138,19 @@ describe('ReviewStep', () => {
     expect(screen.getByRole('textbox', { name: 'Note for the CEO agent' })).toHaveValue('Goal');
     expect(screen.getByRole('textbox', { name: 'Project name' })).toHaveValue('Sprint 12');
   });
+  it('announces when the ticket details can’t be checked, with a retry', async () => {
+    fetchMock.mockRejectedValueOnce(new TypeError('fetch failed'));
+    setup([externalItem()]);
+    // An alert of its own (the form's alert region stays empty), so it is announced when it appears (SC 4.1.3).
+    expect(await screen.findByText('Couldn’t check the ticket details.')).toHaveAttribute('role', 'alert');
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+  });
+
+  it('announces when the preview can’t be built, and still allows Create', async () => {
+    vi.mocked(previewImportAction).mockResolvedValue({ ok: false, code: 'API_UNREACHABLE', message: 'Can’t reach the API.' });
+    setup([externalItem()]);
+    // An alert of its own (the form's alert region stays empty), so it is announced when it appears (SC 4.1.3).
+    expect(await screen.findByText('Couldn’t build the preview.')).toHaveAttribute('role', 'alert');
+    expect(screen.getByRole('button', { name: 'Create project from 1 task' })).not.toHaveAttribute('aria-disabled');
+  });
 });

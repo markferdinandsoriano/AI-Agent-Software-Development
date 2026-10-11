@@ -160,4 +160,34 @@ describe('SelectStep', () => {
     expect(note).toHaveTextContent('1 of your selected tasks is no longer on the board');
     await vi.waitFor(() => expect(note).toHaveFocus());
   });
+  it('announces the page and its count once paging finishes, not while it loads', async () => {
+    const user = userEvent.setup();
+    let release: (response: Response) => void = () => {};
+    const first = externalItem({ title: 'First page task' });
+    const older = [externalItem({ title: 'Older one' }), externalItem({ title: 'Older two' })];
+    fetchMock.mockImplementation(async (url: string) => {
+      const cursor = new URL(url, 'http://x').searchParams.get('cursor');
+      if (cursor === 'c2') return new Promise<Response>((resolve) => (release = resolve));
+      return new Response(JSON.stringify({ items: [first], nextCursor: 'c2', statuses: [] }), { status: 200 });
+    });
+    render(<SelectStep {...props()} />);
+    await screen.findByRole('checkbox', { name: /First page task/ });
+    const pageStatus = screen.getByTestId('page-status');
+    expect(pageStatus).toHaveAttribute('role', 'status');
+    expect(pageStatus).toBeEmptyDOMElement();
+    await user.click(screen.getByRole('button', { name: 'Older tasks' }));
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(pageStatus).toBeEmptyDOMElement();
+    release(new Response(JSON.stringify({ items: older, nextCursor: null, statuses: [] }), { status: 200 }));
+    await vi.waitFor(() => expect(pageStatus).toHaveTextContent('Page 2, 2 tasks'));
+  });
+
+  it('announces the first page after a filter change', async () => {
+    const user = userEvent.setup();
+    respond({ first: { items: [externalItem(), externalItem()] }, login: { items: [externalItem({ title: 'Login page' })] } });
+    render(<SelectStep {...props()} />);
+    await screen.findByRole('table');
+    await user.type(screen.getByRole('searchbox', { name: 'Search' }), 'login{Enter}');
+    await vi.waitFor(() => expect(screen.getByTestId('page-status')).toHaveTextContent('Page 1, 1 task'));
+  });
 });

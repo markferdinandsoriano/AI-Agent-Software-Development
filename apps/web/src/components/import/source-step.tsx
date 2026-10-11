@@ -46,8 +46,11 @@ export function SourceStep({
   onContinue: (boardId: string) => void;
 }) {
   const ids = useId();
-  const [boardId, setBoardId] = useState<string | null>(initialBoardId);
+  const [chosenId, setBoardId] = useState<string | null>(initialBoardId);
   const [error, setError] = useState(false);
+  // Only a board in the list shown counts: a server change (or a refresh) swaps the list, and the old choice must not
+  // be submitted while no radio is checked.
+  const boardId = chosenId !== null && boards.some((board) => board.id === chosenId) ? chosenId : null;
   const fieldsetRef = useRef<HTMLFieldSetElement>(null);
   const note = unavailable ? (
     <Alert variant="warning" role="note">
@@ -100,7 +103,12 @@ export function SourceStep({
       {connections.length > 1 ? (
         <div className="grid gap-1.5 sm:w-80">
           <Label htmlFor={selectId}>Server</Label>
-          <Select id={selectId} value={connection.id} onChange={(event) => onConnection(event.target.value)}>
+          <Select id={selectId} value={connection.id} onChange={(event) => {
+              setBoardId(null);
+              setError(false);
+              onConnection(event.target.value);
+            }}
+          >
             {connections.map((item) => (
               <option key={item.id} value={item.id}>
                 {optionLabel(item)}

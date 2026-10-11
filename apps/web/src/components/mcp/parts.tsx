@@ -26,7 +26,7 @@ export function ExternalText({ children, className }: { children: string; classN
 
 /**
  * §0.2: a link only when the URL is https, opening a new tab, with a name that starts with the visible text and ends
- * with "(opens in a new tab)". Non-https URLs render nothing.
+ * with "(opens in a new tab)". Non-https URLs render nothing. The icon-only variant keeps a 24 px target (SC 2.5.8).
  */
 export function ExternalAnchor({ href, children, label, className }: { href: string | null; children?: string; label?: string; className?: string }) {
   const url = httpsUrl(href);
@@ -36,7 +36,7 @@ export function ExternalAnchor({ href, children, label, className }: { href: str
       href={url}
       target="_blank"
       rel="noopener noreferrer"
-      className={cn('inline-flex items-center gap-1 rounded-sm py-1 underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring', className)}
+      className={cn('inline-flex items-center gap-1 rounded-sm py-1 underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring', !children && 'min-h-6 min-w-6 justify-center', className)}
     >
       {children}
       {children && label ? ' ' : null}
