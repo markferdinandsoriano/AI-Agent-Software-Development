@@ -52,6 +52,18 @@ test('rejecting the CEO’s plan cancels its delegations and completes the proje
   await submitProject(page, { name: 'Autumn sale', brief: 'Plan an autumn sale.' });
   await expect(page.getByRole('note').filter({ hasText: 'Plan waiting for approval' })).toBeVisible({ timeout: 30_000 });
 
+  // The cancel dialog's keyboard and axe checks run here, where nothing is running, so they never race a run (the
+  // cancel test below confirms straight away to land while its run is still in flight).
+  const cancelTrigger = page.getByRole('button', { name: 'Cancel project…' });
+  await cancelTrigger.click();
+  const cancelDialog = page.getByRole('dialog', { name: 'Cancel “Autumn sale”?' });
+  await expect(cancelDialog.getByRole('button', { name: 'Keep project' })).toBeFocused();
+  await expect(cancelDialog).toContainText('The plan waiting for approval is withdrawn.');
+  await expectAccessible(page);
+  await page.keyboard.press('Escape');
+  await expect(cancelDialog).toBeHidden();
+  await expect(cancelTrigger).toBeFocused();
+
   const { viewer, close } = await inviteViewer(page, browser);
   await viewer.goto('/approvals');
   const viewerCard = viewer.getByRole('article', { name: 'Plan for “Autumn sale”' });
@@ -129,16 +141,13 @@ test('cancelling during a slow run stops it within seconds and nothing else runs
   const ceo = page.getByRole('article', { name: 'Cancel me' });
   await expect(ceo).toContainText('Running', { timeout: 20_000 });
 
-  const trigger = page.getByRole('button', { name: 'Cancel project…' });
-  await trigger.click();
+  // Confirm at once: the fake run lasts 2.5 s, and the dialog's axe and Escape checks (in the rejection test above) would
+  // eat most of that and let the run finish first.
+  await page.getByRole('button', { name: 'Cancel project…' }).click();
   const dialog = page.getByRole('dialog', { name: 'Cancel “Cancel me”?' });
   await expect(dialog.getByRole('button', { name: 'Keep project' })).toBeFocused();
   await expect(dialog).toContainText('If a call is stopped mid-way, its cost isn’t reported by the model provider');
-  await expectAccessible(page);
-  await page.keyboard.press('Escape');
-  await expect(trigger).toBeFocused();
-  await trigger.click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Cancel project' }).click();
+  await dialog.getByRole('button', { name: 'Cancel project' }).click();
 
   const banner = page.locator('#project-status-banner');
   await expect(banner).toBeFocused();
