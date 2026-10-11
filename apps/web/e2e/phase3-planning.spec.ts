@@ -9,6 +9,7 @@ import {
   mainNav,
   registerEngineeringTeam,
   registerPlanningTeam,
+  setReleasesEnabled,
   REVIEWS_OFF,
   setQualityPolicy,
   signUp,
@@ -51,6 +52,8 @@ test('approving the plan runs the planning team; artifacts appear live, cross-li
   await expectAccessible(page);
 
   await registerPlanningTeam(page);
+  // Phase 6: releases off, so the project finishes when its pull requests merge (phase6-delivery covers releases).
+  await setReleasesEnabled(page, false);
   await registerEngineeringTeam(page);
   await setQualityPolicy(page, REVIEWS_OFF);
   await page.goto('/projects/new');

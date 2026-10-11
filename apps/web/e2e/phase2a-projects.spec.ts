@@ -10,6 +10,7 @@ import {
   registerAgent,
   registerEngineeringTeam,
   registerPlanningTeam,
+  setReleasesEnabled,
   REVIEWS_OFF,
   setQualityPolicy,
   signUp,
@@ -47,6 +48,8 @@ test('owner submits a brief, approves the CEO’s plan and watches the planning 
   await expect(page.getByLabel(/^Brief/)).toHaveValue('A brief with nobody to take it.');
 
   await registerPlanningTeam(page);
+  // Phase 6: releases off, so the project finishes when its pull requests merge (phase6-delivery covers releases).
+  await setReleasesEnabled(page, false);
   await registerEngineeringTeam(page);
   // This flow is about projects, not the quality gate (phase5-quality.spec.ts): reviews off.
   await setQualityPolicy(page, REVIEWS_OFF);

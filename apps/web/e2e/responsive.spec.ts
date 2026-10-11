@@ -3,6 +3,7 @@ import {
   expectNoAxeViolations,
   joinSecondOrganization,
   registerPlanningTeam,
+  setReleasesEnabled,
   setPlanApproval,
   signUp,
   submitProject,
@@ -44,6 +45,8 @@ test('the project detail reflows on a phone with no horizontal scroll', async ({
   await signUp(page, { name: 'Mo Bile', email: uniqueEmail('mobile'), company: 'Mobile Projects Co' });
   await setPlanApproval(page, false);
   await registerPlanningTeam(page);
+  // Phase 6: releases off, so the project finishes when its pull requests merge (phase6-delivery covers releases).
+  await setReleasesEnabled(page, false);
   await submitProject(page, {
     name: 'A deliberately long project name that has to wrap on a narrow phone screen without truncation',
     brief: `${'x'.repeat(600)}\nUnbroken text above must wrap inside the brief region.`,
@@ -63,6 +66,8 @@ test('the Task Board shows one column at a time on a phone, with no horizontal s
   await signUp(page, { name: 'Mo Bile', email: uniqueEmail('mobile'), company: 'Mobile Board Co' });
   await setPlanApproval(page, false);
   await registerPlanningTeam(page);
+  // Phase 6: releases off, so the project finishes when its pull requests merge (phase6-delivery covers releases).
+  await setReleasesEnabled(page, false);
   await submitProject(page, { name: 'Phone board', brief: 'A short brief for the phone board.' });
   await waitForProjectToFinish(page);
 
@@ -94,6 +99,8 @@ test('an artifact reads on a phone with no horizontal page scroll, wide tables s
   await signUp(page, { name: 'Mo Bile', email: uniqueEmail('mobile'), company: 'Mobile Artifacts Co' });
   await setPlanApproval(page, false);
   await registerPlanningTeam(page);
+  // Phase 6: releases off, so the project finishes when its pull requests merge (phase6-delivery covers releases).
+  await setReleasesEnabled(page, false);
   await submitProject(page, { name: 'Phone plan', brief: 'A brief whose documents are read on a phone.' });
   await waitForProjectToFinish(page);
 

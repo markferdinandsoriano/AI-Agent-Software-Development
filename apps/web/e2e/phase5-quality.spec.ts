@@ -7,6 +7,7 @@ import {
   PASSWORD,
   registerEngineeringTeam,
   registerPlanningTeam,
+  setReleasesEnabled,
   scrollsSideways,
   setPlanApproval,
   setQualityPolicy,
@@ -95,6 +96,8 @@ test('the quality policy: the owner edits it, an admin and a viewer read it; Def
   viewer = await invite(browser, 'VIEWER', 'Vera Viewer');
   await setPlanApproval(owner, false);
   await registerPlanningTeam(owner);
+  // Phase 6: releases off, so the project finishes when its pull requests merge (phase6-delivery covers releases).
+  await setReleasesEnabled(owner, false);
   await registerEngineeringTeam(owner);
 
   // Owner: the form, with the recommended defaults (ux §11.3).

@@ -1,6 +1,15 @@
 import { E2E_DATABASE_URL } from '@aico/database/testing';
 import { defineConfig, devices } from '@playwright/test';
-import { E2E_ARTIFACT_STORE_DIR, E2E_GIT_REPOS_DIR, E2E_WORKSPACE_DIR } from './e2e/artifact-store';
+import { E2E_ARTIFACT_STORE_DIR, E2E_ENV_DIR, E2E_GIT_REPOS_DIR, E2E_WORKSPACE_DIR } from './e2e/artifact-store';
+
+/**
+ * Phase 6: the API enqueues deploys on the worker's deployments lane, so both use the same private queue (never the
+ * development worker's `deployments`), and both count environments against the same small limits: the organization's
+ * quota (3) under the host's (4), so phase6-delivery.spec.ts reaches the organization's "no free slot" copy.
+ */
+const E2E_DEPLOY_QUEUE = 'deployments-e2e';
+const E2E_MAX_RUNNING_ENVIRONMENTS = '4';
+const E2E_MAX_ENVIRONMENTS_PER_ORG = '3';
 
 export default defineConfig({
   testDir: './e2e',
@@ -30,6 +39,9 @@ export default defineConfig({
         AUTH_RATE_LIMIT_MAX: '500',
         // The same absolute root as the worker: the API only reads what the worker wrote (A-8).
         ARTIFACT_STORE_DIR: E2E_ARTIFACT_STORE_DIR,
+        WORKER_DEPLOY_QUEUE: E2E_DEPLOY_QUEUE,
+        WORKER_MAX_RUNNING_ENVIRONMENTS: E2E_MAX_RUNNING_ENVIRONMENTS,
+        WORKER_MAX_ENVIRONMENTS_PER_ORG: E2E_MAX_ENVIRONMENTS_PER_ORG,
         LOG_LEVEL: 'warn',
       },
     },
@@ -65,8 +77,18 @@ export default defineConfig({
         // Eng Lead plan's task keys: the API's security finding is fixed after one round, the web task's finding never
         // is (the gate goes to the owner), and the security task needs no change. They act through the security review
         // only, so flows that aren't about the quality gate turn reviews off (helpers.ts REVIEWS_OFF).
-        WORKER_FAKE_SCENARIOS: 'api:security_fixed_round1,web:exhaust,security-review:no_change',
+        // Phase 6 (key `release`): the security release review blocks candidate 1 and reports it fixed on candidate 2, so a
+        // release with one fix round reaches production on its own, and with fix rounds off it waits for a decision.
+        WORKER_FAKE_SCENARIOS: 'api:security_fixed_round1,web:exhaust,security-review:no_change,release:release_fixed_round1',
         WORKER_FAKE_AUDIT: 'clean',
+        // Phase 6: staging and production run on the fake deployment driver (no Podman), on a private deployments lane.
+        WORKER_DEPLOY_DRIVER: 'fake',
+        WORKER_FAKE_DEPLOY: 'healthy',
+        WORKER_DEPLOY_QUEUE: E2E_DEPLOY_QUEUE,
+        WORKER_MAX_RUNNING_ENVIRONMENTS: E2E_MAX_RUNNING_ENVIRONMENTS,
+        WORKER_MAX_ENVIRONMENTS_PER_ORG: E2E_MAX_ENVIRONMENTS_PER_ORG,
+        WORKER_ENV_DIR: E2E_ENV_DIR,
+        WORKER_ENV_HEALTH_INTERVAL_MS: '5000',
         LOG_LEVEL: 'warn',
       },
     },

@@ -9,6 +9,7 @@ import {
   mainNav,
   registerEngineeringTeam,
   registerPlanningTeam,
+  setReleasesEnabled,
   REVIEWS_OFF,
   scrollsSideways,
   setQualityPolicy,
@@ -54,6 +55,8 @@ test('technical-plan approval runs design, backend and frontend; pull requests m
   await expectAccessible(page);
 
   await registerPlanningTeam(page);
+  // Phase 6: releases off, so the project finishes when its pull requests merge (phase6-delivery covers releases).
+  await setReleasesEnabled(page, false);
   await registerEngineeringTeam(page);
   // The reviews are covered by phase5-quality.spec.ts; here the quality gate is the checks and scans.
   await setQualityPolicy(page, REVIEWS_OFF);
