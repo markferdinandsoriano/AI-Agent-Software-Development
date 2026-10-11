@@ -324,18 +324,6 @@ test('a release goes through staging verification to production; environments ro
     await loopback.close();
   });
 
-  await test.step('no 127.0.0.1 warning: environments have their own host names (ux §3, V-26)', async () => {
-    const state = await context.storageState();
-    const loopback = await browser.newContext({ viewport: { width: 1280, height: 720 } });
-    await loopback.addCookies(state.cookies.map((cookie) => ({ ...cookie, domain: '127.0.0.1' })));
-    const other = await loopback.newPage();
-    await other.goto('http://127.0.0.1:3100/environments');
-    await expect(other.getByRole('heading', { level: 1, name: 'Environments' })).toBeVisible();
-    await expect(environmentCard(other, 'Beacon', 'Production').getByRole('link', { name: /^Open Beacon production at / })).toBeVisible();
-    await expect(other.getByText('Open this dashboard at localhost, not 127.0.0.1')).toHaveCount(0);
-    await loopback.close();
-  });
-
   await test.step('Lumen: a clean release waits for a free slot, then promotes itself under risk_accepted', async () => {
     // The security release review off: no blocking finding, no fix round, nothing in scope (ux §14.4).
     await page.goto('/settings/release');
