@@ -534,9 +534,10 @@ export type GateStatus = (typeof GATE_STATUSES)[number];
 /**
  * Why a gate did not run: `policy_off` (the organization's quality policy turned it off), `template_v1` (lint on a
  * repository created before template v2), `docs_only` (reviews of a documentation-only change), `no_change` (a SECURITY
- * or QA result with no change).
+ * or QA result with no change), `script_missing` (ADR 0018: lint on a linked repository whose package.json has no
+ * `lint` script).
  */
-export const GATE_SKIP_REASONS = ['policy_off', 'template_v1', 'docs_only', 'no_change'] as const;
+export const GATE_SKIP_REASONS = ['policy_off', 'template_v1', 'docs_only', 'no_change', 'script_missing'] as const;
 export type GateSkipReason = (typeof GATE_SKIP_REASONS)[number];
 
 /** Finding and defect severities, most severe first. */

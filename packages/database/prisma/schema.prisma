@@ -907,6 +907,8 @@ model Repository {
   incompatibleReason    String?
   /// Linked repositories: optional check steps found by the compatibility check, `{ "lint": bool, "smoke": bool }`.
   checkCapabilities     Json?
+  /// Linked repositories: the root package.json `scripts` found by the compatibility check (the agents' description, REQ-32). Worker-only.
+  linkedScripts         Json?
   createdAt             DateTime           @default(now()) @db.Timestamptz(3)
   updatedAt             DateTime           @updatedAt @db.Timestamptz(3)
   organization          Organization       @relation(fields: [organizationId], references: [id], onDelete: Restrict)

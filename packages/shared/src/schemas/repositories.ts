@@ -287,7 +287,10 @@ export interface GateReviewInput {
 export interface DeriveGateInput {
   /** The pull request's policy snapshot (PullRequest.gatePolicy). */
   policy: QualityPolicy;
-  templateVersion: number;
+  /** The template version of a created repository; null for a linked one (ADR 0018: `checkCapabilities` decides). */
+  templateVersion: number | null;
+  /** Linked repositories: the optional steps their package.json has scripts for (null: none detected yet). */
+  checkCapabilities?: { lint: boolean } | null;
   /** The current head (after a rebase at merge, the rebased one). */
   headSha: string;
   /** The agent-authored head the audit, the secret scan and the reviews ran on; null falls back to `headSha`. */
@@ -309,6 +312,12 @@ export interface DerivedGate {
 }
 
 const SANDBOX_GATES: readonly CheckStep[] = SANDBOX_STEPS;
+
+/** Why the repository cannot lint: template v1 (created) or no `lint` script (linked, ADR 0018); null when it can. */
+function lintUnsupported(input: Pick<DeriveGateInput, 'templateVersion' | 'checkCapabilities'>): GateSkipReason | null {
+  if (input.templateVersion === null) return input.checkCapabilities?.lint ? null : 'script_missing';
+  return input.templateVersion < 2 ? 'template_v1' : null;
+}
 
 function latestBy<T extends { id: string; createdAt: string | Date }>(items: readonly T[], rank: (item: T) => number = () => 0): T | undefined {
   let best: T | undefined;
@@ -348,7 +357,7 @@ export function deriveGate(input: DeriveGateInput): DerivedGate {
     }
     const step = gate as CheckStep;
     const skip: GateSkipReason | null =
-      step === 'lint' ? (!input.policy.lint ? 'policy_off' : input.templateVersion < 2 ? 'template_v1' : null) : step === 'audit' && !input.policy.audit ? 'policy_off' : null;
+      step === 'lint' ? (!input.policy.lint ? 'policy_off' : lintUnsupported(input)) : step === 'audit' && !input.policy.audit ? 'policy_off' : null;
     const head = SANDBOX_GATES.includes(step) ? input.headSha : reviewed;
     const run = latestBy(input.checkRuns.filter((c) => c.step === step && c.headSha === head));
     if (skip) return { ...base, required: false, status: 'skipped', skipReason: skip, checkRunId: run?.id ?? null };

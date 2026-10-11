@@ -105,7 +105,7 @@ describe('Repository rules (C-6, C-7, C-9)', () => {
     const g = await org();
     const project = await g.project();
     const repository = await prisma.repository.create({
-      data: { organizationId: g.organization.id, projectId: project.id, provider: 'github', name: 'aico-p-1', templateVersion: 4, status: 'ready', defaultBranch: 'trunk', targetBranch: 'trunk', externalUrl: 'https://github.com/Acme-Co/aico-p-1' },
+      data: { organizationId: g.organization.id, projectId: project.id, provider: 'github', name: 'aico-p-1', templateVersion: 4, status: 'provisioning', defaultBranch: 'trunk', targetBranch: 'trunk', externalUrl: 'https://github.com/Acme-Co/aico-p-1' },
     });
     for (const pattern of [/UPDATE "Repository" SET "githubOwner"[\s\S]*?;/, /UPDATE "Repository" SET "targetBranch" = "defaultBranch";/]) {
       const statement = pattern.exec(migration)?.[0];
@@ -124,5 +124,43 @@ describe('Run failure reasons (ADR 0018)', () => {
     for (const detail of ['github_not_connected', 'github_connection_invalid', 'github_permission_missing', 'target_branch_missing', 'link_incompatible']) {
       expect(migration).toContain(`'${detail}'`);
     }
+  });
+});
+
+const workerMigration = readFileSync(
+  path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'prisma', 'migrations', '20261011233000_github_worker', 'migration.sql'),
+  'utf8',
+);
+
+describe('GitHub owner and linked scripts (ADR 0018 slice 2, C-17, REQ-32)', () => {
+  it('a ready GitHub repository must record its owner; linked scripts are an object on linked rows only', async () => {
+    const g = await org();
+    const base = { organizationId: g.organization.id, provider: 'github' as const, name: 'app', templateVersion: 4 };
+    await expect(prisma.repository.create({ data: { ...base, projectId: (await g.project()).id, status: 'ready' } })).rejects.toThrow();
+    // A provisioning row created before owners were recorded is still allowed (the worker records it on success).
+    const legacy = await prisma.repository.create({ data: { ...base, projectId: (await g.project()).id, status: 'provisioning' } });
+    await expect(prisma.repository.update({ where: { id: legacy.id }, data: { status: 'ready' } })).rejects.toThrow();
+    await prisma.repository.update({ where: { id: legacy.id }, data: { status: 'ready', githubOwner: 'acme' } });
+    await expect(prisma.repository.create({ data: { ...base, projectId: (await g.project()).id, githubOwner: 'acme', linkedScripts: { build: 'tsc' } } })).rejects.toThrow();
+    const linked = { organizationId: g.organization.id, provider: 'github' as const, name: 'l', origin: 'linked' as const, githubOwner: 'acme', status: 'provisioning' as const };
+    await expect(prisma.repository.create({ data: { ...linked, projectId: (await g.project()).id, githubRepositoryId: 901n, linkedScripts: ['x'] } })).rejects.toThrow();
+    await prisma.repository.create({ data: { ...linked, projectId: (await g.project()).id, githubRepositoryId: 902n, linkedScripts: { build: 'tsc', test: 'vitest' } } });
+  });
+
+  it('backfills a GitHub owner from the external URL, then from the organization connection', async () => {
+    const g = await org();
+    await prisma.gitHubConnection.create({ data: connection(g.organization.id, g.user.id, { ownerLogin: 'Conn-Owner' }) });
+    const base = { organizationId: g.organization.id, provider: 'github' as const, templateVersion: 4, status: 'provisioning' as const };
+    const fromUrl = await prisma.repository.create({ data: { ...base, projectId: (await g.project()).id, name: 'a', externalUrl: 'https://github.com/Url-Owner/a' } });
+    const fromConnection = await prisma.repository.create({ data: { ...base, projectId: (await g.project()).id, name: 'b' } });
+    const statements = workerMigration.match(/UPDATE "Repository"[\s\S]*?;/g) ?? [];
+    expect(statements).toHaveLength(2);
+    for (const statement of statements) {
+      // Scoped to these rows: other tests' rows are not pre-migration data.
+      const alias = statement.includes('UPDATE "Repository" r') ? 'r.' : '';
+      await prisma.$executeRawUnsafe(statement.replace(/;$/, ` AND ${alias}id IN ('${fromUrl.id}', '${fromConnection.id}')`));
+    }
+    expect((await prisma.repository.findUniqueOrThrow({ where: { id: fromUrl.id } })).githubOwner).toBe('Url-Owner');
+    expect((await prisma.repository.findUniqueOrThrow({ where: { id: fromConnection.id } })).githubOwner).toBe('Conn-Owner');
   });
 });
