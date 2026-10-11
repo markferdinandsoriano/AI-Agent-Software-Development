@@ -231,7 +231,7 @@ export class DeploymentOperations {
         if (ensured.recreated.edge || ensured.recreated.network) log.write(`environment: ${ensured.recreated.network ? 'network created; ' : ''}${ensured.recreated.edge ? 'edge started' : ''} on 127.0.0.1:${port}\n`);
         return port;
       }
-      if (ensured.status === 'error') throw new OperationFailure('deploy_infrastructure', `The environment could not be prepared: ${ensured.message}`, true);
+      if (ensured.status === 'error') throw new OperationFailure('deploy_infrastructure', `The environment could not be prepared: ${ensured.message}.`, true);
       // A-17: another process holds the port and no edge of ours does: move to a new port (audited, notified).
       log.write(`environment: port ${port} is in use by another process; allocating a new one\n`);
       port = await this.allocatePort(environmentId, port);

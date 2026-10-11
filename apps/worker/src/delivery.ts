@@ -50,6 +50,8 @@ export async function prepareDelivery(
       // S6-1: the smoke container gets the build sandbox's file size limit and disk watchdog.
       maxFileBytes: env.WORKER_SANDBOX_MAX_FILE_BYTES,
       maxResultsBytes: env.WORKER_SANDBOX_MAX_WORKSPACE_BYTES,
+      // CR-3: podman's own failure output (command line, host paths) is for the worker's log only.
+      onDiagnostic: (diagnostic) => input.logger.warn({ diagnostic }, 'podman failed during a deployment operation'),
     });
   } else {
     runner = new FakeDeploymentRunner({ mode: env.WORKER_FAKE_DEPLOY, nodeEnv: env.NODE_ENV });

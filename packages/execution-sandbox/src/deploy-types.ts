@@ -35,7 +35,20 @@ export type EnsureEnvironmentResult =
   | { status: 'ok'; recreated: { network: boolean; edge: boolean } }
   /** The edge could not publish its port and no edge of ours holds it (A-17): allocate another port. */
   | { status: 'port_in_use' }
+  /** `message` is user-visible (it reaches the deployment log): a fixed sentence, never podman's output (CR-3). */
   | { status: 'error'; message: string };
+
+/**
+ * What podman said when it failed (CR-3): its command line, host paths and stderr. For the worker's log only, never a
+ * user-visible message or log.
+ */
+export interface DeployDiagnostic {
+  operation: 'ensure_environment' | 'start_edge' | 'start_pod' | 'start_existing_pod' | 'build_image' | 'probe' | 'smoke';
+  environmentId?: string;
+  deploymentId?: string;
+  /** Capped at 2000 characters. */
+  detail: string;
+}
 
 export interface StartPodRequest {
   deploymentId: string;

@@ -26,6 +26,7 @@ import {
   ADDRESS_PATTERN,
   DEPLOYMENT_LABEL,
   DeployError,
+  type DeployDiagnostic,
   type DeploymentRunner,
   edgeNameFor,
   ENV_LABEL,
@@ -72,7 +73,23 @@ export interface PodmanDeploymentOptions {
   maxResultsBytes?: number;
   /** How often the results directory is measured during the smoke tests (default 5 s). */
   watchdogIntervalMs?: number;
+  /**
+   * CR-3: receives podman's own failure output (command line, host paths, stderr), which never goes into a user-visible
+   * message or log. The worker logs it at warn.
+   */
+  onDiagnostic?: (diagnostic: DeployDiagnostic) => void;
 }
+
+const DIAGNOSTIC_MAX = 2000;
+
+/** The detail of a failed execFile/spawn: stderr, then the error message (which names the command line). */
+function errorText(error: unknown): string {
+  const stderr = (error as { stderr?: unknown }).stderr;
+  return `${typeof stderr === 'string' ? stderr.trim() : ''} ${error instanceof Error ? error.message : String(error)}`.trim();
+}
+
+/** The user-visible message of an edge that could not start (CR-3: never podman's output). */
+const EDGE_FAILED = 'The environment edge could not start';
 
 /** The host address every edge publishes on: loopback only (ADR 0015). */
 const EDGE_HOST_IP = '127.0.0.1';
@@ -93,6 +110,24 @@ export class PodmanDeploymentRunner implements DeploymentRunner {
   constructor(private readonly options: PodmanDeploymentOptions) {
     this.podman = options.podmanPath ?? 'podman';
     if (!path.isAbsolute(options.envRoot)) throw new DeployError('The environment directory must be an absolute path.', false);
+  }
+
+  private diagnose(diagnostic: Omit<DeployDiagnostic, 'detail'>, detail: string): void {
+    try {
+      this.options.onDiagnostic?.({ ...diagnostic, detail: detail.slice(-DIAGNOSTIC_MAX) });
+    } catch {
+      // A diagnostics sink never fails an operation.
+    }
+  }
+
+  /**
+   * CR-3: when podman itself failed (exit 125, or no exit code without a stop of ours) the log is podman's error output,
+   * which names host paths: the user-visible log gets a fixed line and the output goes to the worker's log.
+   */
+  private scrubPodmanFailure(outcome: RunOutcome, diagnostic: Omit<DeployDiagnostic, 'detail'>, what: string): RunOutcome {
+    if (outcome.stopped !== null || (outcome.code !== null && outcome.code !== 125)) return outcome;
+    this.diagnose(diagnostic, outcome.log.toString('utf8'));
+    return { ...outcome, log: Buffer.from(`podman could not run ${what} (exit ${outcome.code ?? 'none'}); the details are in the worker log.\n`), logTruncated: false };
   }
 
   private async exec(args: readonly string[], timeoutMs = 120_000): Promise<{ stdout: string; stderr: string }> {
@@ -165,7 +200,8 @@ export class PodmanDeploymentRunner implements DeploymentRunner {
     const iidFile = path.join(scratch, 'iid');
     try {
       const args = buildImageArgs({ contextDir: request.contextDir, tag: request.tag, iidFile, instanceId: this.options.instanceId });
-      const outcome = await this.run(args, { timeoutMs: request.timeoutMs, signal: request.signal });
+      const ran = await this.run(args, { timeoutMs: request.timeoutMs, signal: request.signal });
+      const outcome = this.scrubPodmanFailure(ran, { operation: 'build_image' }, 'the image build');
       if (outcome.stopped === 'aborted') return { status: 'error', log: outcome.log, summary: 'The image build was stopped.', aborted: true };
       if (outcome.stopped === 'timeout') return { status: 'error', log: outcome.log, summary: 'The image build ran out of time.' };
       if (outcome.code !== 0) {
@@ -283,11 +319,13 @@ export class PodmanDeploymentRunner implements DeploymentRunner {
       // Missing, or started with another configuration (S6-6): recreated on the environment's port.
       if (edge.exists) await this.exec(['rm', '-f', '--ignore', edgeNameFor(request.environmentId)]);
       const started = await this.startEdge(request.environmentId, request.port, hash, request.environment);
-      if (started !== 'ok') return started === 'port_in_use' ? { status: 'port_in_use' } : { status: 'error', message: 'The environment edge could not start.' };
+      if (started !== 'ok') return started === 'port_in_use' ? { status: 'port_in_use' } : { status: 'error', message: EDGE_FAILED };
       recreated.edge = true;
       return { status: 'ok', recreated };
     } catch (error) {
-      return { status: 'error', message: error instanceof Error ? error.message.slice(0, 300) : 'podman failed' };
+      // CR-3: execFile's message names the podman command line and host paths: worker log only.
+      this.diagnose({ operation: 'ensure_environment', environmentId: request.environmentId }, errorText(error));
+      return { status: 'error', message: EDGE_FAILED };
     }
   }
 
@@ -306,7 +344,8 @@ export class PodmanDeploymentRunner implements DeploymentRunner {
       await this.exec(args);
       return 'ok';
     } catch (error) {
-      const text = `${(error as { stderr?: string }).stderr ?? ''} ${error instanceof Error ? error.message : ''}`;
+      const text = errorText(error);
+      this.diagnose({ operation: 'start_edge', environmentId }, text);
       await this.exec(['rm', '-f', '--ignore', edgeNameFor(environmentId)]).catch(() => undefined);
       // The publish network may have been removed meanwhile: checked again on the next attempt.
       this.publishNetworkReady = false;
@@ -357,13 +396,15 @@ export class PodmanDeploymentRunner implements DeploymentRunner {
     } catch (error) {
       await this.removePod(podName);
       if (error instanceof DeployError) throw error;
+      this.diagnose({ operation: 'start_pod', environmentId: request.environmentId, deploymentId: request.deploymentId }, errorText(error));
       const text = `${(error as { stderr?: string }).stderr ?? ''}`;
       throw new DeployError(/image not known|no such image/i.test(text) ? 'release_image_missing' : 'The deployment pod could not start.');
     }
   }
 
   async startExistingPod(podName: string, environmentId: string): Promise<{ address: string }> {
-    await this.exec(['pod', 'start', podName]).catch(() => {
+    await this.exec(['pod', 'start', podName]).catch((error: unknown) => {
+      this.diagnose({ operation: 'start_existing_pod', environmentId }, errorText(error));
       throw new DeployError('The previous deployment could not be started again.');
     });
     return { address: await this.podAddress(podName, environmentId) };
@@ -406,7 +447,8 @@ export class PodmanDeploymentRunner implements DeploymentRunner {
       instanceId: this.options.instanceId,
       runId: request.runId ?? null,
     });
-    const outcome = await this.run(args, { timeoutMs: request.timeoutMs + 60_000, signal: request.signal, killName: containerName });
+    const ran = await this.run(args, { timeoutMs: request.timeoutMs + 60_000, signal: request.signal, killName: containerName });
+    const outcome = this.scrubPodmanFailure(ran, { operation: 'probe', environmentId: request.environmentId, deploymentId: request.deploymentId }, 'the probe container');
     const results = parseProbeLines(outcome.stdout);
     const infrastructure = outcome.code === null || outcome.code === 125 || outcome.code === 126 || outcome.code === 127 || (outcome.code !== 0 && results.length === 0);
     const failures: ProbeFailure[] = results.flatMap((r) => (!r.ok && r.probe !== 'platform' ? [{ probe: r.probe, detail: r.detail }] : []));
@@ -434,12 +476,13 @@ export class PodmanDeploymentRunner implements DeploymentRunner {
       maxFileBytes: this.options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES,
     });
     const maxResultsBytes = this.options.maxResultsBytes ?? DEFAULT_MAX_WORKSPACE_BYTES;
-    const outcome = await this.run(args, {
+    const ran = await this.run(args, {
       timeoutMs: request.timeoutMs,
       signal: request.signal,
       killName: containerName,
       watch: { dir: request.resultsDir, maxBytes: maxResultsBytes, intervalMs: this.options.watchdogIntervalMs ?? 5_000 },
     });
+    const outcome = this.scrubPodmanFailure(ran, { operation: 'smoke', environmentId: request.environmentId, deploymentId: request.deploymentId }, 'the smoke container');
     // S6-5: the container is gone before anyone reads what it wrote (a killed `--rm` container may linger).
     await this.exec(['rm', '-f', '--ignore', containerName]).catch(() => undefined);
     const base = { durationMs: Date.now() - started, log: outcome.log, logTruncated: outcome.logTruncated };

@@ -20,8 +20,8 @@ import {
   smokeRunArgs,
 } from './deploy-args.ts';
 import { FakeDeploymentRunner } from './deploy-fake.ts';
-import { parseProbeLines, probeFromHost, readSmokeResults } from './deploy-podman.ts';
-import { deployScriptsDir } from './deploy-types.ts';
+import { parseProbeLines, PodmanDeploymentRunner, probeFromHost, readSmokeResults } from './deploy-podman.ts';
+import { type DeployDiagnostic, deployScriptsDir } from './deploy-types.ts';
 import { assembleImageContext, buildManifest } from './image-context.ts';
 import { canBindLoopback, parsePortRange, PLATFORM_PORTS, portRangeProblem } from './ports.ts';
 
@@ -328,5 +328,44 @@ describe('FakeDeploymentRunner (REQ-125)', () => {
     expect(() => new FakeDeploymentRunner({ nodeEnv: 'production' })).toThrow(/refused in production/);
     await fake.removeImage(imageId);
     await expect(fake.startPod({ deploymentId: DEP, environmentId: ENV, environment: 'staging', imageId, releaseId: REL, releaseTag: 'x' })).rejects.toThrow(/release_image_missing/);
+  });
+});
+
+describe('podman failures stay out of user-visible text (CR-3)', () => {
+  /** A podman that fails as podman itself does (exit 125), naming a host path. */
+  const failingPodman = path.join(scratch, 'podman-fails');
+  writeFileSync(failingPodman, '#!/bin/sh\necho "Error: statfs /srv/secret-host-path/aico: no such file or directory" >&2\nexit 125\n', { mode: 0o755 });
+  const runnerWith = (diagnostics: DeployDiagnostic[]) =>
+    new PodmanDeploymentRunner({ image: BASE, instanceId: INSTANCE, envRoot: path.join(scratch, 'env-cr3'), scriptsDir: deployScriptsDir(), cookieNames: ['aico_session'], podmanPath: failingPodman, onDiagnostic: (d) => diagnostics.push(d) });
+
+  it('ensureEnvironment answers a fixed message; the command line and stderr go to the diagnostics sink only', async () => {
+    const diagnostics: DeployDiagnostic[] = [];
+    const result = await runnerWith(diagnostics).ensureEnvironment({ environmentId: ENV, port: 20950, hostname: HOST, upstream: null });
+    expect(result).toEqual({ status: 'error', message: 'The environment edge could not start' });
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]).toMatchObject({ operation: 'ensure_environment', environmentId: ENV });
+    // execFile's message names the binary and its argv; stderr names the host path.
+    expect(diagnostics[0]!.detail).toContain('secret-host-path');
+    expect(diagnostics[0]!.detail).toContain(failingPodman);
+    expect(diagnostics[0]!.detail).toContain('network create');
+  });
+
+  it('a podman exit 125 in a build, probe or smoke run leaves a fixed log line, never podman\'s output', async () => {
+    const diagnostics: DeployDiagnostic[] = [];
+    const runner = runnerWith(diagnostics);
+    const signal = new AbortController().signal;
+    const build = await runner.buildImage({ contextDir: scratch, tag: `localhost/aico/${PROJECT}:0.1.0-rc.1`, runId: RUN, signal, timeoutMs: 10_000 });
+    const probe = await runner.probe({ environmentId: ENV, address: '10.89.0.2:8080', mode: 'health', timeoutMs: 1_000, signal, deploymentId: DEP, runId: RUN });
+    const resultsDir = mkdtempSync(path.join(scratch, 'smoke-'));
+    const smoke = await runner.runSmoke({ environmentId: ENV, deploymentId: DEP, address: '10.89.0.2:8080', workspaceDir: scratch, resultsDir, timeoutMs: 5_000, signal, runId: RUN });
+    expect(build).toMatchObject({ status: 'error' });
+    expect(probe).toMatchObject({ ok: false, infrastructure: true });
+    expect(smoke).toMatchObject({ status: 'error', exitCode: 125, logTruncated: false });
+    for (const log of [build.log.toString(), probe.log, smoke.log.toString()]) {
+      expect(log).toMatch(/^podman could not run the (image build|probe container|smoke container) \(exit 125\); the details are in the worker log\.\n$/);
+      expect(log).not.toContain('secret-host-path');
+    }
+    expect(diagnostics.map((d) => d.operation)).toEqual(['build_image', 'probe', 'smoke']);
+    for (const d of diagnostics) expect(d.detail).toContain('secret-host-path');
   });
 });
