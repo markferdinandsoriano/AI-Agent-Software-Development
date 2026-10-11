@@ -772,8 +772,8 @@ model Job {
   /// Predicates are written in PostgreSQL's normalized form (IN becomes = ANY) so `migrate dev` sees no drift.
   @@index([queue, status, runAfter], where: raw("status = ANY (ARRAY['queued'::\"JobStatus\", 'leased'::\"JobStatus\"])"))
   @@index([queue, status, leaseExpiresAt], where: raw("status = 'leased'::\"JobStatus\""))
-  /// Phase 6 fair claim (ADR 0017).
-  @@index([queue, projectId, runAfter, id], where: raw("(status = 'queued'::\"JobStatus\")"), map: "Job_fair_claim_idx")
+  /// The fair claim (ADR 0017) ranks due jobs over the claim index above; a per-project LATERAL rewrite with its own
+  /// index is in docs/backlog.md (F8).
 }
 
 /// An accepted planning output stored in the artifact store (ADR 0009). Content is never in this row: `storageKey`
@@ -1092,6 +1092,12 @@ model Release {
   /// RUN_FAILURE_DETAILS value of a failed candidate.
   failureDetail     String?
   releasedAt        DateTime?       @db.Timestamptz(3)
+  /// F9: set with the final ReleaseReport row (same transaction); a terminal release without it still needs its report.
+  finalReportAt       DateTime?     @db.Timestamptz(3)
+  /// F9: failed attempts at writing the final report; pending reports are tried fewest failures first, so a release
+  /// that keeps failing never holds back the others.
+  finalReportAttempts Int           @default(0)
+  finalReportFailedAt DateTime?     @db.Timestamptz(3)
   createdAt         DateTime        @default(now()) @db.Timestamptz(3)
   updatedAt         DateTime        @updatedAt @db.Timestamptz(3)
   organization      Organization    @relation(fields: [organizationId], references: [id], onDelete: Restrict)
@@ -1117,6 +1123,8 @@ model Release {
   @@index([organizationId, id])
   @@index([organizationId, projectId, id])
   @@index([taskId])
+  /// F9: terminal releases still waiting for their final report, in the order writePendingFinalReports takes them.
+  @@index([finalReportAttempts, updatedAt, id], where: raw("((\"finalReportAt\" IS NULL) AND (status = ANY (ARRAY['build_failed'::\"ReleaseStatus\", 'verification_failed'::\"ReleaseStatus\", 'released'::\"ReleaseStatus\", 'rejected'::\"ReleaseStatus\", 'superseded'::\"ReleaseStatus\", 'cancelled'::\"ReleaseStatus\", 'abandoned'::\"ReleaseStatus\"])))"), map: "Release_pending_final_report_idx")
 }
 
 /// A release review (Phase 6): append-only, like PullRequestReview. The document lives in the store under
@@ -1247,4 +1255,7 @@ model Deployment {
   @@unique([environmentId], where: raw("((action = 'deploy'::\"DeploymentAction\") AND (status = ANY (ARRAY['awaiting_approval'::\"DeploymentStatus\", 'waiting'::\"DeploymentStatus\"])))"), map: "Deployment_one_pending_deploy_key")
   @@index([environmentId, id(sort: Desc)])
   @@index([organizationId, id])
+  /// F12: a release's deployments (release detail, report, production payload) and the ones that replaced it.
+  @@index([releaseId])
+  @@index([fromReleaseId])
 }
