@@ -8,7 +8,8 @@ import { ConnectionActions, EnableButton } from '@/components/mcp/connection-act
 import { DetailsList } from '@/components/mcp/details-list';
 import { ConnectionStatusBadge, LINK_CLASSES, ProviderText } from '@/components/mcp/parts';
 import { SignInParamCleaner } from '@/components/mcp/sign-in-param-cleaner';
-import { showsSignIn, SignInAgain, SignInSection, signInPhase } from '@/components/mcp/sign-in-section';
+import { SignInAgain, SignInSection } from '@/components/mcp/sign-in-section';
+import { showsSignIn, signInPhase } from '@/components/mcp/sign-in-state';
 import { StatusSection } from '@/components/mcp/status-section';
 import { ToolList } from '@/components/mcp/tool-list';
 import { ApiErrorState } from '@/components/states/api-error-state';

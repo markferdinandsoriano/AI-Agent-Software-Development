@@ -1,7 +1,7 @@
 'use client';
 
 import { type ReactNode, useActionState, useEffect, useId, useRef, useState } from 'react';
-import { BOARD_PROVIDER_META, type BoardProvider, INTEGRATION_LIMITS } from '@aico/shared';
+import { INTEGRATION_LIMITS } from '@aico/shared';
 import { Button, Dialog, DialogClose, DialogContent, DialogFooter, DialogTrigger, Input, Label } from '@aico/ui';
 import { ActionForm } from '@/components/forms/action-form';
 import { Field } from '@/components/forms/field';
@@ -10,43 +10,8 @@ import { announcePolite } from '@/components/live/polite-announcer';
 import { addMcpServerAction } from '@/lib/actions/integrations';
 import { type ActionState, errorsFor, idleState } from '@/lib/actions/state';
 import { focusWhenReady } from '@/lib/focus';
-import { importSupported } from '@/lib/integrations/format';
 import { serverLinkId } from './connection-table';
-
-export type PresetKey = 'clickup' | 'linear' | 'jira' | 'github_issues' | 'custom';
-
-interface Preset {
-  key: PresetKey;
-  /** Radio and empty-state text. */
-  label: string;
-  provider: BoardProvider | null;
-  name: string;
-  hint: string;
-}
-
-/** §4.2 (M-3): names and hints; URLs come from the shared provider metadata. */
-export const PRESETS: readonly Preset[] = [
-  { key: 'clickup', label: 'ClickUp', provider: 'clickup', name: 'ClickUp', hint: 'ClickUp’s hosted MCP server.' },
-  { key: 'linear', label: 'Linear', provider: 'linear', name: 'Linear', hint: 'Linear’s hosted MCP server.' },
-  { key: 'jira', label: 'Atlassian (Jira)', provider: 'jira', name: 'Jira', hint: 'Atlassian’s hosted MCP server, for Jira projects.' },
-  {
-    key: 'github_issues',
-    label: 'GitHub Issues',
-    provider: 'github_issues',
-    name: 'GitHub Issues',
-    hint: 'GitHub’s hosted MCP server. It needs its own token or sign-in. The repository connection’s token isn’t reused.',
-  },
-  {
-    key: 'custom',
-    label: 'Another server',
-    provider: null,
-    name: '',
-    hint: 'Any remote MCP server over https. Its tools are listed; importing works only for the four boards above.',
-  },
-];
-
-export const presetUrl = (preset: Preset) => (preset.provider ? (BOARD_PROVIDER_META[preset.provider].presetUrl ?? '') : '');
-export const presetUnsupported = (preset: Preset) => preset.provider !== null && !importSupported(preset.provider);
+import { PRESETS, type PresetKey, presetUnsupported, presetUrl } from './presets';
 
 const presetOf = (key: string) => PRESETS.find((preset) => preset.key === key);
 const filledByPreset = (value: string, field: 'name' | 'url') =>

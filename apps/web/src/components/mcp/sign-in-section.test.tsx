@@ -1,7 +1,8 @@
 import { act, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mcpDetail } from '../../../test/mcp-fixtures';
-import { showsSignIn, SignInSection, signInPhase } from './sign-in-section';
+import { SignInSection } from './sign-in-section';
+import { showsSignIn, signInPhase } from './sign-in-state';
 
 vi.mock('@/lib/actions/integrations', () => ({ reauthorizeMcpConnectionAction: vi.fn(async () => ({ status: 'idle' })) }));
 

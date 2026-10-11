@@ -1,5 +1,6 @@
 import { Button } from '@aico/ui';
-import { AddServerDialog, PRESETS, presetUnsupported } from './add-server-dialog';
+import { AddServerDialog } from './add-server-dialog';
+import { PRESETS, presetUnsupported } from './presets';
 
 const PRESET_NAMES: Record<string, string> = {
   clickup: 'Add a ClickUp server',
