@@ -3,6 +3,7 @@ import {
   AUDIT_ACTIONS,
   AUDIT_TARGET_TYPES,
   BOARD_PROVIDER_META,
+  BOARD_PROVIDER_REQUIRED_TOOLS,
   BOARD_PROVIDERS,
   BOARD_SYNC_STATUSES,
   createImportBodySchema,
@@ -220,6 +221,10 @@ describe('createImportBodySchema', () => {
   it('the preview takes the same selection without a key or name', () => {
     expect(previewImportBodySchema.safeParse({ boardId: id(), itemIds: [id()] }).success).toBe(true);
     expect(previewImportBodySchema.safeParse({ boardId: id(), itemIds: [] }).success).toBe(false);
+    // UX §11.2: the review step may send its project name too (ignored by the brief); never a key.
+    expect(previewImportBodySchema.safeParse({ boardId: id(), itemIds: [id()], projectName: 'P' }).success).toBe(true);
+    expect(previewImportBodySchema.safeParse({ boardId: id(), itemIds: [id()], projectName: ' ' }).success).toBe(false);
+    expect(previewImportBodySchema.safeParse({ boardId: id(), itemIds: [id()], idempotencyKey: id() }).success).toBe(false);
   });
 });
 
@@ -261,6 +266,9 @@ describe('UX §18 contract additions', () => {
 
   it('only ClickUp imports in this release (recorded fixtures)', () => {
     expect(BOARD_PROVIDERS.filter((p) => BOARD_PROVIDER_META[p].importSupported)).toEqual(['clickup']);
+    // The recorded ClickUp tools (apps/worker/src/boards/__fixtures__/clickup); every adapter needs at least one tool.
+    expect(BOARD_PROVIDER_REQUIRED_TOOLS.clickup).toEqual(['clickup_get_workspace_hierarchy', 'clickup_filter_tasks', 'clickup_get_task']);
+    for (const provider of BOARD_PROVIDERS.filter((p) => p !== 'none')) expect(BOARD_PROVIDER_REQUIRED_TOOLS[provider].length).toBeGreaterThan(0);
   });
 
   it('the preview reports clipped descriptions; items_not_found lists the missing ids', () => {

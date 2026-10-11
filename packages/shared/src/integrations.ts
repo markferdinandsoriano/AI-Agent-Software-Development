@@ -1,6 +1,9 @@
 import { z } from 'zod';
 import { hasDefinedValue, hasNoNullCharacters, isoDateTimeSchema, NULL_CHARACTER_MESSAGE, nameSchema } from './schemas/common.ts';
+import { BOARD_PROVIDERS } from './schemas/project-source.ts';
 import { PROJECT_BRIEF_MAX_LENGTH, PROJECT_NAME_MAX_LENGTH } from './schemas/projects.ts';
+
+export { BOARD_PROVIDERS, type BoardProvider, projectSourceItemSchema, projectSourceSchema, type ProjectSource } from './schemas/project-source.ts';
 
 /**
  * MCP connections and task board import (ADR 0019; spec 2026-10-11-mcp-board-import-design.md with the corrections of
@@ -13,9 +16,6 @@ export type McpAuthType = (typeof MCP_AUTH_TYPES)[number];
 
 export const MCP_CONNECTION_STATUSES = ['pending_auth', 'connecting', 'connected', 'error', 'disabled'] as const;
 export type McpConnectionStatus = (typeof MCP_CONNECTION_STATUSES)[number];
-
-export const BOARD_PROVIDERS = ['clickup', 'linear', 'jira', 'github_issues', 'none'] as const;
-export type BoardProvider = (typeof BOARD_PROVIDERS)[number];
 
 /** REQ-18: `never` → `syncing` → `ok` | `partial` | `error`. */
 export const BOARD_SYNC_STATUSES = ['never', 'syncing', 'ok', 'partial', 'error'] as const;
@@ -96,7 +96,7 @@ export interface BoardProviderMeta {
   importSupported: boolean;
 }
 
-export const BOARD_PROVIDER_META: Record<BoardProvider, BoardProviderMeta> = {
+export const BOARD_PROVIDER_META: Record<(typeof BOARD_PROVIDERS)[number], BoardProviderMeta> = {
   clickup: { label: 'ClickUp', presetUrl: 'https://mcp.clickup.com/mcp', importSupported: true },
   linear: { label: 'Linear', presetUrl: 'https://mcp.linear.app/mcp', importSupported: false },
   jira: { label: 'Jira (Atlassian)', presetUrl: 'https://mcp.atlassian.com/v1/mcp', importSupported: false },
@@ -105,10 +105,23 @@ export const BOARD_PROVIDER_META: Record<BoardProvider, BoardProviderMeta> = {
 };
 
 /**
+ * The tools each board adapter needs (REQ-11, REQ-17): detection selects a provider when all are listed, and an admin
+ * may override the provider only to one whose tools the connection lists (409 `provider_tools_missing` otherwise).
+ * ClickUp's are pinned by the recorded fixtures (apps/worker/src/boards/__fixtures__/clickup); the others follow the
+ * spec's table until recorded (their `importSupported` is false, so neither detection nor an override selects them).
+ */
+export const BOARD_PROVIDER_REQUIRED_TOOLS: Record<Exclude<(typeof BOARD_PROVIDERS)[number], 'none'>, readonly string[]> = {
+  clickup: ['clickup_get_workspace_hierarchy', 'clickup_filter_tasks', 'clickup_get_task'],
+  linear: ['list_teams', 'list_issues'],
+  jira: ['getAccessibleAtlassianResources', 'getVisibleJiraProjects', 'searchJiraIssuesUsingJql'],
+  github_issues: ['get_me', 'search_repositories', 'list_issues'],
+};
+
+/**
  * `details.reason` of integration errors (C-3), on existing codes: 409 CONFLICT (`connection_limit`, `name_taken`,
  * `connection_disabled`, `provider_tools_missing`, `idempotency_key_reused`, `no_board_provider`, `details_pending`,
- * `not_oauth`, `not_bearer`), 404 NOT_FOUND (`items_not_found` with `missingCount`), 400 VALIDATION_FAILED
- * (`brief_too_large` with `length`, `max`), 400 BAD_REQUEST (`oauth_callback_invalid`, generic message), 503
+ * `not_oauth`), 404 NOT_FOUND (`items_not_found` with `missingCount`, `missingItemIds`), 400 VALIDATION_FAILED
+ * (`brief_too_large` with `length`, `max`; `not_bearer`: a token sent for an OAuth connection, AC-15), 400 BAD_REQUEST (`oauth_callback_invalid`, generic message), 503
  * SERVICE_UNAVAILABLE (`credential_key_missing`).
  */
 export const INTEGRATION_ERROR_REASONS = [
@@ -364,11 +377,15 @@ const importNoteSchema = z
   .max(INTEGRATION_LIMITS.importNoteMax, `Must be at most ${INTEGRATION_LIMITS.importNoteMax} characters`)
   .refine(hasNoNullCharacters, { message: NULL_CHARACTER_MESSAGE });
 
-/** POST /imports/preview: the brief the import would store; no writes. */
+/**
+ * POST /imports/preview: the brief the import would store; no writes. `projectName` is accepted (and ignored: the brief
+ * does not contain it) so the review step can send the same fields it later sends to POST /imports (UX §11.2).
+ */
 export const previewImportBodySchema = z.strictObject({
   boardId: z.uuid(),
   itemIds: itemIdsSchema,
   note: importNoteSchema.optional(),
+  projectName: nameSchema(PROJECT_NAME_MAX_LENGTH).optional(),
 });
 export type PreviewImportBody = z.infer<typeof previewImportBodySchema>;
 
@@ -408,22 +425,3 @@ export const briefTooLargeDetailsSchema = z.object({
   length: z.number().int().positive(),
   max: z.number().int().positive(),
 });
-
-/** An imported project's provenance (REQ-31): snapshots that survive the connection's deletion and resyncs. */
-export const projectSourceItemSchema = z.object({
-  key: z.string().nullable(),
-  title: z.string(),
-  /** https only, else null. */
-  url: z.string().nullable(),
-});
-export const projectSourceSchema = z.object({
-  provider: z.enum(BOARD_PROVIDERS),
-  connectionName: z.string(),
-  boardName: z.string(),
-  importedAt: isoDateTimeSchema,
-  importedBy: userRefSchema,
-  /** The connection was deleted since the import (the snapshot stays). */
-  connectionRemoved: z.boolean(),
-  items: z.array(projectSourceItemSchema),
-});
-export type ProjectSource = z.infer<typeof projectSourceSchema>;
