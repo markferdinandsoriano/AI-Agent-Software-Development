@@ -61,6 +61,8 @@ import type { EngineeringOptions, PipelineBudget } from '../engineering.ts';
 const TX_OPTIONS = { timeout: 15_000, maxWait: 10_000 } as const;
 const LOG_TAIL_BYTES = 8 * 1024;
 const DESCRIPTION_MAX = 2000;
+/** CR-4: candidate numbers a cut moves past when their tags exist at another commit, before it gives up. */
+const MAX_CANDIDATE_TAG_SKIPS = 5;
 
 export interface ReleaseOptions {
   operations: DeploymentOperations;
@@ -395,9 +397,22 @@ export class ReleasePipeline {
     const version = nextReleaseVersion(base?.version ?? null, all.length > 0 && all.every((e) => isReleaseFixTaskKey(e.taskKey)));
     const fixRound = cycle.length > 0 && !['build_failed', 'verification_failed', 'rejected', 'released'].includes(cycle[0]?.status ?? '') ? Math.max(...cycle.map((c) => c.fixRound)) : 0;
     const max = await this.prisma.release.aggregate({ where: { projectId: input.projectId, version }, _max: { candidate: true } });
-    const candidate = (max._max.candidate ?? 0) + 1;
-    const tag = candidateTag(version, candidate);
-    await this.provider.createTag({ name: repository.name, tag, sha: main });
+    let candidate = (max._max.candidate ?? 0) + 1;
+    let tag = candidateTag(version, candidate);
+    // CR-4: the tag is created before the Release row. An existing tag at `main` (a cut that crashed after it) is adopted by
+    // createTag; one at another commit has no row (the candidate number is above every row's), so the cut moves on to the
+    // next candidate number, a bounded number of times.
+    for (let skipped = 0; ; skipped++) {
+      try {
+        await this.provider.createTag({ name: repository.name, tag, sha: main });
+        break;
+      } catch (error) {
+        if (!(error instanceof GitProviderError && error.failure === 'provider_refused') || skipped + 1 >= MAX_CANDIDATE_TAG_SKIPS) throw error;
+        this.logger.warn({ organizationId: input.organizationId, runId: input.runId, traceId: input.traceId, tag }, 'A candidate tag without a release exists at another commit; using the next candidate number');
+        candidate += 1;
+        tag = candidateTag(version, candidate);
+      }
+    }
     const changelog = { entries: all.slice(0, MAX_CHANGELOG_ENTRIES), totalCount: all.length };
     const created = await this.prisma.$transaction(async (tx) => {
       // A fixing candidate of this cycle is replaced by its successor (its open defects carry over).

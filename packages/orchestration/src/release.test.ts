@@ -1043,3 +1043,51 @@ describe('pipeline deployments that never start (CR-2)', () => {
     expect((await prisma.environment.findUniqueOrThrow({ where: { id: productionId } })).desiredState).toBe('running');
   });
 });
+
+describe('candidate tags left by a crashed cut (CR-4)', () => {
+  /** Runs the project until the release task is the next due job, then plants candidate tags at the repository's root commit. */
+  async function plantTags(s: Awaited<ReturnType<typeof setup>>, candidates: number[], at: 'root' | 'main' = 'root'): Promise<string> {
+    for (let i = 0; i < 100; i++) {
+      const release = await prisma.task.findFirst({ where: { projectId: s.project.id, delegationKey: 'release' } });
+      if (release?.status === 'queued') break;
+      if ((await s.orch.drain(1)) === 0) break;
+    }
+    expect((await s.byKey('release')).status).toBe('queued');
+    const gitDir = s.local.repositoryPath(s.project.id);
+    const root = execFileSync('git', ['--git-dir', gitDir, ...(at === 'root' ? ['rev-list', '--max-parents=0', 'main'] : ['rev-parse', 'main'])], { encoding: 'utf8' }).trim().split('\n')[0]!;
+    for (const n of candidates) execFileSync('git', ['--git-dir', gitDir, 'update-ref', `refs/tags/v0.1.0-rc.${n}`, root]);
+    return root;
+  }
+
+  it('moves past a candidate tag at another commit with no Release row, and adopts nothing it did not cut', async () => {
+    const s = await setup();
+    const root = await plantTags(s, [1]);
+    await s.orch.drain();
+    const [release, ...others] = await releases(s.project.id);
+    expect(others).toHaveLength(0);
+    expect(release).toMatchObject({ version: '0.1.0', candidate: 2, tag: 'v0.1.0-rc.2', status: 'released', finalTag: 'v0.1.0' });
+    expect(s.tags()).toEqual(['v0.1.0', 'v0.1.0-rc.1', 'v0.1.0-rc.2']);
+    // The foreign tag is left where it was.
+    expect(await s.local.tagSha(s.project.id, 'v0.1.0-rc.1')).toBe(root);
+    expect(await s.local.tagSha(s.project.id, 'v0.1.0-rc.2')).toBe(release!.commitSha);
+  });
+
+  it('adopts a candidate tag already at main (a cut that crashed after tagging)', async () => {
+    const s = await setup();
+    const main = await plantTags(s, [1], 'main');
+    await s.orch.drain();
+    const [release] = await releases(s.project.id);
+    expect(release).toMatchObject({ candidate: 1, tag: 'v0.1.0-rc.1', commitSha: main, status: 'released' });
+    expect(s.tags()).toEqual(['v0.1.0', 'v0.1.0-rc.1']);
+  });
+
+  it('gives up after a bounded number of foreign candidate tags (provider_refused, no Release row)', async () => {
+    const s = await setup();
+    await plantTags(s, [1, 2, 3, 4, 5]);
+    await s.orch.drain(1);
+    const run = await prisma.agentRun.findFirstOrThrow({ where: { taskId: (await s.byKey('release')).id, parentRunId: null } });
+    expect(run).toMatchObject({ status: 'failed', failureDetail: 'provider_refused', retryable: false });
+    expect(await prisma.release.count({ where: { projectId: s.project.id } })).toBe(0);
+    expect(s.tags()).toEqual(['v0.1.0-rc.1', 'v0.1.0-rc.2', 'v0.1.0-rc.3', 'v0.1.0-rc.4', 'v0.1.0-rc.5']);
+  });
+});
