@@ -33,6 +33,21 @@ describe('Release settings (Phase 6 ux §14)', () => {
     expect(screen.getByText('0 / 300 characters')).toBeInTheDocument();
   });
 
+  it('says the freeze reason is too long in text, not only in colour', async () => {
+    const user = userEvent.setup();
+    render(<FreezeForm />);
+    const reason = screen.getByLabelText(/^Reason/);
+    await user.click(reason);
+    await user.paste('x'.repeat(301));
+    expect(screen.getByText('301 / 300 characters — too long')).toBeInTheDocument();
+    expect(reason).toHaveAccessibleDescription(/301 \/ 300 characters — too long/);
+  });
+
+  it('describes the separation-of-duties switch with its extra line when only one member can approve', () => {
+    render(<ReleasePolicyForm policy={{ ...DEFAULT_RELEASE_POLICY, separationOfDuties: true }} singleApprover />);
+    expect(screen.getByRole('switch', { name: 'Separation of duties' })).toHaveAccessibleDescription(/Only one member can approve now; see the note below\.$/);
+  });
+
   it('offers the production approval mode as radios with hints, and the off lines', async () => {
     const user = userEvent.setup();
     render(<ReleasePolicyForm policy={DEFAULT_RELEASE_POLICY} singleApprover={false} />);
@@ -40,8 +55,14 @@ describe('Release settings (Phase 6 ux §14)', () => {
     const recommended = within(group).getByRole('radio', { name: 'When a risk was accepted (recommended)' });
     expect(recommended).toBeChecked();
     expect(recommended).toHaveAccessibleDescription(/Production waits for a decision only when/);
-    await user.click(screen.getByRole('switch', { name: 'Security release review' }));
+    const security = screen.getByRole('switch', { name: 'Security release review' });
+    expect(security).toHaveAccessibleDescription('A Security agent reviews the whole app at the release commit. Each review is a paid run.');
+    await user.click(security);
     expect(screen.getByText('Releases reach production without a security review of the whole app.')).toBeInTheDocument();
+    // The off consequence is part of the switch's description while it applies (a11y finding 3).
+    expect(security).toHaveAccessibleDescription(
+      'A Security agent reviews the whole app at the release commit. Each review is a paid run. Releases reach production without a security review of the whole app.',
+    );
     expect(screen.getByText('Health checks, platform checks and smoke tests always run on staging. They can’t be turned off.')).toBeInTheDocument();
     expect(screen.getByRole('combobox', { name: 'Fix rounds per release' })).toHaveValue('1');
   });

@@ -33,6 +33,7 @@ export function FreezeForm() {
     return result;
   }, idleState);
   const length = reason.trim().length;
+  const tooLong = length > 300;
   return (
     <ActionForm action={formAction} state={state}>
       <div className="grid gap-1">
@@ -47,8 +48,8 @@ export function FreezeForm() {
           hint="Shown to every member on the Environments page and on production approvals. Up to 300 characters."
           errors={errorsFor(state, 'reason')}
         />
-        <p id={`${fieldId}-count`} className={`text-xs tabular-nums ${length > 300 ? 'text-destructive' : 'text-muted-foreground'}`}>
-          {count.format(length)} / 300 characters
+        <p id={`${fieldId}-count`} className={`text-xs tabular-nums ${tooLong ? 'text-destructive' : 'text-muted-foreground'}`}>
+          {count.format(length)} / 300 characters{tooLong ? ' — too long' : ''}
         </p>
       </div>
       <div>
@@ -139,18 +140,28 @@ type SwitchKey = 'enabled' | 'separationOfDuties' | 'securityReview' | 'qaVerifi
 function PolicySwitch({ name, label, hint, off, on, onToggle, errors, extra }: { name: SwitchKey; label: string; hint: string; off?: string; on: boolean; onToggle: () => void; errors?: string[] | undefined; extra?: string | null }) {
   const id = useId();
   const errorId = errors ? `${id}-error` : undefined;
+  // The consequence line that applies now (off, or on with an extra) is part of the switch's description.
+  const consequenceId = (!on && off) || (on && extra) ? `${id}-consequence` : undefined;
   return (
     <div className="grid gap-1.5">
       <div className="flex flex-wrap items-center gap-3">
         <input type="hidden" name={name} value={on ? 'on' : 'off'} />
-        <Switch id={id} checked={on} onClick={onToggle} aria-describedby={[`${id}-hint`, errorId].filter(Boolean).join(' ')} aria-invalid={errors ? true : undefined} />
+        <Switch id={id} checked={on} onClick={onToggle} aria-describedby={[`${id}-hint`, consequenceId, errorId].filter(Boolean).join(' ')} aria-invalid={errors ? true : undefined} />
         <Label htmlFor={id}>{label}</Label>
       </div>
       <p id={`${id}-hint`} className="text-xs text-muted-foreground">
         {hint}
       </p>
-      {!on && off ? <p className="text-xs text-foreground">{off}</p> : null}
-      {on && extra ? <p className="text-xs text-foreground">{extra}</p> : null}
+      {!on && off ? (
+        <p id={consequenceId} className="text-xs text-foreground">
+          {off}
+        </p>
+      ) : null}
+      {on && extra ? (
+        <p id={consequenceId} className="text-xs text-foreground">
+          {extra}
+        </p>
+      ) : null}
       {errors ? (
         <p id={errorId} className="text-xs text-destructive">
           {errors.join(' ')}
