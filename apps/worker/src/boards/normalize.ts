@@ -1,7 +1,9 @@
 /** Normalization of external text, dates and URLs (REQ-20). */
 
+/** NUL removed (PostgreSQL text refuses it) and lone surrogates replaced (jsonb refuses them). */
 export function stripNul(value: string): string {
-  return value.includes('\u0000') ? value.replaceAll('\u0000', '') : value;
+  const text = value.includes('\u0000') ? value.replaceAll('\u0000', '') : value;
+  return (text as string & { toWellFormed(): string }).toWellFormed();
 }
 
 /** At most `max` UTF-16 units (so at most `max` characters for PostgreSQL), never splitting a surrogate pair. */
