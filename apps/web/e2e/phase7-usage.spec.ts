@@ -67,10 +67,15 @@ test('subscriptions on Usage, Codex registration, an exhausted Codex window and 
   await page.getByLabel('Role').selectOption('BACKEND');
   await page.getByLabel('Department').selectOption({ label: '— Backend Development' });
   await page.getByLabel('System instructions').fill('Build the API.');
+  // selectOption doesn't focus the select: focus it as a user would, so the check below proves the note never moves focus.
+  await model.focus();
   await model.selectOption('gpt-5.6-terra');
   await expect(model).toHaveAccessibleDescription(/Runs through the Codex CLI on this computer and uses its Codex subscription\./);
   const note = page.getByRole('note').filter({ hasText: 'Backend Developer agents can’t work on Codex yet' });
   await expect(note).toContainText('Until Codex is confined to the project, code work stays on Claude.');
+  // The note is described by the select and arrives inside a polite status container, so it is announced (SC 1.3.1, 4.1.3).
+  await expect(model).toHaveAccessibleDescription(/Backend Developer agents can’t work on Codex yet/);
+  await expect(page.getByRole('status').filter({ has: note })).toHaveCount(1);
   await expect(model).toBeFocused();
   await accessibleEverywhere(page);
   await page.getByRole('button', { name: 'Register agent' }).click();

@@ -86,8 +86,20 @@ describe('AgentConfigFields', () => {
     const user = userEvent.setup();
     const { rerender } = render(<AgentConfigFields state={{ status: 'idle' }} errorPrefix="config." agentRole="BACKEND" />);
     expect(screen.queryByRole('note')).not.toBeInTheDocument();
-    await user.selectOptions(screen.getByLabelText('Model'), 'gpt-6-sol');
+    // The polite status container is mounted before the note appears, so the note's arrival is announced (SC 4.1.3).
+    const status = screen.getByRole('status');
+    expect(status).toBeEmptyDOMElement();
+    const select = screen.getByLabelText('Model');
+    expect(select.getAttribute('aria-describedby')?.split(' ')).toHaveLength(1);
+    await user.selectOptions(select, 'gpt-6-sol');
     const note = screen.getByRole('note');
+    expect(status).toContainElement(note);
+    expect(screen.getByRole('status')).toBe(status);
+    // The select names the note in its description, after the hint (SC 1.3.1).
+    expect(select).toHaveAccessibleDescription(
+      /^Runs through the Codex CLI on this computer and uses its Codex subscription\..* Warning: Backend Developer agents can’t work on Codex yet On this computer/,
+    );
+    expect(select).toHaveFocus();
     expect(note).toHaveTextContent('Backend Developer agents can’t work on Codex yet');
     expect(note).toHaveTextContent(
       'On this computer, Codex’s sandbox can still read files outside the project, including other projects and login files. Until Codex is confined to the project, code work stays on Claude. Choose a Claude model to save this agent.',
@@ -95,7 +107,12 @@ describe('AgentConfigFields', () => {
     rerender(<AgentConfigFields state={{ status: 'idle' }} errorPrefix="config." agentRole="QA" />);
     expect(screen.getByRole('note')).toHaveTextContent('A QA agent on Codex can only write test plans');
     expect(screen.getByRole('note')).toHaveTextContent('Its reviews and QA coding tasks will fail. Choose a Claude model to keep them working.');
+    expect(select).toHaveAccessibleDescription(/Warning: A QA agent on Codex can only write test plans/);
     await user.selectOptions(screen.getByLabelText('Model'), 'claude-opus-5-5');
     expect(screen.queryByRole('note')).not.toBeInTheDocument();
+    // The note is gone from the description too, and the container stays for the next change.
+    expect(select).toHaveAccessibleDescription('Runs through the Claude CLI on this computer and uses its Claude subscription.');
+    expect(screen.getByRole('status')).toBe(status);
+    expect(status).toBeEmptyDOMElement();
   });
 });
