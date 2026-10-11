@@ -4,7 +4,8 @@ import { codingOrReleaseTaskWhere } from '../github/eligibility.ts';
 
 /**
  * Why the target branch can't change now (REQ-23, G-11). Busy = an open agent pull request, a coding or release run
- * queued or running (or its `run_task` job queued or leased), or the repository updating (`provisioning`). A linked
+ * queued or running (or its `run_task` job queued or leased), or the repository updating (`provisioning`, or a created
+ * repository whose provisioning failed and is set up again by its next run). A linked
  * repository whose link check failed is fixed with retry or remove first. Local repositories never retarget (null:
  * the route refuses them with `branches_unavailable`).
  */
@@ -16,6 +17,9 @@ export async function targetChangeBlockedReason(
   if (repository.provider === 'local') return null;
   if (repository.status === 'provisioning') return 'updating';
   if (repository.origin === 'linked' && repository.status === 'failed') return 'link_failed';
+  // A created repository whose provisioning failed is set up again by its next coding run: no target change meanwhile
+  // (the retarget job would otherwise mark a repository that never reached GitHub ready).
+  if (repository.status === 'failed') return 'updating';
   const open = await db.pullRequest.findFirst({ where: { organizationId, repositoryId: repository.id, status: 'open' }, select: { id: true } });
   if (open) return 'open_pull_request';
   const run = await db.agentRun.findFirst({

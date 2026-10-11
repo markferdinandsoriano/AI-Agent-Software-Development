@@ -342,6 +342,28 @@ describe('PUT /repositories/:id/target-branch (REQ-23, AC-28)', () => {
     expect(errorOf(again.body).details).toEqual({ reason: 'repository_updating' });
   });
 
+  it('refuses a created GitHub repository whose provisioning failed (it is set up again by its next run)', async () => {
+    const s = await setup('retarget-created-failed');
+    const created = await testPrisma.repository.create({
+      data: {
+        organizationId: s.owner.organizationId,
+        projectId: s.project.id,
+        provider: 'github',
+        origin: 'created',
+        status: 'failed',
+        failureDetail: 'provider_unavailable',
+        githubOwner: s.login,
+        name: 'app',
+        templateVersion: 4,
+      },
+    });
+    const response = await put(app, s.owner, `/repositories/${created.id}/target-branch`, { branch: 'develop' });
+    expect(response.statusCode).toBe(409);
+    expect(errorOf(response.body).details).toEqual({ reason: 'repository_updating' });
+    expect(await testPrisma.job.count({ where: { projectId: s.project.id, kind: 'repository' } })).toBe(0);
+    expect((await get(app, s.owner, `/repositories/${created.id}`)).json()).toMatchObject({ targetChangeBlockedReason: 'updating' });
+  });
+
   it('refuses a repository whose GitHub owner has no connection in this organization', async () => {
     const s = await setup('retarget-owner');
     const id = await linkedReady(s);
