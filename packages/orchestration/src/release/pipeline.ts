@@ -607,16 +607,31 @@ export class ReleasePipeline {
       });
       return row;
     }, TX_OPTIONS);
-    for (;;) {
-      const result = await this.release.operations.execute(deployment.id, { signal, runId: input.runId, smoke, postSwitchCheck: production, emit });
-      if (result.status !== 'busy') {
-        if (result.status === 'cancelled') throw cancelled();
-        return result;
+    let settled = false;
+    try {
+      for (;;) {
+        const result = await this.release.operations.execute(deployment.id, { signal, runId: input.runId, smoke, postSwitchCheck: production, emit });
+        if (result.status !== 'busy') {
+          if (result.status === 'cancelled') throw cancelled();
+          settled = true;
+          return result;
+        }
+        // Another operation (a manual one) holds the environment: wait for it within the run's deadline.
+        this.checkTime(deadline, signal);
+        await new Promise((resolve) => setTimeout(resolve, this.release.environmentPollMs ?? 2_000));
       }
-      // Another operation (a manual one) holds the environment: wait for it within the run's deadline.
-      this.checkTime(deadline, signal);
-      await new Promise((resolve) => setTimeout(resolve, this.release.environmentPollMs ?? 2_000));
+    } finally {
+      // CR-2: a row this run never started (cancelled or timed out while busy, or `execute` threw before marking it running)
+      // must not stay queued: requestDeployment would refuse every later operation with DEPLOYMENT_IN_PROGRESS.
+      if (!settled) await this.abandonQueuedDeployment(deployment.id, signal.aborted);
     }
+  }
+
+  /** Ends a deployment row that never left `queued` (cancelled; `interrupted` unless the run was cancelled). No-op otherwise. */
+  private async abandonQueuedDeployment(deploymentId: string, aborted: boolean): Promise<void> {
+    await this.prisma.deployment
+      .updateMany({ where: { id: deploymentId, status: 'queued' }, data: { status: 'cancelled', phase: null, failureDetail: aborted ? null : 'interrupted', finishedAt: new Date() } })
+      .catch((error: unknown) => this.logger.warn({ deploymentId, error: describeError(error) }, 'Could not end a queued deployment'));
   }
 
   /** The smoke CheckRun (REQ-50): the step's result, or `skipped` on template v1/v2 (A-21). Returns the parsed test names. */
@@ -977,12 +992,22 @@ export class ReleasePipeline {
       return { kind: 'wait', delayMs: Math.max(1_000, nextWindowStart(live.windows, now).getTime() - now.getTime()), message: 'Production deploys wait for the next window.' };
     }
     const production = await this.prisma.$transaction((tx) => ensureEnvironmentRow(tx, { organizationId: input.organizationId, projectId: input.projectId, name: 'production' }), TX_OPTIONS);
+    const before = await this.prisma.environment.findUniqueOrThrow({ where: { id: production.id }, select: { desiredState: true } });
     if (!(await this.prisma.$transaction((tx) => reserveEnvironmentSlot(tx, production.id, this.environmentLimits()), TX_OPTIONS))) {
       await this.phase(release.id, 'waiting_for_capacity');
       return { kind: 'wait', delayMs: this.release.capacityRetryMs ?? 5 * 60_000, message: 'Every environment slot is taken; production waits for one.' };
     }
     await this.phase(release.id, 'deploying_production');
-    const result = await this.deploy(input, release, production.id, signal, deadline, emit, null, true);
+    let result: OperationResult | null = null;
+    try {
+      result = await this.deploy(input, release, production.id, signal, deadline, emit, null, true);
+    } finally {
+      // CR-2: as staging's reservation, a slot this run newly reserved is given back unless the deploy succeeded (a
+      // production that already served an earlier release keeps its slot; releaseEnvironmentSlot never frees a serving one).
+      if (before.desiredState !== 'running' && result?.status !== 'succeeded') {
+        await this.prisma.$transaction((tx) => releaseEnvironmentSlot(tx, production.id), TX_OPTIONS).catch(() => undefined);
+      }
+    }
     if (result.status !== 'succeeded') {
       await this.phase(release.id, null);
       const infrastructure = result.status === 'failed' && result.infrastructure;
@@ -1038,7 +1063,13 @@ export class ReleasePipeline {
       return row;
     }, TX_OPTIONS);
     if (!deployment) return;
-    const result = await this.release.operations.execute(deployment.id, { signal, runId: input.runId });
+    let result: OperationResult;
+    try {
+      result = await this.release.operations.execute(deployment.id, { signal, runId: input.runId });
+    } catch (error) {
+      await this.abandonQueuedDeployment(deployment.id, signal.aborted);
+      throw error;
+    }
     if (result.status === 'busy') {
       // Leave it for the lane: a queued stop with its job.
       await this.prisma.job.create({

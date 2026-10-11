@@ -965,3 +965,81 @@ describe('release run deadline (REQ-24, AC-11)', () => {
     expect(await prisma.deployment.count({ where: { projectId: s.project.id } })).toBe(0);
   });
 });
+
+describe('pipeline deployments that never start (CR-2)', () => {
+  /** Holds an environment's operation lease as another (manual) operation would, so the pipeline's deploy stays `busy`. */
+  async function holdEnvironment(s: Awaited<ReturnType<typeof setup>>, name: 'staging' | 'production'): Promise<string> {
+    const env = await tx((db) => ensureEnvironmentRow(db, { organizationId: s.organizationId, projectId: s.project.id, name }));
+    await prisma.environment.update({ where: { id: env.id }, data: { leaseToken: crypto.randomUUID(), leaseExpiresAt: new Date(Date.now() + 60 * 60_000) } });
+    return env.id;
+  }
+
+  it('a release run that times out while staging is busy ends its deployment cancelled (interrupted) and gives the slot back', async () => {
+    const s = await setup({ releaseRunTimeoutMs: 4_000 });
+    const stagingId = await holdEnvironment(s, 'staging');
+    await s.orch.drain();
+    const run = await prisma.agentRun.findFirstOrThrow({ where: { taskId: (await s.byKey('release')).id, parentRunId: null }, orderBy: { createdAt: 'asc' } });
+    expect(run).toMatchObject({ status: 'timed_out', retryable: true });
+    const deployments = await prisma.deployment.findMany({ where: { environmentId: stagingId } });
+    expect(deployments.map((d) => [d.action, d.trigger, d.status, d.failureDetail])).toEqual([['deploy', 'release_pipeline', 'cancelled', 'interrupted']]);
+    expect(deployments[0]!.finishedAt).not.toBeNull();
+    // The reserved slot is free again, and nothing refuses the next operation as in progress.
+    expect(await prisma.environment.findUniqueOrThrow({ where: { id: stagingId } })).toMatchObject({ desiredState: 'stopped' });
+    expect(await prisma.deployment.count({ where: { projectId: s.project.id, status: 'queued' } })).toBe(0);
+  });
+
+  it('a production promotion stopped while production is busy leaves no queued row and releases the slot it reserved', async () => {
+    const s = await setup({ policy: { productionApproval: 'always' } });
+    await s.orch.drain();
+    const approval = await prisma.approval.findFirstOrThrow({ where: { projectId: s.project.id, kind: 'production_release', status: 'pending' } });
+    await decide(s, approval.id, s.userId, 'OWNER', 'approve');
+    const productionId = await holdEnvironment(s, 'production');
+    const shutdown = new AbortController();
+    const watcher = (async () => {
+      for (let i = 0; i < 400 && !shutdown.signal.aborted; i++) {
+        if ((await prisma.deployment.count({ where: { environmentId: productionId, status: 'queued' } })) > 0) {
+          // The slot was reserved before the row was written.
+          expect((await prisma.environment.findUniqueOrThrow({ where: { id: productionId } })).desiredState).toBe('running');
+          shutdown.abort();
+          return true;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      return false;
+    })();
+    const [job] = await s.orch.claim(1);
+    expect(await s.orch.process(job!, shutdown.signal)).toBe('requeued');
+    expect(await watcher).toBe(true);
+    const deployments = await prisma.deployment.findMany({ where: { environmentId: productionId } });
+    expect(deployments.map((d) => [d.action, d.status, d.failureDetail])).toEqual([['deploy', 'cancelled', null]]);
+    expect(await prisma.environment.findUniqueOrThrow({ where: { id: productionId } })).toMatchObject({ desiredState: 'stopped', currentReleaseId: null });
+    expect(await prisma.deployment.count({ where: { projectId: s.project.id, status: 'queued' } })).toBe(0);
+    // Once the other operation is gone, the requeued run promotes the same release.
+    await prisma.environment.update({ where: { id: productionId }, data: { leaseToken: null, leaseExpiresAt: null } });
+    await s.orch.drain();
+    expect((await releases(s.project.id))[0]).toMatchObject({ status: 'released', candidate: 1 });
+    expect(await s.env('production')).toMatchObject({ desiredState: 'running', status: 'running' });
+  });
+
+  it('keeps the slot of a production that already served a release when a later promotion is stopped', async () => {
+    const s = await setup({ policy: { productionApproval: 'always' } });
+    await s.orch.drain();
+    const approval = await prisma.approval.findFirstOrThrow({ where: { projectId: s.project.id, kind: 'production_release', status: 'pending' } });
+    await decide(s, approval.id, s.userId, 'OWNER', 'approve');
+    const productionId = await holdEnvironment(s, 'production');
+    // Production is desired running from an earlier release (its pod stopped meanwhile, e.g. a failed host).
+    await prisma.environment.update({ where: { id: productionId }, data: { desiredState: 'running', status: 'stopped' } });
+    const shutdown = new AbortController();
+    const watcher = (async () => {
+      for (let i = 0; i < 400; i++) {
+        if ((await prisma.deployment.count({ where: { environmentId: productionId, status: 'queued' } })) > 0) return shutdown.abort();
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+    })();
+    const [job] = await s.orch.claim(1);
+    await s.orch.process(job!, shutdown.signal);
+    await watcher;
+    expect(await prisma.deployment.count({ where: { environmentId: productionId, status: 'queued' } })).toBe(0);
+    expect((await prisma.environment.findUniqueOrThrow({ where: { id: productionId } })).desiredState).toBe('running');
+  });
+});
