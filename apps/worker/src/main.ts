@@ -5,8 +5,8 @@ import { createPrismaClient } from '@aico/database';
 import { createLogger } from '@aico/observability';
 import { DeploymentLane, HealthMonitor, Orchestrator, reconcileEnvironments } from '@aico/orchestration';
 import { prepareDelivery } from './delivery.ts';
-import { engineeringDirectories, prepareEngineering, sandboxCapacityWarning, startLeftoverSweep, sweepContainers, sweepWorkspaces } from './engineering.ts';
-import { defaultOrganizationRunCap, deprecatedConfigWarnings, type WorkerEnv, loadWorkerEnv, maxEnvironmentsPerOrganization, workerPoolSize } from './env.ts';
+import { codexIoMaxAgeMs, engineeringDirectories, prepareEngineering, sandboxCapacityWarning, startLeftoverSweep, sweepCodexIo, sweepContainers, sweepWorkspaces } from './engineering.ts';
+import { codexIoDir, defaultOrganizationRunCap, deprecatedConfigWarnings, type WorkerEnv, loadWorkerEnv, maxEnvironmentsPerOrganization, workerPoolSize } from './env.ts';
 import { type HealthServer, startHealthServer } from './health.ts';
 import { createWorkerArtifactStore } from './store.ts';
 import { cliVersionWarnings, createTransports, detectCliVersions, transportWarning, windowRecorder } from './transport.ts';
@@ -129,7 +129,12 @@ try {
   // Leftovers of a crash (REQ-13, REQ-14): containers and workspaces whose run is not running.
   const containers = env.WORKER_SANDBOX_DRIVER === 'podman' ? await sweepContainers(prisma, engineering.instanceId) : [];
   const workspaces = await sweepWorkspaces(prisma, engineering.options.workspaceRoot);
-  if (containers.length + workspaces.length > 0) logger.warn({ containers: containers.length, workspaces: workspaces.length }, 'Removed leftovers of stopped runs');
+  // CR-6: per-call Codex I/O directories a crash left behind (they hold model output).
+  const codexIo = { dir: codexIoDir(env), maxAgeMs: codexIoMaxAgeMs(env) };
+  const codexLeftovers = await sweepCodexIo(codexIo.dir, codexIo.maxAgeMs);
+  if (containers.length + workspaces.length + codexLeftovers.length > 0) {
+    logger.warn({ containers: containers.length, workspaces: workspaces.length, codexIo: codexLeftovers.length }, 'Removed leftovers of stopped runs');
+  }
   // REQ-81: before both loops start, environments are reconciled with the database (podman: real pods and edges).
   if (env.WORKER_DEPLOY_DRIVER === 'podman') await reconcileEnvironments({ prisma, operations: delivery.operations, logger, deployQueue: env.WORKER_DEPLOY_QUEUE });
   worker.start();
@@ -141,6 +146,7 @@ try {
     workspaceRoot: engineering.options.workspaceRoot,
     instanceId: env.WORKER_SANDBOX_DRIVER === 'podman' ? engineering.instanceId : null,
     logger,
+    codexIo,
   });
   if (env.WORKER_HEALTH_PORT !== undefined) {
     health = await startHealthServer({ worker, host: env.WORKER_HEALTH_HOST, port: env.WORKER_HEALTH_PORT });

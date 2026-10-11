@@ -214,6 +214,9 @@ export interface CodexCliTransportOptions {
   requireCliVersion?: string | null;
 }
 
+/** Prefix of each call's I/O directory under `ioRoot`; the worker sweeps crash leftovers by it (CR-6). */
+export const CODEX_IO_PREFIX = 'aico-codex-io-';
+
 /** REQ-57: a model_error while the provider's last utilization was this high keeps a redacted diagnostic tail. */
 const CAPTURE_UTILIZATION = 0.95;
 
@@ -258,10 +261,13 @@ export class CodexCliTransport implements ModelTransport {
     }
     this.refuseUnverifiedVersion();
     await this.refuseHostInstructions();
-    const cwd = await mkdtemp(path.join(this.options.tmpRoot, 'aico-codex-run-'));
-    await mkdir(this.options.ioRoot, { recursive: true, mode: 0o700 });
-    const io = await mkdtemp(path.join(this.options.ioRoot, 'aico-codex-io-'));
+    // CR-5: both directories are created inside the try, so a failure after the first never leaks it.
+    let cwd: string | null = null;
+    let io: string | null = null;
     try {
+      cwd = await mkdtemp(path.join(this.options.tmpRoot, 'aico-codex-run-'));
+      await mkdir(this.options.ioRoot, { recursive: true, mode: 0o700 });
+      io = await mkdtemp(path.join(this.options.ioRoot, CODEX_IO_PREFIX));
       const tmp = path.join(io, 'tmp');
       await mkdir(tmp, { mode: 0o700 });
       const env = codexEnvironment(this.options.envSource, tmp);
@@ -296,8 +302,8 @@ export class CodexCliTransport implements ModelTransport {
       const answer = await readFile(outputPath, 'utf8').catch(() => null);
       return this.finish(run, state, answer, request);
     } finally {
-      await rm(io, { recursive: true, force: true });
-      await rm(cwd, { recursive: true, force: true });
+      if (io) await rm(io, { recursive: true, force: true });
+      if (cwd) await rm(cwd, { recursive: true, force: true });
     }
   }
 

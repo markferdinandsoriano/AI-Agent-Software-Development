@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -412,6 +412,16 @@ describe('CodexCliTransport', () => {
       ['openai', 'five_hour', 0.17],
       ['openai', 'seven_day', 0.09],
     ]);
+  });
+
+  it('removes the per-call working directory when the I/O directory cannot be created (CR-5)', async () => {
+    const { cliPath, dir, home } = fakeCodex('ok', fixture('codex-cli-synthetic-planning.jsonl'), answer);
+    const tmpRoot = mkdtempSync(path.join(tmpdir(), 'aico-codex-tmproot-'));
+    const notADir = path.join(dir, 'io-is-a-file');
+    writeFileSync(notADir, 'x');
+    await expect(new CodexCliTransport({ cliPath, tmpRoot, ioRoot: notADir, envSource: { PATH: process.env.PATH, CODEX_HOME: home } }).generate(request())).rejects.toThrow();
+    expect(readdirSync(tmpRoot)).toEqual([]);
+    expect(existsSync(path.join(dir, 'record.json'))).toBe(false);
   });
 
   it('refuses review and coding calls without spawning anything (A-1, AC-17)', async () => {
