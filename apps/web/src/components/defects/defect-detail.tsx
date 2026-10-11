@@ -81,7 +81,7 @@ export function StatusSentence({ defect }: { defect: DefectDetail }) {
       return (
         <>
           Obsolete: its pull request closed without merging, so the code it was found in never reached{' '}
-          {defect.pullRequest?.baseBranch ? <code className="font-mono text-xs [overflow-wrap:anywhere]">{defect.pullRequest.baseBranch}</code> : 'the target branch'}.
+          {defect.pullRequest ? <code className="font-mono text-xs [overflow-wrap:anywhere]">{defect.pullRequest.baseBranch}</code> : 'the target branch'}.
         </>
       );
     default:

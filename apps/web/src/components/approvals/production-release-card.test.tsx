@@ -142,4 +142,3 @@ describe('ProductionReleaseCard (Phase 6 ux §10)', () => {
     expect(screen.getByRole('dialog')).toHaveTextContent('that cuts a new candidate from the latest commit of the target branch.');
   });
 });
-

@@ -251,7 +251,7 @@ describe('Merge state, about and history on Phase 5 pull requests (§1.9, §3.1,
     render(<PrePhase5Notice pr={pullRequestDetail({ status: 'merged' })} />);
     expect(screen.getByRole('note')).toHaveTextContent('Merged before quality gates existed');
     const runs = [checkRun({ step: 'install' }), checkRun({ step: 'install', headSha: sha('b'), trigger: 'remediation', createdAt: '2026-10-10T10:00:00.000Z' })];
-    render(<CheckHistorySection checkRuns={runs} pullRequestId={uuid()} prStatus="open" roundsByHead={new Map([[sha('a'), 0], [sha('b'), 1]])} />);
+    render(<CheckHistorySection checkRuns={runs} pullRequestId={uuid()} prStatus="open" roundsByHead={new Map([[sha('a'), 0], [sha('b'), 1]])} baseBranch="main" />);
     const history = screen.getByText('Check runs by commit (2 commits)').closest('details')!;
     expect(history).not.toHaveAttribute('open');
     expect(history).toHaveTextContent('(current, after fix round 1)');

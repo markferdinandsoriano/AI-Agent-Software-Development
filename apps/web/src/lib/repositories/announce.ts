@@ -143,8 +143,8 @@ export interface PullRequestSnapshot {
   maxRounds?: number | null;
   acceptedBy?: string | null;
   rejectedBy?: string | null;
-  /** ADR 0018: the branch the pull request targets; "the target branch" when absent. */
-  baseBranch?: string | null;
+  /** ADR 0018: the branch the pull request targets. */
+  baseBranch: string;
 }
 
 const kindWord = (kind: string) => (kind === 'security' ? 'security' : kind === 'qa' ? 'QA' : kind);
@@ -222,7 +222,7 @@ export function describePullRequestChanges(previous: PullRequestSnapshot, next: 
   const decided = decision !== null && (next.mergeState === 'closed_gate_rejected' || next.mergeState === 'awaiting_decision');
   if (!decided && previous.mergeState !== next.mergeState && Object.hasOwn(MERGE_SENTENCES, next.mergeState)) {
     const sentence = MERGE_SENTENCES[next.mergeState] as string | ((base: string) => string);
-    sentences.push(typeof sentence === 'function' ? sentence(branchOr(next.baseBranch)) : sentence);
+    sentences.push(typeof sentence === 'function' ? sentence(next.baseBranch) : sentence);
   }
   if (next.newestAttempt !== null && next.newestAttempt !== previous.newestAttempt) {
     sentences.push(`The task opened a new pull request, #${next.newestAttempt}.`);

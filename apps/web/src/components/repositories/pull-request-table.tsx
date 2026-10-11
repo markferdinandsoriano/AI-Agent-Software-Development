@@ -14,9 +14,9 @@ const updatedAt = (pr: PullRequestSummary) => pr.mergedAt ?? pr.closedAt ?? pr.c
  * The phone line: "{status} · {merge short} · {checks}". The merge short is dropped when it only repeats the status
  * ("Merged · Merged", "Closed · Closed") and kept when it adds a reason ("Closed · Closed: project cancelled").
  */
-function phoneStateLine(pr: PullRequestSummary, targetBranch: string | null): string {
+function phoneStateLine(pr: PullRequestSummary): string {
   const status = pullRequestStatusBadge(pr.status).label;
-  const merge = mergeShort(pr.mergeState, pr.baseBranch ?? targetBranch);
+  const merge = mergeShort(pr.mergeState, pr.baseBranch);
   const checks = checkSummaryText(pr.checks, pr.task.status === 'running');
   return (merge === status ? [status, checks] : [status, merge, checks]).join(' · ');
 }
@@ -26,8 +26,7 @@ function phoneStateLine(pr: PullRequestSummary, targetBranch: string | null): st
  * header (a status, merge and checks line, then the branch); tablets add the state columns, which take over the checks
  * so they never show twice; desktops show all seven.
  */
-/** `targetBranch`: the repository's, for pull requests recorded without a base branch (GitHub ux §13 #36). */
-export function PullRequestTable({ items, targetBranch = null }: { items: readonly PullRequestSummary[]; targetBranch?: string | null }) {
+export function PullRequestTable({ items }: { items: readonly PullRequestSummary[] }) {
   return (
     <Table containerLabel="Pull requests">
       <TableHeader>
@@ -51,7 +50,7 @@ export function PullRequestTable({ items, targetBranch = null }: { items: readon
                   <span className="tabular-nums">#{pr.number}</span> {pr.title}
                 </Link>
                 <span className="block text-xs text-muted-foreground sm:hidden">
-                  {phoneStateLine(pr, targetBranch)}
+                  {phoneStateLine(pr)}
                 </span>
                 <span className="hidden text-xs text-muted-foreground [overflow-wrap:anywhere] sm:block lg:hidden">
                   {pr.task.title} · Updated <time dateTime={at}>{formatDateTime(at)}</time>
@@ -61,7 +60,7 @@ export function PullRequestTable({ items, targetBranch = null }: { items: readon
               <TableCell className={`${TABLET_UP} align-top`}>
                 <PullRequestStatusBadge status={pr.status} />
               </TableCell>
-              <TableCell className={`${TABLET_UP} align-top`}>{mergeShort(pr.mergeState, pr.baseBranch ?? targetBranch)}</TableCell>
+              <TableCell className={`${TABLET_UP} align-top`}>{mergeShort(pr.mergeState, pr.baseBranch)}</TableCell>
               <TableCell className={`${TABLET_UP} align-top`}>
                 <CheckSummaryText summary={pr.checks} running={pr.task.status === 'running'} />
               </TableCell>

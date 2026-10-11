@@ -219,10 +219,10 @@ const MERGE_SHORT: Record<MergeState, string | ((base: string) => string)> = {
   closed_gate_rejected: 'Closed: quality gate rejected',
 };
 /** The short merge-state word used in lists, the board and the project page (§1.6), naming the pull request's base branch. */
-export function mergeShort(state: string, baseBranch?: string | null): string {
+export function mergeShort(state: string, baseBranch: string): string {
   const entry = lookup(MERGE_SHORT, state);
   if (entry === undefined) return state;
-  return typeof entry === 'function' ? entry(branchOr(baseBranch)) : entry;
+  return typeof entry === 'function' ? entry(baseBranch) : entry;
 }
 
 const stepRank = (step: string) => {
@@ -257,10 +257,10 @@ export function groupChecksByHead(runs: readonly CheckRun[]): CheckGroup[] {
  * "(current)", "(after updating with {base})", "(after the agent’s fix)", "(after fix round r)", "(after the quality gate
  * was accepted)", combined for the newest group; null for none.
  */
-export function checkGroupQualifier(input: { trigger: string; newest: boolean; prStatus: string; round?: number; baseBranch?: string | null }): string | null {
+export function checkGroupQualifier(input: { trigger: string; newest: boolean; prStatus: string; round?: number; baseBranch: string }): string | null {
   const parts: string[] = [];
   if (input.newest && input.prStatus !== 'closed') parts.push('current');
-  if (input.trigger === 'rebased') parts.push(`after updating with ${branchOr(input.baseBranch)}`);
+  if (input.trigger === 'rebased') parts.push(`after updating with ${input.baseBranch}`);
   else if (input.trigger === 'corrected') parts.push('after the agent’s fix');
   else if (input.trigger === 'remediation') parts.push(input.round ? `after fix round ${input.round}` : 'after a fix round');
   else if (input.trigger === 'resumed') parts.push('after the quality gate was accepted');
@@ -329,8 +329,8 @@ export interface MergePathInput {
   maxRounds?: number | null;
   /** Any required gate failed, timed out or couldn’t run (Phase 5). */
   gateStopped?: boolean;
-  /** The branch it merges into (ADR 0018); "the target branch" when unknown. */
-  baseBranch?: string | null;
+  /** The branch it merges into (ADR 0018). */
+  baseBranch: string;
 }
 
 /** Step 1 for a Phase 5 pull request (§1.10): "Quality gate passes". */
@@ -385,8 +385,8 @@ export function mergePath(input: MergePathInput): MergeStep[] {
   const steps: [string, string][] = [
     [phase5 ? 'Quality gate passes' : 'Checks pass on the branch', checks],
     ['Tasks it depends on are merged', dependencies],
-    [`Branch is up to date with ${branchOr(input.baseBranch)}`, upToDate],
-    [`Merged into ${branchOr(input.baseBranch)}`, merge],
+    [`Branch is up to date with ${input.baseBranch}`, upToDate],
+    [`Merged into ${input.baseBranch}`, merge],
   ];
   const current = (state: string) => state === 'In progress' || state === 'Waiting' || state.startsWith('Fixing') || state === 'Waiting for a decision';
   return steps.map(([label, state]) => ({ label, state, current: current(state) }));

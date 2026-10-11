@@ -74,7 +74,6 @@ describe('describePullRequestChanges (ux §5.8)', () => {
     expect(describePullRequestChanges(pr({ mergeState: 'rerunning_checks' }), pr({ mergeState: 'merged' }))).toBe('Pull request merged.');
     expect(describePullRequestChanges(pr(), pr({ mergeState: 'closed_conflict' }))).toBe('Pull request closed: conflicted with main.');
     expect(describePullRequestChanges(pr(), pr({ mergeState: 'rebasing', baseBranch: 'aico/shop' }))).toBe('Updating with aico/shop.');
-    expect(describePullRequestChanges(pr(), pr({ mergeState: 'closed_conflict', baseBranch: null }))).toBe('Pull request closed: conflicted with the target branch.');
     expect(describePullRequestChanges(pr(), pr({ mergeState: 'closed_cancelled' }))).toBe('Pull request closed: project cancelled.');
     expect(describePullRequestChanges(pr(), pr({ mergeState: 'closed' }))).toBe('Pull request closed.');
     expect(describePullRequestChanges(pr({ mergeState: 'checks_running' }), pr({ mergeState: 'fixing' }))).toBe('');
@@ -153,4 +152,3 @@ describe('GitHub repository announcements (GitHub ux §3.6, §6.7)', () => {
     );
   });
 });
-

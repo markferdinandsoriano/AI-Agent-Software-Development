@@ -341,4 +341,3 @@ describe('Link repository dialog (GitHub ux §4)', () => {
     await waitFor(() => expect(within(dialog).getAllByRole('status').map((region) => region.textContent)).toContain('Couldn’t load branches: GitHub didn’t answer in time. Nothing changed. Try again.'));
   });
 });
-

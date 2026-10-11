@@ -239,7 +239,7 @@ export default async function RepositoryPage(props: Props) {
           <Card>
             <CardContent className="grid gap-4 pt-5">
               {repository.pullRequests.length > 0 ? (
-                <PullRequestTable items={repository.pullRequests} targetBranch={repository.targetBranch} />
+                <PullRequestTable items={repository.pullRequests} />
               ) : (
                 <p className="text-sm text-muted-foreground">{cursor ? 'No older pull requests.' : emptyPullRequests(repository.status, repository.origin)}</p>
               )}

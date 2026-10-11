@@ -108,13 +108,10 @@ function StatusLine({ task, ctx, runs }: { task: ProjectTask; ctx: EngineeringCo
     case 'succeeded': {
       if (!isCodingRole(task.assigneeRole) || isTestPlanProjectTask(task)) return null;
       if (pr?.status === 'merged') {
-        const base = pr.baseBranch ?? ctx.repository?.targetBranch ?? null;
-        return base ? (
+        return (
           <p className="text-sm">
-            Merged into <span className={MONO}>{base}</span>.
+            Merged into <span className={MONO}>{pr.baseBranch}</span>.
           </p>
-        ) : (
-          <p className="text-sm">Merged.</p>
         );
       }
       const change = [...task.artifacts].filter((artifact) => artifact.kind === 'code_change').sort((a, b) => b.version - a.version)[0];
@@ -212,7 +209,7 @@ function GateParts({ task }: { task: ProjectTask }) {
 }
 
 /** Branch, pull request, checks, merge state and the quality gate of the latest pull request (Phase 4 ux §7.2 item 2, A-9). */
-function CodeLine({ task, targetBranch }: { task: ProjectTask; targetBranch: string | null }) {
+function CodeLine({ task }: { task: ProjectTask }) {
   const pr = task.latestPullRequest;
   if (!pr) return task.status === 'running' ? <p className="text-sm text-muted-foreground">No pull request yet.</p> : null;
   return (
@@ -228,7 +225,7 @@ function CodeLine({ task, targetBranch }: { task: ProjectTask; targetBranch: str
       <CheckSummaryText summary={pr.checkSummary} running={task.status === 'running'} />
       <span aria-hidden="true">·</span>
       <span>
-        <span className="text-muted-foreground">Merge:</span> {mergeShort(pr.mergeState, pr.baseBranch ?? targetBranch)}
+        <span className="text-muted-foreground">Merge:</span> {mergeShort(pr.mergeState, pr.baseBranch)}
       </span>
       <GateParts task={task} />
     </p>
@@ -312,7 +309,7 @@ export function EngineeringTaskBlock({ task, ctx }: { task: ProjectTask; ctx: En
         ) : null}
       </p>
       {runnable ? <StatusLine task={task} ctx={ctx} runs={runs} /> : null}
-      {runnable && isCodingRole(task.assigneeRole) && !testPlan ? <CodeLine task={task} targetBranch={ctx.repository?.targetBranch ?? null} /> : null}
+      {runnable && isCodingRole(task.assigneeRole) && !testPlan ? <CodeLine task={task} /> : null}
       {runnable && !testPlan ? <EarlierPullRequests task={task} /> : null}
       <ArtifactsLine task={task} />
       {runnable ? <RetryTask view={retryView(task, ctx.projectStatus, ctx.manage, dependenciesSucceeded)} projectId={ctx.projectId} task={task} /> : null}

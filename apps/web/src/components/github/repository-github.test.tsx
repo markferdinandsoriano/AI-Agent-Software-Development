@@ -431,4 +431,3 @@ describe('Focus and announcements when live state removes a control (a11y fixes 
     await waitFor(() => expect(document.getElementById('repository-status')).toHaveFocus());
   });
 });
-

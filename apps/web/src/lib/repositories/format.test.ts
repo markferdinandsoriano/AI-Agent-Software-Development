@@ -151,18 +151,18 @@ describe('checkSummaryText (ux §1.5, first match wins)', () => {
 
 describe('mergeShort (ux §1.6)', () => {
   it('has one short word per merge state', () => {
-    expect(mergeShort('checks_running')).toBe('Checks running');
-    expect(mergeShort('fixing')).toBe('Fixing a failed check');
-    expect(mergeShort('waiting_for_dependencies')).toBe('Waiting for dependencies');
-    expect(mergeShort('waiting_for_merge')).toBe('Waiting for another merge');
+    expect(mergeShort('checks_running', 'main')).toBe('Checks running');
+    expect(mergeShort('fixing', 'main')).toBe('Fixing a failed check');
+    expect(mergeShort('waiting_for_dependencies', 'main')).toBe('Waiting for dependencies');
+    expect(mergeShort('waiting_for_merge', 'main')).toBe('Waiting for another merge');
     expect(mergeShort('rebasing', 'main')).toBe('Updating with main');
-    expect(mergeShort('rerunning_checks')).toBe('Re-running checks');
-    expect(mergeShort('merged')).toBe('Merged');
+    expect(mergeShort('rerunning_checks', 'main')).toBe('Re-running checks');
+    expect(mergeShort('merged', 'main')).toBe('Merged');
     expect(mergeShort('closed_conflict', 'main')).toBe('Closed: conflicted with main');
-    expect(mergeShort('closed_cancelled')).toBe('Closed: project cancelled');
-    expect(mergeShort('closed_failed')).toBe('Closed: run failed');
-    expect(mergeShort('closed')).toBe('Closed');
-    expect(mergeShort('mystery')).toBe('mystery');
+    expect(mergeShort('closed_cancelled', 'main')).toBe('Closed: project cancelled');
+    expect(mergeShort('closed_failed', 'main')).toBe('Closed: run failed');
+    expect(mergeShort('closed', 'main')).toBe('Closed');
+    expect(mergeShort('mystery', 'main')).toBe('mystery');
   });
 });
 
@@ -183,11 +183,11 @@ describe('check groups (ux §5.4)', () => {
   });
 
   it('qualifies the current group and the groups after a fix or an update with main', () => {
-    expect(checkGroupQualifier({ trigger: 'initial', newest: true, prStatus: 'open' })).toBe('(current)');
+    expect(checkGroupQualifier({ trigger: 'initial', newest: true, prStatus: 'open', baseBranch: 'main' })).toBe('(current)');
     expect(checkGroupQualifier({ trigger: 'rebased', newest: true, prStatus: 'merged', baseBranch: 'main' })).toBe('(current, after updating with main)');
-    expect(checkGroupQualifier({ trigger: 'corrected', newest: false, prStatus: 'open' })).toBe('(after the agent’s fix)');
-    expect(checkGroupQualifier({ trigger: 'initial', newest: true, prStatus: 'closed' })).toBeNull();
-    expect(checkGroupQualifier({ trigger: 'initial', newest: false, prStatus: 'open' })).toBeNull();
+    expect(checkGroupQualifier({ trigger: 'corrected', newest: false, prStatus: 'open', baseBranch: 'main' })).toBe('(after the agent’s fix)');
+    expect(checkGroupQualifier({ trigger: 'initial', newest: true, prStatus: 'closed', baseBranch: 'main' })).toBeNull();
+    expect(checkGroupQualifier({ trigger: 'initial', newest: false, prStatus: 'open', baseBranch: 'main' })).toBeNull();
   });
 
   it('says which steps didn’t run, and which step is running', () => {
@@ -268,16 +268,16 @@ describe('Phase 5 vocabulary (ux §1.1, §1.3, §1.9, §3.5)', () => {
     expect(stepLabel('audit')).toBe('Dependency audit');
     expect(stepLabel('secrets')).toBe('Secret scan');
     expect(checkStatusBadge('skipped')).toEqual({ label: 'Skipped', variant: 'neutral' });
-    expect(mergeShort('scanning')).toBe('Scanning');
-    expect(mergeShort('reviewing')).toBe('In review');
-    expect(mergeShort('remediating')).toBe('Fixing review findings');
-    expect(mergeShort('awaiting_decision')).toBe('Waiting for a decision');
-    expect(mergeShort('closed_gate_rejected')).toBe('Closed: quality gate rejected');
+    expect(mergeShort('scanning', 'main')).toBe('Scanning');
+    expect(mergeShort('reviewing', 'main')).toBe('In review');
+    expect(mergeShort('remediating', 'main')).toBe('Fixing review findings');
+    expect(mergeShort('awaiting_decision', 'main')).toBe('Waiting for a decision');
+    expect(mergeShort('closed_gate_rejected', 'main')).toBe('Closed: quality gate rejected');
   });
 
   it('qualifies check groups after a fix round and after an accepted gate', () => {
-    expect(checkGroupQualifier({ trigger: 'remediation', newest: false, prStatus: 'open', round: 2 })).toBe('(after fix round 2)');
-    expect(checkGroupQualifier({ trigger: 'resumed', newest: true, prStatus: 'merged' })).toBe('(current, after the quality gate was accepted)');
+    expect(checkGroupQualifier({ trigger: 'remediation', newest: false, prStatus: 'open', round: 2, baseBranch: 'main' })).toBe('(after fix round 2)');
+    expect(checkGroupQualifier({ trigger: 'resumed', newest: true, prStatus: 'merged', baseBranch: 'main' })).toBe('(current, after the quality gate was accepted)');
   });
 
   it('counts a six-step summary and treats skipped as passed', () => {
@@ -296,7 +296,7 @@ describe('Phase 5 vocabulary (ux §1.1, §1.3, §1.9, §3.5)', () => {
   });
 
   it('shows the quality-gate step for Phase 5 pull requests (§1.10)', () => {
-    const base = { status: 'open' as const, checkRuns: [] as CheckRun[], dependencies: [] as { status: string }[], prePhase5: false, mergeReady: false, acceptedGate: null, remediationRounds: 0, maxRounds: 2 };
+    const base = { status: 'open' as const, checkRuns: [] as CheckRun[], dependencies: [] as { status: string }[], prePhase5: false, mergeReady: false, acceptedGate: null, remediationRounds: 0, maxRounds: 2, baseBranch: 'main' };
     expect(mergePath({ ...base, mergeState: 'reviewing' })[0]).toEqual({ label: 'Quality gate passes', state: 'In progress', current: true });
     expect(mergePath({ ...base, mergeState: 'remediating', remediationRounds: 1 })[0]?.state).toBe('Fixing (round 1 of 2)');
     expect(mergePath({ ...base, mergeState: 'awaiting_decision' })[0]?.state).toBe('Waiting for a decision');
@@ -364,7 +364,6 @@ describe('repositoryFailureText (ux §9.3)', () => {
 
   it('names the base branch in merge copy, or the target branch when unknown (GitHub ux §13)', () => {
     expect(mergeShort('rebasing', 'aico/x')).toBe('Updating with aico/x');
-    expect(mergeShort('closed_conflict', null)).toBe('Closed: conflicted with the target branch');
     expect(mergePath({ status: 'open', mergeState: 'checks_running', checkRuns: [], dependencies: [], baseBranch: 'aico/x' }).map((s) => s.label)).toContain('Merged into aico/x');
     expect(latestOf('aico/x')).toBe('the latest aico/x');
     expect(latestOf(null)).toBe('the latest commit of the target branch');

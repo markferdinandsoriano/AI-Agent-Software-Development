@@ -111,7 +111,7 @@ function Group({
   running: boolean;
   steps?: readonly CheckStep[];
   round?: number;
-  baseBranch?: string | null | undefined;
+  baseBranch: string;
 }) {
   const qualifier = checkGroupQualifier({ trigger: group.trigger, newest, prStatus, baseBranch, ...(round !== undefined ? { round } : {}) });
   const headingId = `checks-${group.headSha}`;
@@ -150,7 +150,7 @@ export function CheckHistorySection({
   prStatus: string;
   roundsByHead: ReadonlyMap<string, number>;
   /** The branch the pull request targets ("after updating with {base}", GitHub ux §13). */
-  baseBranch?: string | null;
+  baseBranch: string;
 }) {
   const groups = groupChecksByHead(checkRuns);
   const truncated = checkRuns.some((run) => run.logTruncated);
@@ -204,7 +204,7 @@ export function ChecksSection({
   pullRequestId: string;
   prStatus: string;
   running: boolean;
-  baseBranch?: string | null;
+  baseBranch: string;
 }) {
   const groups = groupChecksByHead(checkRuns);
   const [newest, ...earlier] = groups;
