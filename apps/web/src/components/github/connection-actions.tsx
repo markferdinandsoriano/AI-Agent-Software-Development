@@ -53,13 +53,21 @@ function useConnectionDialog(action: (previous: ActionState, formData: FormData)
     if (next) succeeded.current = null;
     setOpen(next);
   };
+  // The trigger can be replaced while the dialog is open (a revalidation re-renders the card): then Radix would return
+  // focus to a detached button, leaving it on <body>. Fall back to the "GitHub" heading (QA D4).
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const onCloseAutoFocus = (event: Event) => {
-    if (succeeded.current === null) return;
+    if (succeeded.current !== null) {
+      event.preventDefault();
+      announcePolite(succeeded.current);
+      focusWhenReady(GITHUB_HEADING_ID);
+      return;
+    }
+    // Focus the trigger ourselves (the current one, if it was re-rendered), or the heading when it is gone.
     event.preventDefault();
-    announcePolite(succeeded.current);
-    focusWhenReady(GITHUB_HEADING_ID);
+    focusWhenReady(() => (triggerRef.current?.isConnected ? triggerRef.current : document.getElementById(GITHUB_HEADING_ID)));
   };
-  return { open, onOpenChange, onCloseAutoFocus, state, formAction, pending };
+  return { open, onOpenChange, onCloseAutoFocus, state, formAction, pending, triggerRef };
 }
 
 /** "Replace token…" (ux §8.5): the owner prefilled and editable, the token never prefilled. Initial focus: Token. */
@@ -68,7 +76,7 @@ export function ReplaceTokenDialog({ login }: { login: string }) {
   return (
     <Dialog open={dialog.open} onOpenChange={dialog.onOpenChange}>
       <DialogTrigger asChild>
-        <Button variant="outline" className={ACTION}>
+        <Button ref={dialog.triggerRef} variant="outline" className={ACTION}>
           Replace token…
         </Button>
       </DialogTrigger>
@@ -115,7 +123,7 @@ export function DisconnectDialog({ login, affected }: { login: string; affected:
   return (
     <Dialog open={dialog.open} onOpenChange={dialog.onOpenChange}>
       <DialogTrigger asChild>
-        <Button variant="outline" className={ACTION}>
+        <Button ref={dialog.triggerRef} variant="outline" className={ACTION}>
           Disconnect…
         </Button>
       </DialogTrigger>

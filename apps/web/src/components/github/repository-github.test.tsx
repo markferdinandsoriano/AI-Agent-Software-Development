@@ -430,4 +430,11 @@ describe('Focus and announcements when live state removes a control (a11y fixes 
     rerender(<RepositoryStatusNotes repository={linked({ status: 'provisioning' })} manage connection={connected()} />);
     await waitFor(() => expect(document.getElementById('repository-status')).toHaveFocus());
   });
+
+  it('marks a linked repository’s target as not protected yet while its check hasn’t passed (QA D3)', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(respond({ items: [branch('aico/shop'), branch('main')], nextCursor: null })));
+    render(<GitHubBranchesSection {...props} targetProtected={false} unavailableLine="Set as agent base: not available until the repository passes its check." />);
+    const row = (await screen.findAllByRole('row'))[1]!;
+    expect(within(row).getByText('Target (not protected yet)')).toBeInTheDocument();
+  });
 });

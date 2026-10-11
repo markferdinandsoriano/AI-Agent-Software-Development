@@ -258,7 +258,7 @@ describe('Link repository dialog (GitHub ux §4)', () => {
   });
 
   it('drops “Use the existing branch” once the failed name is edited (a11y fix 4)', async () => {
-    stubRoutes({});
+    stubRoutes({ branches: { items: [branch('main', { isDefault: true }), branch('aico/todo-app')], nextCursor: null } });
     vi.mocked(linkRepositoryAction).mockResolvedValue({
       status: 'error',
       message: 'Check the highlighted fields and try again.',
@@ -339,5 +339,26 @@ describe('Link repository dialog (GitHub ux §4)', () => {
     await user.click(within(dialog).getByRole('radio', { name: 'Use an existing branch' }));
     await user.click(within(dialog).getByRole('radio', { name: 'acme/shop' }));
     await waitFor(() => expect(within(dialog).getAllByRole('status').map((region) => region.textContent)).toContain('Couldn’t load branches: GitHub didn’t answer in time. Nothing changed. Try again.'));
+  });
+
+  it('doesn’t offer “Use the existing branch” for a conflicting name that isn’t a branch (QA D2)', async () => {
+    const fetchMock = stubRoutes({ branches: { items: [branch('main', { isDefault: true }), branch('aico')], nextCursor: null } });
+    vi.mocked(linkRepositoryAction).mockResolvedValue({
+      status: 'error',
+      message: 'Check the highlighted fields and try again.',
+      fieldErrors: { newBranchName: ['A branch named aico/todo-app already exists in acme/shop, or an existing branch’s name conflicts with it (for example aico when creating aico/x).'] },
+      values: { newBranchName: 'aico/todo-app' },
+      reason: 'branch_exists',
+    });
+    const user = userEvent.setup();
+    const dialog = await open(user);
+    await user.selectOptions(await within(dialog).findByLabelText(/^Project/), PROJECT);
+    await user.click(within(dialog).getByRole('radio', { name: 'acme/shop' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Link repository' }));
+    expect(await within(dialog).findByText(/or an existing branch’s name conflicts with it/)).toBeInTheDocument();
+    // The dialog read the branch list to check for an exact match, and found none.
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/branches'))).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(within(dialog).queryByRole('button', { name: /Use the existing branch/ })).not.toBeInTheDocument();
   });
 });

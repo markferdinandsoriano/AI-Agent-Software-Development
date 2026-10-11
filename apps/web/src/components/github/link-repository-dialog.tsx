@@ -315,6 +315,9 @@ export function LinkRepositoryDialog({
       } else if (result.reason === 'github_not_found') {
         setRepositoryId('');
         void loadRepositories();
+      } else if (result.reason === 'branch_exists' && repository && branches[repository.id]?.status !== 'ready') {
+        // Read the branches so an exact match can be offered as "Use the existing branch".
+        void loadBranches(repository, undefined, true);
       } else if (result.reason === 'branch_not_found' && repository) {
         void loadBranches(repository);
       }
@@ -327,7 +330,9 @@ export function LinkRepositoryDialog({
   const errorId = (key: string) => `${id}-${key}-error`;
   const { errors: fieldErrors, clear: clearError, isCleared } = useFieldErrors(state);
   // "Use the existing branch" names the branch that failed, and goes away once the name is edited (§4.6).
-  const failedName = state.status === 'error' && state.reason === 'branch_exists' && !isCleared('newBranchName') ? (state.values.newBranchName ?? '').trim() || null : null;
+  const conflictName = state.status === 'error' && state.reason === 'branch_exists' && !isCleared('newBranchName') ? (state.values.newBranchName ?? '').trim() || null : null;
+  // Only an exact match can be used: a conflicting name (`aico` blocking `aico/x`) has no such branch (QA D2).
+  const failedName = conflictName && branchList?.items.some((branch) => branch.name === conflictName) ? conflictName : null;
   const filterText = filter.trim().toLowerCase();
   const filtered = repositoryList ? repositoryList.items.filter((item) => item.fullName.toLowerCase().includes(filterText)) : [];
   const total = repositoryList?.items.length ?? 0;

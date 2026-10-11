@@ -190,4 +190,23 @@ describe('Defect detail (Phase 5 ux §6.4–6.5)', () => {
     expect(data.get('pullRequestId')).toBe(prId);
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Resolution' })).toHaveFocus());
   });
+
+  it('focuses the Resolution heading when the saved decision replaces the form before the result commits (QA D1)', async () => {
+    const d = detail();
+    const resolved = detail({ id: d.id, status: 'wont_fix', resolutionReason: 'Logs are internal.', resolvedAt: '2026-10-11T10:00:00.000Z', resolvedBy: { id: uuid(), name: 'Ada' } } as Partial<DefectDetail>);
+    const view = { rerender: (_: React.ReactElement) => {} };
+    // As on the page: revalidation swaps the form for the decision in the same commit as the action's result.
+    vi.mocked(resolveDefectAction).mockImplementationOnce(async () => {
+      view.rerender(<DefectResolution defect={resolved} manage />);
+      return { status: 'success', message: '', announced: true };
+    });
+    const { rerender } = render(<DefectResolution defect={d} manage />);
+    view.rerender = rerender;
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('radio', { name: 'Won’t fix' }));
+    await user.type(screen.getByLabelText(/^Reason/), 'Logs are internal.');
+    await user.click(screen.getByRole('button', { name: /^Record decision/ }));
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Resolution' })).toHaveFocus());
+    expect(screen.queryByRole('button', { name: /^Record decision/ })).not.toBeInTheDocument();
+  });
 });

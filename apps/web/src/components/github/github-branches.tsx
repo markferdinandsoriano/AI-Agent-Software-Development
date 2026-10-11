@@ -51,6 +51,8 @@ export interface GitHubBranchesProps {
   repositoryName: string;
   /** The current target, from the page (live): the "Target" word follows it without refetching GitHub (G-10). */
   targetBranch: string;
+  /** False while a linked repository's check hasn't passed: its target isn't protected yet (QA D3). */
+  targetProtected?: boolean;
   githubOwner: string | null;
   manage: boolean;
   /** "Set as agent base: not available while …" (§6.5), or null when rows carry the action. */
@@ -60,10 +62,10 @@ export interface GitHubBranchesProps {
 }
 
 /** The words of a branch row (§6.5): Target, Default, Protected (with who protected it where known). */
-function BranchWords({ branch, target }: { branch: RepositoryGitHubBranch; target: boolean }) {
+function BranchWords({ branch, target, targetProtected }: { branch: RepositoryGitHubBranch; target: boolean; targetProtected: boolean }) {
   return (
     <span className="mt-1 flex flex-wrap gap-1">
-      {target ? <Badge variant="outline">Target</Badge> : null}
+      {target ? <Badge variant="outline">{targetProtected ? 'Target' : 'Target (not protected yet)'}</Badge> : null}
       {branch.isDefault ? <Badge variant="outline">Default</Badge> : null}
       {branch.protected ? (
         <Badge variant="outline">{branch.protection === 'platform' ? 'Protected by AI Company' : branch.protection === 'other' ? 'Protected on GitHub' : 'Protected'}</Badge>
@@ -423,7 +425,7 @@ function SectionError({ error, githubOwner, manage, onRetry, retrying }: { error
  * actions and "Try again" do. Pages through `?branches=` (the pull request `cursor` is kept).
  */
 export function GitHubBranchesSection(props: GitHubBranchesProps) {
-  const { repositoryId, repositoryName, targetBranch, githubOwner, manage, unavailableLine, canCreate } = props;
+  const { repositoryId, repositoryName, targetBranch, githubOwner, manage, unavailableLine, canCreate, targetProtected = true } = props;
   const params = useSearchParams();
   const pathname = usePathname();
   const rawCursor = params.get('branches');
@@ -573,7 +575,7 @@ export function GitHubBranchesSection(props: GitHubBranchesProps) {
                   <TableRow key={branch.name}>
                     <TableRowHeader className="align-top">
                       <span className={MONO}>{branch.name}</span>
-                      <BranchWords branch={branch} target={target} />
+                      <BranchWords branch={branch} target={target} targetProtected={targetProtected} />
                       <span className="mt-1 block text-xs text-muted-foreground sm:hidden">
                         commit <code className="font-mono">{shortSha(branch.sha)}</code>
                       </span>

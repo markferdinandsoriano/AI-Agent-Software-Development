@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GitHubConnection } from '@aico/shared';
@@ -136,7 +136,7 @@ describe('GitHub card, connected (ux §7.2)', () => {
     expect(within(dialog).getByRole('button', { name: 'Keep connected' })).toHaveFocus();
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Disconnect…' })).toHaveFocus();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Disconnect…' })).toHaveFocus());
   });
 
   it('replaces the token with focus on the empty Token field and the owner prefilled', async () => {
@@ -157,5 +157,31 @@ describe('GitHub card, connected (ux §7.2)', () => {
     render(<GitHubConnectionCard connection={connected()} manage seen={none} now={NOW} />);
     await user.click(screen.getByRole('button', { name: 'Verify again' }));
     expect(await screen.findByText('GitHub didn’t respond, so nothing changed. Try again.')).toBeInTheDocument();
+  });
+
+  it('returns focus to the current trigger after a re-render while the dialog was open (QA D4)', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <>
+        <h2 id="github-heading" tabIndex={-1}>
+          GitHub
+        </h2>
+        <GitHubConnectionCard connection={connected()} manage seen={none} now={NOW} />
+      </>,
+    );
+    await user.click(screen.getByRole('button', { name: 'Replace token…' }));
+    expect(screen.getByRole('dialog', { name: 'Replace the GitHub token?' })).toBeInTheDocument();
+    // A refresh re-renders the card as another state while the dialog is open (here: the connection was removed elsewhere),
+    // then the reader presses Escape in a dialog that is still showing.
+    rerender(
+      <>
+        <h2 id="github-heading" tabIndex={-1}>
+          GitHub
+        </h2>
+        <GitHubConnectionCard connection={connected()} manage seen={none} now={NOW} />
+      </>,
+    );
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Replace token…' })).toHaveFocus());
   });
 });

@@ -150,7 +150,7 @@ describe('linkRepositoryAction (ux §4.5, §4.6)', () => {
 
   it('puts each conflict on its field with the reason, so the dialog can recover', async () => {
     const cases: [string, Record<string, unknown>][] = [
-      ['branch_exists', { newBranchName: ['A branch named aico/shop already exists in acme/shop.'] }],
+      ['branch_exists', { newBranchName: ['A branch named aico/shop already exists in acme/shop, or an existing branch’s name conflicts with it (for example aico when creating aico/x).'] }],
       ['repository_already_linked', { githubRepositoryId: ['acme/shop is already linked to another project in this organization.'] }],
       ['project_coding_started', { projectId: [expect.stringContaining('Engineering work on “Shop” has started')] }],
       ['project_repository_exists', { projectId: ['“Shop” already has a repository. The project list has been refreshed.'] }],

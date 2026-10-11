@@ -40,6 +40,7 @@ export async function generateMetadata(props: Props): Promise<Metadata> {
 function About({ repository }: { repository: RepositoryDetail }) {
   const linked = repository.origin === 'linked';
   const target = repository.targetBranch;
+  const pending = targetPendingProtection(repository);
   const origin = originSentence(repository.origin, repository.templateVersion);
   return (
     <section aria-label="About this repository">
@@ -54,7 +55,11 @@ function About({ repository }: { repository: RepositoryDetail }) {
               </>
             ) : null}
           </span>
-          <span className="text-xs text-muted-foreground">Agents branch from it, open pull requests against it and merge into it. Protected by AI Company.</span>
+          <span className="text-xs text-muted-foreground">
+            {pending
+              ? 'Agents will branch from it, open pull requests against it and merge into it once the repository passes its check. AI Company protects it then; it isn’t protected yet.'
+              : 'Agents branch from it, open pull requests against it and merge into it. Protected by AI Company.'}
+          </span>
         </dd>
         {repository.provider === 'github' ? (
           <>
@@ -125,6 +130,14 @@ function About({ repository }: { repository: RepositoryDetail }) {
       </dl>
     </section>
   );
+}
+
+/**
+ * A linked repository's target is protected only once its check passes (QA D3): while it is being checked, or after the
+ * check failed, nothing protects it yet. (A target switch keeps the old, protected target meanwhile.)
+ */
+function targetPendingProtection(repository: RepositoryDetail): boolean {
+  return repository.origin === 'linked' && (repository.status === 'failed' || (repository.status === 'provisioning' && !repository.pendingTargetBranch));
 }
 
 /** The one "Set as agent base" availability line (GitHub ux §6.5, first match), or null when rows carry the action. */
@@ -278,6 +291,7 @@ export default async function RepositoryPage(props: Props) {
               repositoryId={repository.id}
               repositoryName={repository.name}
               targetBranch={repository.targetBranch}
+              targetProtected={!targetPendingProtection(repository)}
               githubOwner={repository.githubOwner}
               manage={manage}
               unavailableLine={unavailableLine(repository, connection)}

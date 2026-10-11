@@ -276,7 +276,16 @@ export async function linkRepositoryAction(_previous: ActionState, formData: For
         return fieldState(CHECK_FIELDS, { projectId: [message] }, values, { reason });
       }
       if (reason === 'repository_already_linked') return fieldState(CHECK_FIELDS, { githubRepositoryId: [`${fullName} is already linked to another project in this organization.`] }, values, { reason });
-      if (reason === 'branch_exists') return fieldState(CHECK_FIELDS, { newBranchName: [`A branch named ${newBranchName} already exists in ${fullName}.`] }, values, { reason });
+      // GitHub refuses an exact name and a directory/file conflict alike (`aico` blocks `aico/x`), so the copy covers both;
+      // the dialog offers the existing branch only when that exact name is in the repository's branch list (QA D2).
+      if (reason === 'branch_exists') {
+        return fieldState(
+          CHECK_FIELDS,
+          { newBranchName: [`A branch named ${newBranchName} already exists in ${fullName}, or an existing branch’s name conflicts with it (for example aico when creating aico/x).`] },
+          values,
+          { reason },
+        );
+      }
       if (reason === 'target_branch_protected') {
         return fieldState(
           CHECK_FIELDS,
