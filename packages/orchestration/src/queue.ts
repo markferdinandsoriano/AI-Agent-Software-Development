@@ -100,8 +100,10 @@ const MAX_CANDIDATES_PER_PROJECT = 8;
  * Phase 7 (REQ-42, ADR 0018): the claim's filter for jobs whose queued task's assignee currently runs on an exhausted
  * provider. Release tasks are never excluded (their reviewers decide, REQ-47). A hashed anti-join: the queued tasks of
  * agents on exhausted providers are collected once, not looked up per job (measured 1.6 ms at 1,200 queued jobs against
- * 1.4 ms without the filter; 16 ms against 14 ms at 12,000). Empty when no provider is exhausted, so the common claim is
- * unchanged. A payload without a task id never matches (COALESCE), so the claim still dead-letters it.
+ * 1.4 ms without the filter; 16 ms against 14 ms at 12,000). It depends on the partial index `Task_queued_assignee_idx`
+ * (`"Task"("assigneeAgentId") WHERE status = 'queued'`, P1): with an exhausted provider, at 12,000 queued jobs and
+ * 100,000 historical tasks, a claim took 61 ms without it and 26 ms with it; drop or change that index and this filter
+ * scans every task. Empty when no provider is exhausted, so the common claim is unchanged. A payload without a task id never matches (COALESCE), so the claim still dead-letters it.
  */
 function exhaustedProviderFilter(exhausted: readonly ModelProvider[]): Prisma.Sql {
   if (exhausted.length === 0) return Prisma.empty;

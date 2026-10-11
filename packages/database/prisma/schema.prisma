@@ -587,6 +587,8 @@ model Task {
   @@index([organizationId, status, id])
   /// Task Board role filter and its counts (Phase 3).
   @@index([organizationId, assigneeRole, status])
+  /// Phase 7 (P1): the claim's exhausted-provider anti-join reads the queued tasks per assignee.
+  @@index([assigneeAgentId], where: raw("(status = 'queued'::\"TaskStatus\")"), map: "Task_queued_assignee_idx")
 }
 
 model TaskDependency {

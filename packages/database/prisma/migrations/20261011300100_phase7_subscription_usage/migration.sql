@@ -4,7 +4,8 @@
 -- ---------------------------------------------------------------------------------------------------------------------
 -- Dollar limits removed (REQ-2, REQ-7). Agents suspended for the daily cost limit are re-enabled, each with one
 -- `agent.updated` audit entry (actor null, reason `dollar_limits_removed`) in this same transaction. The audit id is a
--- UUIDv7 built from the clock, like the application's ids, so audit pages keep their order.
+-- UUIDv7 built from the clock, like the application's ids, so audit pages keep their order. An archived agent is never
+-- re-enabled (S3): only its suspension fields are cleared (the enum value goes away), with no audit row.
 
 INSERT INTO "AuditLog" ("id", "organizationId", "actorUserId", "action", "targetType", "targetId", "metadata", "createdAt")
 SELECT
@@ -20,10 +21,13 @@ SELECT
     'enabled', true, 'reason', 'dollar_limits_removed'),
   CURRENT_TIMESTAMP
 FROM "Agent" a
-WHERE a."suspendedReason" = 'daily_cost_limit';
+WHERE a."suspendedReason" = 'daily_cost_limit' AND a."archivedAt" IS NULL;
 
 UPDATE "Agent" SET "enabled" = true, "suspendedAt" = NULL, "suspendedReason" = NULL
-WHERE "suspendedReason" = 'daily_cost_limit';
+WHERE "suspendedReason" = 'daily_cost_limit' AND "archivedAt" IS NULL;
+
+UPDATE "Agent" SET "suspendedAt" = NULL, "suspendedReason" = NULL
+WHERE "suspendedReason" = 'daily_cost_limit' AND "archivedAt" IS NOT NULL;
 
 -- AlterEnum: recreate without daily_cost_limit (no row uses it any more).
 ALTER TYPE "AgentSuspendedReason" RENAME TO "AgentSuspendedReason_old";

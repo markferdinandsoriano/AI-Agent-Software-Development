@@ -159,18 +159,19 @@ describe('Phase 7 migration (AC-7, AC-8)', () => {
       await db.connect();
       const all = readdirSync(migrationsDir).filter((entry) => /^\d{14}_/.test(entry)).sort();
       const phase7 = all.filter((entry) => entry.includes('_phase7_'));
-      expect(phase7).toHaveLength(2);
+      expect(phase7).toHaveLength(3);
       for (const entry of all.filter((e) => !phase7.includes(e))) await db.query(readFileSync(path.join(migrationsDir, entry, 'migration.sql'), 'utf8'));
 
-      const ids = { org: randomUUID(), user: randomUUID(), dept: randomUUID(), suspended: randomUUID(), tokens: randomUUID(), project: randomUUID() };
+      const ids = { org: randomUUID(), user: randomUUID(), dept: randomUUID(), suspended: randomUUID(), tokens: randomUUID(), archived: randomUUID(), project: randomUUID() };
       await db.query(`INSERT INTO "Organization" (id, name, slug, "updatedAt", "dailyCostLimitUsd") VALUES ($1, 'O', $2, now(), 10.00)`, [ids.org, `o-${ids.org}`]);
       await db.query(`INSERT INTO "User" (id, email, name, "passwordHash", "updatedAt") VALUES ($1, $2, 'U', 'x', now())`, [ids.user, `${ids.user}@x.test`]);
       await db.query(`INSERT INTO "Department" (id, "organizationId", name, "updatedAt") VALUES ($1, $2, 'D', now())`, [ids.dept, ids.org]);
       await db.query(
-        `INSERT INTO "Agent" (id, "organizationId", "departmentId", name, role, enabled, "suspendedAt", "suspendedReason", "updatedAt")
-         VALUES ($1, $3, $4, 'Spender', 'CEO', false, now(), 'daily_cost_limit', now()),
-                ($2, $3, $4, 'Big', 'BUSINESS_ANALYST', false, now(), 'max_tokens_per_run', now())`,
-        [ids.suspended, ids.tokens, ids.org, ids.dept],
+        `INSERT INTO "Agent" (id, "organizationId", "departmentId", name, role, enabled, "suspendedAt", "suspendedReason", "archivedAt", "updatedAt")
+         VALUES ($1, $3, $4, 'Spender', 'CEO', false, now(), 'daily_cost_limit', NULL, now()),
+                ($2, $3, $4, 'Big', 'BUSINESS_ANALYST', false, now(), 'max_tokens_per_run', NULL, now()),
+                ($5, $3, $4, 'Retired', 'BUSINESS_ANALYST', false, now(), 'daily_cost_limit', now(), now())`,
+        [ids.suspended, ids.tokens, ids.org, ids.dept, ids.archived],
       );
       await db.query(
         `INSERT INTO "AgentConfigVersion" (id, "agentId", "organizationId", version, provider, model, "systemInstructions", capabilities, "dailyCostLimitUsd", "createdById")
@@ -191,6 +192,8 @@ describe('Phase 7 migration (AC-7, AC-8)', () => {
       expect(agents.rows.find((a) => a.id === ids.suspended)).toMatchObject({ enabled: true, suspendedAt: null, suspendedReason: null });
       // A tokens-per-run suspension is untouched (REQ-5).
       expect(agents.rows.find((a) => a.id === ids.tokens)).toMatchObject({ enabled: false, suspendedReason: 'max_tokens_per_run' });
+      // S3: an archived agent only loses its suspension fields: it stays disabled and gets no audit row.
+      expect(agents.rows.find((a) => a.id === ids.archived)).toMatchObject({ enabled: false, suspendedAt: null, suspendedReason: null });
 
       const audit = await db.query<{ id: string; actorUserId: string | null; action: string; targetId: string; metadata: Record<string, unknown> }>(
         `SELECT id, "actorUserId", action, "targetId", metadata FROM "AuditLog"`,
