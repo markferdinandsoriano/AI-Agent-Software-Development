@@ -218,8 +218,8 @@ describe('action dialogs (§9.5)', () => {
   it('cancels a pending request without a dialog', async () => {
     vi.mocked(cancelDeploymentAction).mockResolvedValue({ status: 'success', message: 'Request cancelled.', announced: true });
     const user = userEvent.setup();
-    render(<CancelRequestButton deploymentId="d" environmentId="e" projectId="p" name="Cancel the request to deploy v0.2.0" />);
-    await user.click(screen.getByRole('button', { name: 'Cancel the request to deploy v0.2.0' }));
+    render(<CancelRequestButton deploymentId="d" environmentId="e" projectId="p" subject="deploy v0.2.0" />);
+    await user.click(screen.getByRole('button', { name: 'Cancel request: deploy v0.2.0' }));
     expect(cancelDeploymentAction).toHaveBeenCalled();
   });
 });
@@ -231,7 +231,7 @@ describe('environment detail sections (§9.3, §9.6)', () => {
     render(<CurrentOperation env={env} deployment={pending} manage freezeReason={null} />);
     expect(screen.getByText(/Waiting for an owner to approve deploying/)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Go to the decision' })).toHaveAttribute('href', '/approvals#approval-a');
-    expect(screen.getByRole('button', { name: 'Cancel the request to deploy v0.2.0' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cancel request: deploy v0.2.0' })).toBeInTheDocument();
   });
 
   it('lists the steps of a running operation and offers no cancel', () => {

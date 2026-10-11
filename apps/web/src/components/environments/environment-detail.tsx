@@ -55,7 +55,7 @@ export function CurrentOperation({
       deploymentId={deployment.id}
       environmentId={env.id}
       projectId={env.project.id}
-      name={`Cancel the request to ${what}`}
+      subject={what}
       focusAfterId={ENVIRONMENT_STATUS_HEADING_ID}
     />
   ) : null;

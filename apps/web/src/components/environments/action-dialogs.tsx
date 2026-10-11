@@ -395,18 +395,22 @@ export function StartDialog({
   );
 }
 
-/** Cancel request (§9.5.6): no dialog; success moves focus to the Status heading. */
+/**
+ * Cancel request (§9.5.6): no dialog; success moves focus to the Status heading. The accessible name starts with the
+ * visible text (SC 2.5.3, V-30): "Cancel request: {subject}", e.g. "Cancel request: deploy v1.0.0-rc.1".
+ */
 export function CancelRequestButton({
   deploymentId,
   environmentId,
   projectId,
-  name,
+  subject,
   focusAfterId = ENVIRONMENT_STATUS_HEADING_ID,
 }: {
   deploymentId: string;
   environmentId: string;
   projectId: string;
-  name: string;
+  /** What the request would do, lower case: "deploy v1.0.0-rc.1". */
+  subject: string;
   focusAfterId?: string;
 }) {
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
@@ -425,8 +429,8 @@ export function CancelRequestButton({
         <input type="hidden" name="deploymentId" value={deploymentId} />
         <input type="hidden" name="environmentId" value={environmentId} />
         <input type="hidden" name="projectId" value={projectId} />
-        <SubmitButton variant="outline" pending={pending} pendingLabel="Cancelling…" aria-label={pending ? undefined : name}>
-          Cancel request
+        <SubmitButton variant="outline" pending={pending} pendingLabel="Cancelling…">
+          Cancel request<span className="sr-only">: {subject}</span>
         </SubmitButton>
       </form>
     </div>
