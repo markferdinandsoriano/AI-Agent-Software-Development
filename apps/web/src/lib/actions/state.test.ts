@@ -36,4 +36,12 @@ describe('action state helpers', () => {
     data.set('password', 'secret secret');
     expect(formValues(data)).toEqual({ email: 'a@b.co' });
   });
+
+  it('never echoes a GitHub token back into action state (C-25)', () => {
+    const data = new FormData();
+    data.set('owner', 'acme');
+    data.set('token', `github_pat_${'x'.repeat(40)}`);
+    expect(formValues(data)).toEqual({ owner: 'acme' });
+    expect(JSON.stringify(formValues(data))).not.toContain('github_pat_');
+  });
 });

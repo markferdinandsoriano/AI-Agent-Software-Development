@@ -16,8 +16,13 @@ async function forwardingContext() {
   };
 }
 
-export async function apiGet<S extends z.ZodType>(path: string, schema: S): Promise<ApiResult<z.output<S>>> {
-  return performApiRequest({ ...(await forwardingContext()), path, method: 'GET', parse: (json) => schema.parse(json) });
+/** `timeoutMs`: GitHub-backed routes pass GITHUB_TIMEOUT_MS (C-26); the default is 10 s. */
+export interface ApiCallOptions {
+  timeoutMs?: number;
+}
+
+export async function apiGet<S extends z.ZodType>(path: string, schema: S, options: ApiCallOptions = {}): Promise<ApiResult<z.output<S>>> {
+  return performApiRequest({ ...(await forwardingContext()), ...options, path, method: 'GET', parse: (json) => schema.parse(json) });
 }
 
 export async function apiSend<S extends z.ZodType>(
@@ -25,14 +30,16 @@ export async function apiSend<S extends z.ZodType>(
   path: string,
   body: unknown,
   schema: S,
+  options: ApiCallOptions = {},
 ): Promise<ApiResult<z.output<S>>> {
-  return performApiRequest({ ...(await forwardingContext()), path, method, body, parse: (json) => schema.parse(json) });
+  return performApiRequest({ ...(await forwardingContext()), ...options, path, method, body, parse: (json) => schema.parse(json) });
 }
 
 export async function apiSendNoContent(
   method: Exclude<HttpMethod, 'GET'>,
   path: string,
   body?: unknown,
+  options: ApiCallOptions = {},
 ): Promise<ApiResult<null>> {
-  return performApiRequest({ ...(await forwardingContext()), path, method, body, parse: () => null });
+  return performApiRequest({ ...(await forwardingContext()), ...options, path, method, body, parse: () => null });
 }

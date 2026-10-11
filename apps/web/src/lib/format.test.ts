@@ -94,6 +94,22 @@ describe('describeAuditEntry', () => {
     [A.MEMBER_ROLE_CHANGED, { from: 'VIEWER', to: 'ADMIN' }, 'Ada changed a member’s role from Viewer to Admin'],
     [A.MEMBER_REMOVED, { email: 'a@b.co' }, 'Ada removed a@b.co'],
     [A.MEMBER_REMOVED, {}, 'Ada removed a member'],
+    [A.GITHUB_CONNECTED, { ownerLogin: 'acme' }, 'Ada connected GitHub (acme)'],
+    [A.GITHUB_CONNECTED, {}, 'Ada connected GitHub'],
+    [A.GITHUB_RECONNECTED, { ownerLogin: 'acme', tokenLast4: 'abcd' }, 'Ada replaced the GitHub token (acme)'],
+    [A.GITHUB_VERIFIED, { result: 'active' }, 'Ada checked the GitHub connection: working'],
+    [A.GITHUB_VERIFIED, { result: 'invalid', statusDetail: 'token_rejected' }, 'Ada checked the GitHub connection: not working'],
+    [A.GITHUB_VERIFIED, {}, 'Ada checked the GitHub connection'],
+    [A.GITHUB_DISCONNECTED, { ownerLogin: 'acme' }, 'Ada disconnected GitHub (acme)'],
+    [A.REPOSITORY_LINKED, { fullName: 'acme/shop', projectName: 'Shop' }, 'Ada linked acme/shop to project “Shop”'],
+    [A.REPOSITORY_LINKED, {}, 'Ada linked a GitHub repository to a project'],
+    [A.REPOSITORY_LINK_RETRIED, { fullName: 'acme/shop' }, 'Ada checked acme/shop again'],
+    [A.REPOSITORY_LINK_RETRIED, {}, 'Ada checked a linked repository again'],
+    [A.REPOSITORY_LINK_REMOVED, { fullName: 'acme/shop', projectName: 'Shop' }, 'Ada removed the link between acme/shop and project “Shop”'],
+    [A.REPOSITORY_BRANCH_CREATED, { branch: 'feature/x', from: 'main' }, 'Ada created branch feature/x'],
+    [A.REPOSITORY_BRANCH_CREATED, { from: 'main' }, 'Ada created a branch'],
+    [A.REPOSITORY_TARGET_BRANCH_CHANGED, { from: 'main', to: 'aico/shop' }, 'Ada changed the target branch from main to aico/shop'],
+    [A.REPOSITORY_TARGET_BRANCH_CHANGED, {}, 'Ada changed a repository’s target branch'],
   ];
 
   it.each(cases)('describes %s %j', (action, metadata, expected) => {

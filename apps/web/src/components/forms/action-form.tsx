@@ -18,10 +18,13 @@ export function ActionForm({
   action,
   state,
   children,
+  autoComplete,
 }: {
   action: (formData: FormData) => void;
   state: ActionState;
   children: ReactNode;
+  /** `off` on forms that take a secret (the GitHub token form, ux §7.1). */
+  autoComplete?: 'off';
 }) {
   const ref = useRef<HTMLFormElement>(null);
   const [generation, setGeneration] = useState({ state, count: 0 });
@@ -38,7 +41,7 @@ export function ActionForm({
     if (!active || active === document.body) form.querySelector<HTMLElement>('button[type="submit"]')?.focus();
   }, [state]);
   return (
-    <form ref={ref} action={action} noValidate className="grid gap-4">
+    <form ref={ref} action={action} noValidate autoComplete={autoComplete} className="grid gap-4">
       <FormMessage state={state} />
       <Fragment key={generation.count}>{children}</Fragment>
     </form>

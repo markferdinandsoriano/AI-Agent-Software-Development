@@ -89,7 +89,7 @@ export function gateRows(pr: GatePr): GateRow[] {
       gate,
       label: gateLabel(gate.gate),
       required,
-      wanted: gate.required || gate.skipReason === 'template_v1' || gate.skipReason === 'docs_only',
+      wanted: gate.required || gate.skipReason === 'template_v1' || gate.skipReason === 'script_missing' || gate.skipReason === 'docs_only',
       result,
       round,
       duration: gate.durationMs !== null ? formatStepDuration(gate.durationMs) : null,
@@ -152,6 +152,8 @@ const SKIP_TEXT: Record<string, string> = {
   template_v1: 'This repository was created from project template version 1, which has no linter. Projects created now use version 2.',
   docs_only: 'Only documentation changed, so no review was needed.',
   no_change: 'The agent made no change, so nothing was checked.',
+  // ADR 0018: a linked repository whose package.json has no lint script.
+  script_missing: 'This repository has no lint script in its package.json, so lint was skipped.',
 };
 
 /**
