@@ -139,7 +139,8 @@ export async function startFakeMcpServer(options: FakeMcpServerOptions): Promise
   };
 
   const unauthorized = (res: ServerResponse) => {
-    const challenge = oauth ? `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource${mcpPath}"` : 'Bearer';
+    const named = options.oauth && options.oauth.protectedResourceMetadata !== false && options.oauth.challengeWithMetadata !== false;
+    const challenge = named ? `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource${mcpPath}"` : 'Bearer';
     send(res, 401, { error: 'invalid_token' }, { 'www-authenticate': challenge });
   };
 

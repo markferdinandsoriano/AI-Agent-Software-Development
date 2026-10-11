@@ -10,3 +10,16 @@ export {
   type OpenMcpSessionOptions,
   stripNul,
 } from './session.ts';
+export {
+  buildAuthorizeUrl,
+  createOAuthFetch,
+  createPkce,
+  discoverOAuth,
+  exchangeCode,
+  type OAuthClient,
+  type OAuthMetadata,
+  oauthMetadataSchema,
+  type OAuthTokens,
+  refreshTokens,
+  registerClient,
+} from './oauth.ts';

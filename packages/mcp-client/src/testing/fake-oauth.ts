@@ -15,8 +15,10 @@ export interface FakeOAuthOptions {
   deny?: boolean;
   /** Offer dynamic client registration (default true). */
   registration?: boolean;
-  /** Serve RFC 9728 metadata and the `resource_metadata` challenge (default true). */
+  /** Serve RFC 9728 metadata (default true). */
   protectedResourceMetadata?: boolean;
+  /** Name the metadata in the 401 challenge (`resource_metadata`; default true when the metadata is served). */
+  challengeWithMetadata?: boolean;
   scopes?: string[];
   /** Advertise endpoints under this base instead of the server's origin (tests of the endpoint scheme check). */
   endpointBase?: string;
