@@ -4,7 +4,9 @@
 // It serves only its environment's own origin, `http://<hostname>:<port>` (a per-environment `*.localhost` name, so
 // browsers keep each environment's cookies apart): any other Host header is refused before an upstream is contacted,
 // which also defeats DNS rebinding (S6-2, S6-12). It strips the platform's session cookie from requests and drops
-// Set-Cookie headers that name it or carry a Domain attribute (cookie tossing). It never logs requests or bodies and
+// Set-Cookie headers that name it or carry a Domain attribute (cookie tossing). Client-supplied forwarding headers
+// (`Forwarded`, `X-Forwarded-*`, `X-Real-IP`) are dropped and the edge sets X-Forwarded-Host/-Proto/-For from what it
+// knows, so the release never trusts a client's claim about its origin, scheme or address. It never logs requests or bodies and
 // never follows redirects. Its configuration (config.json) is read once at start; the worker recreates the edge when it
 // changes (S6-6).
 import { readFileSync } from 'node:fs';
@@ -18,6 +20,18 @@ const MAX_HEADER_BYTES = 16 * 1024;
 const UPSTREAM_TIMEOUT_MS = Number(process.env.AICO_EDGE_UPSTREAM_TIMEOUT_MS ?? 30_000);
 const UPSTREAM_PATTERN = /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{2,5})$/;
 const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade', 'proxy-connection']);
+
+/** Forwarding headers a client could forge: never passed on (the edge sets its own). */
+function isForwardingHeader(key) {
+  return key === 'forwarded' || key === 'x-real-ip' || key.startsWith('x-forwarded-');
+}
+
+/** The client's address as the edge's socket sees it (IPv4-mapped IPv6 unwrapped); null when unknown. */
+function remoteAddress(req) {
+  const address = req.socket.remoteAddress;
+  if (typeof address !== 'string' || address.length === 0) return null;
+  return address.startsWith('::ffff:') ? address.slice(7) : address;
+}
 
 function loadConfig() {
   try {
@@ -104,9 +118,14 @@ const server = http.createServer({ maxHeaderSize: MAX_HEADER_BYTES, requestTimeo
   }
   const headers = {};
   for (const [key, value] of Object.entries(req.headers)) {
-    if (HOP_BY_HOP.has(key) || key === 'cookie') continue;
+    if (HOP_BY_HOP.has(key) || key === 'cookie' || isForwardingHeader(key)) continue;
     headers[key] = value;
   }
+  // What the edge knows: the one Host it answers (checked above), plain HTTP, and its socket's peer.
+  headers['x-forwarded-host'] = ALLOWED_HOST;
+  headers['x-forwarded-proto'] = 'http';
+  const client = remoteAddress(req);
+  if (client) headers['x-forwarded-for'] = client;
   if (req.headers.cookie) {
     const cookie = stripCookieHeader(req.headers.cookie);
     if (cookie) headers.cookie = cookie;

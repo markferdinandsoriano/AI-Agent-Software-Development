@@ -140,6 +140,42 @@ describe('edge.mjs (REQ-40, REQ-41, AC-20)', () => {
     writeFileSync(path.join(dir, 'upstream'), 'example.com:80\n');
     expect((await request(edge, {})).status).toBe(503);
   });
+
+  it('drops client forwarding headers and sets X-Forwarded-Host, -Proto and -For from what the edge knows', async () => {
+    const dir = path.join(scratch, 'edge-forwarded');
+    mkdirSync(dir);
+    const edgePort = await freePort();
+    const host = `${HOSTNAME}:${edgePort}`;
+    writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ cookieNames: ['aico_session'], hostname: HOSTNAME, port: edgePort }));
+    let seen: http.IncomingHttpHeaders = {};
+    const app = await upstream((req, res) => {
+      seen = req.headers;
+      res.end('ok');
+    });
+    writeFileSync(path.join(dir, 'upstream'), `127.0.0.1:${app}\n`);
+    const edge = await startScript('edge.mjs', { AICO_EDGE_DIR: dir }, edgePort);
+    const forged = {
+      host,
+      forwarded: 'for=203.0.113.9;proto=https;host=evil.example',
+      'x-forwarded-for': '203.0.113.9',
+      'x-forwarded-host': 'evil.example',
+      'x-forwarded-proto': 'https',
+      'x-forwarded-port': '443',
+      'x-forwarded-prefix': '/admin',
+      'X-Forwarded-Server': 'evil',
+      'x-real-ip': '203.0.113.9',
+      'x-other': 'kept',
+    };
+    const res = await send(edge, { headers: forged });
+    expect(res.body).toBe('ok');
+    expect(seen['x-forwarded-host']).toBe(host);
+    expect(seen['x-forwarded-proto']).toBe('http');
+    expect(seen['x-forwarded-for']).toBe('127.0.0.1');
+    for (const name of ['forwarded', 'x-forwarded-port', 'x-forwarded-prefix', 'x-forwarded-server', 'x-real-ip']) expect(seen[name]).toBeUndefined();
+    expect(JSON.stringify(seen)).not.toContain('203.0.113.9');
+    expect(JSON.stringify(seen)).not.toContain('evil');
+    expect(seen['x-other']).toBe('kept');
+  });
 });
 
 describe('gateway.mjs (REQ-36)', () => {
