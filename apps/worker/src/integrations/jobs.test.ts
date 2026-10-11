@@ -3,7 +3,7 @@ import { createServer, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { type FakeMcpServer, clickupFakeTools, startFakeMcpServer } from '@aico/mcp-client/testing';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { openConnectionSecret, seal, sealedColumns, withConnectionSession } from './secrets.ts';
+import { freshAccessToken, openConnectionSecret, seal, sealedColumns, withConnectionSession } from './secrets.ts';
 import {
   createBearerConnection,
   createOAuthConnection,
@@ -29,6 +29,30 @@ afterEach(async () => {
   for (const server of servers.splice(0)) await server.close();
 });
 afterAll(() => prisma.$disconnect());
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Signs an OAuth connection in through the lane, then stores its access token as expiring in 10 s (inside the margin). */
+async function signedInNearExpiry(ctx: ReturnType<typeof testContext>, server: FakeMcpServer) {
+  const org = await createOrg(prisma);
+  const conn = await createOAuthConnection(prisma, ctx, org, { url: server.url });
+  const lane = testLane(ctx);
+  await lane.drain();
+  const { code } = server.oauth!.approve((await prisma.mcpConnection.findUniqueOrThrow({ where: { id: conn.id } })).authorizeUrl!);
+  await simulateCallback(prisma, ctx, conn, code);
+  await lane.drain();
+  const signedIn = await prisma.mcpConnection.findUniqueOrThrow({ where: { id: conn.id } });
+  const current = openConnectionSecret(keys, signedIn);
+  if (current?.kind !== 'oauth') throw new Error('expected an OAuth secret');
+  const before = { ...current.secret, expiresAt: new Date(Date.now() + 10_000).toISOString() };
+  await prisma.mcpConnection.update({ where: { id: conn.id }, data: sealedColumns('secret', seal(keys, signedIn, 'secret', JSON.stringify(before))) });
+  return { conn, before, row: await prisma.mcpConnection.findUniqueOrThrow({ where: { id: conn.id } }) };
+}
+
+async function storedOAuthSecret(connectionId: string) {
+  const opened = openConnectionSecret(keys, await prisma.mcpConnection.findUniqueOrThrow({ where: { id: connectionId } }));
+  if (opened?.kind !== 'oauth') throw new Error('expected an OAuth secret');
+  return opened.secret;
+}
 
 /** An HTTP server that accepts requests and never answers them (closes them on close()). */
 async function startHangingServer(): Promise<{ url: string; close: () => Promise<void> }> {
@@ -340,6 +364,52 @@ describe('OAuth sign-in jobs', () => {
     expect(opened?.kind === 'oauth' && opened.secret.accessToken !== current.secret.accessToken).toBe(true);
   }, 20_000);
 
+  it('fix pass 2: a rotated refresh token is stored even when the refresh transaction runs out of time after the token endpoint answered', async () => {
+    const server = await fake({ tools: [], oauth: {} });
+    const ctx = testContext(prisma, { refresh: { txTimeoutMs: 800 } });
+    const { conn, before, row } = await signedInNearExpiry(ctx, server);
+    // The authorization server answers (rotating the refresh token) after the advisory-lock transaction's budget ran out.
+    server.oauth!.setTokenDelay(1_500);
+    const token = await freshAccessToken(ctx, row, null);
+    expect(server.oauth!.stats.refreshes).toBe(1);
+    const stored = await storedOAuthSecret(conn.id);
+    expect(stored.accessToken).toBe(token);
+    expect(token).not.toBe(before.accessToken);
+    expect(stored.refreshToken).not.toBe(before.refreshToken);
+    // The stored refresh token is the live one: the next refresh succeeds with it.
+    server.oauth!.setTokenDelay(0);
+    const next = await freshAccessToken(testContext(prisma), await prisma.mcpConnection.findUniqueOrThrow({ where: { id: conn.id } }), token);
+    expect(next).not.toBe(token);
+    expect(server.oauth!.stats).toMatchObject({ refreshes: 2, failedTokenRequests: 0 });
+  }, 20_000);
+
+  it('fix pass 2: a job deadline firing right after the token endpoint answered never cuts the write of the rotated token set', async () => {
+    const server = await fake({ tools: [], oauth: {} });
+    const ctx = testContext(prisma);
+    const { conn, before, row } = await signedInNearExpiry(ctx, server);
+    const abort = new AbortController();
+    // The job's signal aborts once the token response is in hand, just before the token set is written.
+    let transactions = 0;
+    const abortingPrisma = new Proxy(prisma, {
+      get(target, property) {
+        if (property === '$transaction') {
+          return (...args: Parameters<typeof prisma.$transaction>) => {
+            if (++transactions === 2) abort.abort();
+            return (target.$transaction as (...a: unknown[]) => unknown)(...args);
+          };
+        }
+        const value: unknown = Reflect.get(target, property, target);
+        return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+    const token = await freshAccessToken({ ...ctx, prisma: abortingPrisma }, row, null, abort.signal);
+    expect(abort.signal.aborted).toBe(true);
+    const stored = await storedOAuthSecret(conn.id);
+    expect(stored).toMatchObject({ accessToken: token });
+    expect(stored.refreshToken).not.toBe(before.refreshToken);
+    expect(server.oauth!.stats.refreshes).toBe(1);
+  });
+
   it('a refused refresh is error/auth_expired (REQ-15)', async () => {
     const server = await fake({ tools: [], oauth: { accessTokenTtlSeconds: 10 } });
     const ctx = testContext(prisma);
@@ -426,6 +496,43 @@ describe('lane housekeeping', () => {
       await hang.close();
     }
   });
+
+  it('fix pass 2: a job whose final write commits just after the deadline is done, with no timeout status written over it', async () => {
+    const server = await fake({ tools: [{ name: 'only_tool', handler: () => 'ok' }], requireToken: TOKEN });
+    const ctx = testContext(prisma);
+    const org = await createOrg(prisma);
+    const conn = await createBearerConnection(prisma, ctx, org, { url: server.url, token: TOKEN });
+    // The last timeout attempt: a DeadlineError now would be dead with error/timeout.
+    await prisma.job.update({ where: { id: conn.jobId }, data: { attempts: 1 } });
+    const tool = await prisma.mcpTool.create({
+      data: { organizationId: org.organizationId, connectionId: conn.id, name: 'old_tool', inputSchema: {}, discoveredAt: new Date() },
+    });
+    // Another transaction holds the old tool row, so the job's write (past its last deadline check) waits on it.
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let held!: () => void;
+    const isHeld = new Promise<void>((resolve) => (held = resolve));
+    const holder = prisma.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT id FROM "McpTool" WHERE id = ${tool.id}::uuid FOR UPDATE`;
+        held();
+        await released;
+      },
+      { timeout: 10_000 },
+    );
+    await isHeld;
+    const lane = testLane(ctx, { deadlineMs: 1_000 });
+    const [claimed] = await lane.claim(1);
+    expect(claimed).toMatchObject({ id: conn.jobId, attempts: 2 });
+    const outcome = lane.process(claimed!);
+    await sleep(1_400);
+    release();
+    await holder;
+    expect(await outcome).toBe('done');
+    expect(await prisma.job.findUniqueOrThrow({ where: { id: conn.jobId } })).toMatchObject({ status: 'done' });
+    expect(await prisma.mcpConnection.findUniqueOrThrow({ where: { id: conn.id } })).toMatchObject({ status: 'connected', statusCode: null });
+    expect((await prisma.mcpTool.findMany({ where: { connectionId: conn.id } })).map((row) => row.name)).toEqual(['only_tool']);
+  }, 20_000);
 
   it('queues one daily re-check for a connection checked over 24 h ago, none for a recent one (AC-22)', async () => {
     const ctx = testContext(prisma);

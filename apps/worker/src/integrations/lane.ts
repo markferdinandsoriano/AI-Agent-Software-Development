@@ -33,6 +33,8 @@ import { failConnection, runOAuthDiscover, runOAuthExchange, runSyncTools } from
 export const INTEGRATION_LEASE_MS = 180_000;
 export const INTEGRATION_DEADLINE_MS = 120_000;
 const DAY_MS = 24 * 60 * 60_000;
+/** How long a job past its deadline is awaited for a write already under way: a write transaction's timeout. */
+const LATE_WRITE_GRACE_MS = TX_OPTIONS.timeout;
 
 type Handler = (ctx: IntegrationsContext, run: JobRun) => Promise<JobResult>;
 const HANDLERS: Record<IntegrationJobKind, Handler> = {
@@ -179,7 +181,7 @@ export class IntegrationsLane {
         'Integration job finished',
       );
     try {
-      const result = await Promise.race([HANDLERS[claimed.job.kind](context, run), deadline]);
+      const result = await this.runHandler(run, deadline);
       const held = await this.settle(claimed, (tx) => finishJob(tx, claimed.id, 'done'));
       log(result.outcome, result.counts ?? {});
       return held ? 'done' : 'lost';
@@ -212,6 +214,33 @@ export class IntegrationsLane {
       clearInterval(heartbeat);
       clearTimeout(deadlineTimer);
       abort.abort();
+    }
+  }
+
+  /**
+   * The handler's result, or DeadlineError. When the deadline wins the race, the handler is aborted but may already be
+   * inside its final write transaction (past its last deadline check): its outcome is awaited for at most
+   * LATE_WRITE_GRACE_MS (a write transaction's own timeout), and a handler that then succeeds counts as done, so a
+   * `timeout` failure is never recorded over data that synced. The job keeps its slot while it is awaited.
+   */
+  private async runHandler(run: JobRun, deadline: Promise<never>): Promise<JobResult> {
+    const handler = HANDLERS[run.claimed.job.kind](this.options.context, run);
+    try {
+      return await Promise.race([handler, deadline]);
+    } catch (error) {
+      if (!(error instanceof DeadlineError)) throw error;
+      let grace: NodeJS.Timeout | undefined;
+      const late = await Promise.race([
+        handler.then(
+          (result) => ({ result }),
+          () => null,
+        ),
+        new Promise<null>((resolve) => {
+          grace = setTimeout(() => resolve(null), LATE_WRITE_GRACE_MS);
+        }),
+      ]).finally(() => clearTimeout(grace));
+      if (late) return late.result;
+      throw error;
     }
   }
 
