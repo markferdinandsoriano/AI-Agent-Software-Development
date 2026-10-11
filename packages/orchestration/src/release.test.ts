@@ -48,12 +48,14 @@ interface Setup {
   runtime?: Partial<DeploymentRuntimeOptions>;
   maxRunningEnvironments?: number;
   agents?: ('UI_UX' | 'FRONTEND' | 'BACKEND' | 'SECURITY' | 'QA')[];
+  releaseRunTimeoutMs?: number;
+  sandboxDelayMs?: number;
 }
 
 async function setup(options: Setup = {}) {
   const root = mkdtempSync(path.join(scratch, 'rel-'));
   const local = new LocalGitProvider({ reposDir: path.join(root, 'repos') });
-  const sandbox = new FakeSandboxRunner({ respond: options.sandbox });
+  const sandbox = new FakeSandboxRunner({ respond: options.sandbox, ...(options.sandboxDelayMs ? { delayMs: options.sandboxDelayMs } : {}) });
   const runner = new FakeDeploymentRunner(options.deploy);
   const store = testArtifactStore();
   const operations = new DeploymentOperations(prisma, store, logger, {
@@ -80,6 +82,7 @@ async function setup(options: Setup = {}) {
     queue,
     workerId: 'w1',
     engineering: { gitProvider: local, sandbox, workspaceRoot: path.join(root, 'work'), stepTimeoutMs: 60_000, mergePollMs: 20, reviewCallTimeoutMs: 30_000, decisionReserveMs: 1_000 },
+    ...(options.releaseRunTimeoutMs ? { releaseRunTimeoutMs: options.releaseRunTimeoutMs } : {}),
     release: { operations, baseImage: BASE_IMAGE, gatewayScript: path.join(deployScriptsDir(), 'gateway.mjs'), maxRunningEnvironments, deployQueue, reviewCallTimeoutMs: 30_000, reviewReserveMs: 1_000, environmentPollMs: 50 },
   });
   const company = await createCompany(prisma, { org: { requirePlanApproval: options.approval ?? false, release: { ...DEFAULT_RELEASE_POLICY, ...options.policy } } });
@@ -673,5 +676,18 @@ describe('manual deployments and the lane (REQ-72–REQ-81, REQ-125, A-41)', () 
     await s.lane.drain();
     expect((await prisma.deployment.findUniqueOrThrow({ where: { id: deploy.deploymentId } })).status).toBe('succeeded');
     expect(await s.env('staging')).toMatchObject({ status: 'running', currentReleaseId: s.release.id });
+  });
+});
+
+describe('release run deadline (REQ-24, AC-11)', () => {
+  it('times out retryably without touching staging', async () => {
+    const s = await setup({ releaseRunTimeoutMs: 1_000, sandboxDelayMs: 300 });
+    await s.orch.drain(7);
+    const releaseTask = await s.byKey('release');
+    const run = await prisma.agentRun.findFirstOrThrow({ where: { taskId: releaseTask.id, parentRunId: null } });
+    expect(run).toMatchObject({ status: 'timed_out', failureCategory: 'timeout', retryable: true });
+    expect(['queued', 'pending']).toContain(releaseTask.status);
+    expect((await s.env('staging'))?.currentReleaseId ?? null).toBeNull();
+    expect(await prisma.deployment.count({ where: { projectId: s.project.id } })).toBe(0);
   });
 });
