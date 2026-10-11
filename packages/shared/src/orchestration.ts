@@ -736,7 +736,7 @@ export const DEFAULT_RELEASE_POLICY: ReleasePolicy = {
   windows: [],
 };
 
-/** Run caps (ADR 0017): per project (default 2) and per organization (null: only the worker's concurrency). */
+/** Run caps (ADR 0017): per project (default 2) and per organization (null: the worker's default, ceil(WORKER_CONCURRENCY / 2), S6-3). */
 export const DEFAULT_MAX_CONCURRENT_RUNS_PER_PROJECT = 2;
 export const MAX_RUN_CAP = 8;
 /** Default of WORKER_MAX_RUNNING_ENVIRONMENTS, read by the worker (enforcement) and the API (requests, capacity line). */

@@ -302,7 +302,7 @@ model Organization {
   releasePolicy               Json                 @default("{\"v\": 1, \"freeze\": {\"active\": false, \"reason\": null}, \"enabled\": true, \"windows\": [], \"approverRole\": \"ADMIN\", \"maxFixRounds\": 1, \"qaVerification\": true, \"securityReview\": true, \"productionApproval\": \"risk_accepted\", \"separationOfDuties\": false}")
   /// Phase 6 (ADR 0017): runs of one project at once.
   maxConcurrentRunsPerProject Int                  @default(2)
-  /// Phase 6: runs of the organization at once; null means only the worker's concurrency.
+  /// Phase 6: runs of the organization at once; null means the worker's default, ceil(WORKER_CONCURRENCY / 2) (S6-3).
   maxConcurrentRuns           Int?
   memberships                 Membership[]
   sessions                    Session[]

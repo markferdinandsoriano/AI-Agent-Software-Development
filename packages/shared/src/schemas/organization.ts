@@ -18,7 +18,7 @@ export const organizationSettingsSchema = z.object({
   releasePolicy: releasePolicySchema,
   /** Phase 6 (ADR 0017): runs of one project at once (1–8, default 2). */
   maxConcurrentRunsPerProject: runCapSchema,
-  /** Phase 6: runs of the organization at once (1–8); null = only the worker's concurrency. */
+  /** Phase 6: runs of the organization at once (1–8); null = the worker's default, ceil(WORKER_CONCURRENCY / 2) (S6-3). */
   maxConcurrentRuns: runCapSchema.nullable(),
 });
 export type OrganizationSettings = z.infer<typeof organizationSettingsSchema>;

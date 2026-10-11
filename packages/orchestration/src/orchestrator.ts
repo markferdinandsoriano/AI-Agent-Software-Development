@@ -100,7 +100,7 @@ export interface OrchestratorOptions {
   heartbeatMs?: number;
   /**
    * S6-3: the run cap of organizations without `maxConcurrentRuns` (the worker passes ceil(WORKER_CONCURRENCY / 2)).
-   * Absent: such organizations are capped only by the worker's concurrency.
+   * Absent (tests and embedders only; the worker always passes it): such organizations are capped only by the worker's concurrency.
    */
   defaultOrganizationRunCap?: number;
   /** Deadline for one run (both model calls). Default 300 s (A-6). */
