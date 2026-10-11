@@ -174,6 +174,8 @@ export function ReviewStep({
   const clipped = loaded ? loaded.clippedCount > 0 || loaded.brief.includes('[… truncated; full text at the source]') : false;
   // Create waits for the first preview (§18); later updates while the note is edited don't block it.
   const canCreate = loaded !== null || (preview.state === 'error' && ready);
+  // The server trims the note, so the counter and its over-limit state use the trimmed length.
+  const noteLength = note.trim().length;
 
   let previewArea;
   if (details.state === 'checking' || details.state === 'waiting') {
@@ -295,8 +297,8 @@ export function ReviewStep({
           >
             {(control) => <Textarea {...control} rows={5} value={note} onChange={(event) => setNote(event.target.value)} onBlur={onFieldBlur} />}
           </Field>
-          <p className={`text-xs tabular-nums ${note.length > INTEGRATION_LIMITS.importNoteMax ? 'text-destructive' : 'text-muted-foreground'}`}>
-            {count.format(note.trim().length)} / 4,000 characters
+          <p className={`text-xs tabular-nums ${noteLength > INTEGRATION_LIMITS.importNoteMax ? 'text-destructive' : 'text-muted-foreground'}`}>
+            {count.format(noteLength)} / 4,000 characters
           </p>
         </div>
 

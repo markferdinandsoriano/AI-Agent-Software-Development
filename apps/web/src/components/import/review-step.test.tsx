@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ExternalItem } from '@aico/shared';
@@ -138,6 +138,18 @@ describe('ReviewStep', () => {
     expect(screen.getByRole('textbox', { name: 'Note for the CEO agent' })).toHaveValue('Goal');
     expect(screen.getByRole('textbox', { name: 'Project name' })).toHaveValue('Sprint 12');
   });
+  it('counts the note as the server does: trimmed, red only past 4,000 characters', async () => {
+    setup([externalItem()]);
+    await screen.findByRole('region', { name: 'Brief preview' });
+    const textbox = screen.getByRole('textbox', { name: 'Note for the CEO agent' });
+    fireEvent.change(textbox, { target: { value: `${'a'.repeat(4000)} ` } });
+    const atLimit = screen.getByText('4,000 / 4,000 characters');
+    expect(atLimit).not.toHaveClass('text-destructive');
+    expect(atLimit).toHaveClass('text-muted-foreground');
+    fireEvent.change(textbox, { target: { value: ` ${'a'.repeat(4001)} ` } });
+    expect(screen.getByText('4,001 / 4,000 characters')).toHaveClass('text-destructive');
+  });
+
   it('announces when the ticket details can’t be checked, with a retry', async () => {
     fetchMock.mockRejectedValueOnce(new TypeError('fetch failed'));
     setup([externalItem()]);
