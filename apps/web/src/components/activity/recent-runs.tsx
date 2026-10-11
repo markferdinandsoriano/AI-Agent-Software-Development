@@ -111,8 +111,9 @@ export function RecentRuns({ runs, manage = false }: { runs: ActivityRun[]; mana
     setOpen(next);
   }
 
+  // Not "Recent runs": the page section already has that name, and two regions must not share one.
   return (
-    <Table containerLabel="Recent runs">
+    <Table containerLabel="Recent runs table">
       <TableHeader>
         <TableRow>
           <TableHead>Run</TableHead>

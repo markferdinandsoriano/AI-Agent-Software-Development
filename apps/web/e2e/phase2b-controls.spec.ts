@@ -202,7 +202,7 @@ test('the Task Board, Activity and Usage pages update live without polling', asy
   await mainNav(page).getByRole('link', { name: 'Agent Activity' }).click();
   await expect(page.getByRole('heading', { level: 1, name: 'Agent Activity' })).toBeVisible();
   await expect(page.getByText('No agent is running right now.')).toBeVisible();
-  const recent = page.getByRole('region', { name: 'Recent runs' });
+  const recent = page.getByRole('region', { name: 'Recent runs', exact: true });
   await expect(recent.getByRole('row')).toHaveCount(5);
   const expand = recent.getByRole('button', { name: /^Events for the run started/ }).first();
   await expand.click();

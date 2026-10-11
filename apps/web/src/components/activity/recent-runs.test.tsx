@@ -118,6 +118,19 @@ describe('RecentRuns: release runs (Phase 6 ux §13.1)', () => {
 });
 
 describe('RecentRuns: deferred and refused runs (Phase 7 ux §4.4, §7.2, §7.3)', () => {
+  it('names its scroll region apart from the page’s “Recent runs” section', () => {
+    render(
+      <section aria-labelledby="recent-heading">
+        <h2 id="recent-heading">Recent runs</h2>
+        <RecentRuns runs={[activity({})]} />
+      </section>,
+    );
+    expect(screen.getAllByRole('region')).toHaveLength(2);
+    expect(screen.getAllByRole('region', { name: 'Recent runs' })).toHaveLength(1);
+    expect(screen.getByRole('region', { name: 'Recent runs' }).tagName).toBe('SECTION');
+    expect(screen.getByRole('region', { name: 'Recent runs table' })).toHaveAttribute('tabindex', '0');
+  });
+
   it('shows a deferred run as waiting, never failed, with “See usage” only for owners and admins', () => {
     const deferred = activity({
       status: 'deferred',
