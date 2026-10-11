@@ -1,4 +1,4 @@
-import type { AuditRunRequest, AuditRunResult, SandboxRunner, SandboxRunRequest, SandboxRunResult } from './types.ts';
+import type { AuditRunRequest, AuditRunResult, RuntimeInstallRequest, SandboxRunner, SandboxRunRequest, SandboxRunResult } from './types.ts';
 
 interface Waiter {
   priority: 'high' | 'normal';
@@ -55,6 +55,25 @@ export function limitSandboxConcurrency(runner: SandboxRunner, concurrency: numb
   return {
     name: runner.name,
     ...(runner.killRun ? { killRun: (runId: string) => runner.killRun?.(runId) ?? Promise.resolve() } : {}),
+    // Phase 6: the runtime install takes a sandbox slot like any step.
+    ...(runner.runtimeInstall
+      ? {
+          runtimeInstall: async (request: RuntimeInstallRequest) => {
+            const queuedAt = Date.now();
+            if (request.signal.aborted) return empty('error', 'The step was stopped before it started.', true, 0);
+            if (!(await acquire(AbortSignal.any([request.signal, AbortSignal.timeout(Math.max(0, request.timeoutMs))]), 'normal'))) {
+              return request.signal.aborted ? empty('error', 'The step was stopped while waiting for a sandbox.', true, Date.now() - queuedAt) : empty('error', 'No sandbox was free within the step limit; the step did not run.', false, Date.now() - queuedAt);
+            }
+            try {
+              const remaining = request.timeoutMs - (Date.now() - queuedAt);
+              if (remaining <= 0) return empty('error', 'No sandbox was free within the step limit; the step did not run.', false, Date.now() - queuedAt);
+              return await (runner.runtimeInstall as NonNullable<SandboxRunner['runtimeInstall']>)({ ...request, timeoutMs: remaining });
+            } finally {
+              release();
+            }
+          },
+        }
+      : {}),
     get active() {
       return active;
     },

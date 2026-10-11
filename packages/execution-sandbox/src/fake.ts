@@ -1,5 +1,5 @@
 import { CappedLog, DEFAULT_LOG_CAP_BYTES } from './log.ts';
-import { type AuditRunRequest, type AuditRunResult, SandboxError, type SandboxRunner, type SandboxRunRequest, type SandboxRunResult, STEP_COMMANDS } from './types.ts';
+import { type AuditRunRequest, type AuditRunResult, type RuntimeInstallRequest, SandboxError, type SandboxRunner, type SandboxRunRequest, type SandboxRunResult, STEP_COMMANDS } from './types.ts';
 
 /** A clean `npm audit --json` report (no advisories): the fake audit's default. */
 export const CLEAN_AUDIT_REPORT = JSON.stringify({
@@ -86,6 +86,11 @@ export class FakeSandboxRunner implements SandboxRunner {
     }
     const report = Buffer.from(reply.report ?? CLEAN_AUDIT_REPORT);
     return { status: 'completed', report, log: report, exitCode: 0, durationMs: Date.now() - started, summary: 'npm audit finished (exit 0).', aborted: false };
+  }
+
+  /** Phase 6: the runtime install runs nothing (scripted like `build` by `respond`). */
+  async runtimeInstall(request: RuntimeInstallRequest): Promise<SandboxRunResult> {
+    return this.run({ step: 'build', workspaceDir: request.appDir, runId: request.runId, signal: request.signal, timeoutMs: request.timeoutMs });
   }
 
   async killRun(runId: string): Promise<void> {
