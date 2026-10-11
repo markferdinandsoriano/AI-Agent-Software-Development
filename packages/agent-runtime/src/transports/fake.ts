@@ -12,8 +12,10 @@ import {
   isDocumentationPath,
   isTestPath,
   type ProductManagerBacklogOutput,
+  type QaReleaseVerificationOutput,
   type QaReviewOutput,
   type QaTestPlanOutput,
+  type SecurityReleaseReviewOutput,
   type SecurityReviewOutput,
   type UiUxDesignSpecOutput,
 } from '@aico/shared';
@@ -319,6 +321,12 @@ export const FAKE_SCENARIOS = [
   'qa_outside_scope',
   /** A SECURITY or QA task answers with noChangeRationale and changes nothing. */
   'no_change',
+  /** Phase 6 (key `release`): the security release review reports a blocking finding on every candidate. */
+  'release_security_finding',
+  /** Phase 6: the QA release verification leaves the first must id not_verified on candidate 1 only. */
+  'release_missing_verification',
+  /** Phase 6: the security release review reports a blocking finding on candidate 1 and reports it fixed on candidate 2. */
+  'release_fixed_round1',
 ] as const;
 export type FakeScenario = (typeof FAKE_SCENARIOS)[number];
 
@@ -447,6 +455,56 @@ export function fakeQaReview(prompt: string): QaReviewOutput {
   };
 }
 
+interface ReleaseReviewInputs {
+  candidate: number;
+  mustIds: string[];
+  smokeTests: string[];
+  repositoryFiles: string[];
+  openDefects: { id: string }[];
+}
+
+function releaseInputs(handoff: PromptHandoff): ReleaseReviewInputs {
+  const inputs = handoff.inputs ?? {};
+  const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []);
+  return {
+    candidate: typeof inputs.candidate === 'number' ? inputs.candidate : 1,
+    mustIds: Array.isArray(inputs.mustIds) ? (inputs.mustIds as { id?: unknown }[]).flatMap((m) => (typeof m.id === 'string' ? [m.id] : [])) : [],
+    smokeTests: strings(inputs.smokeTests),
+    repositoryFiles: strings(inputs.repositoryFiles),
+    openDefects: Array.isArray(inputs.openDefects) ? (inputs.openDefects as { id: string }[]) : [],
+  };
+}
+
+/** A security release review generated from the prompt (Phase 6): clean by default, or the scenario's finding. */
+export function fakeSecurityReleaseReview(prompt: string, scenario: FakeScenario | null): SecurityReleaseReviewOutput {
+  const inputs = releaseInputs(handoffFromPrompt(prompt));
+  const keep = scenario === 'release_security_finding';
+  const blocking = keep || (scenario === 'release_fixed_round1' && inputs.candidate === 1);
+  const path = inputs.repositoryFiles.find((f) => f.startsWith('api/src/') && !isTestPath(f)) ?? inputs.repositoryFiles[0] ?? 'package.json';
+  return {
+    summary: blocking ? 'One blocking release issue.' : 'Ready for release.',
+    scope: ['configuration', 'input handling', 'headers'],
+    findings: blocking
+      ? [{ id: 'RS-1', severity: 'high', category: 'release_configuration', path, line: 1, title: 'Health endpoint exposes internals', description: 'The health endpoint returns more than a status.', recommendation: 'Return only {"status":"ok"}.' }]
+      : [],
+    previousDefects: inputs.openDefects.map((d) => ({ defectId: d.id, status: keep ? ('still_present' as const) : ('fixed' as const), note: keep ? 'Still present.' : 'Fixed in this candidate.' })),
+    residualRisks: [],
+  };
+}
+
+/** A QA release verification generated from the prompt (Phase 6): every must id verified unless the scenario says not. */
+export function fakeQaReleaseVerification(prompt: string, scenario: FakeScenario | null): QaReleaseVerificationOutput {
+  const inputs = releaseInputs(handoffFromPrompt(prompt));
+  const missing = scenario === 'release_missing_verification' && inputs.candidate === 1 ? inputs.mustIds[0] : undefined;
+  const evidence = inputs.smokeTests.slice(0, 1).map((ref) => ({ kind: 'smoke_test' as const, ref }));
+  return {
+    summary: missing ? `${missing} is not verified.` : 'Every must requirement is verified.',
+    criteria: inputs.mustIds.map((traceId) => ({ traceId, status: traceId === missing ? ('not_verified' as const) : ('verified' as const), evidence: traceId === missing ? [] : evidence, notes: '' })),
+    findings: [],
+    previousDefects: inputs.openDefects.map((d) => ({ defectId: d.id, status: 'fixed' as const, note: 'Verified on this candidate.' })),
+  };
+}
+
 /** A remediation round: a small documented fix for every defect (or, `disputed`, no change and a dispute). */
 export function fakeRemediation(prompt: string, scenario: FakeScenario | null): { files: Record<string, string>; output: EngineerRemediationOutput } {
   const handoff = handoffFromPrompt(prompt);
@@ -525,6 +583,14 @@ export const FAKE_USAGE: Record<AgentOutputSchemaId, { usage: Usage; costUsd: st
     usage: { inputTokens: 5600, outputTokens: 1200, cacheReadTokens: 0, cacheWriteTokens: 0 },
     costUsd: '0.016000',
   },
+  'security.release_review': {
+    usage: { inputTokens: 9000, outputTokens: 900, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    costUsd: '0.010000',
+  },
+  'qa.release_verification': {
+    usage: { inputTokens: 9000, outputTokens: 900, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    costUsd: '0.010000',
+  },
 };
 
 /** What the fake does on one call. `usage`/`costUsd` override the fixture accounting. */
@@ -580,8 +646,9 @@ export class FakeTransport implements ModelTransport {
     this.scenarios = options.scenarios ?? {};
   }
 
-  /** The scripted scenario of the task this prompt is for, if any. */
-  scenarioFor(prompt: string): FakeScenario | null {
+  /** The scripted scenario of the task this prompt is for, if any (release reviews: the `release` key). */
+  scenarioFor(prompt: string, schemaId?: string): FakeScenario | null {
+    if (schemaId === 'security.release_review' || schemaId === 'qa.release_verification') return this.scenarios.release ?? null;
     const key = fakeTaskKey(objectiveFromPrompt(prompt));
     return key ? (this.scenarios[key] ?? null) : null;
   }
@@ -604,7 +671,7 @@ export class FakeTransport implements ModelTransport {
       throw new TransportError('model_error', 'The model call failed (fake error).', { detail: 'injected', usage, costUsd });
     }
     let output: unknown;
-    const scenario = this.scenarioFor(request.prompt);
+    const scenario = this.scenarioFor(request.prompt, request.outputSchemaId);
     const corrective = request.prompt.includes('<validation_errors>');
     const editing = request.outputSchemaId === 'engineer.code_change' || request.outputSchemaId === 'engineer.remediation';
     if (editing && (reply.kind === 'fixture' || reply.kind === 'files')) {
@@ -624,6 +691,10 @@ export class FakeTransport implements ModelTransport {
       output = fakeSecurityReview(request.prompt, scenario);
     } else if (request.outputSchemaId === 'qa.review') {
       output = fakeQaReview(request.prompt);
+    } else if (request.outputSchemaId === 'security.release_review') {
+      output = fakeSecurityReleaseReview(request.prompt, scenario);
+    } else if (request.outputSchemaId === 'qa.release_verification') {
+      output = fakeQaReleaseVerification(request.prompt, scenario);
     } else {
       output = FAKE_OUTPUTS[request.outputSchemaId as keyof typeof FAKE_OUTPUTS];
     }
