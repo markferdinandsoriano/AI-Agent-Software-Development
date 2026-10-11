@@ -21,6 +21,18 @@ async function accessibleInBothThemes(page: Page) {
   await switchTheme(page, 'Light');
 }
 
+/** A modal dialog hides the theme toggle: check it in light, close it, switch to dark, reopen and check again. */
+async function dialogAccessibleInBothThemes(page: Page, reopen: () => Promise<void>) {
+  await expectAccessible(page);
+  await page.keyboard.press('Escape');
+  await switchTheme(page, 'Dark');
+  await reopen();
+  await expectAccessible(page);
+  await page.keyboard.press('Escape');
+  await switchTheme(page, 'Light');
+  await reopen();
+}
+
 async function noSidewaysScrollOnPhone(page: Page) {
   await page.setViewportSize({ width: 375, height: 800 });
   expect(await scrollsSideways(page), 'no horizontal scroll at 375 px').toBe(false);
@@ -46,7 +58,7 @@ async function inviteViewer(owner: Page, browser: Browser): Promise<{ context: B
 
 /** The GitHub branches table's row for a branch (its row header starts with the name). */
 function branchRow(page: Page, name: string) {
-  return page.getByRole('table', { name: /^GitHub branches of / }).getByRole('row').filter({ has: page.getByRole('rowheader').filter({ hasText: new RegExp(`^${name.replace('/', '\\/')}`) }) });
+  return page.getByRole('region', { name: /^GitHub branches of / }).getByRole('row').filter({ has: page.getByRole('rowheader').filter({ hasText: new RegExp(`^${name.replace('/', '\\/')}`) }) });
 }
 
 test('connect GitHub, link a repository, create a branch and move the target branch', async ({ page, browser }) => {
@@ -115,7 +127,11 @@ test('connect GitHub, link a repository, create a branch and move the target bra
     await expect(select.getByRole('option', { name: 'release — protected on GitHub by other rules, can’t be used' })).toBeDisabled({ timeout: 30_000 });
     await select.selectOption('main');
     await expect(dialog.getByText('Agents will merge into your default branch')).toBeVisible();
-    await accessibleInBothThemes(page);
+    // Choices and loaded pages are kept while the page stays mounted (ux §4.7), so the reopened dialog is the same.
+    await dialogAccessibleInBothThemes(page, async () => {
+      await page.getByRole('button', { name: 'Link repository…' }).first().click();
+      await expect(dialog.getByText('Agents will merge into your default branch')).toBeVisible();
+    });
     await dialog.getByRole('radio', { name: 'Create a new branch (recommended)' }).check();
 
     await dialog.getByRole('button', { name: 'Link repository' }).click();
@@ -146,7 +162,10 @@ test('connect GitHub, link a repository, create a branch and move the target bra
     await expect(dialog.getByText('task/ is reserved for agents’ branches. Choose another name.')).toBeVisible();
     await dialog.getByLabel(/^Branch name/).fill('feature/x');
     await expect(dialog.getByLabel(/^Branch \*/)).toHaveValue('aico/todo-app');
-    await accessibleInBothThemes(page);
+    await dialogAccessibleInBothThemes(page, async () => {
+      await page.getByRole('button', { name: 'New branch…' }).click();
+      await expect(dialog.getByLabel(/^Branch name/)).toHaveValue('feature/x');
+    });
     await dialog.getByRole('button', { name: 'Create branch' }).click();
     await expect(dialog).toBeHidden({ timeout: 30_000 });
     await expect(page.getByRole('heading', { level: 2, name: 'GitHub branches' })).toBeFocused();
@@ -154,10 +173,13 @@ test('connect GitHub, link a repository, create a branch and move the target bra
   });
 
   await test.step('Set feature/x as the agents’ base: the target moves live', async () => {
-    await branchRow(page, 'feature/x').getByRole('button', { name: 'Set as agent base: feature/x…' }).first().click();
+    await branchRow(page, 'feature/x').getByRole('button', { name: /^Set as agent base\s*:\s*feature\/x/ }).first().click();
     const dialog = page.getByRole('dialog', { name: 'Make feature/x the agents’ target branch?' });
     await expect(dialog.getByRole('button', { name: 'Keep aico/todo-app' })).toBeFocused();
-    await accessibleInBothThemes(page);
+    await dialogAccessibleInBothThemes(page, async () => {
+      await branchRow(page, 'feature/x').getByRole('button', { name: /^Set as agent base\s*:\s*feature\/x/ }).first().click();
+      await expect(dialog).toBeVisible();
+    });
     await dialog.getByRole('button', { name: 'Set as agent base' }).click();
     await expect(dialog).toBeHidden({ timeout: 30_000 });
     // The worker's retarget job protects feature/x; the page follows live and the Target word moves.
