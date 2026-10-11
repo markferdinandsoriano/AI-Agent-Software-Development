@@ -7,8 +7,14 @@ export function uniqueEmail(label: string): string {
   return `${label}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@example.com`;
 }
 
+/** Next streams metadata after the body, so a page can render before its <title> arrives; axe then reads no title. */
+async function waitForTitle(page: Page): Promise<void> {
+  await page.waitForFunction(() => document.title.trim() !== '', undefined, { timeout: 5_000 });
+}
+
 /** Fails on any serious or critical WCAG 2.x A/AA violation on the current page. */
 export async function expectAccessible(page: Page): Promise<void> {
+  await waitForTitle(page);
   // Axe samples computed colours, so a toast or dialog that is still fading in reads as low contrast. Infinite
   // animations (spinners) never finish, so they are skipped on purpose.
   await page.waitForFunction(
@@ -28,6 +34,7 @@ export async function expectAccessible(page: Page): Promise<void> {
 
 /** Same check with axe's default rule set (no tag filter), failing on any violation of the listed rules too. */
 export async function expectNoAxeViolations(page: Page): Promise<void> {
+  await waitForTitle(page);
   const results = await new AxeBuilder({ page }).analyze();
   const blocking = results.violations.filter(
     (v) => v.impact === 'serious' || v.impact === 'critical' || v.id === 'target-size',

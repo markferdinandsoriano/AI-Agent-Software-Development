@@ -62,6 +62,8 @@ export class LiveEventsController {
   private snapshot: LiveSnapshot;
   private failures = 0;
   private everOpened = false;
+  /** The stream opened before any live page subscribed (a page can hydrate after the open): its first one refreshes. */
+  private openedBeforePage = false;
   private dirty = false;
   private running = false;
   private firstRequestAt: number | null = null;
@@ -93,7 +95,10 @@ export class LiveEventsController {
   subscribe(subscriber: LiveSubscriber): () => void {
     this.subscribers.add(subscriber);
     const since = Math.max(this.now() - REPLAY_MS, this.lastRefreshAt);
-    if (this.recent.some((entry) => entry.at > since && subscriber.matches(entry.event))) this.requestRefresh();
+    if (subscriber.poll && this.openedBeforePage) {
+      this.openedBeforePage = false;
+      this.requestRefresh();
+    } else if (this.recent.some((entry) => entry.at > since && subscriber.matches(entry.event))) this.requestRefresh();
     return () => this.subscribers.delete(subscriber);
   }
 
@@ -112,6 +117,7 @@ export class LiveEventsController {
     this.debounceTimer = this.reopenTimer = this.pollTimer = null;
     this.firstRequestAt = null;
     this.recent = [];
+    this.openedBeforePage = false;
   }
 
   handleVisibilityChange(): void {
@@ -176,7 +182,9 @@ export class LiveEventsController {
     this.setSnapshot({ ...this.snapshot, state: 'live' });
     // The first open also refreshes a live page: events between its server render and this open were never received.
     // The nav badge alone (no polling subscriber) skips it, so plain page views cost no extra render.
-    if (reconnect || [...this.subscribers].some((subscriber) => subscriber.poll)) this.requestRefresh();
+    const page = [...this.subscribers].some((subscriber) => subscriber.poll);
+    if (!reconnect) this.openedBeforePage = !page;
+    if (reconnect || page) this.requestRefresh();
   }
 
   private handleError(source: EventSourceLike): void {
