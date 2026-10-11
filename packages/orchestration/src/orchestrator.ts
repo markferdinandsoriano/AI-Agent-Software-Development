@@ -483,13 +483,38 @@ export class Orchestrator {
           await finished({ status: 'succeeded', accepted: true });
           await resolve();
           return 'succeeded';
-        case 'wait':
-          // A step: the run ends, the task waits in line (window, freeze or capacity), the attempt is refunded (REQ-27, REQ-74).
+        case 'wait': {
+          // CR-2 (REQ-50): a reviewer's rate-limit deferral counts like a deferred coding run; after
+          // USAGE_DEFERRAL.maxConsecutiveDeferrals with no completed call, the next one fails retryable so a misclassified
+          // signal cannot requeue the release forever.
+          if (outcome.deferral) {
+            const prior = await jobDeferrals(tx, job.id);
+            if (prior >= USAGE_DEFERRAL.maxConsecutiveDeferrals) {
+              const message = `${MODEL_PROVIDER_LABELS[outcome.deferral.provider]} kept reporting its usage limit as reached; the release run failed so it cannot wait forever.`;
+              const retry = locked !== null && locked.attempts < locked.maxAttempts;
+              // The release no longer waits for the window (the trigger clears waitingProvider with the phase).
+              await tx.release.updateMany({ where: { taskId: task.id, phase: 'waiting_for_usage_window' }, data: { phase: 'reviewing' } });
+              await finishRun({ status: 'failed', failureCategory: 'model_error', failureMessage: message, retryable: true });
+              await finished({ status: 'failed', failureCategory: 'model_error', accepted: false, retry, deferrals: prior });
+              if (retry) {
+                await transitionTask(tx, task.id, 'running', 'queued');
+                await requeueJob(tx, job.id, { delayMs: backoffMs(locked.attempts), lastError: message, deferrals: 'reset' });
+                return 'retry';
+              }
+              await transitionTask(tx, task.id, 'running', 'failed');
+              await finishJob(tx, job.id, 'dead', message);
+              await resolve();
+              return 'failed';
+            }
+          }
+          // A step: the run ends, the task waits in line (window, freeze, capacity or usage window), the attempt is
+          // refunded (REQ-27, REQ-74, REQ-47).
           await finishRun({ status: 'succeeded', failureMessage: outcome.message.slice(0, 500) });
           await transitionTask(tx, task.id, 'running', 'queued');
-          await requeueJob(tx, job.id, { delayMs: outcome.delayMs, refundAttempt: true, lastError: outcome.message });
+          await requeueJob(tx, job.id, { delayMs: outcome.delayMs, refundAttempt: true, lastError: outcome.message, ...(outcome.deferral ? { deferrals: 'increment' as const } : {}) });
           await finished({ status: 'succeeded', accepted: true, outcome: 'waiting' });
           return 'requeued';
+        }
         case 'fix_round':
           await outcome.apply(tx);
           await finishRun({ status: 'succeeded' });

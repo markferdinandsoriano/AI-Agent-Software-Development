@@ -31,6 +31,7 @@ import {
   type ReleasePhase,
   deferralRunAfter,
   MODEL_PROVIDER_LABELS,
+  type ModelProvider,
   providerSupportsWorkspace,
   type ReleasePolicySnapshot,
   releasePolicySnapshotSchema,
@@ -92,7 +93,11 @@ export interface ReleaseOptions {
 /** What the release run asks completion to do. `apply` runs inside the completion transaction. */
 export type ReleaseOutcome =
   | { kind: 'done'; apply?: (tx: Prisma.TransactionClient) => Promise<void>; message: string }
-  | { kind: 'wait'; delayMs: number; message: string }
+  /**
+   * `deferral` (CR-2): the wait comes from a reviewer's rate-limit signal; completion counts it against the REQ-50 cap on
+   * consecutive deferrals, like a deferred coding run. Other waits (capacity, freeze, deploy window) are not deferrals.
+   */
+  | { kind: 'wait'; delayMs: number; message: string; deferral?: { provider: ModelProvider } }
   | { kind: 'fix_round'; apply: (tx: Prisma.TransactionClient) => Promise<void> }
   | { kind: 'approval'; apply: (tx: Prisma.TransactionClient) => Promise<void> }
   | { kind: 'failed'; failure: RunFailure; detail: RunFailureDetail | null; status: 'failed' | 'timed_out' | 'cancelled'; block: 'agent_unavailable' | null };
@@ -325,6 +330,7 @@ export class ReleasePipeline {
           kind: 'wait',
           delayMs: deferralRunAfter(deferral.resetsAt, now).getTime() - now.getTime(),
           message: `The reviews wait for the ${MODEL_PROVIDER_LABELS[deferral.provider]} usage window to reset.`,
+          deferral: { provider: deferral.provider },
         };
       }
     }
