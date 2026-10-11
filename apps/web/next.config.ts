@@ -46,6 +46,10 @@ const nextConfig: NextConfig = {
     // passed through unchanged.
     return [{ source: '/budget', destination: '/usage', permanent: true }];
   },
+  // Metadata never streams. A streamed <title> is keyed per request, so each refresh or server action (a live update,
+  // Pause) unmounts the old one and the document has no title until generateMetadata resolves again (WCAG 2.4.2).
+  // Blocking keeps the old title until the new one is ready, at the cost of the shell waiting for generateMetadata.
+  htmlLimitedBots: /.*/,
   async headers() {
     return [
       {
