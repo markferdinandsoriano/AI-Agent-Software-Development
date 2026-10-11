@@ -4,10 +4,10 @@ import {
   agentOutputMaxBytes,
   type AgentRole,
   findOutputAcceptanceIssues,
+  type ModelProvider,
   type OutputAcceptanceContext,
   outputJsonSchema,
 } from '@aico/shared';
-import { fromMicros, toMicros } from './money.ts';
 import { assemblePrompt, correctivePrompt, systemPromptFor } from './prompt.ts';
 import {
   type AgentRunResult,
@@ -25,9 +25,10 @@ export interface RunAgentTaskInput {
   /** From the pinned configuration version. */
   systemInstructions: string;
   model: string;
+  /** Phase 7: the provider of the pinned configuration (recorded on every call; default `anthropic`). */
+  provider?: ModelProvider;
+  /** The provider's transport (the orchestrator resolves it per call from the provider, REQ-16). */
   transport: ModelTransport;
-  /** Spend cap for the whole run (decimal string); each call gets what earlier calls left. */
-  maxBudgetUsd: string;
   /** Deadline for the whole run, across both calls. */
   timeoutMs: number;
   signal: AbortSignal;
@@ -68,6 +69,8 @@ export type PostValidateResult =
 /** One initial call plus at most one corrective call (ADR 0006, A-3). */
 export const MAX_MODEL_CALLS = 2;
 const PREVIEW_CHARS = 2000;
+/** REQ-57: transport diagnostics kept in a failed call's event (the capture of an unclassified rate-limit signal). */
+const DETAIL_CHARS = 4096;
 const MAX_ISSUES = 20;
 
 /**
@@ -108,6 +111,7 @@ export async function runAgentTask(input: RunAgentTaskInput): Promise<AgentRunRe
 
 async function run(input: RunAgentTaskInput, state: { costUnknown: boolean }): Promise<Omit<AgentRunResult, 'costUnknown'>> {
   const { handoff, transport } = input;
+  const provider: ModelProvider = input.provider ?? 'anthropic';
   const schemaId = handoff.expectedOutput.schemaId;
   const system = systemPromptFor(input.role, input.systemInstructions, schemaId);
   const jsonSchema = outputJsonSchema(schemaId, input.role);
@@ -119,7 +123,6 @@ async function run(input: RunAgentTaskInput, state: { costUnknown: boolean }): P
   const emit = (type: RuntimeEvent['type'], payload: Record<string, unknown>) =>
     events.push({ type, payload: capEventPayload(payload), at: new Date().toISOString() });
 
-  let remainingMicros = toMicros(input.maxBudgetUsd);
   let prompt = assemblePrompt(handoff);
   let lastIssues: string[] = [];
   let lastHookFailure: RunFailure | null = null;
@@ -130,12 +133,11 @@ async function run(input: RunAgentTaskInput, state: { costUnknown: boolean }): P
     if (remaining <= 0) {
       return { status: 'timed_out', failure: { category: 'timeout', message: 'The run timed out.', retryable: true }, calls, events };
     }
-    const maxBudgetUsd = fromMicros(remainingMicros);
     emit('model.call', {
       callIndex,
       transport: transport.name,
+      provider,
       model: input.model,
-      maxBudgetUsd,
       timeoutMs,
       systemSha256: sha256(system),
       prompt: summarizeText(prompt, PREVIEW_CHARS),
@@ -148,7 +150,7 @@ async function run(input: RunAgentTaskInput, state: { costUnknown: boolean }): P
         prompt,
         outputJsonSchema: jsonSchema,
         outputSchemaId: schemaId,
-        maxBudgetUsd,
+        provider,
         timeoutMs,
         signal: input.signal,
         agentRole: input.role,
@@ -157,12 +159,12 @@ async function run(input: RunAgentTaskInput, state: { costUnknown: boolean }): P
       calls.push({
         callIndex,
         transport: transport.name,
+        provider,
         model: input.model,
         usage: result.usage,
         costUsd: result.costUsd,
         costSource: result.costSource,
       });
-      remainingMicros -= toMicros(result.costUsd);
       emit('model.result', {
         callIndex,
         usage: result.usage,
@@ -192,7 +194,7 @@ async function run(input: RunAgentTaskInput, state: { costUnknown: boolean }): P
         if ('fatal' in checked) return { status: checked.status ?? 'failed', failure: checked.failure, calls, events };
         lastHookFailure = checked.failure;
         lastIssues = [];
-        if (remainingMicros <= 0n || callIndex + 1 >= MAX_MODEL_CALLS) break;
+        if (callIndex + 1 >= MAX_MODEL_CALLS) break;
         // Only a run that edits a workspace is told to fix its files; a read-only reviewer corrects its output (S5-4).
         prompt = correctivePrompt(assemblePrompt(handoff), checked.issues, input.workspace && input.workspace.mode !== 'read' ? 'workspace' : 'schema');
         continue;
@@ -200,7 +202,6 @@ async function run(input: RunAgentTaskInput, state: { costUnknown: boolean }): P
       lastIssues = validation.issues;
       lastHookFailure = null;
       emit('output.rejected', { callIndex, schemaId, issues: validation.issues });
-      if (remainingMicros <= 0n) break;
       prompt = correctivePrompt(assemblePrompt(handoff), validation.issues);
     } catch (error) {
       if (!(error instanceof TransportError)) {
@@ -218,35 +219,52 @@ async function run(input: RunAgentTaskInput, state: { costUnknown: boolean }): P
           events,
         };
       }
-      if (error.usage && error.costUsd) {
+      if (error.usage) {
         calls.push({
           callIndex,
           transport: transport.name,
+          provider,
           model: input.model,
           usage: error.usage,
-          costUsd: error.costUsd,
+          costUsd: error.costUsd ?? null,
           costSource: 'transport_reported',
         });
       }
-      // A call stopped mid-flight (abort) reports no usage: its cost is unknowable and is never estimated (A-3);
-      // `--max-budget-usd` bounds it.
-      const costUnknown = error.category === 'aborted' && !(error.usage && error.costUsd);
+      // A call stopped mid-flight (abort) reports no usage: its cost is unknowable and is never estimated (A-3).
+      const costUnknown = error.category === 'aborted' && !error.usage;
       if (costUnknown) state.costUnknown = true;
+      const rateLimit = error.category === 'rate_limited' ? (error.rateLimit ?? { provider, window: null, resetsAt: null, limitType: null }) : null;
       emit('model.result', {
         callIndex,
         durationMs: Date.now() - started,
         // `detail` may hold CLI stderr: operator-only (events and logs). Never expose it through an API route.
-        error: { category: error.category, message: error.message, detail: summarizeText(error.detail ?? '', PREVIEW_CHARS) },
-        ...(error.usage ? { usage: error.usage, costUsd: error.costUsd } : {}),
+        error: { category: error.category, message: error.message, detail: summarizeText(error.detail ?? '', DETAIL_CHARS) },
+        ...(error.usage ? { usage: error.usage, costUsd: error.costUsd ?? null } : {}),
         ...(costUnknown ? { costUnknown: true } : {}),
+        ...(rateLimit
+          ? { rateLimited: true, provider: rateLimit.provider, window: rateLimit.window, resetsAt: rateLimit.resetsAt?.toISOString() ?? null, limitType: rateLimit.limitType }
+          : {}),
       });
+      if (rateLimit) {
+        // REQ-45: never a failure; the orchestrator defers the job to the reset and refunds the attempt.
+        return {
+          status: 'deferred',
+          failure: { category: 'provider_rate_limited', message: error.message, retryable: true },
+          deferral: rateLimit,
+          calls,
+          events,
+        };
+      }
+      if (error.category === 'policy_violation') {
+        return { status: 'failed', failure: { category: 'policy_violation', message: error.message, retryable: false }, calls, events };
+      }
       if (error.category === 'aborted') {
         return { status: 'cancelled', failure: { category: 'model_error', message: error.message, retryable: true }, calls, events };
       }
       if (error.category === 'timeout') {
         return { status: 'timed_out', failure: { category: 'timeout', message: error.message, retryable: true }, calls, events };
       }
-      return { status: 'failed', failure: { category: 'model_error', message: error.message, retryable: true }, calls, events };
+      return { status: 'failed', failure: { category: 'model_error', message: error.message, retryable: error.retryable }, calls, events };
     }
   }
 

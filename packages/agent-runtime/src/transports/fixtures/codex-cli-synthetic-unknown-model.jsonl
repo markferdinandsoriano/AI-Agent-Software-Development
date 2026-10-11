@@ -1,0 +1,5 @@
+{"type":"aico.fixture","synthetic":true,"note":"SYNTHETIC codex exec --json stream (codex-cli 0.154.0 shapes from the Phase 7 analysis, sections 2.4 and 8.5); no real model call was made. Replace with a recorded stream (REQ-58). Times are relative: resets_at is seconds after 2026-10-11T12:00:00Z."}
+{"type":"thread.started","thread_id":"00000000-0000-4000-8000-000000000000"}
+{"type":"turn.started"}
+{"type":"error","message":"The model `gpt-nonexistent` does not exist or you do not have access to it."}
+{"type":"turn.failed","error":{"message":"The model `gpt-nonexistent` does not exist or you do not have access to it."}}

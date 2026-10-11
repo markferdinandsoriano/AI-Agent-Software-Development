@@ -19,7 +19,7 @@ function handoff(schemaId: 'security.release_review' | 'qa.release_verification'
     requiredInputs: inputs,
     expectedOutput: { schemaId, schemaVersion: 1 },
     acceptanceCriteria: [],
-    limits: { maxIterations: 2, timeoutSeconds: 60, maxTokens: null, maxCostUsd: '0.5' },
+    limits: { maxIterations: 2, timeoutSeconds: 60, maxTokens: null },
     idempotencyKey: 'task:t',
   };
 }
@@ -55,7 +55,6 @@ async function call(transport: FakeTransport, schemaId: 'security.release_review
     prompt: assemblePrompt(handoff(schemaId, data)),
     outputJsonSchema: {},
     outputSchemaId: schemaId,
-    maxBudgetUsd: '0.5',
     timeoutMs: 1000,
     signal: new AbortController().signal,
     workspace: { dir: '/tmp/rv', mode: 'read' },

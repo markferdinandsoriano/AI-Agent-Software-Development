@@ -11,7 +11,9 @@ import {
   type EngineeringLeadTechnicalPlanOutput,
   isDocumentationPath,
   isTestPath,
+  type ModelProvider,
   type ProductManagerBacklogOutput,
+  providerSupportsWorkspace,
   type QaReleaseVerificationOutput,
   type QaReviewOutput,
   type QaTestPlanOutput,
@@ -19,7 +21,15 @@ import {
   type SecurityReviewOutput,
   type UiUxDesignSpecOutput,
 } from '@aico/shared';
-import { TransportError, type GenerateRequest, type GenerateResult, type ModelTransport, type Usage } from '../types.ts';
+import {
+  TransportError,
+  type GenerateRequest,
+  type GenerateResult,
+  type ModelTransport,
+  type Usage,
+  type WindowObservation,
+  type WindowSink,
+} from '../types.ts';
 
 /**
  * Deterministic outputs for tests and e2e. Costs are fake (transport `fake`) and must never be shown as real.
@@ -593,6 +603,43 @@ export const FAKE_USAGE: Record<AgentOutputSchemaId, { usage: Usage; costUsd: st
   },
 };
 
+/**
+ * Phase 7 test knobs (REQ-30, WORKER_FAKE_USAGE; refused in production): per provider, what the fake reports.
+ * `exhausted`: every call succeeds and reports the 5-hour window at 100% (so the provider waits until the reset).
+ * `rate_limited`: every call fails with the provider's rate-limit signal. `rate_limited_once`: only the first call does.
+ * `resetSeconds`: how far ahead the reported reset is (default 7,200 s).
+ */
+export const FAKE_USAGE_MODES = ['normal', 'exhausted', 'rate_limited', 'rate_limited_once'] as const;
+export type FakeUsageMode = (typeof FAKE_USAGE_MODES)[number];
+export interface FakeUsageScript {
+  mode: FakeUsageMode;
+  resetSeconds?: number;
+}
+
+/** `openai:exhausted,anthropic:rate_limited_once:90` → per-provider scripts; unknown providers or modes are refused. */
+export function parseFakeUsage(spec: string): Partial<Record<ModelProvider, FakeUsageScript>> {
+  const out: Partial<Record<ModelProvider, FakeUsageScript>> = {};
+  for (const part of spec.split(',').map((p) => p.trim()).filter(Boolean)) {
+    const [provider, mode, seconds] = part.split(':');
+    if ((provider !== 'anthropic' && provider !== 'openai') || !mode || !(FAKE_USAGE_MODES as readonly string[]).includes(mode)) {
+      throw new Error(`Unknown fake usage script "${part}".`);
+    }
+    const resetSeconds = seconds === undefined ? undefined : Number(seconds);
+    if (resetSeconds !== undefined && (!Number.isInteger(resetSeconds) || resetSeconds < 1 || resetSeconds > 8 * 24 * 3600)) {
+      throw new Error(`Invalid reset seconds in fake usage script "${part}".`);
+    }
+    out[provider] = { mode: mode as FakeUsageMode, ...(resetSeconds !== undefined ? { resetSeconds } : {}) };
+  }
+  return out;
+}
+
+/** The windows the fake reports by default (the values of the recorded fixtures: Claude 10% / 12%, Codex 17% / 9%). */
+const FAKE_WINDOWS: Record<ModelProvider, { five_hour: number; seven_day: number; status: string | null }> = {
+  anthropic: { five_hour: 0.1, seven_day: 0.12, status: 'allowed' },
+  openai: { five_hour: 0.17, seven_day: 0.09, status: null },
+};
+const FAKE_CLI_VERSION: Record<ModelProvider, string> = { anthropic: 'fake-claude', openai: 'fake-codex' };
+
 /** What the fake does on one call. `usage`/`costUsd` override the fixture accounting. */
 export type FakeReply = (
   | { kind: 'fixture' }
@@ -600,12 +647,14 @@ export type FakeReply = (
   | { kind: 'invalid' }
   | { kind: 'error' }
   | { kind: 'timeout' }
+  /** Phase 7: the provider's rate-limit signal (default: the 5-hour window, resetting in 2 hours). */
+  | { kind: 'rate_limited'; window?: 'five_hour' | 'seven_day' | null; resetsAt?: Date | null }
   /**
    * Coding calls (test knobs): write these files into the workspace (null deletes), then return `output` (default: the
    * code-change fixture). Lets tests script protected paths, empty diffs, conflicts and failing tests.
    */
   | { kind: 'files'; files: Record<string, string | null>; output?: unknown }
-) & { usage?: Usage; costUsd?: string; permissionDenials?: { count: number; tools: string[] } };
+) & { usage?: Usage; costUsd?: string | null; permissionDenials?: { count: number; tools: string[] } };
 
 export type FakeResponder = (request: GenerateRequest, callIndex: number) => FakeReply;
 
@@ -616,6 +665,10 @@ export interface FakeTransportOptions {
   delayMs?: number;
   /** Phase 5 scripted behaviours per fake task key (WORKER_FAKE_SCENARIOS). */
   scenarios?: Record<string, FakeScenario>;
+  /** Phase 7: receives each call's window snapshot for its provider (REQ-30). */
+  onWindows?: WindowSink;
+  /** Phase 7: per-provider window behaviour (WORKER_FAKE_USAGE). */
+  usage?: Partial<Record<ModelProvider, FakeUsageScript>>;
 }
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -639,11 +692,57 @@ export class FakeTransport implements ModelTransport {
   private readonly respond: FakeResponder;
   private readonly delayMs: number;
   private readonly scenarios: Record<string, FakeScenario>;
+  private readonly onWindows: WindowSink | undefined;
+  private readonly usageScripts: Partial<Record<ModelProvider, FakeUsageScript>>;
+  private readonly callsByProvider: Record<ModelProvider, number> = { anthropic: 0, openai: 0 };
 
   constructor(options: FakeTransportOptions = {}) {
     this.respond = options.respond ?? (() => ({ kind: 'fixture' }));
     this.delayMs = options.delayMs ?? 0;
     this.scenarios = options.scenarios ?? {};
+    this.onWindows = options.onWindows;
+    this.usageScripts = options.usage ?? {};
+  }
+
+  /** The window snapshot of one call (like the real CLIs, observed with every call). */
+  private snapshot(provider: ModelProvider, exhausted: boolean, limited: boolean, resetsAt: Date): WindowObservation[] {
+    const now = new Date();
+    const base = FAKE_WINDOWS[provider];
+    const weekly = new Date(now.getTime() + 3 * 24 * 3_600_000);
+    return [
+      {
+        provider,
+        window: 'five_hour',
+        utilization: exhausted ? 1 : base.five_hour,
+        resetsAt,
+        status: limited ? (provider === 'anthropic' ? 'rejected' : null) : base.status,
+        limited,
+        limitType: null,
+        source: limited ? 'error' : 'event',
+        observedAt: now,
+        cliVersion: FAKE_CLI_VERSION[provider],
+      },
+      {
+        provider,
+        window: 'seven_day',
+        utilization: base.seven_day,
+        resetsAt: weekly,
+        status: base.status,
+        limited: false,
+        limitType: null,
+        source: 'event',
+        observedAt: now,
+        cliVersion: FAKE_CLI_VERSION[provider],
+      },
+    ];
+  }
+
+  private emit(observations: WindowObservation[]): void {
+    try {
+      this.onWindows?.(observations);
+    } catch {
+      // Never fails the call.
+    }
   }
 
   /** The scripted scenario of the task this prompt is for, if any (release reviews: the `release` key). */
@@ -657,10 +756,30 @@ export class FakeTransport implements ModelTransport {
     const callIndex = this.requests.length;
     this.requests.push(request);
     if (request.signal.aborted) throw new TransportError('aborted', 'The run was stopped before the model call.');
+    const provider: ModelProvider = request.provider ?? 'anthropic';
+    // Like the real codex-cli transport (A-1): no workspace mode on a provider without one; nothing is "spawned".
+    if (request.workspace && !providerSupportsWorkspace(provider, request.workspace.mode ?? 'edit')) {
+      throw new TransportError('policy_violation', 'This provider cannot be given a workspace yet (fake).');
+    }
+    const providerCall = this.callsByProvider[provider]++;
     const reply = this.respond(request, callIndex);
     const accounting = FAKE_USAGE[request.outputSchemaId];
     const usage = reply.usage ?? accounting.usage;
-    const costUsd = reply.costUsd ?? accounting.costUsd;
+    // Codex reports no cost (null, never 0).
+    const costUsd = reply.costUsd !== undefined ? reply.costUsd : provider === 'openai' ? null : accounting.costUsd;
+    const script = this.usageScripts[provider] ?? { mode: 'normal' as const };
+    const resetsAt = new Date(Date.now() + (script.resetSeconds ?? 7_200) * 1000);
+    const scriptedLimit = script.mode === 'rate_limited' || (script.mode === 'rate_limited_once' && providerCall === 0);
+    if (reply.kind === 'rate_limited' || scriptedLimit) {
+      const window = reply.kind === 'rate_limited' ? (reply.window === undefined ? 'five_hour' : reply.window) : 'five_hour';
+      const reset = reply.kind === 'rate_limited' ? (reply.resetsAt === undefined ? resetsAt : reply.resetsAt) : resetsAt;
+      if (window && reset) this.emit(this.snapshot(provider, true, true, reset));
+      await sleep(this.delayMs, request.signal);
+      throw new TransportError('rate_limited', `${provider === 'openai' ? 'Codex' : 'Claude'} reported its usage limit as reached (fake).`, {
+        rateLimit: { provider, window, resetsAt: reset, limitType: null },
+      });
+    }
+    this.emit(this.snapshot(provider, script.mode === 'exhausted', false, resetsAt));
 
     if (reply.kind === 'timeout') {
       await sleep(request.timeoutMs, request.signal);
