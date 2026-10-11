@@ -17,7 +17,7 @@ An Owner or Admin opens **MCP Servers** in the sidebar, adds a remote MCP server
 1. A stored MCP secret (bearer token, OAuth access/refresh token, OAuth client secret) never appears in an API response, log line, audit metadata, agent prompt, job payload, SSE event or error message; tests assert on each surface. The web only ever sees `hasSecret` and `secretLast4`.
 2. The API makes **no outbound network call** for this feature; all MCP traffic (OAuth discovery and exchange included) happens in the worker. `apps/api` never imports `@aico/mcp-client` (ESLint `no-restricted-imports` + `import-boundary.test.ts`).
 3. Org isolation and roles: no route reads or changes another organization's connections, boards, items or imports (another org's ids → 404); Viewer and Member get 403 on every mutation (integration tests on real PostgreSQL).
-4. Outbound safety: the worker connects only to `https:` URLs (plus `http://localhost`/`127.0.0.1` when `NODE_ENV=development`), refuses hosts resolving to private, loopback, link-local or multicast addresses otherwise (checked after DNS resolution, on every connection), does not follow redirects across origins, and caps time and response size.
+4. Outbound safety: the worker connects only to `https:` URLs (plus loopback when `WORKER_MCP_ALLOW_LOOPBACK=true`, which the worker refuses under `NODE_ENV=production`; used by development and e2e), refuses hosts resolving to private, loopback, link-local or multicast addresses otherwise (checked after DNS resolution, on every connection), does not follow redirects across origins, and caps time and response size.
 5. An import creates exactly one project (idempotency key), with a deterministic brief in which external ticket text is quoted as data, and with a provenance record that survives deleting the connection or re-syncing the board.
 6. Adapters call read-only tools only; adding an unknown server works (status *Connected*, provider *Tools only*) but offers no import.
 7. The full flow passes in Playwright against an in-repo fake MCP server (bearer and OAuth); one recorded manual run imports from a real ClickUp board through the hosted ClickUp MCP server.
@@ -67,7 +67,9 @@ model McpConnection {
   /// OAuth: discovered metadata and registered client (no secrets; the client secret lives in the ciphertext).
   oauthMetadata     Json?
   oauthClientId     String?
-  /// Pending authorization: sha256(state), PKCE verifier encrypted inside the secret blob, expiry, initiating user.
+  /// Pending authorization: sha256(state), expiry, initiating user. The state, PKCE verifier and any pre-registered
+  /// client secret are sealed in `pending*` (same scheme as `secret*`); the callback's code in `oauthCode*`. Both are
+  /// erased by the exchange job.
   oauthStateHash    String?
   oauthStateExpiresAt DateTime?         @db.Timestamptz(3)
   oauthStartedById  String?             @db.Uuid
@@ -219,6 +221,7 @@ Module `apps/api/src/modules/integrations/` (routes, service, mappers), contract
 | `GET /external-boards?connectionId` | member | boards of one connection |
 | `POST /external-boards/:id/sync` | ADMIN | enqueue `board_sync` |
 | `GET /external-boards/:id/items?q&status&includeRemoved&cursor` | member | 50 per page, `(externalUpdatedAt desc, id)` cursor, `q` matches title/key (ILIKE on capped columns), plus distinct statuses for the filter |
+| `POST /imports/preview` | ADMIN | same body, returns `{brief, bytes, tooLarge}`; no writes |
 | `POST /imports` | ADMIN | `{boardId, itemIds (1–50, unique), projectName, note? (≤ 4,000)}` + `Idempotency-Key` header (required) → 201 project detail; repeated key returns the same project (200) |
 
 The OAuth redirect URI is `${WEB_ORIGIN}/mcp/oauth/callback` (a web route handler that forwards to the API with the session, like other server actions), so the external authorization server only ever sees the web origin.
