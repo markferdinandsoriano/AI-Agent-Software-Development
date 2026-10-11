@@ -6,7 +6,9 @@
 // which also defeats DNS rebinding (S6-2, S6-12). It strips the platform's session cookie from requests and drops
 // Set-Cookie headers that name it or carry a Domain attribute (cookie tossing). Client-supplied forwarding headers
 // (`Forwarded`, `X-Forwarded-*`, `X-Real-IP`) are dropped and the edge sets X-Forwarded-Host/-Proto/-For from what it
-// knows, so the release never trusts a client's claim about its origin, scheme or address. It never logs requests or bodies and
+// knows, so the release never trusts a client's claim about its origin, scheme or address. The request target is forwarded
+// in origin-form only: an absolute-form target (`GET http://<host>:<port>/p`) is reduced to its path and query, and is
+// refused with 421 when its authority is not this edge's own; any other form (`*`, authority-form, CONNECT) is a 400. It never logs requests or bodies and
 // never follows redirects. Its configuration (config.json) is read once at start; the worker recreates the edge when it
 // changes (S6-6).
 import { readFileSync } from 'node:fs';
@@ -92,6 +94,22 @@ function readUpstream() {
   }
 }
 
+const ABSOLUTE_FORM = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/([^/?#]*)([/?][^#]*)?$/;
+
+/**
+ * The origin-form target (path and query) to forward, or the status to refuse with: 400 for a target that is neither
+ * origin-form nor absolute-form, 421 for an absolute-form target that is not `http://<this edge's host:port>`.
+ */
+function originFormTarget(url) {
+  const target = String(url ?? '');
+  if (target.startsWith('/')) return { path: target };
+  const match = ABSOLUTE_FORM.exec(target);
+  if (!match) return { status: 400 };
+  if (match[1].toLowerCase() !== 'http' || match[2].toLowerCase() !== ALLOWED_HOST) return { status: 421 };
+  const rest = match[3] ?? '';
+  return { path: rest.startsWith('/') ? rest : `/${rest}` };
+}
+
 function fail(res, status, message) {
   if (res.writableEnded) return;
   if (res.headersSent) {
@@ -105,6 +123,12 @@ function fail(res, status, message) {
 const server = http.createServer({ maxHeaderSize: MAX_HEADER_BYTES, requestTimeout: 60_000 }, (req, res) => {
   if (ALLOWED_HOST === null || String(req.headers.host ?? '').trim().toLowerCase() !== ALLOWED_HOST) {
     fail(res, 421, 'Misdirected request.');
+    req.resume();
+    return;
+  }
+  const target = originFormTarget(req.url);
+  if (target.status) {
+    fail(res, target.status, target.status === 421 ? 'Misdirected request.' : 'Bad request target.');
     req.resume();
     return;
   }
@@ -131,7 +155,7 @@ const server = http.createServer({ maxHeaderSize: MAX_HEADER_BYTES, requestTimeo
     if (cookie) headers.cookie = cookie;
   }
   let finished = false;
-  const proxied = http.request({ host: upstream.host, port: upstream.port, method: req.method, path: req.url, headers, timeout: UPSTREAM_TIMEOUT_MS }, (up) => {
+  const proxied = http.request({ host: upstream.host, port: upstream.port, method: req.method, path: target.path, headers, timeout: UPSTREAM_TIMEOUT_MS }, (up) => {
     const out = {};
     for (const [key, value] of Object.entries(up.headers)) {
       if (HOP_BY_HOP.has(key)) continue;
@@ -167,6 +191,11 @@ const server = http.createServer({ maxHeaderSize: MAX_HEADER_BYTES, requestTimeo
     proxied.write(chunk);
   });
   req.on('end', () => proxied.end());
+});
+
+// CONNECT (authority-form) is never proxied: answer 400 and close.
+server.on('connect', (_req, socket) => {
+  socket.end('HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 20\r\nconnection: close\r\n\r\nBad request target.\n');
 });
 
 server.listen(PORT, '0.0.0.0');

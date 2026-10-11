@@ -141,6 +141,49 @@ describe('edge.mjs (REQ-40, REQ-41, AC-20)', () => {
     expect((await request(edge, {})).status).toBe(503);
   });
 
+  it('forwards origin-form targets only: absolute-form is reduced to path and query, other authorities get 421, other forms 400 (QA-2)', async () => {
+    const dir = path.join(scratch, 'edge-target');
+    mkdirSync(dir);
+    const edgePort = await freePort();
+    const host = `${HOSTNAME}:${edgePort}`;
+    writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ cookieNames: ['aico_session'], hostname: HOSTNAME, port: edgePort }));
+    const paths: string[] = [];
+    const app = await upstream((req, res) => {
+      paths.push(req.url ?? '');
+      res.end('ok');
+    });
+    writeFileSync(path.join(dir, 'upstream'), `127.0.0.1:${app}\n`);
+    const edge = await startScript('edge.mjs', { AICO_EDGE_DIR: dir }, edgePort);
+    /** One raw request line (the client libraries normalise targets), answered by status code; 0 when the edge closed without one. */
+    const raw = (requestLine: string) =>
+      new Promise<number>((resolve) => {
+        let data = '';
+        const socket = net.connect(edge, '127.0.0.1', () => socket.write(`${requestLine}\r\nHost: ${host}\r\nConnection: close\r\n\r\n`));
+        socket.on('data', (chunk: Buffer) => (data += chunk.toString('latin1')));
+        socket.on('error', () => undefined);
+        socket.on('close', () => resolve(Number(/^HTTP\/1\.1 (\d{3})/.exec(data)?.[1] ?? 0)));
+      });
+
+    expect(await raw('GET /p?q=1 HTTP/1.1')).toBe(200);
+    expect(paths.at(-1)).toBe('/p?q=1');
+    expect(await raw(`GET http://${host}/a/b?c=d HTTP/1.1`)).toBe(200);
+    expect(paths.at(-1)).toBe('/a/b?c=d');
+    expect(await raw(`GET http://${HOSTNAME.toUpperCase()}:${edgePort}?x=1 HTTP/1.1`)).toBe(200);
+    expect(paths.at(-1)).toBe('/?x=1');
+    expect(await raw(`GET http://${host} HTTP/1.1`)).toBe(200);
+    expect(paths.at(-1)).toBe('/');
+    const forwarded = paths.length;
+    for (const line of ['GET http://evil.example/p HTTP/1.1', `GET http://evil.example:${edgePort}/p HTTP/1.1`, `GET http://${HOSTNAME}/p HTTP/1.1`, `GET https://${host}/p HTTP/1.1`, `GET http://user@${host}/p HTTP/1.1`]) {
+      expect(await raw(line), line).toBe(421);
+    }
+    for (const line of ['OPTIONS * HTTP/1.1', `GET ${host} HTTP/1.1`, `CONNECT ${host} HTTP/1.1`, 'CONNECT evil.example:443 HTTP/1.1']) {
+      const status = await raw(line);
+      // Node's parser may refuse a malformed target itself (400); never forwarded either way.
+      expect(status, line).toBe(400);
+    }
+    expect(paths).toHaveLength(forwarded);
+  });
+
   it('drops client forwarding headers and sets X-Forwarded-Host, -Proto and -For from what the edge knows', async () => {
     const dir = path.join(scratch, 'edge-forwarded');
     mkdirSync(dir);
