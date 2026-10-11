@@ -42,17 +42,26 @@ export async function runArtifactsGc(options: {
       // PullRequestReview rows `review/*.json` and DependencyAudit rows `audit/*.json` (Phase 5, REQ-6, A-28).
       isReferenced: async (keys) => {
         const list = [...keys];
-        const [artifacts, logs, reviews, audits] = await Promise.all([
+        // Phase 6 (REQ-11): ReleaseReview, ReleaseReport, Release manifests and Deployment logs.
+        const [artifacts, logs, reviews, audits, releaseReviews, releaseReports, manifests, deploymentLogs] = await Promise.all([
           options.prisma.artifact.findMany({ where: { storageKey: { in: list } }, select: { storageKey: true } }),
           options.prisma.checkRun.findMany({ where: { logKey: { in: list } }, select: { logKey: true } }),
           options.prisma.pullRequestReview.findMany({ where: { documentKey: { in: list } }, select: { documentKey: true } }),
           options.prisma.dependencyAudit.findMany({ where: { logKey: { in: list } }, select: { logKey: true } }),
+          options.prisma.releaseReview.findMany({ where: { documentKey: { in: list } }, select: { documentKey: true } }),
+          options.prisma.releaseReport.findMany({ where: { documentKey: { in: list } }, select: { documentKey: true } }),
+          options.prisma.release.findMany({ where: { manifestKey: { in: list } }, select: { manifestKey: true } }),
+          options.prisma.deployment.findMany({ where: { logKey: { in: list } }, select: { logKey: true } }),
         ]);
         return new Set([
           ...artifacts.map((row) => row.storageKey),
           ...logs.map((row) => row.logKey),
           ...reviews.flatMap((row) => (row.documentKey ? [row.documentKey] : [])),
           ...audits.map((row) => row.logKey),
+          ...releaseReviews.flatMap((row) => (row.documentKey ? [row.documentKey] : [])),
+          ...releaseReports.map((row) => row.documentKey),
+          ...manifests.flatMap((row) => (row.manifestKey ? [row.manifestKey] : [])),
+          ...deploymentLogs.flatMap((row) => (row.logKey ? [row.logKey] : [])),
         ]);
       },
     });

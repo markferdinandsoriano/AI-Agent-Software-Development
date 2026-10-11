@@ -87,9 +87,13 @@ const UUID_PATTERN = new RegExp(`^${UUID}$`);
  * review document) and `audit/<id>.json` (DependencyAudit rows: the capped `npm audit` report, A-28).
  */
 const KEY_PATTERN = new RegExp(
-  `^org/${UUID}/project/${UUID}/(?:artifact/${UUID}\\.json|check-log/${UUID}\\.log|review/${UUID}\\.json|audit/${UUID}\\.json)$`,
+  `^org/${UUID}/project/${UUID}/(?:artifact/${UUID}\\.json|check-log/${UUID}\\.log|review/${UUID}\\.json|audit/${UUID}\\.json` +
+    // Phase 6 (A-8): release reviews, release reports, release image manifests and deployment logs.
+    `|release-review/${UUID}\\.json|release-report/${UUID}\\.json|release-manifest/${UUID}\\.json|deployment-log/${UUID}\\.log)$`,
 );
-const TEMP_PATTERN = new RegExp(`^org/${UUID}/project/${UUID}/(?:artifact|check-log|review|audit)/\\.tmp-${UUID}$`);
+const TEMP_PATTERN = new RegExp(
+  `^org/${UUID}/project/${UUID}/(?:artifact|check-log|review|audit|release-review|release-report|release-manifest|deployment-log)/\\.tmp-${UUID}$`,
+);
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
 
 export function sha256Hex(bytes: Uint8Array): string {
@@ -129,6 +133,16 @@ export function reviewStorageKey(ids: { organizationId: string; projectId: strin
     if (!UUID_PATTERN.test(value)) throw new ArtifactStoreError('invalid_key', 'Review keys are built from lowercase uuids only.');
   }
   return `org/${ids.organizationId}/project/${ids.projectId}/review/${ids.reviewId}.json`;
+}
+
+/** Phase 6 (A-8) key families, each `org/<orgId>/project/<projectId>/<family>/<id>.<ext>`, from lowercase uuids only. */
+export type Phase6KeyFamily = 'release-review' | 'release-report' | 'release-manifest' | 'deployment-log';
+
+export function phase6StorageKey(family: Phase6KeyFamily, ids: { organizationId: string; projectId: string; id: string }): string {
+  for (const value of [ids.organizationId, ids.projectId, ids.id]) {
+    if (!UUID_PATTERN.test(value)) throw new ArtifactStoreError('invalid_key', 'Store keys are built from lowercase uuids only.');
+  }
+  return `org/${ids.organizationId}/project/${ids.projectId}/${family}/${ids.id}.${family === 'deployment-log' ? 'log' : 'json'}`;
 }
 
 /** `org/<orgId>/project/<projectId>/audit/<auditId>.json` (Phase 5, A-28), from lowercase uuids only. */
