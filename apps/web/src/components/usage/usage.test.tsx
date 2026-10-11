@@ -1,5 +1,5 @@
 import { render, screen, within } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SubscriptionCard as CardData, UsageSubscriptionsResponse, UsageTotals, UsageWindowView } from '@aico/shared';
 import { cardState } from '@/lib/usage/format';
 import { BreakdownTable } from './breakdown-table';
@@ -10,6 +10,14 @@ vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 
 const NOW = '2026-10-11T13:12:00.000Z';
 const now = new Date(NOW);
+// LocalReset reads the real clock (and the zone, fixed to Asia/Manila in vitest.config.ts): freeze it at NOW, so the
+// reader's day is Sunday 11 October (21:12 in Manila) whatever the host's date.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date(NOW) });
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
 const view = (window: 'five_hour' | 'seven_day', utilization: number, resetsAt: string, overrides: Partial<UsageWindowView> = {}): UsageWindowView => ({
   window,
   utilization,
@@ -71,13 +79,21 @@ describe('SubscriptionCard (Phase 7 ux §3.3, §3.5)', () => {
     expect(within(card).getByText('Limit reached')).toBeInTheDocument();
     expect(within(card).getAllByRole('definition')[0]).toHaveTextContent('100% used · limit reached · resets 14:00 UTC');
     expect(bars(container)[0]?.style.width).toBe('100%');
-    // The local part " (… your time)" follows the UTC reset once hydrated.
-    expect(within(card).getByRole('note')).toHaveTextContent(/^Warning:New runs on Codex wait until 14:00 UTC( \(\d\d:\d\d your time\))?\. /);
+    // The local part follows the UTC reset once hydrated; the reset is on the reader's current day, so no weekday.
+    expect(within(card).getByRole('note')).toHaveTextContent(/^Warning:New runs on Codex wait until 14:00 UTC \(22:00 your time\)\. /);
     expect(within(card).getByRole('note')).toHaveTextContent(
       'Queued tasks start on their own after the reset: nothing fails and no attempts are used. The platform doesn’t use paid extra usage, such as Claude overage or Codex credits. Runs on Claude continue.',
     );
     expect(card).not.toHaveTextContent('Provider status');
     expect(card).toHaveTextContent('Reported by Codex CLI 0.154.0');
+  });
+
+  it('names the local weekday when the reset falls on another local day than the reader’s', () => {
+    // 17:00 UTC on Sunday is 01:00 on Monday in Manila; the reader's day (frozen) is still Sunday there.
+    const card = { ...codexExhausted(), exhaustedUntil: '2026-10-11T17:00:00.000Z' };
+    card.windows = { five_hour: view('five_hour', 1, '2026-10-11T17:00:00.000Z', { status: null }), seven_day: null };
+    renderCard(card, ['anthropic']);
+    expect(screen.getByRole('note')).toHaveTextContent(/^Warning:New runs on Codex wait until 17:00 UTC \(Mon 01:00 your time\)\. /);
   });
 
   it('caps the bar at 100% while the text shows the real overage, and names a model-scoped limit', () => {
