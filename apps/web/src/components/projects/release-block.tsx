@@ -5,7 +5,7 @@ import { Badge } from '@aico/ui';
 import { Dot } from '@/components/quality/parts';
 import { releaseStatusWord, releaseVerdictBadge } from '@/lib/releases/format';
 import { environmentStatusBadge, environmentWord } from '@/lib/environments/format';
-import { formatUsd, sumUsd, taskAnchorId } from '@/lib/projects/format';
+import { apiEquivalentLine, runCostItems, taskAnchorId } from '@/lib/projects/format';
 import { fixRounds, releaseStatusLine } from '@/lib/projects/release-block';
 import type { PhaseContext } from '@/lib/releases/format';
 import { retryView } from '@/lib/projects/retry';
@@ -59,7 +59,7 @@ export function ReleaseBlock({
   const rounds = fixRounds([...fixes]);
   const [newest, ...older] = rounds;
   const dependenciesSucceeded = engineering.every((t) => t.status === 'succeeded');
-  const cost = runs.length > 0 ? sumUsd(runs.flatMap((run) => [run.costUsd, run.reviewCostUsd])) : null;
+  const cost = apiEquivalentLine(runCostItems(runs));
   const retry = retryView(task, ctx.projectStatus, ctx.manage, dependenciesSucceeded);
   return (
     <article
@@ -87,7 +87,7 @@ export function ReleaseBlock({
         {cost ? (
           <>
             <Dot />
-            <span className="tabular-nums">Cost {formatUsd(cost)}</span>
+            <span className="tabular-nums">{cost}</span>
           </>
         ) : null}
       </p>

@@ -5,6 +5,7 @@ import { NewProjectForm } from '@/components/projects/new-project-form';
 import { ReadinessNotes } from '@/components/projects/readiness-notes';
 import { ApiErrorState } from '@/components/states/api-error-state';
 import { PageHeader } from '@/components/states/page-header';
+import { getUsageSubscriptions } from '@/lib/data/live-pages';
 import { loadAllAgents } from '@/lib/data/organization';
 import { canManage, getActiveRole } from '@/lib/permissions';
 import { getMe } from '@/lib/session';
@@ -31,11 +32,12 @@ export default async function NewProjectPage() {
       </>
     );
   }
-  const agents = await loadAllAgents();
+  // Only Owners and Admins reach this point, so the windows may be read (the CEO's wait, Phase 7 ux §8.18).
+  const [agents, subscriptions] = await Promise.all([loadAllAgents(), getUsageSubscriptions()]);
   return (
     <div className="max-w-3xl">
       <PageHeader title={TITLE} description="Write a brief. The CEO agent plans the work; your Business Analyst, Product Manager and Engineering Team Lead write the requirements, backlog and technical plan; then UI/UX, frontend and backend agents build it." />
-      <ReadinessNotes agents={agents.ok ? agents.data.agents : null} />
+      <ReadinessNotes agents={agents.ok ? agents.data.agents : null} subscriptions={subscriptions.ok ? subscriptions.data : null} />
       <Card>
         <CardContent className="pt-5">
           <NewProjectForm />

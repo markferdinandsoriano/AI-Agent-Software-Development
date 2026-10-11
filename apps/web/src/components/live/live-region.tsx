@@ -6,17 +6,17 @@ import {
   type ApprovalsSnapshot,
   type ArtifactsSnapshot,
   type BoardSnapshot,
-  type BudgetSnapshot,
   type ConversationsSnapshot,
   type DefectSnapshot,
   type DefectsSnapshot,
+  type UsageSnapshot,
   describeActivityChanges,
   describeDefectChanges,
   describeDefectListChanges,
   describeApprovalChanges,
   describeArtifactChanges,
   describeBoardChanges,
-  describeBudgetChanges,
+  describeUsageChanges,
   describeHandoffChanges,
 } from '@/lib/live/announcements';
 import {
@@ -61,7 +61,7 @@ export type LiveRegionProps = Reset &
     | { scope: 'tasks'; snapshot: BoardSnapshot | null }
     | { scope: 'activity'; snapshot: ActivitySnapshot | null }
     | { scope: 'approvals'; snapshot: ApprovalsSnapshot | null }
-    | { scope: 'budget'; snapshot: BudgetSnapshot | null }
+    | { scope: 'usage'; snapshot: UsageSnapshot | null }
     | { scope: 'artifacts'; snapshot: ArtifactsSnapshot | null }
     | { scope: 'conversations'; projectId: string | undefined; snapshot: ConversationsSnapshot | null }
     | { scope: 'repositories'; snapshot: RepositoryListSnapshot | null }
@@ -86,8 +86,8 @@ function describe(props: LiveRegionProps, previous: unknown): string {
       return describeActivityChanges(previous as ActivitySnapshot, props.snapshot);
     case 'approvals':
       return describeApprovalChanges(previous as ApprovalsSnapshot, props.snapshot);
-    case 'budget':
-      return describeBudgetChanges(previous as BudgetSnapshot, props.snapshot);
+    case 'usage':
+      return describeUsageChanges(previous as UsageSnapshot, props.snapshot);
     case 'artifacts':
       return describeArtifactChanges(previous as ArtifactsSnapshot, props.snapshot);
     case 'conversations':

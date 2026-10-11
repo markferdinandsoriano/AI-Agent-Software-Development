@@ -1,21 +1,27 @@
 import Link from 'next/link';
+import type { UsageSubscriptionsResponse } from '@aico/shared';
 import { Card, CardContent, CardHeader, CardTitle } from '@aico/ui';
-import { formatUsd } from '@/lib/projects/format';
+import { formatTokens } from '@/lib/projects/format';
+import { subscriptionLine } from '@/lib/usage/format';
 
 const UNAVAILABLE = 'Not available right now.';
 const LINK = 'w-fit py-1 text-sm underline underline-offset-4';
 
 /**
- * The overview's "Agent execution" snapshot (ux spec §7.3): today's spend against the organization limit and the
- * plans waiting for approval, from the usage and approvals endpoints. It does not live-update (U-8).
+ * The overview's "Agent execution" snapshot (Phase 7 ux §6): runs started today, the AI subscriptions in one line per
+ * provider (Owners and Admins only: `subscriptions` is undefined for a Viewer, null when the request failed), and the
+ * decisions waiting for approval. It does not live-update (U-8).
  */
 export function AgentExecutionPanel({
-  spend,
+  runsToday,
+  subscriptions,
   pendingApprovals,
 }: {
-  spend: { spentTodayUsd: string; limitUsd: string | null } | null;
+  runsToday: number | null;
+  subscriptions?: UsageSubscriptionsResponse | null;
   pendingApprovals: number | null;
 }) {
+  const now = subscriptions ? new Date(subscriptions.now) : null;
   return (
     <Card aria-labelledby="agent-execution-heading">
       <CardHeader>
@@ -26,18 +32,30 @@ export function AgentExecutionPanel({
       <CardContent className="grid gap-4">
         <dl className="grid gap-3 text-sm">
           <div className="grid gap-0.5">
-            <dt className="text-xs text-muted-foreground">Spent today</dt>
-            <dd className="tabular-nums">
-              {spend
-                ? `${formatUsd(spend.spentTodayUsd)}${spend.limitUsd ? ` of $${spend.limitUsd} organization limit` : ' · no organization limit'}`
-                : UNAVAILABLE}
-            </dd>
+            <dt className="text-xs text-muted-foreground">Runs today</dt>
+            <dd className="tabular-nums">{runsToday === null ? UNAVAILABLE : `${formatTokens(runsToday)} started (UTC)`}</dd>
             <dd>
-              <Link href="/budget" className={LINK}>
-                Budget and Usage
+              <Link href="/usage" className={LINK}>
+                Usage
               </Link>
             </dd>
           </div>
+          {subscriptions === undefined ? null : (
+            <div className="grid gap-0.5">
+              <dt className="text-xs text-muted-foreground">AI subscriptions</dt>
+              {subscriptions === null || now === null ? (
+                <dd>{UNAVAILABLE}</dd>
+              ) : subscriptions.providers.length === 0 ? (
+                <dd>No agents yet</dd>
+              ) : (
+                subscriptions.providers.map((card) => (
+                  <dd key={card.provider} className="tabular-nums [overflow-wrap:anywhere]">
+                    {subscriptionLine(card, now)}
+                  </dd>
+                ))
+              )}
+            </div>
+          )}
           <div className="grid gap-0.5">
             <dt className="text-xs text-muted-foreground">Decisions waiting for approval</dt>
             <dd className="tabular-nums">{pendingApprovals ?? UNAVAILABLE}</dd>

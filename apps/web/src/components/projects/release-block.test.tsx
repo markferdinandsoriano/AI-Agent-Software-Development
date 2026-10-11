@@ -52,7 +52,7 @@ describe('Release block in the task tree (§11.1–11.2)', () => {
       assigneeRole: 'ENGINEERING_LEAD',
       parentTaskId: leadUnder.id,
       status: 'running',
-      release: { releaseId: 'rel', version: '0.1.0', candidate: 2, tag: 'v0.1.0-rc.2', status: 'verifying', phase: 'reviewing', verdict: null, fixRound: 1, environments: [] },
+      release: { releaseId: 'rel', version: '0.1.0', candidate: 2, tag: 'v0.1.0-rc.2', status: 'verifying', phase: 'reviewing', verdict: null, fixRound: 1, environments: [], waitingFor: null },
     });
     const fix = task({ title: 'Fix the smoke test', assigneeRole: 'BACKEND', parentTaskId: leadUnder.id, delegationKey: 'release-fix-1-backend', status: 'succeeded', parentRole: 'ENGINEERING_LEAD' });
     render(<TaskTree project={project({ tasks: [ceo, leadUnder, apiUnder, release, fix] })} manage />);

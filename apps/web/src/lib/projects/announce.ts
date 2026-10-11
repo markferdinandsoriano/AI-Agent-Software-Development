@@ -1,3 +1,5 @@
+import { waitingAnnouncement } from '../usage/format';
+
 /** What the live region compares between two renders of a project page: statuses only, never tokens or costs. */
 export interface StatusSnapshot {
   project: string;
@@ -14,6 +16,8 @@ export interface StatusSnapshot {
     pullRequest?: { number: number; status: string } | null;
     /** Phase 5: which approval an awaiting task waits for (a quality gate gets its own sentence). */
     approvalKind?: string | null;
+    /** Phase 7: what a queued task waits for (`waitingKey`); gaining one is announced once (ux §2.4). */
+    waiting?: string | null;
   }[];
   /** Phase 6 (§11.4): the release task's latest candidate. */
   release?: { name: string; tag: string; status: string; phase: string | null } | null;
@@ -119,6 +123,11 @@ export function describeStatusChanges(previous: StatusSnapshot, next: StatusSnap
   const changes: string[] = [];
   for (const task of next.tasks) {
     const old = before.get(task.id);
+    // Phase 7 ux §2.4: a task that starts waiting for a usage window says so, instead of "is queued".
+    if (task.waiting && old !== undefined && beforeTasks.get(task.id)?.waiting !== task.waiting) {
+      changes.push(waitingAnnouncement(task.title, task.waiting));
+      continue;
+    }
     if (old === task.status) continue;
     const kind = isTechnical(task) ? 'The technical plan' : 'The plan';
     if (task.status === 'awaiting_approval') {

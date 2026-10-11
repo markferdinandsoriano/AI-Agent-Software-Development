@@ -11,7 +11,7 @@ import {
   describeDefectChanges,
   describeDefectListChanges,
   describeBoardChanges,
-  describeBudgetChanges,
+  describeUsageChanges,
   liveFilter,
 } from './announcements';
 
@@ -54,7 +54,7 @@ describe('describeActivityChanges', () => {
     const before = { running, statuses: {} };
     const after = { running: [], statuses: { '1': 'timed_out', '2': 'budget_exceeded', '3': 'cancelled' } };
     expect(describeActivityChanges(before, after)).toBe(
-      'A1 finished “T1”: timed out. A2 finished “T2”: budget limit reached. A3 finished “T3”: cancelled. 1 more run changed.',
+      'A1 finished “T1”: timed out. A2 finished “T2”: run limit reached. A3 finished “T3”: cancelled. 1 more run changed.',
     );
   });
 });
@@ -127,13 +127,45 @@ describe('describeApprovalChanges', () => {
   });
 });
 
-describe('describeBudgetChanges', () => {
-  it('announces state crossings once, never amounts', () => {
-    const before = { organizationState: 'near', agents: [{ id: '1', name: 'Bea', state: 'ok' }, { id: '2', name: 'Chief', state: 'near' }] };
-    const after = { organizationState: 'over', agents: [{ id: '1', name: 'Bea', state: 'near' }, { id: '2', name: 'Chief', state: 'suspended' }] };
-    expect(describeBudgetChanges(before, after)).toBe('The organization reached its daily cost limit. Bea is near its daily limit. Chief was suspended by a budget limit.');
-    expect(describeBudgetChanges(after, after)).toBe('');
-    expect(describeBudgetChanges(before, { ...before, agents: [{ id: '1', name: 'Bea', state: 'over' }] })).toBe('Bea reached its daily limit.');
+describe('describeBoardChanges: waiting cards (Phase 7 ux §2.4)', () => {
+  it('announces a card gaining a wait once', () => {
+    const before = { cards: [{ id: 'a', title: 'Spec', column: 'running', waiting: null }] };
+    const after = { cards: [{ id: 'a', title: 'Spec', column: 'queued', waiting: 'anthropic|five_hour' }] };
+    expect(describeBoardChanges(before, after)).toBe('“Spec” is waiting for the Claude 5-hour window to reset.');
+    expect(describeBoardChanges(after, after)).toBe('');
+  });
+});
+
+describe('describeActivityChanges: deferred runs (Phase 7 ux §2.4)', () => {
+  it('words a deferral as waiting, with the window when the run names it', () => {
+    const before = { running: [{ id: 'r1', agent: 'Bea', task: 'Spec' }, { id: 'r2', agent: 'Chief', task: 'Plan' }], statuses: {} };
+    const after = {
+      running: [],
+      statuses: { r1: 'deferred', r2: 'deferred' },
+      deferrals: { r1: { provider: 'anthropic', window: 'five_hour' }, r2: { provider: 'openai', window: null } },
+    };
+    expect(describeActivityChanges(before, after)).toBe('Bea’s run on “Spec” is waiting for the Claude 5-hour window. Chief’s run on “Plan” is waiting for a usage window.');
+  });
+});
+
+describe('describeUsageChanges (Phase 7 ux §2.4)', () => {
+  const snap = (...providers: [string, string, string | null][]) => ({ providers: providers.map(([provider, state, window]) => ({ provider, state, window })) });
+  it('announces reaching and leaving the limit, and nearing it, once each', () => {
+    expect(describeUsageChanges(snap(['anthropic', 'normal', null], ['openai', 'near', null]), snap(['anthropic', 'near', null], ['openai', 'limit_reached', 'seven_day']))).toBe(
+      'Claude is close to its usage limit. Codex reached its weekly window limit. New Codex runs wait for the reset.',
+    );
+    expect(describeUsageChanges(snap(['openai', 'limit_reached', 'five_hour']), snap(['openai', 'normal', null]))).toBe('Codex runs can start again.');
+    expect(describeUsageChanges(snap(['openai', 'limit_reached', 'five_hour']), snap(['openai', 'near', null]))).toBe('Codex runs can start again.');
+  });
+  it('stays silent for a first observation, unchanged states and a Viewer', () => {
+    expect(describeUsageChanges(snap(['anthropic', 'no_data', null]), snap(['anthropic', 'near', null]))).toBe('');
+    expect(describeUsageChanges(snap(['anthropic', 'near', null]), snap(['anthropic', 'near', null]))).toBe('');
+    expect(describeUsageChanges(snap(), snap())).toBe('');
+  });
+  it('caps at three, then counts the rest', () => {
+    const before = snap(['a', 'normal', null], ['b', 'normal', null], ['c', 'normal', null], ['d', 'normal', null]);
+    const after = snap(['a', 'near', null], ['b', 'near', null], ['c', 'near', null], ['d', 'near', null]);
+    expect(describeUsageChanges(before, after)).toBe('a is close to its usage limit. b is close to its usage limit. c is close to its usage limit. 1 more change.');
   });
 });
 
@@ -203,14 +235,16 @@ describe('liveFilter', () => {
   it('matches each page’s events only', () => {
     expect(liveFilter('project', 'p1')(e('task.status', 'p1'))).toBe(true);
     expect(liveFilter('project', 'p1')(e('task.status', 'p2'))).toBe(false);
-    expect(liveFilter('project', 'p1')(e('budget.org_limit'))).toBe(true);
+    expect(liveFilter('project', 'p1')(e('agent.status'))).toBe(false);
     expect(liveFilter('tasks')(e('task.status'))).toBe(true);
     expect(liveFilter('tasks')(e('run.cost'))).toBe(false);
     expect(liveFilter('activity')(e('run.cost'))).toBe(true);
     expect(liveFilter('activity')(e('task.status'))).toBe(false);
     expect(liveFilter('approvals')(e('project.status'))).toBe(true);
-    expect(liveFilter('budget')(e('agent.status'))).toBe(true);
-    expect(liveFilter('budget')(e('task.status'))).toBe(false);
+    expect(liveFilter('usage')(e('agent.status'))).toBe(true);
+    expect(liveFilter('usage')(e('run.status'))).toBe(true);
+    expect(liveFilter('usage')(e('run.cost'))).toBe(true);
+    expect(liveFilter('usage')(e('task.status'))).toBe(false);
     expect(liveFilter('nav')(e('approval.status'))).toBe(true);
     expect(liveFilter('nav')(e('task.status'))).toBe(false);
     expect(liveFilter('artifacts')(e('artifact.created', 'p1'))).toBe(true);

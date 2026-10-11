@@ -41,7 +41,7 @@ export function releaseStatusLine(input: ReleaseStatusInput): ReleaseStatusLine 
   const { task, engineering, fixes } = input;
   const release = task.release;
   const tag = release ? candidateTag(release.version, release.candidate) : null;
-  const ctx: PhaseContext = { ...input.phase, fixRound: (release?.fixRound ?? 0) + 1 };
+  const ctx: PhaseContext = { ...input.phase, fixRound: (release?.fixRound ?? 0) + 1, waitingFor: release?.waitingFor ?? null };
   switch (task.status) {
     case 'pending': {
       const openFixes = fixes.filter((fix) => fix.status !== 'succeeded');
@@ -53,7 +53,9 @@ export function releaseStatusLine(input: ReleaseStatusInput): ReleaseStatusLine 
       return { text: `Waits for every engineering task to merge (${done} of ${engineering.length} merged).` };
     }
     case 'queued':
-      if (release?.phase === 'waiting_for_capacity' || release?.phase === 'waiting_for_window') return { text: phaseSentence(release.phase, ctx) ?? 'Queued.' };
+      if (release?.phase === 'waiting_for_capacity' || release?.phase === 'waiting_for_window' || release?.phase === 'waiting_for_usage_window') {
+        return { text: phaseSentence(release.phase, ctx) ?? 'Queued.' };
+      }
       return { text: 'Queued. The release starts when the worker picks it up.' };
     case 'running':
       if (release?.phase) return { text: `Running — ${phaseShort(release.phase, ctx)} on ${tag}. ${phaseSentence(release.phase, ctx) ?? ''}`.trim() };

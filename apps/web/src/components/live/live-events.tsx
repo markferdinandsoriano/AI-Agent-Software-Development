@@ -81,3 +81,28 @@ export function NavLiveSubscription() {
   useLiveEvents('nav', { poll: false });
   return null;
 }
+
+/** A reset refresh is scheduled only for times within this horizon (Phase 7 ux §2.3, V-2). */
+export const RESET_REFRESH_HORIZON_MS = 24 * 3_600_000;
+
+/**
+ * One `router.refresh()` at `at + offsetMs` (Phase 7 ux §2.3): no live event is sent when a usage window resets, so a
+ * page showing a reset time schedules its own refresh. Only for times in the next 24 h; a hidden tab is marked dirty
+ * and refreshes when it becomes visible (the controller's rule). `at` null schedules nothing.
+ */
+export function useRefreshAt(at: string | null, offsetMs: number): void {
+  const controller = useContext(LiveContext);
+  useEffect(() => {
+    if (!controller || !at) return;
+    const delay = Date.parse(at) + offsetMs - Date.now();
+    if (!(delay >= 0) || delay > RESET_REFRESH_HORIZON_MS) return;
+    const timer = setTimeout(() => controller.requestRefresh(), delay);
+    return () => clearTimeout(timer);
+  }, [controller, at, offsetMs]);
+}
+
+/** `useRefreshAt` for Server Component pages. */
+export function RefreshAt({ at, offsetMs }: { at: string | null; offsetMs: number }) {
+  useRefreshAt(at, offsetMs);
+  return null;
+}

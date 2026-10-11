@@ -7,8 +7,6 @@ import {
   formatTokens,
   formatUsd,
   outcomeNote,
-  compareUsd,
-  usdPercent,
   projectStatusBadge,
   runStatusBadge,
   sumUsd,
@@ -92,6 +90,23 @@ describe('failureExplanation', () => {
       'Why it failed: The run was refused: the assigned agent wasn’t allowed to run.',
     );
     expect(failureExplanation({ status: 'failed', failureCategory: null, failureMessage: null })).toBe('Why it failed: The run failed.');
+  });
+  it('explains a deferred run as waiting, never as a failure (Phase 7 ux §7.3)', () => {
+    const now = new Date('2026-10-11T13:00:00.000Z');
+    const deferred = (deferral: { provider: 'anthropic' | 'openai'; window: 'five_hour' | 'seven_day' | null; resetsAt: string | null } | null) =>
+      failureExplanation({ status: 'deferred', failureCategory: 'provider_rate_limited', failureMessage: null, deferral }, { now });
+    expect(deferred({ provider: 'anthropic', window: 'five_hour', resetsAt: '2026-10-11T14:00:00.000Z' })).toBe(
+      'Why it stopped: Claude’s 5-hour window reached its limit. Nothing failed and the attempt isn’t counted. The task runs again after the reset at 14:00 UTC.',
+    );
+    expect(deferred({ provider: 'openai', window: 'seven_day', resetsAt: '2026-10-12T08:00:00.000Z' })).toContain('Codex’s weekly window reached its limit.');
+    expect(deferred({ provider: 'openai', window: 'seven_day', resetsAt: '2026-10-12T08:00:00.000Z' })).toContain('at Mon 08:00 UTC.');
+    const fallback = 'Why it stopped: an AI subscription’s usage limit was reached. Nothing failed and the attempt isn’t counted. The task runs again after the reset.';
+    expect(deferred(null)).toBe(fallback);
+    expect(deferred({ provider: 'anthropic', window: null, resetsAt: null })).toBe(fallback);
+    expect(
+      failureExplanation({ status: 'deferred', failureCategory: 'provider_rate_limited', failureMessage: null, deferral: null }, { pullRequestClosed: true }),
+    ).toBe(`${fallback} Its pull request was closed; the next run starts again from the latest main.`);
+    expect(runStatusBadge('deferred')).toEqual({ label: 'Waiting for usage window', variant: 'neutral' });
   });
   it('uses the run-limit sentence for run-limit stops (Phase 7 ux §1.7) and nothing for successful ones', () => {
     expect(failureExplanation({ status: 'budget_exceeded', failureCategory: null, failureMessage: null })).toBe(
@@ -244,6 +259,16 @@ describe('failureExplanation: engineering runs (Phase 4 ux §9)', () => {
       expect(text, detail).not.toBe(failureExplanation(run(null, { failureCategory: 'validation_error' })));
     }
   });
+  it('words the Codex refusal for coding and review runs, saying retrying won’t help (Phase 7 ux §1.5)', () => {
+    const refused = run('provider_unsupported_for_purpose', { status: 'failed', failureCategory: 'policy_violation' });
+    expect(failureExplanation(refused, { role: 'BACKEND', agentName: 'Bo', manage: true })).toBe(
+      'Why it failed: Codex agents can’t read or change code yet on this computer, so no model call was made and retrying won’t help. Move Bo to a Claude model with a new version, then retry the task.',
+    );
+    expect(failureExplanation(refused, { role: 'QA', agentName: 'Quinn', purpose: 'qa_review' })).toBe(
+      'Why it failed: Codex agents can’t review code yet on this computer, so no model call was made and retrying won’t help. Move Quinn to a Claude model with a new version, then retry the task.',
+    );
+    expect(failureExplanation(refused, { purpose: 'release_qa_verification', agentName: 'Quinn' })).toContain('can’t review code yet');
+  });
   it('words the guardrail limits from the shared contract', () => {
     const reasons = [{ code: 'file_too_large', path: 'big.bin' }, { code: 'too_many_files' }, { code: 'diff_too_large' }];
     expect(failureExplanation(run('guardrail_rejected', { failureCategory: 'validation_error', guardrailReasons: reasons }))).toContain(
@@ -357,23 +382,6 @@ describe('outcomeNote', () => {
     for (const reason of ['role_not_runnable_until_phase_3', 'role_not_runnable_until_phase_4', 'role_not_runnable_until_phase_5']) {
       expect(outcomeNote('failed', [t('blocked', reason), t('failed')], true)?.text).toBe(`Failed. 1 task failed.${manage}`);
     }
-  });
-});
-
-describe('usdPercent and compareUsd', () => {
-  it('computes the share exactly and rounds down', () => {
-    expect(usdPercent('3.120000', '10.00')).toBe(31);
-    expect(usdPercent('7.999999', '10.00')).toBe(79);
-    expect(usdPercent('8.000000', '10.00')).toBe(80);
-    expect(usdPercent('10.400000', '10.00')).toBe(104);
-    expect(usdPercent('0.000000', '10.00')).toBe(0);
-    expect(usdPercent('1.000000', '0.00')).toBe(100);
-    expect(usdPercent('0.000000', '0.00')).toBe(0);
-  });
-  it('compares decimal amounts exactly', () => {
-    expect(compareUsd('10', '10.000000')).toBe(0);
-    expect(compareUsd('9.99', '10.000000')).toBe(-1);
-    expect(compareUsd('10.000001', '10.00')).toBe(1);
   });
 });
 

@@ -1,6 +1,10 @@
 import { type AgentConfigVersion, diffAgentConfig } from '@aico/shared';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@aico/ui';
 import { formatDateTime } from '@/lib/format';
+import { providerTitle } from '@/lib/usage/format';
+
+/** A provider change reads "Claude → OpenAI Codex", never the raw values (Phase 7 ux §4.3, §0.1). */
+const shown = (field: string, value: string) => (field === 'provider' ? (providerTitle(value) ?? value) : value);
 
 /** Newest first. Each version is compared with the one before it; all values are rendered as text. */
 export function VersionHistory({ versions }: { versions: AgentConfigVersion[] }) {
@@ -41,8 +45,8 @@ export function VersionHistory({ versions }: { versions: AgentConfigVersion[] })
                           <TableHead scope="row" className="h-auto py-2.5 font-medium text-foreground">
                             {change.label}
                           </TableHead>
-                          <TableCell className="min-w-40 max-w-xs whitespace-pre-wrap break-words">{change.before}</TableCell>
-                          <TableCell className="min-w-40 max-w-xs whitespace-pre-wrap break-words">{change.after}</TableCell>
+                          <TableCell className="min-w-40 max-w-xs whitespace-pre-wrap break-words">{shown(change.field, change.before)}</TableCell>
+                          <TableCell className="min-w-40 max-w-xs whitespace-pre-wrap break-words">{shown(change.field, change.after)}</TableCell>
                         </TableRow>
                       ))}
                     </TableBody>

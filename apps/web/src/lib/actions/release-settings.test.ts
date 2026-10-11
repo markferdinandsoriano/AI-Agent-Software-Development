@@ -9,7 +9,6 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
 vi.mock('../api/client', () => ({ apiGet: vi.fn(), apiSend: vi.fn() }));
 
 const settings: OrganizationSettings = {
-  dailyCostLimitUsd: null,
   requirePlanApproval: true,
   qualityPolicy: DEFAULT_QUALITY_POLICY,
   releasePolicy: { ...DEFAULT_RELEASE_POLICY, windows: [{ days: ['mon'], start: '22:00', end: '02:00' }] },

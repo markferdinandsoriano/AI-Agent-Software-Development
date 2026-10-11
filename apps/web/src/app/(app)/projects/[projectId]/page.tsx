@@ -7,6 +7,7 @@ import { Alert, Card, CardContent, CardHeader, CardTitle } from '@aico/ui';
 import { TechnicalPlanCard } from '@/components/approvals/technical-plan-card';
 import { HashFocus } from '@/components/artifacts/anchor';
 import { LiveLine } from '@/components/live/live-line';
+import { RefreshAt } from '@/components/live/live-events';
 import { LiveRegion } from '@/components/live/live-region';
 import { NoReleasePanel, showsNoReleasePanel } from '@/components/projects/no-release-panel';
 import { ProjectControls } from '@/components/projects/project-controls';
@@ -25,6 +26,8 @@ import { releaseFailureShort } from '@/lib/releases/format';
 import { loadDefects } from '@/lib/data/defects';
 import { outcomeNote } from '@/lib/projects/format';
 import { getMe } from '@/lib/session';
+import { waitingKey } from '@/lib/usage/format';
+import { earliestFuture, TASK_RESET_OFFSET_MS } from '@/lib/usage/schedule';
 
 type Props = { params: Promise<{ projectId: string }> };
 
@@ -102,6 +105,7 @@ export default async function ProjectPage({ params }: Props) {
       assigneeName: task.assignee?.name ?? null,
       pullRequest: task.latestPullRequest ? { number: task.latestPullRequest.number, status: task.latestPullRequest.status } : null,
       approvalKind: task.approvalKind,
+      waiting: waitingKey(task.waitingFor),
     })),
     release: release ? { name: project.name, tag: candidateTag(release.version, release.candidate), status: release.status, phase: release.phase } : null,
   };
@@ -112,6 +116,11 @@ export default async function ProjectPage({ params }: Props) {
     <>
       <LiveRegion scope="project" projectId={project.id} snapshot={snapshot} />
       <HashFocus />
+      {/* Phase 7 ux §2.3: no event is sent when a window resets, so the page refreshes once after the earliest reset. */}
+      <RefreshAt
+        at={earliestFuture(project.tasks.flatMap((task) => [task.waitingFor?.resetsAt, task.release?.waitingFor?.resetsAt]), new Date())}
+        offsetMs={TASK_RESET_OFFSET_MS}
+      />
       <PageHeader
         wrapTitle
         title={project.name}

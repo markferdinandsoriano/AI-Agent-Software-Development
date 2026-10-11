@@ -34,7 +34,7 @@ describe('describeRunEvent', () => {
     expect(describeRunEvent(e('model.call', { model: 'claude-haiku-5-5' }), 'Bea')).toBe('Model call sent to claude-haiku-5-5.');
     expect(describeRunEvent(e('model.call'), 'Bea')).toBe('Model call sent.');
     expect(describeRunEvent(e('model.result', { usage: { inputTokens: 1200, outputTokens: 350 }, costUsd: '0.004200' }), 'Bea')).toBe(
-      'Model call finished: 1,200 in / 350 out, $0.004200.',
+      'Model call finished: 1,200 in / 350 out, API-equivalent $0.004200.',
     );
     expect(describeRunEvent(e('model.result', { error: { category: 'aborted', message: 'x' }, costUnknown: true }), 'Bea')).toBe(
       'Model call stopped mid-way because the project was cancelled. Its cost isn’t known and isn’t included.',
@@ -47,9 +47,20 @@ describe('describeRunEvent', () => {
     expect(describeRunEvent(e('output.rejected', { issueCount: 3 }), 'Bea')).toBe('Output didn’t match the required format (3 problems).');
     expect(describeRunEvent(e('output.rejected', { issueCount: 1 }), 'Bea')).toBe('Output didn’t match the required format (1 problem).');
     expect(describeRunEvent(e('output.rejected'), 'Bea')).toBe('Output didn’t match the required format.');
-    expect(describeRunEvent(e('budget.blocked', { scope: 'organization' }), 'Bea')).toBe('Not run: the organization reached its daily cost limit.');
-    expect(describeRunEvent(e('budget.blocked', { scope: 'agent' }), 'Bea')).toBe('Not run: Bea reached a budget limit.');
-    expect(describeRunEvent(e('run.finished', { status: 'budget_exceeded' }), 'Bea')).toBe('Run finished: budget limit reached.');
+    expect(describeRunEvent(e('budget.blocked', { scope: 'organization' }), 'Bea')).toBe('Not run: the organization had reached its daily cost limit.');
+    expect(describeRunEvent(e('budget.blocked', { scope: 'agent' }), 'Bea')).toBe('Not run: Bea reached a run limit.');
+    // Phase 7 ux §7.4: a deferral waits, and the rate-limit signal stops the call without calling it a failure.
+    const later = new Date(Date.now() + 3 * 86_400_000);
+    later.setUTCHours(14, 0, 0, 0);
+    const weekday = new Intl.DateTimeFormat('en-US', { weekday: 'short', timeZone: 'UTC' }).format(later);
+    expect(describeRunEvent(e('run.deferred', { provider: 'anthropic', window: 'five_hour', resetsAt: later.toISOString() }), 'Bea')).toBe(
+      `Waiting for the Claude 5-hour window: it resets at ${weekday} 14:00 UTC.`,
+    );
+    expect(describeRunEvent(e('run.deferred', { provider: 'openai' }), 'Bea')).toBe('Waiting for the Codex usage window to reset.');
+    expect(describeRunEvent(e('model.result', { rateLimited: true, provider: 'openai', window: 'seven_day' }), 'Bea')).toBe(
+      'Model call stopped: Codex reported its usage limit as reached.',
+    );
+    expect(describeRunEvent(e('run.finished', { status: 'budget_exceeded' }), 'Bea')).toBe('Run finished: run limit reached.');
     expect(describeRunEvent(e('tool.call'), 'Bea')).toBe('tool.call');
   });
   it('words the pre-call token check and a saved document', () => {
@@ -88,9 +99,9 @@ describe('describeRunEvent: engineering runs (Phase 4 ux §10)', () => {
   });
   it('appends permission denials to a model result as a footprint', () => {
     expect(d('model.result', { usage: { inputTokens: 10, outputTokens: 5 }, costUsd: '0.020000', permissionDenials: 2 })).toBe(
-      'Model call finished: 10 in / 5 out, $0.020000. The agent tried to reach 2 files outside its workspace and was refused.',
+      'Model call finished: 10 in / 5 out, API-equivalent $0.020000. The agent tried to reach 2 files outside its workspace and was refused.',
     );
-    expect(d('model.result', { costUsd: '0.020000', permissionDenials: 0 })).toBe('Model call finished: $0.020000.');
+    expect(d('model.result', { costUsd: '0.020000', permissionDenials: 0 })).toBe('Model call finished: API-equivalent $0.020000.');
   });
   it('never renders a SHA that isn’t hexadecimal', () => {
     expect(d('workspace.prepared', { baseSha: '<script>' })).toBe('Workspace prepared.');

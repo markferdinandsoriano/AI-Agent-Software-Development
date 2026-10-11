@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { run, task } from '../../../test/project-fixtures';
 import { fixRounds, isReleaseFixTask, releaseStatusLine } from './release-block';
 
-const release = { releaseId: 'r1', version: '0.1.0', candidate: 1, tag: 'v0.1.0-rc.1', status: 'verifying' as const, phase: 'smoke' as const, verdict: null, fixRound: 0, environments: [] };
+const release = { releaseId: 'r1', version: '0.1.0', candidate: 1, tag: 'v0.1.0-rc.1', status: 'verifying' as const, phase: 'smoke' as const, verdict: null, fixRound: 0, environments: [], waitingFor: null };
 
 describe('release block (Phase 6 ux §11.2)', () => {
   it('counts merged engineering tasks while pending', () => {
@@ -48,6 +48,19 @@ describe('release block (Phase 6 ux §11.2)', () => {
       text: 'v0.1.0-rc.1 is verified and waits for a production decision: the release policy asks for approval of every production release.',
       decisionHref: '/releases/r1#decision-heading',
     });
+  });
+
+  it('says the reviews wait for a usage window, with or without its reset (Phase 7 ux §1.6)', () => {
+    const reset = new Date(Date.now() + 2 * 86_400_000);
+    reset.setUTCHours(9, 0, 0, 0);
+    const weekday = new Intl.DateTimeFormat('en-US', { weekday: 'short', timeZone: 'UTC' }).format(reset);
+    const waiting = { ...release, status: 'verifying' as const, phase: 'waiting_for_usage_window' as const };
+    const line = (waitingFor: typeof release.waitingFor | { provider: 'openai'; window: 'seven_day'; resetsAt: string }) =>
+      releaseStatusLine({ task: task({ kind: 'release', status: 'queued', release: { ...waiting, waitingFor } }), engineering: [], fixes: [], runs: [], phase: {}, manage: true })?.text;
+    expect(line({ provider: 'openai', window: 'seven_day', resetsAt: reset.toISOString() })).toBe(
+      `Staging is ready. The reviews wait for the Codex weekly window to reset at ${weekday} 09:00 UTC, then continue on their own.`,
+    );
+    expect(line(null)).toBe('Staging is ready. The reviews wait for an AI subscription’s usage window to reset, then continue on their own.');
   });
 
   it('explains a failed release from its latest run', () => {

@@ -1,7 +1,7 @@
 import { act, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { StatusSnapshot } from '@/lib/projects/announce';
-import { LiveEventsProvider, NavLiveSubscription } from './live-events';
+import { LiveEventsProvider, NavLiveSubscription, RefreshAt } from './live-events';
 import { FALLBACK_TEXT, LiveLine } from './live-line';
 import { LiveRegion } from './live-region';
 
@@ -107,6 +107,44 @@ describe('live updates on a page', () => {
     );
     expect(screen.getAllByRole('status')).toHaveLength(1);
     expect(FakeEventSource.instances).toHaveLength(1);
+  });
+});
+
+describe('RefreshAt (Phase 7 ux §2.3: one refresh at a usage-window reset)', () => {
+  const inMs = (ms: number) => new Date(Date.now() + ms).toISOString();
+
+  it('refreshes once at the reset plus the offset, and never for a reset beyond 24 hours', async () => {
+    const at = inMs(60_000);
+    const far = inMs(25 * 3_600_000);
+    render(
+      <LiveEventsProvider>
+        <RefreshAt at={at} offsetMs={10_000} />
+        <RefreshAt at={far} offsetMs={10_000} />
+        <RefreshAt at={null} offsetMs={10_000} />
+      </LiveEventsProvider>,
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(69_000));
+    expect(refresh).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTimeAsync(1_400));
+    expect(refresh).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(3 * 3_600_000));
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('marks a hidden tab dirty and refreshes when it becomes visible', async () => {
+    let hidden = true;
+    vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+    render(
+      <LiveEventsProvider>
+        <RefreshAt at={inMs(1_000)} offsetMs={70_000} />
+      </LiveEventsProvider>,
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(80_000));
+    expect(refresh).not.toHaveBeenCalled();
+    hidden = false;
+    await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+    expect(refresh).toHaveBeenCalledTimes(1);
+    vi.restoreAllMocks();
   });
 });
 

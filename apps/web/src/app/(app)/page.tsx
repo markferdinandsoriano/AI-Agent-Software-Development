@@ -6,8 +6,9 @@ import { ApiErrorState } from '@/components/states/api-error-state';
 import { EmptyState } from '@/components/states/empty-state';
 import { PageHeader } from '@/components/states/page-header';
 import { apiGet } from '@/lib/api/client';
-import { getPendingApprovalCount, getUsage } from '@/lib/data/live-pages';
+import { getPendingApprovalCount, getUsage, getUsageSubscriptions } from '@/lib/data/live-pages';
 import { getOrganizationSettings } from '@/lib/data/organization';
+import { canManage } from '@/lib/permissions';
 import { getMe } from '@/lib/session';
 import { describeAuditEntry, formatDateTime } from '@/lib/format';
 import { AgentExecutionPanel } from './agent-execution-panel';
@@ -43,6 +44,8 @@ export default async function OverviewPage() {
   }
   const { counts, recentActivity } = overview.data;
   const role = me.data.activeOrganization.role;
+  // Phase 7 ux §6 (Q-7): one extra request, for Owners and Admins only; a Viewer never asks for the windows.
+  const subscriptions = canManage(role) ? await getUsageSubscriptions() : null;
 
   return (
     <>
@@ -76,11 +79,8 @@ export default async function OverviewPage() {
         </Card>
         <div className="grid content-start gap-6">
           <AgentExecutionPanel
-            spend={
-              usage.ok
-                ? { spentTodayUsd: usage.data.limits.organizationSpentTodayUsd, limitUsd: usage.data.limits.organizationDailyLimitUsd }
-                : null
-            }
+            runsToday={usage.ok ? usage.data.totals.runCount : null}
+            {...(subscriptions ? { subscriptions: subscriptions.ok ? subscriptions.data : null } : {})}
             pendingApprovals={pendingApprovals}
           />
           <DeliveryPanel delivery={overview.data.delivery ?? null} releasesEnabled={settings.ok ? settings.data.releasePolicy.enabled : null} />

@@ -3,6 +3,7 @@ import { kindLabel, kindLower } from '../artifacts/format';
 import { projectSentence } from '../projects/announce';
 import { runStatusBadge } from '../projects/format';
 import { BOARD_COLUMNS } from '../tasks/board';
+import { waitingAnnouncement } from '../usage/format';
 
 /** Which page a live subscription belongs to; each has its own event filter (ux spec §1.4, Phase 4 ux §2.1). */
 export type LiveScope =
@@ -11,7 +12,7 @@ export type LiveScope =
   | 'tasks'
   | 'activity'
   | 'approvals'
-  | 'budget'
+  | 'usage'
   | 'artifacts'
   | 'repositories'
   | 'repository'
@@ -52,7 +53,8 @@ const SCOPE_TYPES: Record<Exclude<LiveScope, FilteredScope>, readonly LiveEventT
   // Quality-gate cards also refresh when their pull request closes while waiting (Phase 5 ux §2.1).
   // Phase 6: production cards refresh when their release changes or a manual request's deployment does.
   approvals: ['approval.status', 'project.status', 'pull_request.status', 'release.status', 'deployment.status'],
-  budget: ['run.cost', 'budget.org_limit', 'agent.status'],
+  // Phase 7 ux §2.3: usage figures and card states change with runs; a window reset is scheduled (RefreshAt).
+  usage: ['run.cost', 'run.status', 'agent.status'],
   nav: ['approval.status'],
 };
 
@@ -113,7 +115,7 @@ export function liveFilter(scope: LiveScope, target: string | LiveTarget = {}): 
       (event.type === 'defect.status' && defectId !== undefined && sameOrMissing(event.defectId, defectId)) ||
       (event.type === 'approval.status' && projectId !== undefined && sameOrMissing(event.projectId, projectId));
   }
-  if (scope === 'project') return (event) => event.type === 'budget.org_limit' || (projectId !== undefined && event.projectId === projectId);
+  if (scope === 'project') return (event) => projectId !== undefined && event.projectId === projectId;
   if (scope === 'repository') {
     return (event) => REPOSITORY_TYPES.includes(event.type) && repositoryId !== undefined && sameOrMissing(event.repositoryId, repositoryId);
   }
@@ -153,10 +155,15 @@ function capped(changes: string[], more: (n: number) => string): string[] {
   return rest > 0 ? [...changes.slice(0, MAX_SENTENCES), more(rest)] : changes;
 }
 
+/** Provider and window words for sentences (Phase 7 ux §0.1, §0.2). */
+const providerName = (provider: string) => (provider === 'anthropic' ? 'Claude' : provider === 'openai' ? 'Codex' : provider);
+const windowName = (window: string | null) => (window === 'five_hour' ? '5-hour window' : window === 'seven_day' ? 'weekly window' : 'usage');
+
 // Task Board ---------------------------------------------------------------------------------------------------
 
 export interface BoardSnapshot {
-  cards: { id: string; title: string; column: string }[];
+  /** `waiting` (Phase 7): what a queued card waits for (`waitingKey`). */
+  cards: { id: string; title: string; column: string; waiting?: string | null }[];
 }
 
 const ANNOUNCED_COLUMNS = new Set(['running', 'awaiting', 'blocked', 'done', 'failed']);
@@ -164,6 +171,7 @@ const columnLabel = (key: string) => BOARD_COLUMNS.find((column) => column.key =
 
 export function describeBoardChanges(previous: BoardSnapshot, next: BoardSnapshot): string {
   const before = new Map(previous.cards.map((card) => [card.id, card.column]));
+  const waitedBefore = new Map(previous.cards.map((card) => [card.id, card.waiting ?? null]));
   let created = 0;
   let changed = 0;
   const moves: string[] = [];
@@ -172,6 +180,11 @@ export function describeBoardChanges(previous: BoardSnapshot, next: BoardSnapsho
     if (old === undefined) {
       created += 1;
       changed += 1;
+      continue;
+    }
+    if (card.waiting && waitedBefore.get(card.id) !== card.waiting) {
+      changed += 1;
+      moves.push(waitingAnnouncement(card.title, card.waiting));
       continue;
     }
     if (old === card.column) continue;
@@ -192,6 +205,8 @@ export interface ActivitySnapshot {
   running: { id: string; agent: string; task: string; purpose?: string }[];
   /** Run statuses of the runs on the page (recent runs and running now). */
   statuses: Record<string, string>;
+  /** Phase 7: what each deferred run waits for (provider and window), when the run says. */
+  deferrals?: Record<string, { provider: string; window: string | null }>;
 }
 
 export function describeActivityChanges(previous: ActivitySnapshot, next: ActivitySnapshot): string {
@@ -209,6 +224,16 @@ export function describeActivityChanges(previous: ActivitySnapshot, next: Activi
       continue;
     }
     const status = next.statuses[run.id];
+    if (status === 'deferred') {
+      // Phase 7 ux §2.4: a deferral is waiting, never a failure.
+      const deferral = next.deferrals?.[run.id];
+      changes.push(
+        deferral?.window
+          ? `${run.agent}’s run on “${run.task}” is waiting for the ${providerName(deferral.provider)} ${windowName(deferral.window)}.`
+          : `${run.agent}’s run on “${run.task}” is waiting for a usage window.`,
+      );
+      continue;
+    }
     changes.push(status ? `${run.agent} finished “${run.task}”: ${runStatusBadge(status).label.toLowerCase()}.` : `${run.agent} finished “${run.task}”.`);
   }
   return capped(changes, (n) => `${n} more ${n === 1 ? 'run' : 'runs'} changed.`).join(' ');
@@ -274,32 +299,30 @@ export function describeApprovalChanges(previous: ApprovalsSnapshot, next: Appro
   return capped([...decided, ...created], (n) => `${n} more ${n === 1 ? 'approval' : 'approvals'} changed.`).join(' ');
 }
 
-// Budget -------------------------------------------------------------------------------------------------------
+// Usage --------------------------------------------------------------------------------------------------------
 
-export interface BudgetSnapshot {
-  organizationState: string;
-  agents: { id: string; name: string; state: string }[];
+/** One entry per subscription card (Owner and Admin); a Viewer's snapshot has none (ux §2.4). */
+export interface UsageSnapshot {
+  providers: { provider: string; state: string; window: string | null }[];
 }
 
-const AGENT_SENTENCES: Record<string, (name: string) => string> = {
-  near: (name) => `${name} is near its daily limit.`,
-  over: (name) => `${name} reached its daily limit.`,
-  suspended: (name) => `${name} was suspended by a budget limit.`,
-};
 
-export function describeBudgetChanges(previous: BudgetSnapshot, next: BudgetSnapshot): string {
-  const sentences: string[] = [];
-  if (next.organizationState === 'over' && previous.organizationState !== 'over') sentences.push('The organization reached its daily cost limit.');
-  const before = new Map(previous.agents.map((agent) => [agent.id, agent.state]));
+/**
+ * Card state crossings, once each (Phase 7 ux §2.4): reaching and leaving the limit, and becoming near it from a normal
+ * state. A first observation (no data → data) and every figure are silent.
+ */
+export function describeUsageChanges(previous: UsageSnapshot, next: UsageSnapshot): string {
+  const before = new Map(previous.providers.map((card) => [card.provider, card.state]));
   const changes: string[] = [];
-  for (const agent of next.agents) {
-    const old = before.get(agent.id) ?? 'ok';
-    if (old === agent.state) continue;
-    const sentence = Object.hasOwn(AGENT_SENTENCES, agent.state) ? AGENT_SENTENCES[agent.state] : undefined;
-    if (sentence) changes.push(sentence(agent.name));
+  for (const card of next.providers) {
+    const old = before.get(card.provider);
+    if (old === undefined || old === card.state) continue;
+    const name = providerName(card.provider);
+    if (card.state === 'limit_reached') changes.push(`${name} reached its ${windowName(card.window)} limit. New ${name} runs wait for the reset.`);
+    else if (old === 'limit_reached') changes.push(`${name} runs can start again.`);
+    else if (card.state === 'near' && old === 'normal') changes.push(`${name} is close to its usage limit.`);
   }
-  sentences.push(...capped(changes, (n) => `${n} more ${n === 1 ? 'agent' : 'agents'} changed.`));
-  return sentences.join(' ');
+  return capped(changes, (n) => `${n} more ${n === 1 ? 'change' : 'changes'}.`).join(' ');
 }
 
 // Artifacts ----------------------------------------------------------------------------------------------------

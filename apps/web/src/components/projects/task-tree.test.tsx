@@ -103,10 +103,45 @@ describe('TaskTree', () => {
     expect(within(block).queryByRole('status')).not.toBeInTheDocument();
   });
 
+  it('says what a queued task waits for, with “See usage” for owners and admins only (Phase 7 ux §7.1)', () => {
+    const reset = new Date(Date.now() + 3 * 86_400_000);
+    reset.setUTCHours(14, 0, 0, 0);
+    const weekday = new Intl.DateTimeFormat('en-US', { weekday: 'short', timeZone: 'UTC' }).format(reset);
+    const waiting = task({ status: 'queued', waitingFor: { provider: 'anthropic', window: 'five_hour', resetsAt: reset.toISOString() } });
+    const { unmount } = render(<TaskTree project={project({ tasks: [waiting] })} manage />);
+    const block = screen.getByRole('article', { name: 'Launch plan' });
+    expect(block).toHaveTextContent(new RegExp(`Waiting for the Claude 5-hour window to reset at ${weekday} 14:00 UTC( \\([^)]+ your time\\))?\\. It starts on its own after that\\.`));
+    expect(within(block).getByRole('link', { name: 'See usage' })).toHaveAttribute('href', '/usage#subscriptions-heading');
+    expect(within(block).queryByRole('note')).not.toBeInTheDocument();
+    unmount();
+    render(<TaskTree project={project({ tasks: [waiting] })} manage={false} />);
+    expect(screen.getByRole('article', { name: 'Launch plan' })).toHaveTextContent('Waiting for the Claude 5-hour window');
+    expect(screen.queryByRole('link', { name: 'See usage' })).not.toBeInTheDocument();
+  });
+
+  it('explains a deferred run in the run history with its window and reset (Phase 7 ux §7.3)', () => {
+    const root = task({ status: 'queued', attempts: 1 });
+    const reset = new Date(Date.now() + 3 * 86_400_000);
+    reset.setUTCHours(9, 0, 0, 0);
+    const deferred = run(root.id, {
+      status: 'deferred',
+      failureCategory: 'provider_rate_limited',
+      deferral: { provider: 'openai', window: 'seven_day', resetsAt: reset.toISOString() },
+      costUsd: null,
+    });
+    render(<TaskTree project={project({ tasks: [root], runs: [deferred] })} manage />);
+    const block = screen.getByRole('article', { name: 'Launch plan' });
+    expect(within(block).getByText('Waiting for usage window')).toBeInTheDocument();
+    expect(block).toHaveTextContent('Why it stopped: Codex’s weekly window reached its limit. Nothing failed and the attempt isn’t counted.');
+    expect(block).not.toHaveTextContent('Why it failed');
+    expect(within(block).getByRole('link', { name: 'See usage' })).toBeInTheDocument();
+    expect(within(block).getByText('Not reported')).toBeInTheDocument();
+  });
+
   it('shows each run with tokens, cost and the test-transport label', () => {
     render(<TaskTree project={completedProject()} manage />);
     const block = screen.getByRole('article', { name: 'Launch plan' });
-    expect(within(block).getByText('Cost $0.004200')).toBeInTheDocument();
+    expect(within(block).getByText('API-equivalent $0.004200')).toBeInTheDocument();
     const runs = within(block).getByText('Runs (1)').closest('details');
     expect(runs).not.toHaveAttribute('open');
     const table = within(runs!).getByRole('table');

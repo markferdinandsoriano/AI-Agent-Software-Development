@@ -7,7 +7,8 @@ import { type ActivityRun, type RunEvent, runEventListResponseSchema } from '@ai
 import { Button, Skeleton, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableRowHeader } from '@aico/ui';
 import { RunStatusBadge, TestTransportBadge } from '@/components/projects/status-badges';
 import { formatDateTime } from '@/lib/format';
-import { failureExplanation, formatDuration, formatTokens, formatUsd, needsInputExplanation, taskAnchorId } from '@/lib/projects/format';
+import { failureExplanation, formatDuration, formatTokens, madeNoModelCall, needsInputExplanation, taskAnchorId } from '@/lib/projects/format';
+import { apiEquivalentText } from '@/lib/usage/format';
 import { roundWord, runPurposeWord } from '@/lib/quality/format';
 import { isReleaseReviewPurpose, isReleaseRun, releaseRunLabel } from '@/lib/runs/release';
 import { describeRunEvent } from '@/lib/runs/format';
@@ -121,14 +122,14 @@ export function RecentRuns({ runs, manage = false }: { runs: ActivityRun[]; mana
           <TableHead>Status</TableHead>
           <TableHead className={WIDE}>Duration</TableHead>
           <TableHead className={WIDE}>Tokens</TableHead>
-          <TableHead className="text-right">Cost</TableHead>
+          <TableHead className="text-right">API-equivalent cost</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
         {runs.map((run) => {
           const isOpen = open.has(run.id);
           const explanation =
-            failureExplanation(run, { role: run.agent.role, purpose: run.purpose, manage }) ??
+            failureExplanation(run, { role: run.agent.role, purpose: run.purpose, manage, agentName: run.agent.name }) ??
             (run.status === 'needs_input'
               ? isReleaseRun(run)
                 ? 'The release is verified and waits for a production decision. It made no model call.'
@@ -142,7 +143,8 @@ export function RecentRuns({ runs, manage = false }: { runs: ActivityRun[]; mana
           const started = run.startedAt ? formatDateTime(run.startedAt) : null;
           const Chevron = isOpen ? ChevronDown : ChevronRight;
           // A release run makes no model call (§13.1): "No model call" instead of zeros.
-          const noCall = releaseRun && run.inputTokens === 0 && run.outputTokens === 0;
+          // A deferred or refused run can end before any call too (Phase 7 ux §4.4, §7.2).
+          const noCall = (releaseRun && run.inputTokens === 0 && run.outputTokens === 0) || madeNoModelCall(run);
           const tokens = noCall ? 'No model call' : `${formatTokens(run.inputTokens)} in / ${formatTokens(run.outputTokens)} out`;
           return (
             <Fragment key={run.id}>
@@ -211,7 +213,7 @@ export function RecentRuns({ runs, manage = false }: { runs: ActivityRun[]; mana
                 <TableCell className={`${WIDE} whitespace-nowrap tabular-nums`}>{tokens}</TableCell>
                 <TableCell className="text-right tabular-nums">
                   <span className="inline-flex flex-wrap items-center justify-end gap-1.5">
-                    <span>{noCall ? 'No model call' : formatUsd(run.costUsd)}</span>
+                    <span className="text-muted-foreground">{noCall ? 'No model call' : apiEquivalentText(run.costUsd, run.costPartial)}</span>
                     {run.transport === 'fake' ? <TestTransportBadge /> : null}
                   </span>
                   <span className="block text-xs text-muted-foreground sm:hidden">{tokens}</span>
@@ -221,6 +223,14 @@ export function RecentRuns({ runs, manage = false }: { runs: ActivityRun[]; mana
                 <TableRow className={isOpen ? 'border-b-0' : undefined}>
                   <TableCell colSpan={COLUMNS} className="pt-0 text-xs whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">
                     {explanation}
+                    {run.status === 'deferred' && manage ? (
+                      <>
+                        {' '}
+                        <Link href="/usage#subscriptions-heading" className={LINK}>
+                          See usage
+                        </Link>
+                      </>
+                    ) : null}
                     {run.status === 'needs_input' ? (
                       <>
                         {' '}

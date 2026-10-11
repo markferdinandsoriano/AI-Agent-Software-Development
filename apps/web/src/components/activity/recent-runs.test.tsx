@@ -22,6 +22,7 @@ const activity = (overrides: Partial<ActivityRun> = {}): ActivityRun => ({
   attempt: 1,
   maxAttempts: 3,
   status: 'succeeded',
+  provider: 'anthropic',
   model: 'claude-haiku-5-5',
   transport: 'fake',
   startedAt: '2026-10-10T09:00:00.000Z',
@@ -31,10 +32,12 @@ const activity = (overrides: Partial<ActivityRun> = {}): ActivityRun => ({
   cacheReadTokens: 0,
   cacheWriteTokens: 0,
   costUsd: '0.009000',
+  costPartial: false,
   failureCategory: null,
   failureMessage: null,
   storageFailure: null,
   costUnknown: false,
+  deferral: null,
   failureDetail: null,
   guardrailReasons: [],
   runTimeoutSeconds: null,
@@ -111,5 +114,41 @@ describe('RecentRuns: release runs (Phase 6 ux §13.1)', () => {
     expect(screen.getAllByText('No model call').length).toBeGreaterThan(0);
     expect(screen.getByText('Release QA verification · candidate 2')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: '(the release run)' })).toHaveAttribute('href', `#run-${release.id}-toggle`);
+  });
+});
+
+describe('RecentRuns: deferred and refused runs (Phase 7 ux §4.4, §7.2, §7.3)', () => {
+  it('shows a deferred run as waiting, never failed, with “See usage” only for owners and admins', () => {
+    const deferred = activity({
+      status: 'deferred',
+      failureCategory: 'provider_rate_limited',
+      inputTokens: 0,
+      outputTokens: 0,
+      costUsd: null,
+      deferral: { provider: 'openai', window: null, resetsAt: null },
+    });
+    const { rerender } = render(<RecentRuns runs={[deferred]} manage />);
+    expect(screen.getByText('Waiting for usage window')).toBeInTheDocument();
+    expect(screen.queryByText(/Why it failed/)).not.toBeInTheDocument();
+    expect(screen.getByText(/^Why it stopped: an AI subscription’s usage limit was reached\. Nothing failed/)).toBeInTheDocument();
+    expect(screen.getAllByText('No model call').length).toBeGreaterThan(0);
+    expect(screen.getByRole('link', { name: 'See usage' })).toHaveAttribute('href', '/usage#subscriptions-heading');
+    rerender(<RecentRuns runs={[deferred]} manage={false} />);
+    expect(screen.queryByRole('link', { name: 'See usage' })).not.toBeInTheDocument();
+  });
+
+  it('reads an unreported cost as “Not reported” under the API-equivalent column', () => {
+    render(<RecentRuns runs={[activity({ provider: 'openai', model: 'gpt-5.6-terra', costUsd: null })]} />);
+    expect(screen.getByRole('columnheader', { name: 'API-equivalent cost' })).toBeInTheDocument();
+    expect(screen.getByText('Not reported')).toBeInTheDocument();
+  });
+
+  it('explains a Codex refusal by name, saying retrying won’t help', () => {
+    render(
+      <RecentRuns
+        runs={[activity({ status: 'failed', failureCategory: 'policy_violation', failureDetail: 'provider_unsupported_for_purpose', inputTokens: 0, outputTokens: 0, costUsd: null })]}
+      />,
+    );
+    expect(screen.getByText(/^Why it failed: Codex agents can’t read or change code yet on this computer, so no model call was made and retrying won’t help\. Move Bea Analyst/)).toBeInTheDocument();
   });
 });
