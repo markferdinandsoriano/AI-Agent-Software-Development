@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { AGENT_ROLES } from '../agents.ts';
 import {
   MODEL_TRANSPORTS,
+  PROJECT_PAUSED_REASONS,
   PROJECT_STATUSES,
   RUN_FAILURE_CATEGORIES,
   RUN_STATUSES,
@@ -75,12 +76,15 @@ export const projectTaskSchema = z.object({
   status: z.enum(TASK_STATUSES),
   blockedReason: z.enum(TASK_BLOCKED_REASONS).nullable(),
   /**
-   * Which output schema `output` follows; parse it with `AGENT_OUTPUT_SCHEMAS[outputSchemaId].schema`.
-   * Null for roles that are not runnable yet (their tasks are blocked and never produce output).
+   * Which output schema the task's output follows. Null for roles that are not runnable yet (their tasks are
+   * blocked and never produce output).
    */
   outputSchemaId: z.enum(AGENT_OUTPUT_SCHEMA_IDS).nullable(),
-  /** The validated structured result, present only when the task succeeded. */
-  output: z.unknown().nullable(),
+  /**
+   * True when the task succeeded with an accepted output. The output itself is not embedded (Phase 2B); fetch it
+   * on demand from GET /projects/:id/tasks/:taskId/output.
+   */
+  hasOutput: z.boolean(),
   attempts: z.number().int().nonnegative(),
   maxAttempts: z.number().int().positive(),
   createdAt: isoDateTimeSchema,
@@ -111,6 +115,8 @@ export const projectRunSchema = z.object({
   /** User-safe; never contains model CLI stderr. */
   failureMessage: z.string().nullable(),
   retryable: z.boolean().nullable(),
+  /** True when a model call was stopped mid-flight (cancel or shutdown): its cost is unknown and not included (A-3). */
+  costUnknown: z.boolean(),
   createdAt: isoDateTimeSchema,
 });
 export type ProjectRun = z.infer<typeof projectRunSchema>;
@@ -129,6 +135,15 @@ export const projectDetailSchema = projectSummarySchema.extend({
   brief: z.string(),
   createdBy: z.object({ id: z.uuid(), name: z.string() }),
   completedAt: isoDateTimeSchema.nullable(),
+  /** When the project was paused (null once resumed). */
+  pausedAt: isoDateTimeSchema.nullable(),
+  /** Who paused it; null when not paused or when the orchestrator paused it (pausedReason org_budget_exceeded). */
+  pausedBy: z.object({ id: z.uuid(), name: z.string() }).nullable(),
+  pausedReason: z.enum(PROJECT_PAUSED_REASONS).nullable(),
+  cancelledAt: isoDateTimeSchema.nullable(),
+  cancelledBy: z.object({ id: z.uuid(), name: z.string() }).nullable(),
+  /** The pending plan approval for this project, if any (link to /approvals). */
+  pendingApprovalId: z.uuid().nullable(),
   /** Root task first, then children in creation order. */
   tasks: z.array(projectTaskSchema),
   /** Oldest first. */
@@ -136,3 +151,14 @@ export const projectDetailSchema = projectSummarySchema.extend({
   totals: projectTotalsSchema,
 });
 export type ProjectDetail = z.infer<typeof projectDetailSchema>;
+
+export const projectTaskParamsSchema = z.object({ id: z.uuid(), taskId: z.uuid() });
+
+/** GET /projects/:id/tasks/:taskId/output — the accepted output; 404 when the task has none. */
+export const taskOutputResponseSchema = z.object({
+  taskId: z.uuid(),
+  /** Parse `output` with `AGENT_OUTPUT_SCHEMAS[outputSchemaId].schema`. */
+  outputSchemaId: z.enum(AGENT_OUTPUT_SCHEMA_IDS),
+  output: z.unknown(),
+});
+export type TaskOutputResponse = z.infer<typeof taskOutputResponseSchema>;

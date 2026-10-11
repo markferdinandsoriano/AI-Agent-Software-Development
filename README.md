@@ -77,9 +77,11 @@ The test and e2e helpers drop and recreate the `public` schema before each run. 
 | `CLAUDE_CLI_PATH` | worker | `claude` | The `claude` executable (resolved through `PATH` when bare) |
 | `WORKER_CONCURRENCY` | worker | `2` | Jobs processed at once (1–8). The worker's database pool is sized to this plus 3 |
 | `WORKER_POLL_INTERVAL_MS` | worker | `1000` | Idle delay between queue polls |
-| `WORKER_DEFAULT_DAILY_LIMIT_USD` | worker | `5.00` | Daily cost ceiling for agents whose configuration has no daily cost limit, enforced like an agent's own limit |
+| `WORKER_QUEUE` | worker | `orchestration` | Job queue to poll. Keep the default (the API enqueues there); tests use a private queue |
+| `WORKER_DEFAULT_DAILY_LIMIT_USD` | worker, api | `5.00` | Daily cost ceiling for agents whose configuration has no daily cost limit, enforced by the worker like an agent's own limit. The API reads it only to report effective limits on the Budget page and to refuse retries: **set the same value for both** |
 | `WORKER_DEFAULT_RUN_BUDGET_USD` | worker | `0.50` | `--max-budget-usd` for agents without a daily cost limit (with a limit, the remaining daily budget is used) |
 | `WORKER_RUN_TIMEOUT_SECONDS` | worker | `300` | Deadline for one run, including the corrective call |
+| `WORKER_HEARTBEAT_MS` | worker | `30000` | Lease renewal interval (100–30000). Each heartbeat also checks for an owner cancel, so it bounds how long a cancelled run keeps going (plus the CLI's 5 s kill grace). e2e uses 500 |
 | `WORKER_FAKE_DELAY_MS` | worker | `0` | Simulated latency per call for the `fake` transport |
 | `WORKER_HEALTH_PORT` / `WORKER_HEALTH_HOST` | worker | unset / `127.0.0.1` | When set, serves `GET /health` (200 while polling, 503 otherwise) |
 | `API_URL` | web | `http://127.0.0.1:4001` | Where the web server reaches the API |
@@ -130,11 +132,14 @@ docs/             Architecture, decisions (ADRs), backlog, specs and plans
 - **Agent prompts are visible to every member.** Viewers can read agent configurations, including system instructions. Never put secrets in prompts.
 - Agent limits are enforced by the orchestrator on every run: today's (UTC) spend at or over `dailyCostLimitUsd` (or `WORKER_DEFAULT_DAILY_LIMIT_USD` when the agent has none) blocks a run before any model call, and a run that pushes the day over the limit ends `budget_exceeded`. Either way the agent is suspended until an admin re-enables it. Concurrent runs of one agent can overshoot by at most one run each (no reservation).
 - `maxTokensPerRun` is enforced **after** the call: the `claude` CLI has no output-token cap flag, so the run that crosses the limit (input, output and cache tokens) completes, is paid for, ends `budget_exceeded` with its output discarded, and suspends the agent.
-- An organization can have at most 5 active projects; `POST /projects` returns 409 `TOO_MANY_ACTIVE_PROJECTS` beyond that.
+- An organization can have at most 5 open projects (active, paused or cancelling); `POST /projects`, and a retry that would reopen a finished project, return 409 `TOO_MANY_ACTIVE_PROJECTS` beyond that.
+- **The cost of a model call stopped mid-flight is unknown.** Cancelling a project aborts its in-flight run at the next worker heartbeat (`WORKER_HEARTBEAT_MS`) by killing the `claude` CLI, which then never reports usage. Every completed call's cost is recorded; the killed call's cost is not recorded and never estimated (the run shows `costUnknown`). It is bounded by the run's `--max-budget-usd`. The same applies to a worker shutdown during a call.
+- The organization daily limit (`dailyCostLimitUsd`, Budget page) is checked before every run and bounds each run's `--max-budget-usd`. The run that crosses it keeps its output, and every active project is then paused (audited with a system actor); nothing resumes automatically at UTC midnight, and resume is refused while the organization is still at its limit. Concurrent runs can overshoot by at most one run each.
+- Live updates (SSE) carry ids and statuses only and are not replayed: on reconnect a page refetches. Each API process keeps one PostgreSQL `LISTEN` connection; at most 10 streams per session, 20 per user, 100 per organization and 200 per API process (429 beyond, naming the cap).
 - Agent runs bill the owner's local Claude login through the `claude` CLI. The worker passes the CLI only `PATH`, `HOME`, `USER`, `LANG`, `TMPDIR` and `CLAUDE_CONFIG_DIR`; the CLI reads its credentials from `$HOME/.claude`.
 - In Phase 2A only the CEO and Business Analyst run. Delegations to other roles are recorded as blocked tasks until Phase 3.
-- The project page refreshes itself every 3 seconds while a project is in progress (paused while the browser tab is hidden); live streaming arrives in Phase 2B. The project list is a snapshot and does not refresh on its own.
-- Projects and tasks can't be paused, cancelled, retried or resumed yet: a failed or blocked task stays that way, and re-enabling a suspended agent does not restart its blocked task (Phase 2B). Task Board, Agent Activity, Agent Conversations, Approvals and Budget and Usage are Phase 2B placeholders with no data.
+- Re-enabling a suspended agent does not restart its blocked task by itself: an admin retries the task (`POST /tasks/:id/retry`). Cancel is final; a cancelled project cannot be resumed or retried.
+- Plan approval is on by default for every organization (`requirePlanApproval`): a CEO plan's delegated tasks wait on the Approvals page. The Owner can turn it off on the Budget page.
 - Archiving an agent can't be undone in the UI. Archived agents keep their department, so a department that holds one can't be deleted.
 - Costs from the `fake` test transport (tests and e2e only) are labelled "Test transport" in the UI; they are fixtures, not real spend.
 - `embedded-postgres` is for development and CI. Production should use a managed or containerized PostgreSQL through `DATABASE_URL`.

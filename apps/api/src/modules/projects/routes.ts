@@ -5,9 +5,11 @@ import {
   paginationQuerySchema,
   projectDetailSchema,
   projectListResponseSchema,
+  projectTaskParamsSchema,
+  taskOutputResponseSchema,
 } from '@aico/shared';
 import { requireOrg } from '../../plugins/auth.ts';
-import { createProject, getProject, listProjects } from './service.ts';
+import { controlProject, createProject, getProject, getTaskOutput, listProjects, type ProjectControl } from './service.ts';
 
 export const projectRoutes: FastifyPluginAsyncZod = async (app) => {
   const { prisma } = app.deps;
@@ -25,4 +27,16 @@ export const projectRoutes: FastifyPluginAsyncZod = async (app) => {
   app.get('/:id', { schema: { params: idParamsSchema, response: { 200: projectDetailSchema } } }, async (request) =>
     getProject(prisma, requireOrg(request), request.params.id),
   );
+
+  app.get(
+    '/:id/tasks/:taskId/output',
+    { schema: { params: projectTaskParamsSchema, response: { 200: taskOutputResponseSchema } } },
+    async (request) => getTaskOutput(prisma, requireOrg(request), request.params.id, request.params.taskId),
+  );
+
+  for (const action of ['pause', 'resume', 'cancel'] as const satisfies readonly ProjectControl[]) {
+    app.post(`/:id/${action}`, { schema: { params: idParamsSchema, response: { 200: projectDetailSchema } } }, async (request) =>
+      controlProject(prisma, requireOrg(request, 'ADMIN'), request.params.id, action, request.ip),
+    );
+  }
 };

@@ -22,7 +22,7 @@ export function task(overrides: Partial<ProjectTask> = {}): ProjectTask {
     status: 'queued',
     blockedReason: null,
     outputSchemaId: 'ceo.delegation',
-    output: null,
+    hasOutput: false,
     attempts: 0,
     maxAttempts: 3,
     createdAt: at,
@@ -53,6 +53,7 @@ export function run(taskId: string, overrides: Partial<ProjectRun> = {}): Projec
     failureCategory: null,
     failureMessage: null,
     retryable: null,
+    costUnknown: false,
     createdAt: at,
     ...overrides,
   };
@@ -69,6 +70,12 @@ export function project(overrides: Partial<ProjectDetail> = {}): ProjectDetail {
     brief: 'Build a launch plan.',
     createdBy: { id: uuid(), name: 'Olive Owner' },
     completedAt: null,
+    pausedAt: null,
+    pausedBy: null,
+    pausedReason: null,
+    cancelledAt: null,
+    cancelledBy: null,
+    pendingApprovalId: null,
     tasks: [],
     runs: [],
     totals: { runCount: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: '0.000000' },
@@ -76,19 +83,28 @@ export function project(overrides: Partial<ProjectDetail> = {}): ProjectDetail {
   };
 }
 
+/** The CEO output of `completedProject()` (loaded on demand). */
+export const ceoOutput = {
+  summary: 'Start with requirements discovery.',
+  delegations: [
+    { key: 'requirements', role: 'BUSINESS_ANALYST', title: 'Specify requirements', objective: 'Write them.', acceptanceCriteria: ['Done.'], dependsOn: [] },
+    { key: 'backlog', role: 'PRODUCT_MANAGER', title: 'Plan the backlog', objective: 'Plan it.', acceptanceCriteria: ['Ordered.'], dependsOn: ['requirements'] },
+  ],
+};
+
+/** The Business Analyst output of `completedProject()`. */
+export const baOutput = {
+  summary: 'A minimal first release.',
+  userStories: [{ asA: 'project owner', iWant: 'to submit a brief', soThat: 'work starts', acceptanceCriteria: ['A brief can be submitted.'] }],
+  functionalRequirements: [{ id: 'FR-1', statement: 'Store each brief.', priority: 'must' }],
+  nonFunctionalRequirements: ['Pages meet WCAG 2.2 AA.'],
+  assumptions: [],
+  openQuestions: ['Which integrations first?'],
+};
+
 /** The fake transport's story: the CEO delegates to the BA (requirements) and the PM (backlog, blocked until Phase 3). */
 export function completedProject(): ProjectDetail {
-  const root = task({
-    status: 'succeeded',
-    attempts: 1,
-    output: {
-      summary: 'Start with requirements discovery.',
-      delegations: [
-        { key: 'requirements', role: 'BUSINESS_ANALYST', title: 'Specify requirements', objective: 'Write them.', acceptanceCriteria: ['Done.'], dependsOn: [] },
-        { key: 'backlog', role: 'PRODUCT_MANAGER', title: 'Plan the backlog', objective: 'Plan it.', acceptanceCriteria: ['Ordered.'], dependsOn: ['requirements'] },
-      ],
-    },
-  });
+  const root = task({ status: 'succeeded', attempts: 1, hasOutput: true });
   const requirements = task({
     parentTaskId: root.id,
     title: 'Specify requirements',
@@ -101,14 +117,7 @@ export function completedProject(): ProjectDetail {
     status: 'succeeded',
     outputSchemaId: 'business_analyst.requirements',
     attempts: 1,
-    output: {
-      summary: 'A minimal first release.',
-      userStories: [{ asA: 'project owner', iWant: 'to submit a brief', soThat: 'work starts', acceptanceCriteria: ['A brief can be submitted.'] }],
-      functionalRequirements: [{ id: 'FR-1', statement: 'Store each brief.', priority: 'must' }],
-      nonFunctionalRequirements: ['Pages meet WCAG 2.2 AA.'],
-      assumptions: [],
-      openQuestions: ['Which integrations first?'],
-    },
+    hasOutput: true,
   });
   const backlog = task({
     parentTaskId: root.id,

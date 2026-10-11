@@ -8,7 +8,7 @@ import { SidebarNav } from './sidebar-nav';
 import { ThemeToggle } from './theme-toggle';
 import { UserMenu } from './user-menu';
 
-export function AppShell({ me, children }: { me: Me; children: ReactNode }) {
+export function AppShell({ me, pendingApprovals = null, children }: { me: Me; pendingApprovals?: number | null; children: ReactNode }) {
   return (
     <div className="min-h-dvh lg:grid lg:grid-cols-[15rem_1fr]">
       <a
@@ -19,11 +19,11 @@ export function AppShell({ me, children }: { me: Me; children: ReactNode }) {
       </a>
       <aside className="hidden border-r border-border px-3 py-4 lg:block">
         <p className="mb-4 px-2.5 text-sm font-semibold tracking-tight">AI Company</p>
-        <SidebarNav />
+        <SidebarNav pendingApprovals={pendingApprovals} />
       </aside>
       <div className="flex min-w-0 flex-col">
         <header className="flex h-14 items-center gap-2 border-b border-border px-4">
-          <MobileNav />
+          <MobileNav pendingApprovals={pendingApprovals} />
           <div className="min-w-0 flex-1">
             <OrgSwitcher me={me} />
           </div>

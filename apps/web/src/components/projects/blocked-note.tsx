@@ -33,7 +33,7 @@ function reasonContent(task: ProjectTask, tasksById: ReadonlyMap<string, Project
               <Link href="/organization/agents/new" className="underline underline-offset-4">
                 Register an agent
               </Link>
-              . Registering one now doesn’t restart this task; resuming blocked tasks arrives in Phase 2B.
+              . This task can’t be retried. Register an agent, then start a new project.
             </>
           ) : (
             'An owner or admin can register one.'
@@ -44,15 +44,16 @@ function reasonContent(task: ProjectTask, tasksById: ReadonlyMap<string, Project
       const dependencies = task.dependsOnTaskIds.map((id) => tasksById.get(id)).filter((t): t is ProjectTask => t !== undefined);
       const stuck = dependencies.filter((t) => UNSATISFIABLE.has(t.status));
       const shown = stuck.length > 0 ? stuck : dependencies;
-      if (shown.length === 0) return 'This task depends on a task that can’t finish, so it can’t start.';
+      if (shown.length === 0) return 'This task depends on a task that can’t finish, so it can’t start. If that task is retried, this one is reopened.';
       if (shown.length === 1 && shown[0]) {
         return (
           <>
-            This task depends on {quotedLink(shown[0])}, which {shown[0].status === 'failed' ? 'failed' : 'is blocked'}, so it can’t start.
+            This task depends on {quotedLink(shown[0])}, which {shown[0].status === 'failed' ? 'failed' : 'is blocked'}, so it can’t start. If that
+            task is retried, this one is reopened.
           </>
         );
       }
-      return <>This task depends on {joinNodes(shown.map(quotedLink))}, which can’t finish, so it can’t start.</>;
+      return <>This task depends on {joinNodes(shown.map(quotedLink))}, which can’t finish, so it can’t start. If that task is retried, this one is reopened.</>;
     }
     case 'agent_unavailable':
       return task.assignee?.archived ? (
@@ -60,7 +61,7 @@ function reasonContent(task: ProjectTask, tasksById: ReadonlyMap<string, Project
       ) : (
         <>
           {agentName} was disabled or suspended before this task started.
-          {manage ? ' Re-enabling the agent doesn’t restart this task; resuming blocked tasks arrives in Phase 2B.' : null}
+          {manage ? ' Re-enable the agent, then retry this task.' : null}
         </>
       );
     case 'budget_exceeded':
@@ -77,7 +78,22 @@ function reasonContent(task: ProjectTask, tasksById: ReadonlyMap<string, Project
               .
             </>
           ) : null}
-          {manage ? ' Resuming this task arrives in Phase 2B.' : null}
+        </>
+      );
+    case 'org_budget_exceeded':
+      return (
+        <>
+          The organization reached its daily cost limit before this task could run, so no model call was made. The limit resets at 00:00 UTC.
+          {manage ? (
+            <>
+              {' '}
+              The owner can raise the limit on{' '}
+              <Link href="/budget" className="underline underline-offset-4">
+                Budget and Usage
+              </Link>
+              .
+            </>
+          ) : null}
         </>
       );
     default:
@@ -85,7 +101,7 @@ function reasonContent(task: ProjectTask, tasksById: ReadonlyMap<string, Project
   }
 }
 
-/** A static note (role="note", never a live region) so polling refreshes don't re-announce it. */
+/** A static note (role="note", never a live region) so live refreshes don't re-announce it. */
 export function BlockedNote({ task, tasksById, manage }: { task: ProjectTask; tasksById: ReadonlyMap<string, ProjectTask>; manage: boolean }) {
   return (
     <Alert variant="warning" role="note" title="Why it’s blocked" className="[overflow-wrap:anywhere]">

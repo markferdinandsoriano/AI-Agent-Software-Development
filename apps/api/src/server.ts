@@ -1,7 +1,8 @@
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { createPrismaClient } from '@aico/database';
+import { createNotificationListener, createPrismaClient } from '@aico/database';
 import { buildApp } from './app.ts';
+import { EventHub } from './modules/events/hub.ts';
 import { type Env, loadEnv } from './env.ts';
 
 // Local development convenience: load the repo-root .env without overriding variables already set.
@@ -17,6 +18,9 @@ try {
 }
 
 const prisma = createPrismaClient(env.DATABASE_URL);
+// One dedicated LISTEN connection per process, outside the Prisma pool (ADR 0008).
+const listener = createNotificationListener(env.DATABASE_URL);
+const events = new EventHub({ source: listener, prisma });
 let shuttingDown = false;
 let app: Awaited<ReturnType<typeof buildApp>> | undefined;
 
@@ -27,7 +31,10 @@ async function shutdown(signal: string): Promise<void> {
   let exitCode = 0;
   try {
     app?.log.info({ signal }, 'Shutting down');
+    // preClose ends the open streams so close() does not wait for them.
     await app?.close();
+    events.stop();
+    await listener.close();
   } catch (error) {
     exitCode = 1;
     app?.log.error({ err: error }, 'Error while closing the server');
@@ -41,11 +48,18 @@ async function shutdown(signal: string): Promise<void> {
 process.on('SIGINT', () => void shutdown('SIGINT'));
 process.on('SIGTERM', () => void shutdown('SIGTERM'));
 
+listener.on('disconnect', (error) => app?.log.warn({ err: error }, 'Live updates connection lost; reconnecting'));
+listener.on('connect', ({ reconnect }) => {
+  if (reconnect) app?.log.info('Live updates connection restored');
+});
+
 try {
-  app = await buildApp({ prisma, env });
+  await listener.start();
+  app = await buildApp({ prisma, env, events });
   await app.listen({ port: env.API_PORT, host: env.API_HOST });
 } catch (error) {
   process.stderr.write(`Failed to start: ${error instanceof Error ? error.message : String(error)}\n`);
+  await listener.close().catch(() => undefined);
   await prisma.$disconnect().catch(() => undefined);
   process.exit(1);
 }

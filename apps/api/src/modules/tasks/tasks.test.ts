@@ -1,0 +1,139 @@
+import type { FastifyInstance } from 'fastify';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { FakeTransport } from '@aico/agent-runtime';
+import { boardTaskSchema, errorResponseSchema, taskListResponseSchema } from '@aico/shared';
+import {
+  authed,
+  createAgentViaApi,
+  createMemberSession,
+  createTestApp,
+  setOrganization,
+  signUp,
+  startProject,
+  testPrisma,
+  type TestSession,
+} from '../../../test/helpers.ts';
+import { runProjectWork } from '../../../test/orchestration.ts';
+
+let app: FastifyInstance;
+beforeAll(async () => {
+  app = await createTestApp();
+});
+afterAll(() => app.close());
+
+async function company() {
+  const owner = await signUp(app);
+  await setOrganization(owner.organizationId, { requirePlanApproval: false });
+  const ceo = await createAgentViaApi(app, owner, 'CEO');
+  const ba = await createAgentViaApi(app, owner, 'BUSINESS_ANALYST');
+  return { owner, ceo, ba };
+}
+
+const list = async (session: TestSession, query = '') => {
+  const response = await app.inject({ method: 'GET', url: `/api/v1/tasks${query}`, headers: authed(session.cookie) });
+  expect(response.statusCode, response.body).toBe(200);
+  return taskListResponseSchema.parse(response.json());
+};
+
+/** A BA that never produces valid output: CEO succeeds, BA fails (not retryable), project fails. */
+const failingBa = () =>
+  new FakeTransport({ respond: (req) => (req.outputSchemaId === 'ceo.delegation' ? { kind: 'fixture' } : { kind: 'invalid' }) });
+
+describe('GET /tasks', () => {
+  it('lists the organization’s tasks newest first with counts, filters and no outputs', async () => {
+    const { owner, ba } = await company();
+    const first = await startProject(app, owner, 'First');
+    await runProjectWork(first.id);
+    const second = await startProject(app, owner, 'Second');
+    const viewer = await createMemberSession(app, owner.organizationId, 'VIEWER');
+
+    const all = await list(viewer);
+    expect(all.items.map((t) => t.projectName)).toEqual(['Second', 'First', 'First', 'First']);
+    expect(all.counts).toMatchObject({ queued: 1, succeeded: 2, blocked: 1, pending: 0, awaiting_approval: 0 });
+    expect(JSON.stringify(all)).not.toContain('functionalRequirements');
+    expect(all.items[0]).toMatchObject({ id: second.rootTaskId, status: 'queued', assigneeRole: 'CEO' });
+
+    const byProject = await list(viewer, `?projectId=${first.id}&status=succeeded&status=blocked`);
+    expect(byProject.items.map((t) => t.status).sort()).toEqual(['blocked', 'succeeded', 'succeeded']);
+    expect(byProject.counts.queued).toBe(0);
+
+    const byAgent = await list(viewer, `?assigneeAgentId=${ba.id}`);
+    expect(byAgent.items).toHaveLength(1);
+    expect(byAgent.items[0]).toMatchObject({ assignee: { id: ba.id }, status: 'succeeded' });
+
+    const page = await list(viewer, '?limit=2');
+    expect(page.items).toHaveLength(2);
+    const next = await list(viewer, `?limit=2&cursor=${page.nextCursor}`);
+    expect(next.items.map((t) => t.id)).not.toContain(page.items[0]!.id);
+    expect(next.items).toHaveLength(2);
+  });
+
+  it('rejects unknown statuses and returns an empty board for another organization’s filter ids', async () => {
+    const { owner } = await company();
+    const project = await startProject(app, owner);
+    const stranger = await signUp(app);
+    expect((await app.inject({ method: 'GET', url: '/api/v1/tasks?status=done', headers: authed(owner.cookie) })).statusCode).toBe(400);
+    const leak = await list(stranger, `?projectId=${project.id}`);
+    expect(leak.items).toEqual([]);
+    expect(Object.values(leak.counts).every((n) => n === 0)).toBe(true);
+  });
+});
+
+describe('POST /tasks/:id/retry', () => {
+  it('re-queues a failed task on its job, reopens the project and audits once (AC-11)', async () => {
+    const { owner } = await company();
+    const admin = await createMemberSession(app, owner.organizationId, 'ADMIN');
+    const project = await startProject(app, owner);
+    await runProjectWork(project.id, failingBa());
+    const baTask = await testPrisma.task.findFirstOrThrow({ where: { projectId: project.id, assigneeRole: 'BUSINESS_ANALYST' } });
+    expect(baTask.status).toBe('failed');
+
+    const response = await app.inject({ method: 'POST', url: `/api/v1/tasks/${baTask.id}/retry`, headers: authed(admin.cookie) });
+    expect(response.statusCode, response.body).toBe(200);
+    expect(boardTaskSchema.parse(response.json())).toMatchObject({ id: baTask.id, status: 'queued', maxAttempts: 4 });
+    expect(await testPrisma.job.findUniqueOrThrow({ where: { idempotencyKey: `task:${baTask.id}` } })).toMatchObject({ status: 'queued', attempts: 0 });
+    expect((await testPrisma.project.findUniqueOrThrow({ where: { id: project.id } })).status).toBe('active');
+
+    expect((await app.inject({ method: 'POST', url: `/api/v1/tasks/${baTask.id}/retry`, headers: authed(admin.cookie) })).statusCode).toBe(200);
+    const audits = await testPrisma.auditLog.findMany({ where: { organizationId: owner.organizationId, action: 'task.retried' } });
+    expect(audits).toHaveLength(1);
+    expect(audits[0]).toMatchObject({ actorUserId: admin.userId, targetType: 'task', targetId: baTask.id });
+    expect(audits[0]!.metadata).toMatchObject({
+      projectId: project.id,
+      projectName: 'Todo app',
+      taskTitle: 'Specify requirements',
+      from: 'failed',
+      to: 'queued',
+    });
+    // Titles and names are work content (A-22): viewers see them in the audit log.
+    const viewer = await createMemberSession(app, owner.organizationId, 'VIEWER');
+    const log = await app.inject({ method: 'GET', url: '/api/v1/audit-logs?limit=100', headers: authed(viewer.cookie) });
+    const entry = (log.json() as { items: { action: string; metadata: Record<string, unknown> }[] }).items.find((e) => e.action === 'task.retried');
+    expect(entry?.metadata).toMatchObject({ projectName: 'Todo app', taskTitle: 'Specify requirements' });
+
+    // The retried task runs (and fails again) with the real orchestrator.
+    await runProjectWork(project.id, failingBa());
+    expect((await testPrisma.task.findUniqueOrThrow({ where: { id: baTask.id } })).attempts).toBe(2);
+  });
+
+  it('refuses ineligible tasks with 409 and the reason, viewers with 403, strangers with 404', async () => {
+    const { owner } = await company();
+    const project = await startProject(app, owner);
+    await runProjectWork(project.id, failingBa());
+    const viewer = await createMemberSession(app, owner.organizationId, 'VIEWER');
+    const stranger = await signUp(app);
+    const baTask = await testPrisma.task.findFirstOrThrow({ where: { projectId: project.id, assigneeRole: 'BUSINESS_ANALYST' } });
+    const retry = (session: TestSession, id: string) =>
+      app.inject({ method: 'POST', url: `/api/v1/tasks/${id}/retry`, headers: authed(session.cookie) });
+
+    const root = await retry(owner, project.rootTaskId);
+    expect(root.statusCode).toBe(409);
+    expect(errorResponseSchema.parse(root.json()).error).toMatchObject({ code: 'TASK_NOT_RETRYABLE', details: { reason: 'status' } });
+    expect((await retry(viewer, baTask.id)).statusCode).toBe(403);
+    expect((await retry(stranger, baTask.id)).statusCode).toBe(404);
+
+    await testPrisma.agent.update({ where: { id: baTask.assigneeAgentId! }, data: { enabled: false } });
+    const unavailable = await retry(owner, baTask.id);
+    expect(errorResponseSchema.parse(unavailable.json()).error).toMatchObject({ code: 'AGENT_UNAVAILABLE', details: { reason: 'agent_unavailable' } });
+  });
+});

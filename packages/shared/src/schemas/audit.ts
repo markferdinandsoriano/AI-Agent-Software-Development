@@ -19,6 +19,14 @@ export const AUDIT_ACTIONS = {
   /** Written by the orchestrator (actor null) when budget enforcement suspends an agent. */
   AGENT_SUSPENDED: 'agent.suspended',
   PROJECT_CREATED: 'project.created',
+  /** Actor null with metadata.reason 'org_daily_limit' when the orchestrator pauses on the organization limit. */
+  PROJECT_PAUSED: 'project.paused',
+  PROJECT_RESUMED: 'project.resumed',
+  PROJECT_CANCELLED: 'project.cancelled',
+  TASK_RETRIED: 'task.retried',
+  APPROVAL_APPROVED: 'approval.approved',
+  APPROVAL_REJECTED: 'approval.rejected',
+  ORGANIZATION_SETTINGS_UPDATED: 'organization.settings_updated',
   INVITATION_CREATED: 'invitation.created',
   INVITATION_REVOKED: 'invitation.revoked',
   INVITATION_ACCEPTED: 'invitation.accepted',
@@ -37,6 +45,8 @@ export const AUDIT_TARGET_TYPES = [
   'invitation',
   'membership',
   'project',
+  'task',
+  'approval',
 ] as const;
 export type AuditTargetType = (typeof AUDIT_TARGET_TYPES)[number];
 

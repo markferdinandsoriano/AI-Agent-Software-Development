@@ -8,12 +8,16 @@ export interface StatusBadge {
 
 const PROJECT_STATUS: Record<ProjectStatus, StatusBadge> = {
   active: { label: 'In progress', variant: 'outline' },
+  paused: { label: 'Paused', variant: 'warning' },
+  cancelling: { label: 'Cancelling', variant: 'warning' },
+  cancelled: { label: 'Cancelled', variant: 'neutral' },
   completed: { label: 'Completed', variant: 'success' },
   failed: { label: 'Failed', variant: 'destructive' },
 };
 
 const TASK_STATUS: Record<TaskStatus, StatusBadge> = {
   pending: { label: 'Waiting', variant: 'neutral' },
+  awaiting_approval: { label: 'Awaiting approval', variant: 'warning' },
   queued: { label: 'Queued', variant: 'neutral' },
   running: { label: 'Running', variant: 'outline' },
   succeeded: { label: 'Succeeded', variant: 'success' },
@@ -77,10 +81,22 @@ const FAILURE_TEXT: Record<RunFailureCategory, string> = {
   timeout: 'The run took too long and was stopped.',
   validation_error: 'The agent’s answer didn’t match the required format, even after one correction request.',
   policy_violation: 'The run was refused: the assigned agent wasn’t allowed to run.',
+  cancelled_by_owner: 'The project was cancelled, so the run was stopped.',
 };
 
+const STOPPED_BY_CANCEL = 'Why it stopped: the project was cancelled, so the run was stopped and its output wasn’t used.';
+/** A call stopped mid-way by a cancel has no reported cost (A-3); never estimated. */
+export const STOPPED_CALL_COST =
+  'The cost shown covers completed model calls only. One call was stopped mid-way; its cost isn’t known and isn’t included.';
+
 /** The explanation row under a failed, timed-out or budget-stopped run; null for other runs. */
-export function failureExplanation(run: { status: string; failureCategory: string | null; failureMessage: string | null }): string | null {
+export function failureExplanation(run: {
+  status: string;
+  failureCategory: string | null;
+  failureMessage: string | null;
+  costUnknown?: boolean;
+}): string | null {
+  if (run.failureCategory === 'cancelled_by_owner') return run.costUnknown ? `${STOPPED_BY_CANCEL} ${STOPPED_CALL_COST}` : STOPPED_BY_CANCEL;
   if (run.status === 'budget_exceeded') return 'Stopped by a budget limit. The output was not used.';
   if (run.status !== 'failed' && run.status !== 'timed_out') return null;
   const category = run.failureCategory;
@@ -90,12 +106,19 @@ export function failureExplanation(run: { status: string; failureCategory: strin
 
 const PHASE_3_BLOCK = 'role_not_runnable_until_phase_3';
 
-/** The static note shown once a project is terminal; null while it is active. */
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** The static note shown once a project is completed or failed; null otherwise (the status banner covers the rest). */
 export function outcomeNote(
   status: string,
   tasks: readonly { status: string; blockedReason: string | null }[],
+  manage: boolean,
 ): { tone: 'info' | 'destructive'; text: string } | null {
   if (status === 'completed') {
+    const rejected = tasks.filter((t) => t.status === 'cancelled' && t.blockedReason === 'plan_rejected').length;
+    if (rejected > 0) {
+      return { tone: 'info', text: `Completed. The CEO’s plan was rejected, so its ${plural(rejected, 'delegated task', 'delegated tasks')} didn’t run.` };
+    }
     const waiting = tasks.filter((t) => t.status === 'blocked' && t.blockedReason === PHASE_3_BLOCK).length;
     if (waiting === 0) return { tone: 'info', text: 'Completed. Every task finished and its output was accepted.' };
     return {
@@ -106,7 +129,7 @@ export function outcomeNote(
   if (status === 'failed') {
     const failed = tasks.filter((t) => t.status === 'failed').length;
     const blocked = tasks.filter((t) => t.status === 'blocked' && t.blockedReason !== PHASE_3_BLOCK).length;
-    const failedPart = `${failed} ${failed === 1 ? 'task' : 'tasks'} failed`;
+    const failedPart = `${plural(failed, 'task', 'tasks')} failed`;
     const summary =
       failed > 0 && blocked > 0
         ? `${failedPart} and ${blocked} ${blocked === 1 ? 'is' : 'are'} blocked`
@@ -115,12 +138,31 @@ export function outcomeNote(
           : blocked > 0
             ? `${blocked} ${blocked === 1 ? 'task is' : 'tasks are'} blocked`
             : 'The project stopped';
-    return {
-      tone: 'destructive',
-      text: `Failed. ${summary}. Nothing else will run for this project in this version; retrying and resuming arrive in Phase 2B.`,
-    };
+    const next = manage ? 'Retry a task to continue this project.' : 'An owner or admin can retry failed tasks.';
+    return { tone: 'destructive', text: `Failed. ${summary}. ${next}` };
   }
   return null;
+}
+
+/** Parses a non-negative decimal string ("10", "10.5", "0.000312") into integer micro-dollars, exactly. */
+export function usdMicros(amount: string): bigint {
+  const [whole = '0', fraction = ''] = amount.trim().split('.');
+  return BigInt(whole || '0') * MICROS_PER_DOLLAR + BigInt(fraction.padEnd(6, '0').slice(0, 6) || '0');
+}
+
+/** -1, 0 or 1, comparing two decimal USD strings exactly. */
+export function compareUsd(a: string, b: string): -1 | 0 | 1 {
+  const x = usdMicros(a);
+  const y = usdMicros(b);
+  return x < y ? -1 : x > y ? 1 : 0;
+}
+
+/** Whole percent of `limit` that `spent` is, rounded down (exact, no floats). A zero limit is 100% once anything is spent. */
+export function usdPercent(spent: string, limit: string): number {
+  const s = usdMicros(spent);
+  const l = usdMicros(limit);
+  if (l === 0n) return s > 0n ? 100 : 0;
+  return Number((s * 100n) / l);
 }
 
 /** The id of a task block on the project page (target of in-page task links). */

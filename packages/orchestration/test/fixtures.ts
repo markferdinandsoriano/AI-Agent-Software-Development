@@ -51,9 +51,22 @@ export async function createAgent(
   return prisma.agent.update({ where: { id: agent.id }, data: { currentConfigVersionId: version.id } });
 }
 
-export async function createOrganization(prisma: PrismaClient) {
+export interface OrganizationSpec {
+  /** Defaults to false so 2A flows (CEO → BA) run unattended (A-21); approval tests set it to true. */
+  requirePlanApproval?: boolean;
+  dailyCostLimitUsd?: string | null;
+}
+
+export async function createOrganization(prisma: PrismaClient, spec: OrganizationSpec = {}) {
   const suffix = randomUUID();
-  const organization = await prisma.organization.create({ data: { name: 'Org', slug: `org-${suffix}` } });
+  const organization = await prisma.organization.create({
+    data: {
+      name: 'Org',
+      slug: `org-${suffix}`,
+      requirePlanApproval: spec.requirePlanApproval ?? false,
+      dailyCostLimitUsd: spec.dailyCostLimitUsd ?? null,
+    },
+  });
   const user = await prisma.user.create({ data: { email: `owner-${suffix}@example.com`, name: 'Owner', passwordHash: 'x' } });
   await prisma.membership.create({ data: { organizationId: organization.id, userId: user.id, role: 'OWNER' } });
   const department = await prisma.department.create({ data: { organizationId: organization.id, name: 'Company' } });
@@ -63,9 +76,9 @@ export async function createOrganization(prisma: PrismaClient) {
 /** An organization with a CEO and (unless `ba: null`) a Business Analyst. */
 export async function createCompany(
   prisma: PrismaClient,
-  options: { ceo?: Partial<AgentSpec>; ba?: Partial<AgentSpec> | null } = {},
+  options: { ceo?: Partial<AgentSpec>; ba?: Partial<AgentSpec> | null; org?: OrganizationSpec } = {},
 ) {
-  const ctx = await createOrganization(prisma);
+  const ctx = await createOrganization(prisma, options.org);
   const ceo = await createAgent(prisma, ctx, { role: 'CEO', ...options.ceo });
   const ba = options.ba === null ? null : await createAgent(prisma, ctx, { role: 'BUSINESS_ANALYST', ...options.ba });
   return { ...ctx, ceo, ba };

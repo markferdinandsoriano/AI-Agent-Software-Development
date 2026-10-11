@@ -8,7 +8,7 @@ export function formatUsd(value: Prisma.Decimal | null | undefined): string {
   return (value ?? new Prisma.Decimal(0)).toFixed(6);
 }
 
-const agentRefSelect = {
+export const agentRefSelect = {
   id: true,
   name: true,
   role: true,
@@ -18,7 +18,10 @@ const agentRefSelect = {
 } as const;
 type AgentRefRow = Prisma.AgentGetPayload<{ select: typeof agentRefSelect }>;
 
-export const projectInclude = { createdBy: { select: { id: true, name: true } } } as const;
+const userRef = { select: { id: true, name: true } } as const;
+export const projectInclude = { createdBy: userRef, pausedBy: userRef, cancelledBy: userRef } as const;
+/** Outputs are never loaded for the detail (REQ-21): they are served by GET /projects/:id/tasks/:taskId/output. */
+export const taskOmit = { output: true } as const;
 export const taskInclude = {
   assignee: { select: agentRefSelect },
   dependencies: { select: { dependsOnTaskId: true }, orderBy: { dependsOnTaskId: 'asc' } },
@@ -29,7 +32,7 @@ export const runInclude = {
 } as const;
 
 type ProjectRow = Prisma.ProjectGetPayload<{ include: typeof projectInclude }>;
-type TaskRow = Prisma.TaskGetPayload<{ include: typeof taskInclude }>;
+type TaskRow = Prisma.TaskGetPayload<{ include: typeof taskInclude; omit: typeof taskOmit }>;
 type RunRow = Prisma.AgentRunGetPayload<{ include: typeof runInclude }>;
 
 export interface RunUsage {
@@ -48,7 +51,7 @@ export const EMPTY_USAGE: RunUsage = {
   costUsd: new Prisma.Decimal(0),
 };
 
-function toAgentRef(row: AgentRefRow): ProjectAgentRef {
+export function toAgentRef(row: AgentRefRow): ProjectAgentRef {
   return {
     id: row.id,
     name: row.name,
@@ -59,7 +62,10 @@ function toAgentRef(row: AgentRefRow): ProjectAgentRef {
   };
 }
 
-export function toProjectSummary(row: ProjectRow | Omit<ProjectRow, 'createdBy'>, totalCostUsd: string): ProjectSummary {
+export function toProjectSummary(
+  row: Pick<ProjectRow, 'id' | 'name' | 'status' | 'createdAt' | 'updatedAt'>,
+  totalCostUsd: string,
+): ProjectSummary {
   return {
     id: row.id,
     name: row.name,
@@ -85,8 +91,8 @@ function toTask(row: TaskRow): ProjectTask {
     status: row.status,
     blockedReason: row.blockedReason,
     outputSchemaId: row.outputSchemaId as ProjectTask['outputSchemaId'],
-    // Only an accepted (validated) result is ever exposed.
-    output: row.status === 'succeeded' ? (row.output ?? null) : null,
+    // A succeeded task always carries its accepted (validated) output; nothing else ever exposes one.
+    hasOutput: row.status === 'succeeded' && row.outputSchemaId !== null,
     attempts: row.attempts,
     maxAttempts: row.maxAttempts,
     createdAt: row.createdAt.toISOString(),
@@ -116,6 +122,7 @@ function toRun(row: RunRow, usage: RunUsage): ProjectRun {
     failureCategory: row.failureCategory,
     failureMessage: row.failureMessage,
     retryable: row.retryable,
+    costUnknown: row.costUnknown,
     createdAt: row.createdAt.toISOString(),
   };
 }
@@ -132,6 +139,7 @@ export function toProjectDetail(
   tasks: TaskRow[],
   runs: RunRow[],
   usageByRun: Map<string, RunUsage>,
+  pendingApprovalId: string | null,
 ): ProjectDetail {
   const totals = { ...EMPTY_USAGE };
   const mappedRuns = runs.map((run) => {
@@ -149,6 +157,12 @@ export function toProjectDetail(
     brief: project.brief,
     createdBy: project.createdBy,
     completedAt: project.completedAt?.toISOString() ?? null,
+    pausedAt: project.pausedAt?.toISOString() ?? null,
+    pausedBy: project.pausedBy,
+    pausedReason: project.pausedReason,
+    cancelledAt: project.cancelledAt?.toISOString() ?? null,
+    cancelledBy: project.cancelledBy,
+    pendingApprovalId,
     tasks: orderTasks(tasks).map(toTask),
     runs: mappedRuns,
     totals: {

@@ -1,6 +1,6 @@
 # Agent Execution Contract
 
-**Status:** Accepted, implemented in Phase 2A (2026-10-10). Types live in `packages/agent-runtime/src/types.ts`; the orchestrator that enforces the invariants is `packages/orchestration/src/orchestrator.ts`. Decisions: ADRs 0005, 0006 and 0007.
+**Status:** Accepted, implemented in Phase 2A and extended in Phase 2B (2026-10-10: owner controls, plan approval, organization limit, live events). Types live in `packages/agent-runtime/src/types.ts`; the orchestrator that enforces the invariants is `packages/orchestration/src/orchestrator.ts`. Decisions: ADRs 0005, 0006 and 0007.
 
 Agents never coordinate by free-form chat alone. Every unit of delegated work is a **handoff** with typed inputs and outputs, executed as an **agent run** owned by the orchestrator.
 
@@ -85,7 +85,8 @@ interface UsageRecord {
 ```text
 queued → running → (succeeded | failed | needs_input | cancelled | timed_out | budget_exceeded)
 failed (retryable, attempts < max) → queued
-needs_input → waiting_for_approval → queued | cancelled
+needs_input → waiting_for_approval → queued | cancelled      (not used yet)
+running → cancelled (owner cancel: aborted at the next heartbeat; failureCategory cancelled_by_owner)
 ```
 
 ## How Phase 2A enforces the invariants
@@ -98,11 +99,33 @@ needs_input → waiting_for_approval → queued | cancelled
 5. Events `run.started`, `model.call`, `model.result`, `output.validated`, `output.rejected`, `budget.blocked` and `run.finished` carry `organizationId`, `runId` and a W3C trace id; payloads are capped at 16 KB and prompt/output text is truncated with a sha256 of the full text.
 6. Each AgentRun records the configuration version current at its start.
 
-Run statuses used in Phase 2A: `running → succeeded | failed | timed_out | budget_exceeded | cancelled` (`cancelled` when the worker stops mid-run: the task is requeued and the job's attempt is refunded, so a shutdown does not count toward the retry limit; the task's attempt number keeps counting, since every run gets a unique `(taskId, attempt)`). `needs_input` and approvals arrive in Phase 2B.
+Run statuses used in Phase 2A: `running → succeeded | failed | timed_out | budget_exceeded | cancelled` (`cancelled` when the worker stops mid-run: the task is requeued and the job's attempt is refunded, so a shutdown does not count toward the retry limit; the task's attempt number keeps counting, since every run gets a unique `(taskId, attempt)`). `needs_input` is not used yet.
+
+## Phase 2B: owner controls, plan approval and live events
+
+**Who writes status.** Invariant 1 still holds: only `packages/orchestration` writes task, run and job status. The API runs the owner's controls through `@aico/orchestration/control` (`pauseProject`, `resumeProject`, `cancelProject`, `retryTask`, `decideApproval`) inside its own transaction, then writes its audit row; that subpath imports no `@aico/agent-runtime` code (dependency rule in `docs/architecture/overview.md`, enforced by ESLint in `apps/api`). Lock order: organization → project → approval → agent in the API; job → organization (only when the organization has a daily limit) → project → agent in the worker; the worker never takes the organization lock after a project lock.
+
+**Statuses.**
+
+- Project: `active → paused → active`; `active | paused → cancelling → cancelled` (terminal); `active | paused → completed | failed` once every task is terminal (a paused project finalizes too); `completed | failed → active` only when an admin retries a task.
+- Task: adds `awaiting_approval` (`→ pending | cancelled`), `failed → queued` and `blocked → queued` (retry), `blocked(dependency_not_satisfiable) → pending` (its dependency was retried). A task cancelled by a plan rejection records `blockedReason = plan_rejected`, which counts as complete for the project.
+- Run: `cancelled` with `failureCategory = cancelled_by_owner` when the project was cancelled; `costUnknown = true` when a call was stopped mid-flight.
+
+**Pause and cancel.** The worker reads the project status at claim and at every heartbeat (`WORKER_HEARTBEAT_MS`). At claim, a paused project's job is put back 30 s later with its attempt refunded (no run row); a cancelling or cancelled project's task is cancelled and its job done. A heartbeat that finds the project cancelling aborts the run; the transport kills the CLI. `completeRun` decides from the project status under its lock, not from why the run stopped: for a cancelling project the run ends `cancelled_by_owner`, the result is not accepted even if valid, the job is done, the agent's post-call budget check still runs, and the project becomes `cancelled` once nothing runs. A worker shutdown with an active or paused project keeps the 2A requeue. The reaper finishes a cancel when the worker died.
+
+**Cost of an aborted call.** Every completed call's cost is recorded. The call killed mid-flight reports no usage; its `model.result` event has `error.category = 'aborted'` and `costUnknown: true`, no cost record is invented, and the run's `costUnknown` is set. `--max-budget-usd` bounds it.
+
+**Plan approval.** With `Organization.requirePlanApproval` (default true), a valid CEO delegation that has at least one runnable task creates its runnable tasks `awaiting_approval` and one pending `Approval(kind = project_plan, subjectType = project)` whose payload snapshots the summary and every delegation (`runnable` marks the ones that will run). Approve → those tasks become `pending` and dependency-free ones are enqueued. Reject (reason 1–1000 characters) → they become `cancelled/plan_rejected`. Cancelling the project cancels a pending approval. At most one pending approval per subject (partial unique index).
+
+**Retry.** `retryTask` accepts `failed` and `blocked` with `budget_exceeded`, `org_budget_exceeded` or `agent_unavailable`, when the agent is usable and under its limit and the organization under its limit. It resets the task's existing job row (same `task:<taskId>` key, invariant 4; `attempts = 0`), grants `TASK_MAX_ATTEMPTS` more attempts, reopens transitive dependents and a finished project.
+
+**Organization daily limit.** `Organization.dailyCostLimitUsd` (null = none). Before a call: today's organization spend at or over it ends the run `budget_exceeded` without a call, the task `blocked/org_budget_exceeded`, the agent not suspended (`budget.blocked` with `scope: 'organization'`). The transport cap is the minimum of the agent's remaining budget and the organization's. After a paid run commits, a separate transaction (organization lock, then projects in id order) pauses every active project with `pausedReason = org_budget_exceeded` (audited `project.paused`, system actor) and notifies `budget.org_limit`; the crossing run's output is kept.
+
+**Live events (ADR 0008).** Database triggers notify `aico_events` on every committed change of `Project.status`, `Task.status`, `AgentRun.status`, `Approval.status`, a `CostRecord` insert (`run.cost`) and an agent's enabled/suspended/archived state (`agent.status`); `budget.org_limit` is sent explicitly. Payload: `{ v: 1, organizationId, type, projectId?, taskId?, runId?, approvalId?, agentId?, status?, at }` — ids and statuses only. A rolled-back transaction notifies nothing.
 
 ## Decisions (formerly open)
 
 - **Durable workflow engine:** a PostgreSQL job table with leases (`FOR UPDATE SKIP LOCKED`), no Temporal and no separate outbox — [ADR 0005](../decisions/0005-postgres-job-table-for-durable-workflows.md).
 - **Agent loop implementation:** a thin in-house runtime over a `ModelTransport` interface; structured output only until tools exist — [ADR 0006](../decisions/0006-in-house-agent-runtime.md).
 - **Model transport:** the local `claude` CLI (`claude-cli`), a deterministic `fake` for tests, `anthropic-api` reserved — [ADR 0007](../decisions/0007-claude-cli-model-transport.md).
-- **Real-time updates:** Phase 2A polls the project page every 3 s; SSE backed by PostgreSQL `LISTEN/NOTIFY` is planned for Phase 2B.
+- **Real-time updates:** SSE backed by PostgreSQL `LISTEN/NOTIFY` (Phase 2B) — [ADR 0008](../decisions/0008-sse-over-postgres-listen-notify.md).

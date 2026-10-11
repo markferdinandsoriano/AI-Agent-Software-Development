@@ -19,7 +19,7 @@ apps/api  ── Fastify: authentication, authorization, domain services, audit 
    │      ├── execution sandbox (isolated per task)                            [Phase 4]
    │      └── GitHub App (branches, PRs, CI status)                            [Phase 4]
    ├── object storage for large artifacts                                      [Phase 3]
-   └── SSE stream for live execution updates (2A polls)                       [Phase 2B]
+   └── SSE live updates (LISTEN/NOTIFY triggers, ADR 0008)                    [Phase 2B]
 ```
 
 ## Modules and responsibilities
@@ -27,12 +27,12 @@ apps/api  ── Fastify: authentication, authorization, domain services, audit 
 | Module | Responsibility | Status |
 |---|---|---|
 | `packages/shared` | API contract (Zod schemas, DTO types), domain constants (roles, model catalog, default departments), config diff | Phase 1 |
-| `packages/database` | Prisma schema and migrations, integrity constraints (append-only audit, lowercase email), client factory, test DB reset | Phase 1 |
+| `packages/database` | Prisma schema and migrations, integrity constraints (append-only audit, events and cost records), live-event NOTIFY triggers and the `LISTEN` client, client factory, test DB reset | Phase 1–2B |
 | `packages/ui` | Theme tokens and accessible primitives | Phase 1 |
-| `apps/api` | Auth (sessions, signup, login, invitations), org-scoped CRUD for departments/agents/members, overview, audit log | Phase 1 |
-| `apps/web` | Dashboard: overview, organization chart, agents, settings, invitation acceptance | Phase 1 |
+| `apps/api` | Auth (sessions, signup, login, invitations), org-scoped CRUD for departments/agents/members, overview, audit log; projects, owner controls, approvals, tasks, runs, usage, organization settings, SSE stream | Phase 1–2B |
+| `apps/web` | Dashboard: overview, organization chart, agents, settings, invitation acceptance; projects, Task Board, Agent Activity, Approvals, Budget and Usage, SSE proxy route | Phase 1–2B |
 | `apps/worker` | Executes durable workflows and agent runs; the only process that calls model providers | Phase 2 |
-| `packages/orchestration` | Workflow definitions, dependency-aware scheduling, retries, timeouts, approvals, budget enforcement | Phase 2 |
+| `packages/orchestration` | Job queue, workflow state machine, dependency-aware scheduling, retries, timeouts, plan approvals, budget enforcement; `control` subpath (pause, resume, cancel, retry, approval decisions) is the only part the API may import | Phase 2 |
 | `packages/agent-runtime` | Runs one agent task: prompt assembly, tool loop, structured output validation, usage accounting | Phase 2 |
 | `packages/agents/*` | Role definitions (instructions, tools, output schemas) for CEO, BA, PM, UI/UX, Eng Lead, FE, BE, Security, QA | Phases 2–5 |
 | `packages/agent-tools` | Typed tools agents may call, each with permission checks and audit | Phase 2+ |
@@ -42,7 +42,7 @@ apps/api  ── Fastify: authentication, authorization, domain services, audit 
 ## Dependency rules
 
 - `apps/web` → `@aico/shared`, `@aico/ui`. Never the database. (`@aico/database` is a devDependency used only by the E2E reset script.)
-- `apps/api` → `@aico/shared`, `@aico/database`.
+- `apps/api` → `@aico/shared`, `@aico/database`, and `@aico/orchestration/control` only (control, approval and retry transitions it runs inside its own transactions). It never imports `@aico/agent-runtime` or the orchestration root; an ESLint `no-restricted-imports` rule enforces this (Phase 2B).
 - No package imports from `apps/*`.
 - From Phase 2: only `apps/worker` talks to model providers and sandboxes; the API enqueues work and reads state.
 

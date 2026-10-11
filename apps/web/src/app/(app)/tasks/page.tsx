@@ -1,0 +1,110 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { z } from 'zod';
+import { TASK_STATUSES } from '@aico/shared';
+import { Button } from '@aico/ui';
+import { LiveLine } from '@/components/live/live-line';
+import { LiveRegion } from '@/components/live/live-region';
+import { ApiErrorState } from '@/components/states/api-error-state';
+import { EmptyState } from '@/components/states/empty-state';
+import { PageHeader } from '@/components/states/page-header';
+import { BoardFilters, type Option } from '@/components/tasks/board-filters';
+import { TaskBoard } from '@/components/tasks/task-board';
+import { getProjectOptions, loadBoard } from '@/lib/data/live-pages';
+import { loadAllAgents } from '@/lib/data/organization';
+import { canManage, getActiveRole } from '@/lib/permissions';
+import { getMe } from '@/lib/session';
+import { agentGroups } from '@/lib/tasks/agent-options';
+import { BOARD_COLUMNS, initialPhoneColumn, parseColumn } from '@/lib/tasks/board';
+
+export const metadata: Metadata = { title: 'Task Board' };
+
+const TITLE = 'Task Board';
+const DESCRIPTION = 'Every task in your organization, grouped by status. Open a card to see the task in its project.';
+
+type Props = { searchParams: Promise<{ projectId?: string; agentId?: string; column?: string }> };
+
+export default async function TaskBoardPage({ searchParams }: Props) {
+  const params = await searchParams;
+  const projectId = z.uuid().safeParse(params.projectId);
+  const agentId = z.uuid().safeParse(params.agentId);
+  const filters = { projectId: projectId.success ? projectId.data : undefined, agentId: agentId.success ? agentId.data : undefined };
+  const [me, board, projects, agents] = await Promise.all([getMe(), loadBoard(filters), getProjectOptions(), loadAllAgents()]);
+  if (!board.ok) {
+    return (
+      <>
+        <LiveRegion scope="tasks" snapshot={null} />
+        <PageHeader title={TITLE} description={DESCRIPTION} />
+        <ApiErrorState error={board.error} />
+      </>
+    );
+  }
+  const role = getActiveRole(me);
+  const manage = role !== undefined && canManage(role);
+  const { columns, counts } = board.data;
+  const items = BOARD_COLUMNS.flatMap((column) => columns[column.key]);
+  const snapshot = {
+    cards: BOARD_COLUMNS.flatMap((column) => columns[column.key].map((task) => ({ id: task.id, title: task.title, column: column.key }))),
+  };
+  const total = TASK_STATUSES.reduce((sum, status) => sum + counts[status], 0);
+  const filtered = Boolean(filters.projectId || filters.agentId);
+  // A filter change replaces the cards on purpose: announce the result, not "new tasks".
+  const reset = {
+    resetKey: `${filters.projectId ?? ''}|${filters.agentId ?? ''}`,
+    resetMessage: total === 0 ? 'No tasks match these filters.' : `${total} ${total === 1 ? 'task' : 'tasks'}.`,
+  };
+
+  if (total === 0 && !filtered) {
+    return (
+      <>
+        <LiveRegion scope="tasks" snapshot={snapshot} {...reset} />
+        <PageHeader title={TITLE} description={DESCRIPTION} />
+        <LiveLine className="-mt-4 mb-4" />
+        <EmptyState
+          title="No tasks yet"
+          description={
+            manage
+              ? 'Tasks appear here when the CEO agent plans a project.'
+              : 'Tasks appear here when an owner or admin starts a project and the CEO agent plans it.'
+          }
+          action={
+            manage ? (
+              <Button asChild>
+                <Link href="/projects/new">New project</Link>
+              </Button>
+            ) : undefined
+          }
+        />
+      </>
+    );
+  }
+
+  const projectOptions: Option[] = projects.ok ? projects.data.items.map((project) => ({ id: project.id, label: project.name })) : [];
+  if (filters.projectId && !projectOptions.some((option) => option.id === filters.projectId)) {
+    projectOptions.unshift({ id: filters.projectId, label: items[0]?.projectName ?? 'Selected project' });
+  }
+  const groups = agentGroups(agents.ok ? agents.data.agents : [], items);
+  if (filters.agentId && !groups.some((group) => group.agents.some((agent) => agent.id === filters.agentId))) {
+    groups.push({ department: 'Other agents', agents: [{ id: filters.agentId, label: 'Selected agent' }] });
+  }
+
+  return (
+    <>
+      <LiveRegion scope="tasks" snapshot={snapshot} {...reset} />
+      <PageHeader title={TITLE} description={DESCRIPTION} />
+      <div className="grid gap-4">
+        <LiveLine className="-mt-4" />
+        <BoardFilters projects={projectOptions} agentGroups={groups} projectId={filters.projectId ?? ''} agentId={filters.agentId ?? ''} />
+        {total === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            No tasks match these filters.{' '}
+            <Link href="/tasks" className="underline underline-offset-4">
+              Clear filters
+            </Link>
+          </p>
+        ) : null}
+        <TaskBoard columns={columns} counts={counts} initialColumn={parseColumn(params.column) ?? initialPhoneColumn(counts)} />
+      </div>
+    </>
+  );
+}

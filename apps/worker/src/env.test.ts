@@ -18,6 +18,8 @@ describe('loadWorkerEnv', () => {
       WORKER_DEFAULT_RUN_BUDGET_USD: '0.50',
       WORKER_DEFAULT_DAILY_LIMIT_USD: '5.00',
       WORKER_RUN_TIMEOUT_SECONDS: 300,
+      WORKER_HEARTBEAT_MS: 30_000,
+      WORKER_QUEUE: 'orchestration',
       LOG_LEVEL: 'info',
     });
     expect(loadWorkerEnv({ ...base, NODE_ENV: 'test' }).WORKER_HEALTH_PORT).toBeUndefined();
@@ -31,6 +33,19 @@ describe('loadWorkerEnv', () => {
     expect(loadWorkerEnv({ ...base, WORKER_CONCURRENCY: '8' }).WORKER_CONCURRENCY).toBe(8);
     expect(() => loadWorkerEnv({ ...base, WORKER_DEFAULT_RUN_BUDGET_USD: 'lots' })).toThrow(/WORKER_DEFAULT_RUN_BUDGET_USD/);
     expect(() => loadWorkerEnv({ ...base, WORKER_DEFAULT_DAILY_LIMIT_USD: '-1' })).toThrow(/WORKER_DEFAULT_DAILY_LIMIT_USD/);
+  });
+
+  it('accepts a heartbeat interval from 100 ms to 30 s (cancel latency; e2e uses 500)', () => {
+    expect(loadWorkerEnv({ ...base, WORKER_HEARTBEAT_MS: '500' }).WORKER_HEARTBEAT_MS).toBe(500);
+    expect(() => loadWorkerEnv({ ...base, WORKER_HEARTBEAT_MS: '99' })).toThrow(/WORKER_HEARTBEAT_MS/);
+    expect(() => loadWorkerEnv({ ...base, WORKER_HEARTBEAT_MS: '30001' })).toThrow(/WORKER_HEARTBEAT_MS/);
+  });
+
+  it('accepts a queue name of lowercase letters, digits, dash and underscore (tests use a private one)', () => {
+    expect(loadWorkerEnv({ ...base, WORKER_QUEUE: 'smoke-1a2b_c' }).WORKER_QUEUE).toBe('smoke-1a2b_c');
+    for (const bad of ['', 'Upper', 'has space', 'x'.repeat(65), '-leading']) {
+      expect(() => loadWorkerEnv({ ...base, WORKER_QUEUE: bad }), bad).toThrow(/WORKER_QUEUE/);
+    }
   });
 
   it('refuses the anthropic-api transport (not implemented)', () => {

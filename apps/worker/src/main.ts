@@ -4,7 +4,6 @@ import { fileURLToPath } from 'node:url';
 import { createPrismaClient } from '@aico/database';
 import { createLogger } from '@aico/observability';
 import { Orchestrator } from '@aico/orchestration';
-import { ORCHESTRATION_QUEUE } from '@aico/shared';
 import { type WorkerEnv, loadWorkerEnv, workerPoolSize } from './env.ts';
 import { type HealthServer, startHealthServer } from './health.ts';
 import { createTransport, transportWarning } from './transport.ts';
@@ -29,9 +28,10 @@ const orchestrator = new Orchestrator({
   prisma,
   transport,
   logger,
-  queue: ORCHESTRATION_QUEUE,
+  queue: env.WORKER_QUEUE,
   workerId: `${hostname()}:${process.pid}`,
   runTimeoutMs: env.WORKER_RUN_TIMEOUT_SECONDS * 1000,
+  heartbeatMs: env.WORKER_HEARTBEAT_MS,
   defaultRunBudgetUsd: env.WORKER_DEFAULT_RUN_BUDGET_USD,
   defaultDailyLimitUsd: env.WORKER_DEFAULT_DAILY_LIMIT_USD,
 });
@@ -69,7 +69,7 @@ try {
   const warning = transportWarning(env);
   if (warning) logger.warn({ transport: transport.name }, warning);
   logger.info(
-    { transport: transport.name, concurrency: env.WORKER_CONCURRENCY, healthPort: health?.port ?? null },
+    { transport: transport.name, queue: env.WORKER_QUEUE, concurrency: env.WORKER_CONCURRENCY, healthPort: health?.port ?? null },
     'Worker started',
   );
 } catch (error) {

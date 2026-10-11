@@ -20,3 +20,5 @@ export function createPrismaClient(connectionString: string, options: PrismaClie
   };
   return new PrismaClient({ adapter: new PrismaPg(poolConfig) });
 }
+
+export * from './notifications.ts';

@@ -126,7 +126,39 @@ export async function submitProject(page: Page, input: { name: string; brief: st
   await expect(page.getByRole('heading', { level: 1, name: input.name })).toBeVisible();
 }
 
-/** The fake transport takes a few seconds per run; polling must carry the page to the finished state on its own. */
+/** The fake transport takes a few seconds per run; live updates must carry the page to the finished state on its own. */
 export async function waitForProjectToFinish(page: Page): Promise<void> {
-  await expect(page.getByText('This project has finished. The page no longer updates.')).toBeVisible({ timeout: 45_000 });
+  await expect(page.getByRole('note').filter({ hasText: /^Information:(Completed|Failed)\. / }).or(
+    page.getByRole('note').filter({ hasText: /^Error:Failed\. / }),
+  )).toBeVisible({ timeout: 45_000 });
+}
+
+/** The project page's single polite live region. */
+export function liveRegion(page: Page) {
+  return page.locator('[role="status"][aria-live="polite"][aria-atomic="true"]');
+}
+
+/**
+ * Sets the organization's plan-approval setting on Budget and Usage (owner only). e2e organizations start with it on
+ * (the safe default); 2A flows that expect the CEO's delegations to run unattended turn it off (A-21).
+ */
+export async function setPlanApproval(page: Page, on: boolean): Promise<void> {
+  await page.goto('/budget');
+  await expect(page.getByRole('heading', { level: 1, name: 'Budget and Usage' })).toBeVisible();
+  const toggle = page.getByRole('switch', { name: 'Require approval before delegated tasks run' });
+  if ((await toggle.getAttribute('aria-checked')) !== String(on)) await toggle.click();
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByText('Limits saved.')).toBeVisible();
+  await expect(toggle).toHaveAttribute('aria-checked', String(on));
+}
+
+/** Counts RSC refreshes of the current page (router.refresh) from now on; link prefetches are not refreshes. */
+export function countRefreshes(page: Page): () => number {
+  let count = 0;
+  const pathname = new URL(page.url()).pathname;
+  page.on('request', (request) => {
+    const headers = request.headers();
+    if (headers.rsc === '1' && !headers['next-router-prefetch'] && new URL(request.url()).pathname === pathname) count += 1;
+  });
+  return () => count;
 }

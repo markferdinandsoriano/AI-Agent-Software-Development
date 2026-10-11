@@ -15,14 +15,16 @@ interface FieldProps {
   hint?: ReactNode;
   errors?: string[] | undefined;
   required?: boolean | undefined;
+  /** Ids of further static descriptions (for example a character counter), read after the hint and the error. */
+  describedBy?: string | undefined;
   children: (props: ControlProps) => ReactNode;
 }
 
-export function Field({ name, label, hint, errors, required, children }: FieldProps) {
+export function Field({ name, label, hint, errors, required, describedBy: extra, children }: FieldProps) {
   const id = `${useId()}-${name}`;
   const hintId = hint ? `${id}-hint` : undefined;
   const errorId = errors && errors.length > 0 ? `${id}-error` : undefined;
-  const describedBy = [hintId, errorId].filter(Boolean).join(' ') || undefined;
+  const describedBy = [hintId, errorId, extra].filter(Boolean).join(' ') || undefined;
   return (
     <div className="grid gap-1.5">
       <Label htmlFor={id}>
@@ -44,7 +46,7 @@ export function Field({ name, label, hint, errors, required, children }: FieldPr
   );
 }
 
-type Shared = { name: string; label: string; hint?: ReactNode; errors?: string[] | undefined };
+type Shared = { name: string; label: string; hint?: ReactNode; errors?: string[] | undefined; describedBy?: string | undefined };
 
 export function TextField({ name, label, hint, errors, ...props }: Shared & Omit<ComponentProps<'input'>, 'id' | 'name'>) {
   return (
@@ -59,10 +61,11 @@ export function TextareaField({
   label,
   hint,
   errors,
+  describedBy,
   ...props
 }: Shared & Omit<ComponentProps<'textarea'>, 'id' | 'name'>) {
   return (
-    <Field name={name} label={label} hint={hint} errors={errors} required={props.required}>
+    <Field name={name} label={label} hint={hint} errors={errors} required={props.required} describedBy={describedBy}>
       {(control) => <Textarea {...props} {...control} />}
     </Field>
   );

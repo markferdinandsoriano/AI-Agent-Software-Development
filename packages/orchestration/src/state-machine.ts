@@ -1,14 +1,21 @@
 import type { TaskStatus } from '@aico/shared';
 
-/** Task transitions the orchestrator may make in Phase 2A. Terminal states have no exits (cancel/resume are 2B). */
+/**
+ * Task transitions the orchestrator (and its control functions) may make. `succeeded` and `cancelled` have no exits;
+ * `failed` and `blocked` re-open only through an admin retry (Phase 2B).
+ */
 const TASK_TRANSITIONS: Record<TaskStatus, readonly TaskStatus[]> = {
   pending: ['queued', 'blocked', 'cancelled'],
+  // A delegated task waiting for its plan's approval: approve → pending, reject or cancel → cancelled.
+  awaiting_approval: ['pending', 'cancelled'],
   queued: ['running', 'blocked', 'failed', 'cancelled'],
   // running → queued: a retryable failure, or a worker shutdown, puts the task back in line.
   running: ['succeeded', 'failed', 'blocked', 'queued', 'cancelled'],
   succeeded: [],
-  failed: [],
-  blocked: [],
+  // Retry.
+  failed: ['queued'],
+  // Retry (eligible reasons), or pending again when a dependency is retried (dependency_not_satisfiable).
+  blocked: ['queued', 'pending'],
   cancelled: [],
 };
 

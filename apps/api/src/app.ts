@@ -18,12 +18,21 @@ import { memberRoutes } from './modules/members/routes.ts';
 import { auditRoutes } from './modules/audit/routes.ts';
 import { overviewRoutes } from './modules/overview/routes.ts';
 import { projectRoutes } from './modules/projects/routes.ts';
+import { approvalRoutes } from './modules/approvals/routes.ts';
+import { organizationRoutes } from './modules/organization/routes.ts';
+import { runRoutes } from './modules/runs/routes.ts';
+import { taskRoutes } from './modules/tasks/routes.ts';
+import { usageRoutes } from './modules/usage/routes.ts';
+import { eventRoutes } from './modules/events/routes.ts';
+import type { EventHub } from './modules/events/hub.ts';
 import { registerAuth } from './plugins/auth.ts';
 import { registerCsrfProtection } from './plugins/csrf.ts';
 
 export interface AppDependencies {
   prisma: PrismaClient;
   env: Env;
+  /** Live updates (ADR 0008). Without it, GET /events/stream answers 503. */
+  events?: EventHub;
 }
 
 declare module 'fastify' {
@@ -42,6 +51,12 @@ const routes: { plugin: FastifyPluginAsyncZod; prefix: string }[] = [
   { plugin: overviewRoutes, prefix: '/overview' },
   { plugin: auditRoutes, prefix: '/audit-logs' },
   { plugin: projectRoutes, prefix: '/projects' },
+  { plugin: taskRoutes, prefix: '/tasks' },
+  { plugin: runRoutes, prefix: '/runs' },
+  { plugin: approvalRoutes, prefix: '/approvals' },
+  { plugin: usageRoutes, prefix: '/usage' },
+  { plugin: organizationRoutes, prefix: '/organization' },
+  { plugin: eventRoutes, prefix: '/events' },
 ];
 
 /** Fastify's types reject a bare hop count, so express it as the equivalent trust function. */
@@ -100,6 +115,10 @@ export async function buildApp(deps: AppDependencies, options: { logStream?: Wri
       new AppError(429, 'RATE_LIMITED', `Too many attempts. Try again in ${context.after}.`),
   });
   registerCsrfProtection(app, deps.env.WEB_ORIGIN);
+  // Open SSE streams would hold server.close() until the forced exit: end them first.
+  app.addHook('preClose', async () => {
+    deps.events?.closeAll('server_shutdown');
+  });
   registerAuth(app);
 
   await app.register(

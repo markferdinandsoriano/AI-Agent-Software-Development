@@ -1,5 +1,14 @@
 import { expect, test } from '@playwright/test';
-import { expectNoAxeViolations, joinSecondOrganization, registerCeoAndAnalyst, signUp, submitProject, uniqueEmail, waitForProjectToFinish } from './helpers';
+import {
+  expectNoAxeViolations,
+  joinSecondOrganization,
+  registerCeoAndAnalyst,
+  setPlanApproval,
+  signUp,
+  submitProject,
+  uniqueEmail,
+  waitForProjectToFinish,
+} from './helpers';
 
 test('mobile navigation drawer opens, navigates and closes', async ({ page }) => {
   await signUp(page, { name: 'Mo Bile', email: uniqueEmail('mobile'), company: 'Mobile Co' });
@@ -33,6 +42,7 @@ test('a long organization name stays inside the header and keeps touch targets l
 test('the project detail reflows on a phone with no horizontal scroll', async ({ page }) => {
   test.setTimeout(120_000);
   await signUp(page, { name: 'Mo Bile', email: uniqueEmail('mobile'), company: 'Mobile Projects Co' });
+  await setPlanApproval(page, false);
   await registerCeoAndAnalyst(page);
   await submitProject(page, {
     name: 'A deliberately long project name that has to wrap on a narrow phone screen without truncation',
@@ -45,5 +55,36 @@ test('the project detail reflows on a phone with no horizontal scroll', async ({
   await runs.click();
   const runsBox = await runs.boundingBox();
   expect(runsBox?.height ?? 0).toBeGreaterThanOrEqual(24);
+  await expectNoAxeViolations(page);
+});
+
+test('the Task Board shows one column at a time on a phone, with no horizontal scroll at 320 px', async ({ page }) => {
+  test.setTimeout(120_000);
+  await signUp(page, { name: 'Mo Bile', email: uniqueEmail('mobile'), company: 'Mobile Board Co' });
+  await setPlanApproval(page, false);
+  await registerCeoAndAnalyst(page);
+  await submitProject(page, { name: 'Phone board', brief: 'A short brief for the phone board.' });
+  await waitForProjectToFinish(page);
+
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.goto('/tasks');
+  await expect(page.getByRole('heading', { level: 1, name: 'Task Board' })).toBeVisible();
+  const column = page.getByLabel('Column');
+  await expect(column).toBeVisible();
+  // Nothing is running, waiting or blocked by a budget; the Phase 3 delegation is blocked, so Blocked is first.
+  await expect(column).toHaveValue('blocked');
+  await expect(page.getByRole('heading', { level: 2, name: /^Blocked, 1 task$/ })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 2, name: /^Done, / })).toBeHidden();
+  await column.focus();
+  await column.selectOption('done');
+  await expect(column).toBeFocused();
+  await expect(page).toHaveURL(/column=done/);
+  const done = page.getByRole('heading', { level: 2, name: 'Done, 2 tasks' });
+  await expect(done).toBeVisible();
+  await expect(page.getByRole('article', { name: 'Specify requirements' })).toBeVisible();
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(overflow).toBeLessThanOrEqual(0);
+  const linkBox = await page.getByRole('link', { name: 'Specify requirements' }).boundingBox();
+  expect(linkBox?.height ?? 0).toBeGreaterThanOrEqual(24);
   await expectNoAxeViolations(page);
 });

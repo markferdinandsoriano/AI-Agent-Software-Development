@@ -12,6 +12,7 @@ if (existsSync(envFile)) process.loadEnvFile(envFile);
 const DEV_EMAIL = 'owner@example.com';
 const DEV_PASSWORD = 'dev-password-change-me';
 const ORG_NAME = 'Acme AI Studio';
+const SEED_REQUIRE_PLAN_APPROVAL = true;
 
 try {
   assertSeedAllowed(process.env);
@@ -71,6 +72,12 @@ try {
     created.push('organization');
     user = result.owner;
     organizationId = result.organizationId;
+  }
+
+  if (created.includes('organization')) {
+    // Explicit (A-21): CEO plans wait for approval before paid delegated work runs. The owner can turn this off on
+    // the Budget page. Only set on creation, so a re-run never overrides the owner's choice.
+    await prisma.organization.update({ where: { id: organizationId }, data: { requirePlanApproval: SEED_REQUIRE_PLAN_APPROVAL } });
   }
 
   const ctx = { userId: user.id, organizationId, role: 'OWNER' as const, sessionId: 'seed' };

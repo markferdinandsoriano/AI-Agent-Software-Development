@@ -50,6 +50,12 @@ describe('project response schemas', () => {
       brief: 'Build it.',
       createdBy: { id, name: 'Owner' },
       completedAt: null,
+      pausedAt: null,
+      pausedBy: null,
+      pausedReason: null,
+      cancelledAt: null,
+      cancelledBy: null,
+      pendingApprovalId: null,
       tasks: [
         {
           id,
@@ -65,7 +71,7 @@ describe('project response schemas', () => {
           status: 'queued',
           blockedReason: null,
           outputSchemaId: 'ceo.delegation',
-          output: null,
+          hasOutput: false,
           attempts: 0,
           maxAttempts: 3,
           createdAt: now,
@@ -84,6 +90,7 @@ describe('project response schemas', () => {
       },
     });
     expect(detail.tasks[0]?.status).toBe('queued');
+    expect(detail.tasks[0]).not.toHaveProperty('output');
   });
 });
 

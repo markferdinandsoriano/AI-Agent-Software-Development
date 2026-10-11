@@ -111,6 +111,28 @@ describe('database integrity', () => {
     await expect(prisma.agentConfigVersion.create({ data: version })).rejects.toMatchObject({ code: 'P2002' });
   });
 
+  it('requires a blocked reason exactly when blocked, allowing plan_rejected only on cancelled tasks', async () => {
+    const { task } = await createRunGraph();
+    const set = (status: 'blocked' | 'cancelled' | 'pending', blockedReason: 'plan_rejected' | 'budget_exceeded' | null) =>
+      prisma.task.update({ where: { id: task.id }, data: { status, blockedReason } });
+    await expect(set('cancelled', 'plan_rejected')).resolves.toBeDefined();
+    await expect(set('cancelled', null)).resolves.toBeDefined();
+    await expect(set('blocked', 'budget_exceeded')).resolves.toBeDefined();
+    await expect(set('blocked', 'plan_rejected')).rejects.toThrow(/Task_blocked_reason_check/);
+    await expect(set('cancelled', 'budget_exceeded')).rejects.toThrow(/Task_blocked_reason_check/);
+    await expect(set('blocked', null)).rejects.toThrow(/Task_blocked_reason_check/);
+    await expect(set('pending', 'budget_exceeded')).rejects.toThrow(/Task_blocked_reason_check/);
+  });
+
+  it('allows at most one pending approval per subject and kind', async () => {
+    const { organization, project } = await createRunGraph();
+    const approval = { organizationId: organization.id, kind: 'project_plan' as const, subjectType: 'project' as const, subjectId: project.id, payload: {} };
+    const first = await prisma.approval.create({ data: approval });
+    await expect(prisma.approval.create({ data: approval })).rejects.toMatchObject({ code: 'P2002' });
+    await prisma.approval.update({ where: { id: first.id }, data: { status: 'rejected' } });
+    await expect(prisma.approval.create({ data: approval })).resolves.toBeDefined();
+  });
+
   it('rejects TRUNCATE on AuditLog', async () => {
     await expect(prisma.$executeRawUnsafe('TRUNCATE "AuditLog"')).rejects.toThrow(/append-only/);
   });

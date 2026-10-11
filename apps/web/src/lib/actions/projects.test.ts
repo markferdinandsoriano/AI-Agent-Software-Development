@@ -70,7 +70,7 @@ describe('createProjectAction', () => {
     failWith('TOO_MANY_ACTIVE_PROJECTS', 'Too many', { limit: 5 });
     expect(await createProjectAction(idleState, valid())).toMatchObject({
       status: 'error',
-      message: 'You already have 5 projects in progress. Wait for one to finish before starting another.',
+      message: 'You already have 5 open projects (in progress, paused or cancelling). Finish or cancel one before starting another.',
     });
   });
 

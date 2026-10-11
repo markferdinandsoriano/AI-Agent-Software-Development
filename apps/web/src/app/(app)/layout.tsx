@@ -1,9 +1,11 @@
 import { redirect } from 'next/navigation';
 import { type ReactNode, Suspense } from 'react';
+import { LiveEventsProvider, NavLiveSubscription } from '@/components/live/live-events';
 import { AppShell } from '@/components/shell/app-shell';
 import { ApiErrorState } from '@/components/states/api-error-state';
 import { NoOrganization } from '@/components/states/no-organization';
 import { NoticeToast } from '@/components/states/notice-toast';
+import { getPendingApprovalCount } from '@/lib/data/live-pages';
 import { homeGate } from '@/lib/home-gate';
 import { getMe } from '@/lib/session';
 
@@ -38,10 +40,14 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
       </>
     );
   }
+  const pendingApprovals = await getPendingApprovalCount();
   return (
-    <>
+    <LiveEventsProvider>
+      <NavLiveSubscription />
       <Notices />
-      <AppShell me={me.data}>{children}</AppShell>
-    </>
+      <AppShell me={me.data} pendingApprovals={pendingApprovals}>
+        {children}
+      </AppShell>
+    </LiveEventsProvider>
   );
 }

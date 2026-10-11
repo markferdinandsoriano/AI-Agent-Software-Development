@@ -1,6 +1,5 @@
 import { z } from 'zod';
-import { DEFAULT_DAILY_LIMIT_USD, DEFAULT_RUN_BUDGET_USD } from '@aico/orchestration';
-import { MODEL_TRANSPORTS } from '@aico/shared';
+import { DEFAULT_DAILY_LIMIT_USD, DEFAULT_RUN_BUDGET_USD, MODEL_TRANSPORTS, ORCHESTRATION_QUEUE } from '@aico/shared';
 
 const int = (min: number, max: number) => z.coerce.number().int().min(min).max(max);
 
@@ -12,6 +11,14 @@ export const workerEnvSchema = z
     WORKER_MODEL_TRANSPORT: z.enum(MODEL_TRANSPORTS).optional(),
     /** Capped at 8: each in-flight run holds a model call and needs pool headroom (see workerPoolSize). */
     WORKER_CONCURRENCY: int(1, 8).default(2),
+    /**
+     * The job queue to poll. Must stay `orchestration` (where the API enqueues) in every deployment; tests start the
+     * built worker on a private queue so it never claims another test's jobs.
+     */
+    WORKER_QUEUE: z
+      .string()
+      .regex(/^[a-z0-9][a-z0-9_-]{0,63}$/, 'Lowercase letters, digits, - and _ (at most 64)')
+      .default(ORCHESTRATION_QUEUE),
     WORKER_POLL_INTERVAL_MS: int(50, 60_000).default(1000),
     CLAUDE_CLI_PATH: z.string().min(1).default('claude'),
     /** Transport cap per run for agents without a daily cost limit (A-6). */
@@ -25,6 +32,11 @@ export const workerEnvSchema = z
       .regex(/^\d{1,6}(\.\d{1,2})?$/, 'Expected a USD amount such as 5.00')
       .default(DEFAULT_DAILY_LIMIT_USD),
     WORKER_RUN_TIMEOUT_SECONDS: int(10, 3600).default(300),
+    /**
+     * Lease renewal interval; each heartbeat also checks for an owner cancel, so it bounds cancel latency (REQ-6).
+     * The lease (120 s) stays far longer than two heartbeats.
+     */
+    WORKER_HEARTBEAT_MS: int(100, 30_000).default(30_000),
     /** Simulated latency for the fake transport (e2e can observe running tasks). */
     WORKER_FAKE_DELAY_MS: int(0, 600_000).default(0),
     /** When set, serves GET /health (readiness for the e2e harness). */
