@@ -257,6 +257,16 @@ describe('failureExplanation: engineering runs (Phase 4 ux §9)', () => {
     expect(failureExplanation(run('provider_refused', { failureReason: 'branch_exists' }), linked)).toContain('Nothing was overwritten. Rename or delete that branch on GitHub, then retry the task.');
     expect(failureExplanation(run('link_incompatible'), viewer)).toBe('Why it failed: The linked repository didn’t pass its check, so no agent can work in it. Nothing was pushed.');
     expect(failureExplanation(run('merge_conflict'), linked)).toContain('merged into aico/todo while this task ran');
+    // Runs record the specific cause (18a7e9f): the connection's status detail and the failed compatibility rule.
+    expect(failureExplanation(run('github_connection_invalid', { connectionStatusDetail: 'token_rejected' }), viewer)).toBe(
+      'Why it failed: The GitHub connection stopped working (GitHub rejected the token), so the run stopped. Nothing was pushed.',
+    );
+    expect(failureExplanation(run('github_connection_invalid', { connectionStatusDetail: 'permission_missing:contents' }), linked)).toContain(
+      'The GitHub connection stopped working (the token lacks the Contents permission), so the run stopped.',
+    );
+    expect(failureExplanation(run('link_incompatible', { incompatibleReason: 'no_lockfile' }), viewer)).toBe(
+      'Why it failed: The linked repository didn’t pass its check (no package-lock.json), so no agent can work in it. Nothing was pushed.',
+    );
   });
 
   it('links the next step of a GitHub failure for owners and admins (GitHub ux §1.7)', () => {

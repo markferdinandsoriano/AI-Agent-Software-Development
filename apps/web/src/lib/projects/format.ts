@@ -1,7 +1,7 @@
 import { isCodingRole, LATER_PHASE_BLOCKED_REASONS, type AgentRole, type ProjectStatus, type RunFailureCategory, type RunStatus, type TaskStatus } from '@aico/shared';
 import { releaseFailureText, type ReleaseFailureInput } from '../releases/format';
-import { permissionWord } from '../github/format';
-import { branchOr, formatLimit, latestOf, repositoryFailureText, stepLabel } from '../repositories/format';
+import { permissionWord, statusDetailShort } from '../github/format';
+import { branchOr, formatLimit, incompatibleShort, latestOf, repositoryFailureText, stepLabel } from '../repositories/format';
 import { type GuardrailReasonInput, guardrailReasonText } from '../runs/engineering';
 
 export type StatusVariant = 'neutral' | 'outline' | 'success' | 'warning' | 'destructive';
@@ -154,6 +154,8 @@ function engineeringFailureText(
     failedStep?: string | null;
     failureReason?: string | null;
     failurePermission?: string | null;
+    incompatibleReason?: string | null;
+    connectionStatusDetail?: string | null;
   },
   context: FailureContext | undefined,
 ): string | null {
@@ -188,7 +190,7 @@ function engineeringFailureText(
     case 'github_not_connected':
       return `GitHub isn’t connected for ${owner ?? 'this repository’s GitHub owner'}, so the agent couldn’t reach the repository. Nothing was pushed.${manageTail(' Connect GitHub in Settings → Integrations, then retry the task.')}`;
     case 'github_connection_invalid':
-      return `The GitHub connection stopped working, so the run stopped. Nothing was pushed.${manageTail(' Fix the connection in Settings → Integrations, then retry the task.')}`;
+      return `The GitHub connection stopped working${run.connectionStatusDetail ? ` (${statusDetailShort(run.connectionStatusDetail, owner ?? 'the GitHub owner')})` : ''}, so the run stopped. Nothing was pushed.${manageTail(' Fix the connection in Settings → Integrations, then retry the task.')}`;
     case 'github_permission_missing': {
       const permission = permissionWord(run.failurePermission);
       return `GitHub refused because the token lacks ${permission ? `the ${permission}` : 'a required'} permission. Nothing was pushed.${manageTail(' Add it to the token on GitHub, choose Verify again in Settings → Integrations, then retry the task.')}`;
@@ -196,7 +198,7 @@ function engineeringFailureText(
     case 'target_branch_missing':
       return `The target branch ${target} no longer exists on GitHub, so the agent had nothing to start from. Nothing was pushed.${manageTail(` On the repository page, set another branch as the agent base or create ${target} again, then retry the task.`)}`;
     case 'link_incompatible':
-      return `The linked repository didn’t pass its check, so no agent can work in it. Nothing was pushed.${manageTail(' Fix it on GitHub and choose Check again on the repository page, or remove the link; then retry the task.')}`;
+      return `The linked repository didn’t pass its check${run.incompatibleReason ? ` (${incompatibleShort(run.incompatibleReason)})` : ''}, so no agent can work in it. Nothing was pushed.${manageTail(' Fix it on GitHub and choose Check again on the repository page, or remove the link; then retry the task.')}`;
     case 'repository_not_adopted':
       return 'A repository with this name already exists and wasn’t created by AI Company, so it wasn’t used. Rename or remove it, then retry.';
     case 'provider_mismatch':
@@ -250,6 +252,8 @@ export function failureExplanation(
     failedStep?: string | null;
     failureReason?: string | null;
     failurePermission?: string | null;
+    incompatibleReason?: string | null;
+    connectionStatusDetail?: string | null;
   },
   context?: FailureContext,
 ): string | null {
