@@ -101,3 +101,11 @@ Spec: [`docs/superpowers/specs/2026-10-11-phase5-security-quality-design.md`](su
 
 ## Phase 6: Autonomous Delivery
 Release orchestration, staging deployment and verification, approval policies, production deployment controls, release reports, multi-project execution.
+
+Spec: [`docs/superpowers/specs/2026-10-11-phase6-autonomous-delivery-design.md`](superpowers/specs/2026-10-11-phase6-autonomous-delivery-design.md); ADRs 0015 (local environments, release image and deployment runtime), 0016 (release lifecycle and production approval policy), 0017 (fair multi-project scheduling and the deployment lane). In short:
+1. A `release` task per project (after the technical plan, depending on every engineering task): versions from 0.1.0, candidates tagged `v<version>-rc.<n>`, the final tag on promotion; changelog from `AICO-Task:` trailers.
+2. Release checks at the release commit (install, build, lint, test, audit), then a COPY-only release image built with no network and deployed by image id.
+3. Local `staging` and `production` per project: hardened rootless Podman pods (app + platform gateway) on a per-environment internal network with no egress, behind a platform edge publishing `127.0.0.1:<port>` from `WORKER_ENV_PORT_RANGE`; blue/green switch, kept previous pod, automatic rollback; reconcile at worker start; image retention.
+4. Staging verification before the switch (health, platform probes, template v3 smoke tests), then read-only Security release review and QA release verification; blocking findings become release defects, bounded fix rounds (default 1) create gated fix tasks and a new candidate.
+5. Release policy (production approval risk_accepted (default) / always / never, approver role, separation of duties, freeze and UTC windows) and the `production_release` approval; production deploy, rollback, stop, start with one operation per environment.
+6. Release report (JSON, Markdown on request, Viewer redaction), never sent to GitHub; fair job claims with per-project and per-organization caps and a separate `deployments` lane; Releases and Environments pages, release approval card, Release and Scheduling settings. UX spec next (`2026-10-11-phase6-ux.md`).
