@@ -6,6 +6,7 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useId, useState } from 'react';
 import { AGENT_ROLE_LABELS, type BoardTask, isEngineeringRunnableRole, type TaskStatusCounts } from '@aico/shared';
 import { Badge, cn, Label, Select } from '@aico/ui';
+import { ImportedIcon } from '@/components/projects/project-source-chip';
 import { TaskStatusBadge } from '@/components/projects/status-badges';
 import { formatDateTime } from '@/lib/format';
 import { useMediaQuery } from '@/lib/use-media-query';
@@ -78,6 +79,7 @@ function Card({ task, column, freezeActive }: { task: BoardTask; column: BoardCo
           {task.kind === 'release' ? <Badge variant="outline">Release</Badge> : null}
           <span aria-hidden="true">·</span>
           <span className="[overflow-wrap:anywhere]">{task.assignee?.name ?? 'Unassigned'}</span>
+          <ImportedIcon provider={task.projectSource} />
         </p>
         <ColumnLine column={column} task={task} freezeActive={freezeActive} />
         <p className="text-xs text-muted-foreground">

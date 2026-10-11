@@ -60,6 +60,7 @@ describe('project response schemas', () => {
       repositoryId: null,
       repository: null,
       releaseTaskId: null,
+      source: null,
       tasks: [
         {
           id,

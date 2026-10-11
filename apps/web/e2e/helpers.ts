@@ -1,5 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { type Browser, expect, type Page } from '@playwright/test';
+import { escapeRegExp, WEB_ORIGIN } from './ports';
 
 export const PASSWORD = 'correct horse battery staple';
 
@@ -38,6 +39,9 @@ export async function expectNoAxeViolations(page: Page): Promise<void> {
   ).toEqual([]);
 }
 
+/** An invitation link on this run's web origin (e2e/ports.ts). */
+export const INVITATION_LINK = new RegExp(`^${escapeRegExp(WEB_ORIGIN)}/invite/[A-Za-z0-9_-]{43}$`);
+
 /** Pulls the single invitation link out of the page after an invitation was created. */
 export function invitationLink(page: Page) {
   return page.getByRole('textbox', { name: 'Invitation link' });
@@ -72,7 +76,7 @@ export async function joinSecondOrganization(
   await other.getByLabel('Role').selectOption('VIEWER');
   await other.getByRole('button', { name: 'Create invitation' }).click();
   const link = await invitationLink(other).inputValue();
-  expect(link).toMatch(/^http:\/\/localhost:3100\/invite\/[A-Za-z0-9_-]{43}$/);
+  expect(link).toMatch(INVITATION_LINK);
   await otherContext.close();
 
   await page.goto(link);

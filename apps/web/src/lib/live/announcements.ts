@@ -22,6 +22,9 @@ export type LiveScope =
   | 'release'
   | 'environments'
   | 'environment'
+  | 'mcp'
+  | 'mcpConnection'
+  | 'importBoard'
   | 'nav';
 
 /** The record a page follows. A `string` is a project id (project and conversations pages). */
@@ -37,12 +40,28 @@ export interface LiveTarget {
   releaseId?: string;
   /** Phase 6: environment detail page. */
   environmentId?: string;
+  /** MCP server page (MCP UX §2.1). */
+  connectionId?: string;
+  /** Import Select step: the chosen board. */
+  boardId?: string;
 }
 
 /** Conversations follows one project (ux spec §1.2): these types, filtered to its `projectId`. */
 const CONVERSATION_TYPES: readonly LiveEventType[] = ['task.status', 'run.status', 'artifact.created', 'project.status'];
 
-type FilteredScope = 'project' | 'conversations' | 'repository' | 'pullRequest' | 'defects' | 'defect' | 'releases' | 'release' | 'environments' | 'environment';
+type FilteredScope =
+  | 'project'
+  | 'conversations'
+  | 'repository'
+  | 'pullRequest'
+  | 'defects'
+  | 'defect'
+  | 'releases'
+  | 'release'
+  | 'environments'
+  | 'environment'
+  | 'mcpConnection'
+  | 'importBoard';
 const SCOPE_TYPES: Record<Exclude<LiveScope, FilteredScope>, readonly LiveEventType[]> = {
   artifacts: ['artifact.created'],
   // Phase 6 ux §2.1: the release task's card line shows the release phase.
@@ -53,6 +72,7 @@ const SCOPE_TYPES: Record<Exclude<LiveScope, FilteredScope>, readonly LiveEventT
   // Phase 6: production cards refresh when their release changes or a manual request's deployment does.
   approvals: ['approval.status', 'project.status', 'pull_request.status', 'release.status', 'deployment.status'],
   budget: ['run.cost', 'budget.org_limit', 'agent.status'],
+  mcp: ['mcp_connection.status'],
   nav: ['approval.status'],
 };
 
@@ -65,7 +85,21 @@ const REPOSITORY_TYPES: readonly LiveEventType[] = ['repository.status', 'pull_r
 const sameOrMissing = (value: string | undefined, wanted: string | undefined) => value === undefined || value === wanted;
 
 export function liveFilter(scope: LiveScope, target: string | LiveTarget = {}): (event: LiveEvent) => boolean {
-  const { projectId, repositoryId, pullRequestId, taskIds = [], defectId, releaseId, environmentId } = typeof target === 'string' ? { projectId: target } : target;
+  const { projectId, repositoryId, pullRequestId, taskIds = [], defectId, releaseId, environmentId, connectionId, boardId } =
+    typeof target === 'string' ? { projectId: target } : target;
+  if (scope === 'mcpConnection') {
+    // MCP UX §2.1: this connection's status and its boards.
+    return (event) =>
+      (event.type === 'mcp_connection.status' || event.type === 'external_board.status') && connectionId !== undefined && sameOrMissing(event.connectionId, connectionId);
+  }
+  if (scope === 'importBoard') {
+    // Step 1 follows every connection and board; step 2 its board and that board's connection.
+    return (event) => {
+      if (event.type === 'external_board.status') return boardId === undefined || sameOrMissing(event.boardId, boardId);
+      if (event.type === 'mcp_connection.status') return connectionId === undefined || sameOrMissing(event.connectionId, connectionId);
+      return false;
+    };
+  }
   if (scope === 'releases') {
     // Phase 6 ux §2.1: any release change, or the project filter's.
     return (event) => event.type === 'release.status' && (projectId === undefined || sameOrMissing(event.projectId, projectId));

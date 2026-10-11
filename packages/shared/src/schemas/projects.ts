@@ -23,6 +23,7 @@ import {
 } from '../orchestration.ts';
 import { AGENT_OUTPUT_SCHEMA_IDS, ESTIMATES } from './agent-outputs.ts';
 import { artifactRefSchema } from './artifact-ref.ts';
+import { projectSourceSchema } from './project-source.ts';
 import { approvalKindSchema, pendingApprovalSchema } from './approvals.ts';
 import { taskPullRequestRefSchema, taskPullRequestSchema } from './repositories.ts';
 import {
@@ -247,6 +248,8 @@ export const projectDetailSchema = projectSummarySchema.extend({
     .nullable(),
   /** Phase 6: the release task, once it exists (null for projects without one: POST /projects/:id/releases). */
   releaseTaskId: z.uuid().nullable(),
+  /** ADR 0019: where an imported project's tickets came from (REQ-31); null for hand-written projects. */
+  source: projectSourceSchema.nullable(),
   /** Root task first, then children in creation order. */
   tasks: z.array(projectTaskSchema),
   /** Top-level runs (one per attempt), oldest first; review runs are counted on their coding run (Phase 5). */

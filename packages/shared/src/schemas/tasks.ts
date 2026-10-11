@@ -3,6 +3,7 @@ import { AGENT_ROLES } from '../agents.ts';
 import { RELEASE_PHASES, RELEASE_STATUSES, TASK_BLOCKED_REASONS, TASK_KINDS, TASK_STATUSES } from '../orchestration.ts';
 import { isoDateTimeSchema, paginationQuerySchema, repeatableQueryParam } from './common.ts';
 import { approvalKindSchema } from './approvals.ts';
+import { BOARD_PROVIDERS } from './project-source.ts';
 import { projectAgentRefSchema } from './projects.ts';
 import { boardPullRequestSchema } from './repositories.ts';
 
@@ -24,6 +25,8 @@ export const boardTaskSchema = z.object({
   kind: z.enum(TASK_KINDS),
   projectId: z.uuid(),
   projectName: z.string(),
+  /** ADR 0019 (REQ-33): the board provider the task's project was imported from; null for hand-written projects. */
+  projectSource: z.enum(BOARD_PROVIDERS).nullable(),
   parentTaskId: z.uuid().nullable(),
   title: z.string(),
   assigneeRole: z.enum(AGENT_ROLES),

@@ -871,3 +871,11 @@ export { productionDecisionBlock, productionDecisionBlocks, readReleasePolicyOf,
 export { budgetState, effectiveDailyLimit, orgLimitReached } from './budget.ts';
 export { orgSpentTodayUsd, spentTodayUsd } from './queue.ts';
 export { TaskConflictError } from './workflow.ts';
+/** ADR 0019: the API enqueues integration jobs (sync, OAuth, item details) in its own transactions. */
+export {
+  enqueueIntegrationJob,
+  INTEGRATION_JOB_KINDS,
+  IntegrationQueueError,
+  type IntegrationJob,
+  type IntegrationJobKind,
+} from './integrations-queue.ts';

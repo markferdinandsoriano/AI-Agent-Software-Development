@@ -10,6 +10,7 @@ import { LiveLine } from '@/components/live/live-line';
 import { LiveRegion } from '@/components/live/live-region';
 import { NoReleasePanel, showsNoReleasePanel } from '@/components/projects/no-release-panel';
 import { ProjectControls } from '@/components/projects/project-controls';
+import { ProjectSourceChip, ProjectSourcePanel, ProjectSourceProvider } from '@/components/projects/project-source-chip';
 import { ProjectTotals } from '@/components/projects/project-totals';
 import { showsTechnicalPlanCard, StatusBanner } from '@/components/projects/status-banner';
 import { ProjectStatusBadge } from '@/components/projects/status-badges';
@@ -116,123 +117,132 @@ export default async function ProjectPage({ params }: Props) {
     <>
       <LiveRegion scope="project" projectId={project.id} snapshot={snapshot} />
       <HashFocus />
-      <PageHeader
-        wrapTitle
-        title={project.name}
-        description={
-          <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <ProjectStatusBadge status={project.status} />
-            <span aria-hidden="true">·</span>
-            <span>
-              Created <time dateTime={project.createdAt}>{formatDateTime(project.createdAt)}</time> by {project.createdBy.name}
+      <ProjectSourceProvider>
+        <PageHeader
+          wrapTitle
+          title={project.name}
+          description={
+            <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <ProjectStatusBadge status={project.status} />
+              <span aria-hidden="true">·</span>
+              <span>
+                Created <time dateTime={project.createdAt}>{formatDateTime(project.createdAt)}</time> by {project.createdBy.name}
+              </span>
+              {project.source ? (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <ProjectSourceChip source={project.source} />
+                </>
+              ) : null}
             </span>
-          </span>
-        }
-        actions={
-          manage && (project.status === 'active' || project.status === 'paused') ? (
-            <ProjectControls
-              projectId={project.id}
-              projectName={project.name}
-              status={project.status}
-              running={project.tasks.some((task) => task.status === 'running')}
-              awaiting={awaiting}
-              awaitingTechnicalPlan={awaiting && (project.pendingApproval?.kind ?? project.tasks.find((t) => t.status === 'awaiting_approval')?.approvalKind) === 'technical_plan'}
-              openPullRequests={project.tasks.some((task) => task.latestPullRequest?.status === 'open')}
-              qualityGateTask={qualityGateTask}
-              github={project.repository?.provider === 'github'}
-              releaseInFlight={release !== null && (release.status === 'building' || release.status === 'verifying' || release.status === 'verified')}
-              productionDecisionTag={releaseTask?.status === 'awaiting_approval' && releaseTask.approvalKind === 'production_release' && release ? candidateTag(release.version, release.candidate) : null}
-            />
-          ) : null
-        }
-      />
-      <div className="grid gap-6">
-        <LiveLine className="-mt-4" />
-        <StatusBanner project={project} manage={manage} />
-        {technicalPlan ? (
-          <section>
-            <TechnicalPlanCard
-              approvalId={technicalPlan.id}
-              project={project}
-              createdAt={technicalPlan.createdAt}
-              payload={technicalPlan.payload}
-              manage={manage}
-              spend={limits ? { spentTodayUsd: limits.organizationSpentTodayUsd, limitUsd: limits.organizationDailyLimitUsd } : null}
-              nextApprovalId={null}
-              headingLevel="h2"
-              focusAfter="tasks"
-            />
-          </section>
-        ) : null}
-        {outcome ? (
-          <Alert variant={outcome.tone} role="note">
-            {outcome.text}
-            {outcome.releaseLink ? (
-              <>
-                {' '}
-                <Link href={`/releases/${outcome.releaseLink.releaseId}`} className="inline-block py-0.5 underline underline-offset-4">
-                  Open {outcome.releaseLink.finalTag}
-                </Link>
-              </>
-            ) : null}
-            {outcome.repositoryLink && project.repositoryId ? (
-              <>
-                {' '}
-                <Link href={`/repositories/${project.repositoryId}`} className="inline-block py-0.5 underline underline-offset-4">
-                  Open the repository
-                </Link>
-              </>
-            ) : null}
-            {outcome.defectLinks?.accepted ? (
-              <>
-                {' '}
-                <Link href={`/defects?projectId=${project.id}&status=accepted`} className="inline-block py-0.5 underline underline-offset-4">
-                  View accepted defects
-                </Link>
-              </>
-            ) : null}
-            {outcome.defectLinks?.open ? (
-              <>
-                {' '}
-                <Link href={`/defects?projectId=${project.id}&status=open`} className="inline-block py-0.5 underline underline-offset-4">
-                  View open defects
-                </Link>
-              </>
-            ) : null}
-            {outcome.artifactsLink ? (
-              <>
-                {' '}
-                <Link href={`/artifacts?projectId=${project.id}`} className="inline-block py-0.5 underline underline-offset-4">
-                  View this project’s artifacts
-                </Link>
-              </>
-            ) : null}
-          </Alert>
-        ) : null}
-        {showsNoReleasePanel(project) ? <NoReleasePanel project={project} manage={manage} owner={owner} releasesEnabled={policy.enabled} /> : null}
-        <ProjectTotals project={project} />
-        <Card aria-labelledby="brief-heading">
-          <CardHeader>
-            <CardTitle id="brief-heading">Brief</CardTitle>
-          </CardHeader>
-          <CardContent className="grid gap-2">
-            <pre
-              role="region"
-              // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable region must be keyboard reachable
-              tabIndex={0}
-              aria-label="Project brief"
-              className="max-h-80 max-w-prose overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3 font-sans text-sm [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-            >
-              {project.brief}
-            </pre>
-            <p className="text-xs text-muted-foreground tabular-nums">{characters.format(project.brief.length)} characters</p>
-          </CardContent>
-        </Card>
-        <TaskTree project={project} manage={manage} phase={phase} />
-        <Link href="/projects" className="w-fit py-1 text-sm underline underline-offset-4">
-          Back to projects
-        </Link>
-      </div>
+          }
+          actions={
+            manage && (project.status === 'active' || project.status === 'paused') ? (
+              <ProjectControls
+                projectId={project.id}
+                projectName={project.name}
+                status={project.status}
+                running={project.tasks.some((task) => task.status === 'running')}
+                awaiting={awaiting}
+                awaitingTechnicalPlan={awaiting && (project.pendingApproval?.kind ?? project.tasks.find((t) => t.status === 'awaiting_approval')?.approvalKind) === 'technical_plan'}
+                openPullRequests={project.tasks.some((task) => task.latestPullRequest?.status === 'open')}
+                qualityGateTask={qualityGateTask}
+                github={project.repository?.provider === 'github'}
+                releaseInFlight={release !== null && (release.status === 'building' || release.status === 'verifying' || release.status === 'verified')}
+                productionDecisionTag={releaseTask?.status === 'awaiting_approval' && releaseTask.approvalKind === 'production_release' && release ? candidateTag(release.version, release.candidate) : null}
+              />
+            ) : null
+          }
+        />
+        <div className="grid gap-6">
+          <LiveLine className="-mt-4" />
+          {project.source ? <ProjectSourcePanel source={project.source} /> : null}
+          <StatusBanner project={project} manage={manage} />
+          {technicalPlan ? (
+            <section>
+              <TechnicalPlanCard
+                approvalId={technicalPlan.id}
+                project={project}
+                createdAt={technicalPlan.createdAt}
+                payload={technicalPlan.payload}
+                manage={manage}
+                spend={limits ? { spentTodayUsd: limits.organizationSpentTodayUsd, limitUsd: limits.organizationDailyLimitUsd } : null}
+                nextApprovalId={null}
+                headingLevel="h2"
+                focusAfter="tasks"
+              />
+            </section>
+          ) : null}
+          {outcome ? (
+            <Alert variant={outcome.tone} role="note">
+              {outcome.text}
+              {outcome.releaseLink ? (
+                <>
+                  {' '}
+                  <Link href={`/releases/${outcome.releaseLink.releaseId}`} className="inline-block py-0.5 underline underline-offset-4">
+                    Open {outcome.releaseLink.finalTag}
+                  </Link>
+                </>
+              ) : null}
+              {outcome.repositoryLink && project.repositoryId ? (
+                <>
+                  {' '}
+                  <Link href={`/repositories/${project.repositoryId}`} className="inline-block py-0.5 underline underline-offset-4">
+                    Open the repository
+                  </Link>
+                </>
+              ) : null}
+              {outcome.defectLinks?.accepted ? (
+                <>
+                  {' '}
+                  <Link href={`/defects?projectId=${project.id}&status=accepted`} className="inline-block py-0.5 underline underline-offset-4">
+                    View accepted defects
+                  </Link>
+                </>
+              ) : null}
+              {outcome.defectLinks?.open ? (
+                <>
+                  {' '}
+                  <Link href={`/defects?projectId=${project.id}&status=open`} className="inline-block py-0.5 underline underline-offset-4">
+                    View open defects
+                  </Link>
+                </>
+              ) : null}
+              {outcome.artifactsLink ? (
+                <>
+                  {' '}
+                  <Link href={`/artifacts?projectId=${project.id}`} className="inline-block py-0.5 underline underline-offset-4">
+                    View this project’s artifacts
+                  </Link>
+                </>
+              ) : null}
+            </Alert>
+          ) : null}
+          {showsNoReleasePanel(project) ? <NoReleasePanel project={project} manage={manage} owner={owner} releasesEnabled={policy.enabled} /> : null}
+          <ProjectTotals project={project} />
+          <Card aria-labelledby="brief-heading">
+            <CardHeader>
+              <CardTitle id="brief-heading">Brief</CardTitle>
+            </CardHeader>
+            <CardContent className="grid gap-2">
+              <pre
+                role="region"
+                // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable region must be keyboard reachable
+                tabIndex={0}
+                aria-label="Project brief"
+                className="max-h-80 max-w-prose overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3 font-sans text-sm [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+              >
+                {project.brief}
+              </pre>
+              <p className="text-xs text-muted-foreground tabular-nums">{characters.format(project.brief.length)} characters</p>
+            </CardContent>
+          </Card>
+          <TaskTree project={project} manage={manage} phase={phase} />
+          <Link href="/projects" className="w-fit py-1 text-sm underline underline-offset-4">
+            Back to projects
+          </Link>
+        </div>
+      </ProjectSourceProvider>
     </>
   );
 }

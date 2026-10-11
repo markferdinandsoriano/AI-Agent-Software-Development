@@ -3,6 +3,7 @@ export * from './budget.ts';
 export * from './delegation.ts';
 export { type CodingOutcome, type CodingRunInput, type EngineeringOptions, EngineeringPipeline } from './engineering.ts';
 export * from './heartbeat.ts';
+export * from './integrations-queue.ts';
 export * from './orchestrator.ts';
 export * from './project-status.ts';
 export * from './queue.ts';

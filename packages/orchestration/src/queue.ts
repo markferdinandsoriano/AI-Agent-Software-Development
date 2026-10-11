@@ -216,8 +216,11 @@ export async function claimDeployJobs(
   return claimed;
 }
 
-/** Extends a deploy job's lease; false when it is gone. */
-export async function renewDeployLease(prisma: PrismaClient, job: { id: string; leaseToken: string }, leaseMs: number): Promise<boolean> {
+/**
+ * Extends any held job lease (the deployments and integrations lanes use it); false when the lease is gone (expired and
+ * reclaimed, or finished elsewhere). The task lane uses `renewLease`, which also reads the project status.
+ */
+export async function renewJobLease(prisma: PrismaClient, job: { id: string; leaseToken: string }, leaseMs: number): Promise<boolean> {
   const count = await prisma.$executeRaw`
     UPDATE "Job" SET "leaseExpiresAt" = now() + ${leaseMs} * interval '1 millisecond', "updatedAt" = now()
     WHERE id = ${job.id}::uuid AND "leaseToken" = ${job.leaseToken}::uuid AND status = 'leased'`;

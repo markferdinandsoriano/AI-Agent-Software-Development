@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
+import { testCredentialEnv } from '@aico/credentials/testing';
 import { TEST_DATABASE_URL } from '@aico/database/testing';
 
 const workerDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -112,6 +113,43 @@ describe('built worker bundle', () => {
     const ports = await runToExit(baseEnv({ WORKER_ENV_PORT_RANGE: '3990-4010' }));
     expect(ports.code).toBe(1);
     expect(ports.stderr).toMatch(/contains 4000/);
+  });
+
+  it('starts the integrations lane with the credential key (MCP SDK and undici resolve as externals), and without it only warns', async () => {
+    const started = async (env: NodeJS.ProcessEnv) => {
+      const child = spawn(process.execPath, ['dist/main.js'], { cwd: workerDir, env, stdio: ['ignore', 'pipe', 'pipe'] });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString()));
+      child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString()));
+      const deadline = Date.now() + 15_000;
+      while (Date.now() < deadline && child.exitCode === null && !stdout.includes('"Worker started"')) await new Promise((resolve) => setTimeout(resolve, 100));
+      child.kill('SIGTERM');
+      await once(child, 'exit');
+      return { lines: stdout.split('\n').filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>), stderr };
+    };
+    const withKey = await started(
+      baseEnv({ ARTIFACT_STORE_DIR: path.join(scratch, 'artifacts-mcp'), WORKER_INTEGRATIONS_QUEUE: `smoke-int-${randomUUID()}`, ...testCredentialEnv() }),
+    );
+    expect(withKey.stderr).toBe('');
+    const line = withKey.lines.find((entry) => entry.msg === 'Worker started');
+    expect(line?.integrationsConcurrency).toBe(2);
+    expect(String(line?.integrationsQueue)).toMatch(/^smoke-int-/);
+    expect(JSON.stringify(withKey.lines)).not.toContain(testCredentialEnv().INTEGRATION_CREDENTIALS_KEY);
+    const withoutKey = await started(baseEnv({ ARTIFACT_STORE_DIR: path.join(scratch, 'artifacts-mcp2') }));
+    expect(withoutKey.lines.find((entry) => entry.msg === 'Worker started')?.integrationsQueue).toBeNull();
+    expect(withoutKey.lines.filter((entry) => String(entry.msg).startsWith('MCP connections are off'))).toHaveLength(1);
+  });
+
+  it('exits 1 in production without the credential key or with the loopback flag, never printing a key (REQ-41, AC-45)', async () => {
+    const production = { NODE_ENV: 'production', WORKER_SANDBOX_DRIVER: 'podman', WORKER_DEPLOY_DRIVER: 'podman', WORKER_MODEL_TRANSPORT: 'claude-cli', WEB_ORIGIN: 'https://app.example.com' };
+    const missing = await runToExit(baseEnv(production));
+    expect(missing.code).toBe(1);
+    expect(missing.stderr).toMatch(/INTEGRATION_CREDENTIALS_KEY is required in production/);
+    const loopback = await runToExit(baseEnv({ ...production, ...testCredentialEnv(), WORKER_MCP_ALLOW_LOOPBACK: 'true' }));
+    expect(loopback.code).toBe(1);
+    expect(loopback.stderr).toMatch(/WORKER_MCP_ALLOW_LOOPBACK/);
+    expect(loopback.stderr).not.toContain(testCredentialEnv().INTEGRATION_CREDENTIALS_KEY);
   });
 
   it('exits 1 when the reserved s3 driver is selected or the root is relative', async () => {

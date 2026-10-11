@@ -102,6 +102,7 @@ describe('Task Board and task output', () => {
       id,
       projectId: id,
       projectName: 'P',
+      projectSource: null,
       parentTaskId: null,
       title: 'T',
       assigneeRole: 'BUSINESS_ANALYST',
@@ -125,6 +126,10 @@ describe('Task Board and task output', () => {
     });
     expect(page.counts.awaiting_approval).toBe(1);
     expect(boardTaskSchema.parse(task)).not.toHaveProperty('output');
+    // ADR 0019 (REQ-33): imported projects' cards carry the provider; the field is required (null when hand-written).
+    expect(boardTaskSchema.parse({ ...task, projectSource: 'clickup' }).projectSource).toBe('clickup');
+    const { projectSource: _omitted, ...withoutSource } = task;
+    expect(boardTaskSchema.safeParse(withoutSource).success).toBe(false);
   });
 
   it('parses a task output', () => {
@@ -298,6 +303,8 @@ describe('live events', () => {
       'environment.status',
       'deployment.status',
       'release_review.created',
+      'mcp_connection.status',
+      'external_board.status',
     ]);
     const event = liveEventSchema.parse({ v: 1, organizationId: id, type: 'task.status', projectId: id, taskId: id, status: 'running', at: now });
     expect(event.type).toBe('task.status');

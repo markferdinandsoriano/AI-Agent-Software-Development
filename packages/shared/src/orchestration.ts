@@ -689,6 +689,9 @@ export const RELEASE_REVIEW_SKIP_REASONS = ['policy_off'] as const;
 /** Deployment operations run on their own queue and worker lane (ADR 0017). */
 export const DEPLOYMENTS_QUEUE = 'deployments';
 
+/** MCP connection and board jobs run on their own queue and worker lane (ADR 0019). */
+export const INTEGRATIONS_QUEUE = 'integrations';
+
 /** Production approval modes (ADR 0016); `risk_accepted` is the default. */
 export const PRODUCTION_APPROVAL_MODES = ['always', 'risk_accepted', 'never'] as const;
 export type ProductionApprovalMode = (typeof PRODUCTION_APPROVAL_MODES)[number];

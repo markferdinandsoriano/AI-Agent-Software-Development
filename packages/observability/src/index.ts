@@ -7,8 +7,47 @@ export type { Logger } from 'pino';
  * Fields that may carry prompts, briefs or model outputs. They are redacted at every level: logs carry ids,
  * sizes and hashes, never the text (agent prompts, briefs and outputs live only in size-capped AgentEvents).
  */
-const REDACTED_FIELDS = ['prompt', 'system', 'brief', 'output', 'rawText', 'stdout', 'stderr', 'systemInstructions'];
-const REDACT_PATHS = [...REDACTED_FIELDS, ...REDACTED_FIELDS.map((field) => `*.${field}`)];
+const REDACTED_FIELDS = [
+  'prompt',
+  'system',
+  'brief',
+  'output',
+  'rawText',
+  'stdout',
+  'stderr',
+  'systemInstructions',
+];
+/**
+ * ADR 0019 (C-15): MCP and OAuth credentials, should one ever reach a log object, in both spellings (camelCase, and the
+ * snake_case of OAuth token responses). Specific names only: generic `code` and `state` would hide error codes and
+ * statuses.
+ */
+const CREDENTIAL_FIELDS = [
+  'token',
+  'secret',
+  'bearer',
+  'authorization',
+  'verifier',
+  'oauthCode',
+  'accessToken',
+  'refreshToken',
+  'clientSecret',
+  'codeVerifier',
+  'access_token',
+  'refresh_token',
+  'client_secret',
+  'code_verifier',
+];
+const REDACT_PATHS = [
+  ...REDACTED_FIELDS,
+  ...REDACTED_FIELDS.map((field) => `*.${field}`),
+  ...CREDENTIAL_FIELDS,
+  ...CREDENTIAL_FIELDS.map((field) => `*.${field}`),
+  ...CREDENTIAL_FIELDS.map((field) => `*.*.${field}`),
+  // An HTTP request object logged whole (e.g. `{ req }`): its headers sit three levels down.
+  'req.headers.authorization',
+  '*.req.headers.authorization',
+];
 
 export interface LoggerOptions {
   name: string;

@@ -34,7 +34,7 @@ const boardSelect = {
   createdAt: true,
   updatedAt: true,
   finishedAt: true,
-  project: { select: { name: true } },
+  project: { select: { name: true, import: { select: { provider: true } } } },
   assignee: { select: agentRefSelect },
 } as const;
 type BoardRow = Prisma.TaskGetPayload<{ select: typeof boardSelect }>;
@@ -63,6 +63,7 @@ function toBoardTask(row: BoardRow, extras: Awaited<ReturnType<typeof boardExtra
     kind: row.kind,
     projectId: row.projectId,
     projectName: row.project.name,
+    projectSource: row.project.import?.provider ?? null,
     parentTaskId: row.parentTaskId,
     title: row.title,
     assigneeRole: row.assigneeRole,
