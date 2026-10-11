@@ -2,9 +2,10 @@
 
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
-import { approvalSchema, rejectApprovalBodySchema } from '@aico/shared';
+import { approvalSchema, approveApprovalBodySchema, rejectApprovalBodySchema } from '@aico/shared';
 import { apiSend } from '../api/client';
 import type { ApiError } from '../api/request';
+import { productionDecisionErrorState } from '../releases/errors';
 import { type ActionState, BAD_SUBMISSION, apiErrorState, formErrorState, formText, formValues, zodErrorState } from './state';
 
 type Kind = 'project_plan' | 'technical_plan' | 'quality_gate';
@@ -92,5 +93,72 @@ export async function rejectPlanAction(_previous: ActionState, formData: FormDat
     return decisionErrorState(result.error, values, kind);
   }
   revalidateDecision(projectId, pullRequestId);
+  return SUCCESS;
+}
+
+// Production releases (Phase 6 ux §10.4) ------------------------------------------------------------------------
+
+function productionIds(formData: FormData) {
+  const parse = (name: string) => {
+    const parsed = z.uuid().safeParse(formText(formData, name));
+    return parsed.success ? parsed.data : null;
+  };
+  return {
+    approvalId: parse('approvalId'),
+    projectId: parse('projectId'),
+    releaseId: parse('releaseId'),
+    environmentId: parse('environmentId'),
+    approverRole: formText(formData, 'approverRole') === 'OWNER' ? ('OWNER' as const) : ('ADMIN' as const),
+  };
+}
+
+function revalidateProduction(ids: ReturnType<typeof productionIds>): void {
+  revalidatePath('/approvals');
+  revalidatePath('/releases');
+  revalidatePath('/environments');
+  revalidatePath('/tasks');
+  revalidatePath('/projects');
+  revalidatePath('/defects', 'layout');
+  revalidatePath('/');
+  if (ids.releaseId) revalidatePath(`/releases/${ids.releaseId}`);
+  if (ids.environmentId) revalidatePath(`/environments/${ids.environmentId}`);
+  if (ids.projectId) revalidatePath(`/projects/${ids.projectId}`);
+}
+
+/** Approve and deploy: a reason is required when blocking defects are accepted (`accepts=1`), optional otherwise (V-19). */
+export async function approveProductionAction(_previous: ActionState, formData: FormData): Promise<ActionState> {
+  if (!(formData instanceof FormData)) return formErrorState(BAD_SUBMISSION, {});
+  const values = formValues(formData);
+  const ids = productionIds(formData);
+  if (!ids.approvalId) return formErrorState(BAD_SUBMISSION, values);
+  const accepts = formText(formData, 'accepts') === '1';
+  const reason = formText(formData, 'reason');
+  if (accepts && reason.trim() === '') {
+    return { status: 'error', message: 'Check the highlighted fields and try again.', fieldErrors: { reason: ['Required: you’re accepting blocking defects.'] }, values };
+  }
+  const parsed = approveApprovalBodySchema.safeParse(reason.trim() ? { reason } : undefined);
+  if (!parsed.success) return zodErrorState(parsed.error, values);
+  const result = await apiSend('POST', `/api/v1/approvals/${ids.approvalId}/approve`, parsed.data ?? undefined, approvalSchema);
+  if (!result.ok) {
+    if (result.error.status === 409 || result.error.status === 404) revalidateProduction(ids);
+    return productionDecisionErrorState(result.error, values, { approverRole: ids.approverRole, accepts });
+  }
+  revalidateProduction(ids);
+  return SUCCESS;
+}
+
+export async function rejectProductionAction(_previous: ActionState, formData: FormData): Promise<ActionState> {
+  if (!(formData instanceof FormData)) return formErrorState(BAD_SUBMISSION, {});
+  const values = formValues(formData);
+  const ids = productionIds(formData);
+  if (!ids.approvalId) return formErrorState(BAD_SUBMISSION, values);
+  const parsed = rejectApprovalBodySchema.safeParse({ reason: formText(formData, 'reason') });
+  if (!parsed.success) return zodErrorState(parsed.error, values);
+  const result = await apiSend('POST', `/api/v1/approvals/${ids.approvalId}/reject`, parsed.data, approvalSchema);
+  if (!result.ok) {
+    if (result.error.status === 409 || result.error.status === 404) revalidateProduction(ids);
+    return productionDecisionErrorState(result.error, values, { approverRole: ids.approverRole, accepts: false });
+  }
+  revalidateProduction(ids);
   return SUCCESS;
 }

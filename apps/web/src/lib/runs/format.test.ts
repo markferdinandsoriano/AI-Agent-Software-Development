@@ -106,3 +106,25 @@ describe('formatElapsed', () => {
     expect(formatElapsed(start, Date.parse('2026-10-10T08:00:00.000Z'))).toBe('under 1 min');
   });
 });
+
+describe('describeRunEvent: Phase 6 release runs (ux §13.2)', () => {
+  const sha = 'abcdef1234567890abcdef1234567890abcdef12';
+  it('words each release event from preview fields, the first clause when fields are missing', () => {
+    expect(describeRunEvent({ type: 'release.cut', payload: { tag: 'v0.1.0-rc.1', commitSha: sha, entryCount: 3 } }, 'Lead')).toBe(
+      'Cut v0.1.0-rc.1 at commit abcdef1 (3 changelog entries).',
+    );
+    expect(describeRunEvent({ type: 'release.cut', payload: {} }, 'Lead')).toBe('Cut a release candidate.');
+    expect(describeRunEvent({ type: 'release.checks_finished', payload: { status: 'passed' } }, 'Lead')).toBe('Release checks passed.');
+    expect(describeRunEvent({ type: 'release.checks_finished', payload: { status: 'failed', step: 'build' } }, 'Lead')).toBe('Release checks failed at Build.');
+    expect(describeRunEvent({ type: 'release.packaged', payload: { sizeBytes: 42 * 1024 * 1024 } }, 'Lead')).toBe('Release image built (42 MB).');
+    expect(describeRunEvent({ type: 'deployment.started', payload: { action: 'deploy', environment: 'staging' } }, 'Lead')).toBe('Deploy on staging started.');
+    expect(describeRunEvent({ type: 'deployment.switched', payload: { environment: 'production', tag: 'v0.1.0' } }, 'Lead')).toBe('Production switched to v0.1.0.');
+    expect(describeRunEvent({ type: 'deployment.finished', payload: { action: 'rollback', environment: 'production', status: 'succeeded' } }, 'Lead')).toBe(
+      'Roll back on production: succeeded.',
+    );
+    expect(describeRunEvent({ type: 'release.verified', payload: { verdict: 'risk' } }, 'Lead')).toBe('Verified: open findings.');
+    expect(describeRunEvent({ type: 'release.fix_round', payload: { fixRound: 1, taskCount: 2, defectCount: 3 } }, 'Lead')).toBe('Fix round 1: 2 fix tasks for 3 defects.');
+    expect(describeRunEvent({ type: 'release.released', payload: { tag: 'v0.1.0' } }, 'Lead')).toBe('Released v0.1.0.');
+    expect(describeRunEvent({ type: 'release.skipped', payload: {} }, 'Lead')).toBe('No release: releases were turned off when this run started.');
+  });
+});

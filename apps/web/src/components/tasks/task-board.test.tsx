@@ -10,6 +10,7 @@ vi.mock('next/navigation', () => ({ useRouter: () => ({ replace }), usePathname:
 
 const card = (overrides: Partial<BoardTask> = {}): BoardTask => ({
   id: uuid(),
+  kind: 'work',
   projectId: uuid(),
   projectName: 'Spring launch',
   parentTaskId: null,
@@ -25,6 +26,7 @@ const card = (overrides: Partial<BoardTask> = {}): BoardTask => ({
   finishedAt: null,
   latestPullRequest: null,
   approvalKind: null,
+  release: null,
   ...overrides,
 });
 const zero: TaskStatusCounts = { pending: 0, awaiting_approval: 0, queued: 0, running: 0, succeeded: 0, failed: 0, blocked: 0, cancelled: 0 };
@@ -108,6 +110,14 @@ describe('TaskBoard', () => {
     expect(screen.getByRole('article', { name: 'Web' })).toHaveTextContent('Attempt 2 of 3 · PR #4: In review');
     expect(screen.getByRole('article', { name: 'API' })).toHaveTextContent('Quality gate waiting for a decision');
     expect(screen.getByRole('article', { name: 'Audit' })).toHaveTextContent('Finished without a change');
+  });
+
+  it('marks the release task and words its phase, the freeze telling the window waits apart (Phase 6 ux §12)', () => {
+    const release = card({ kind: 'release', title: 'Release the project', assigneeRole: 'ENGINEERING_LEAD', status: 'queued', release: { releaseId: uuid(), version: '0.1.0', candidate: 2, status: 'verified', phase: 'waiting_for_window' } });
+    render(<TaskBoard columns={{ ...empty, queued: [release] }} counts={{ ...zero, queued: 1 }} initialColumn="queued" freezeActive />);
+    const article = screen.getByRole('article', { name: 'Release the project' });
+    expect(within(article).getByText('Release')).toBeInTheDocument();
+    expect(within(article).getByText('Release v0.1.0-rc.2: Waiting: deploys frozen')).toBeInTheDocument();
   });
 
   it('is a focusable scroll region only at md and up', () => {

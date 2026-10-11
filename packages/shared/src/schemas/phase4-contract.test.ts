@@ -66,7 +66,7 @@ const codeChange = { summary: 'Added the API.', approach: 'One route.', testsAdd
 describe('Phase 4 vocabulary', () => {
   it('adds kinds, approval kind, blocked reason and run events', () => {
     expect(ARTIFACT_KINDS).toEqual(['requirements', 'backlog', 'technical_plan', 'test_plan', 'design_spec', 'code_change']);
-    expect(APPROVAL_KINDS).toEqual(['project_plan', 'technical_plan', 'quality_gate']);
+    expect(APPROVAL_KINDS).toEqual(['project_plan', 'technical_plan', 'quality_gate', 'production_release']);
     expect(TASK_BLOCKED_REASONS).toContain('dependency_not_runnable_until_phase_5');
     expect(LATER_PHASE_BLOCKED_REASONS).toContain('dependency_not_runnable_until_phase_5');
     expect(AGENT_EVENT_TYPES).toEqual(
@@ -198,7 +198,7 @@ describe('CEO plan rule (Phase 4, Phase 5 REQ-13)', () => {
 });
 
 describe('approvals by kind', () => {
-  const base = { id, subjectType: 'project', subjectId: id, projectId: id, task: null, project: { id, name: 'P', status: 'active' }, status: 'pending', createdAt: now, decidedBy: null, decidedAt: null, reason: null };
+  const base = { id, subjectType: 'project', subjectId: id, projectId: id, task: null, deployment: null, project: { id, name: 'P', status: 'active' }, status: 'pending', createdAt: now, decidedBy: null, decidedAt: null, reason: null };
   it('parses a technical_plan approval and lists its tasks', () => {
     const approval = approvalSchema.parse({
       ...base,

@@ -13,6 +13,8 @@ import {
   type SandboxRunner,
   type SandboxRunRequest,
   type SandboxRunResult,
+  type RuntimeInstallRequest,
+  RUNTIME_INSTALL_COMMAND,
   type SandboxStep,
   STEP_COMMANDS,
 } from './types.ts';
@@ -312,10 +314,25 @@ export class PodmanSandboxRunner implements SandboxRunner {
     return dir;
   }
 
-  private runContainer(request: SandboxRunRequest, started: number, log: CappedLog, npmCache: NpmCacheMount | undefined): Promise<SandboxRunResult> {
+  /**
+   * Phase 6 (REQ-31): the release image's runtime install, offline from the warm cache of its lockfile (mounted
+   * read-only), with no network and no scripts. An unwarmed cache is an infrastructure error (the release's install step
+   * warms it).
+   */
+  async runtimeInstall(request: RuntimeInstallRequest): Promise<SandboxRunResult> {
+    const started = Date.now();
+    const log = new CappedLog(this.options.logCapBytes ?? DEFAULT_LOG_CAP_BYTES);
     const result = stepResult(started, log);
-    const containerName = `aico-${request.runId}-${request.step}-${randomBytes(4).toString('hex')}`;
-    const args = buildPodmanArgs({
+    if (request.signal.aborted) return result('error', null, 'The step was stopped before it started.', true);
+    const cacheDir = await this.npmCacheDir(request.appDir);
+    if (!cacheDir || !(await isWarm(cacheDir))) return result('error', null, 'The package cache of this lockfile is not ready; the runtime install needs it offline.');
+    return this.runContainer({ step: 'build', workspaceDir: request.appDir, runId: request.runId, signal: request.signal, timeoutMs: request.timeoutMs }, started, log, { hostDir: cacheDir, readOnly: true }, RUNTIME_INSTALL_COMMAND);
+  }
+
+  private runContainer(request: SandboxRunRequest, started: number, log: CappedLog, npmCache: NpmCacheMount | undefined, command?: readonly string[]): Promise<SandboxRunResult> {
+    const result = stepResult(started, log);
+    const containerName = `aico-${request.runId}-${command ? 'runtime' : request.step}-${randomBytes(4).toString('hex')}`;
+    const built = buildPodmanArgs({
       step: request.step,
       workspaceDir: request.workspaceDir,
       runId: request.runId,
@@ -326,7 +343,9 @@ export class PodmanSandboxRunner implements SandboxRunner {
       instanceId: this.options.instanceId,
       npmCache,
     });
-    const command = STEP_COMMANDS[request.step].join(' ');
+    // The runtime install reuses the build step's isolation (no network) with its own command (Phase 6).
+    const args = command ? [...built.slice(0, built.length - STEP_COMMANDS[request.step].length), ...command] : built;
+    const commandText = (command ?? STEP_COMMANDS[request.step]).join(' ');
     const maxWorkspaceBytes = this.options.maxWorkspaceBytes ?? DEFAULT_MAX_WORKSPACE_BYTES;
 
     return new Promise<SandboxRunResult>((resolve) => {
@@ -369,20 +388,20 @@ export class PodmanSandboxRunner implements SandboxRunner {
       child.on('close', (code) => {
         // Make sure nothing is left even when podman itself was interrupted.
         if (stopped) void this.killContainer(containerName);
-        if (stopped === 'aborted') return finish(result('error', null, `${command} was stopped (the run was cancelled or the worker stopped).`, true));
-        if (stopped === 'timeout') return finish(result('timed_out', null, `${command} ran longer than ${Math.round(request.timeoutMs / 1000)} s and was stopped.`));
+        if (stopped === 'aborted') return finish(result('error', null, `${commandText} was stopped (the run was cancelled or the worker stopped).`, true));
+        if (stopped === 'timeout') return finish(result('timed_out', null, `${commandText} ran longer than ${Math.round(request.timeoutMs / 1000)} s and was stopped.`));
         if (stopped === 'disk') {
-          return finish(result('error', null, `disk_limit: the workspace grew past ${maxWorkspaceBytes} bytes during ${command}; the step was stopped.`));
+          return finish(result('error', null, `disk_limit: the workspace grew past ${maxWorkspaceBytes} bytes during ${commandText}; the step was stopped.`));
         }
         // podman's own exit codes: 125 (podman error), 126 (cannot invoke), 127 (command not found in the image).
         if (code === 125 || code === 126 || code === 127 || code === null) {
-          return finish(result('error', code, `The sandbox could not run ${command} (podman exit ${code ?? 'signal'}).`));
+          return finish(result('error', code, `The sandbox could not run ${commandText} (podman exit ${code ?? 'signal'}).`));
         }
-        if (code === 0) return finish(result('passed', 0, `${command} passed.`));
+        if (code === 0) return finish(result('passed', 0, `${commandText} passed.`));
         if (request.step === 'install' && NETWORK_FAILURE.test(log.toBuffer().toString('utf8'))) {
-          return finish(result('error', code, `${command} could not reach the package registry (exit ${code}).`));
+          return finish(result('error', code, `${commandText} could not reach the package registry (exit ${code}).`));
         }
-        return finish(result('failed', code, `${command} exited with code ${code}.`));
+        return finish(result('failed', code, `${commandText} exited with code ${code}.`));
       });
     });
   }

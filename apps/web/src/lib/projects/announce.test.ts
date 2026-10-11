@@ -199,3 +199,24 @@ describe('describeStatusChanges: quality gates (Phase 5 ux §9.4)', () => {
     expect(describeStatusChanges({ project: 'active', tasks: [task('awaiting_approval')] }, { project: 'active', tasks: [task('pending')] })).toBe('');
   });
 });
+
+describe('describeStatusChanges: releases (Phase 6 ux §11.4)', () => {
+  const base = { project: 'active', tasks: [] };
+  it('announces only a cut, a decision wait, production and a failure', () => {
+    const release = { name: 'Beacon', tag: 'v0.1.0-rc.1', status: 'verifying', phase: 'smoke' };
+    expect(describeStatusChanges({ ...base, release: null }, { ...base, release })).toBe('Release v0.1.0-rc.1 for “Beacon”: candidate cut.');
+    expect(describeStatusChanges({ ...base, release }, { ...base, release: { ...release, phase: 'reviewing' } })).toBe('');
+    expect(describeStatusChanges({ ...base, release }, { ...base, release: { ...release, status: 'verified', phase: 'awaiting_approval' } })).toBe(
+      'Release v0.1.0-rc.1 for “Beacon”: waiting for a production decision.',
+    );
+    expect(describeStatusChanges({ ...base, release }, { ...base, release: { ...release, status: 'released', phase: null } })).toBe('Release v0.1.0-rc.1 for “Beacon”: in production.');
+  });
+
+  it('doesn’t call a production decision a plan waiting for approval', () => {
+    const task = { id: 't', title: 'Release the project', status: 'running', parentTaskId: 'l', approvalKind: null };
+    const lead = { id: 'l', title: 'Plan', status: 'succeeded', parentTaskId: 'c', assigneeRole: 'ENGINEERING_LEAD' };
+    expect(
+      describeStatusChanges({ project: 'active', tasks: [lead, task] }, { project: 'active', tasks: [lead, { ...task, status: 'awaiting_approval', approvalKind: 'production_release' }] }),
+    ).toBe('');
+  });
+});

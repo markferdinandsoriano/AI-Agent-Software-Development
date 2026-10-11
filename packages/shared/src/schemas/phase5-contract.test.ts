@@ -4,6 +4,7 @@ import {
   CHECK_STEPS,
   CODING_ROLES,
   DEFAULT_QUALITY_POLICY,
+  DEFAULT_RELEASE_POLICY,
   GUARDRAIL_REASON_CODES,
   isRetryableTask,
   isTestPath,
@@ -45,7 +46,7 @@ const rebased = 'b'.repeat(40);
 
 describe('Phase 5 vocabulary (REQ-1)', () => {
   it('extends the check steps, phases, statuses, details, reasons and events', () => {
-    expect(CHECK_STEPS).toEqual(['install', 'build', 'lint', 'test', 'audit', 'secrets']);
+    expect(CHECK_STEPS).toEqual(['install', 'build', 'lint', 'test', 'audit', 'secrets', 'package', 'smoke']);
     expect(SANDBOX_STEPS).toEqual(['install', 'build', 'lint', 'test']);
     expect(QUALITY_GATES).toEqual(['install', 'build', 'lint', 'test', 'audit', 'secrets', 'security_review', 'qa_review']);
     expect(CODING_ROLES).toEqual(['FRONTEND', 'BACKEND', 'SECURITY', 'QA']);
@@ -94,7 +95,7 @@ describe('quality policy (REQ-8)', () => {
     const { lint: _lint, ...partial } = DEFAULT_QUALITY_POLICY;
     expect(updateOrganizationSettingsBodySchema.safeParse({ qualityPolicy: partial }).success).toBe(false);
     expect(updateOrganizationSettingsBodySchema.parse({ qualityPolicy: { ...DEFAULT_QUALITY_POLICY, lint: false } }).qualityPolicy?.lint).toBe(false);
-    expect(organizationSettingsSchema.parse({ dailyCostLimitUsd: null, requirePlanApproval: true, qualityPolicy: DEFAULT_QUALITY_POLICY }).qualityPolicy.blockSeverity).toBe('high');
+    expect(organizationSettingsSchema.parse({ dailyCostLimitUsd: null, requirePlanApproval: true, qualityPolicy: DEFAULT_QUALITY_POLICY, releasePolicy: DEFAULT_RELEASE_POLICY, maxConcurrentRunsPerProject: 2, maxConcurrentRuns: null }).qualityPolicy.blockSeverity).toBe('high');
   });
 });
 
@@ -267,6 +268,21 @@ describe('security.review and qa.review v1 (REQ-39, AC-31, AC-32)', () => {
     expect(noNotes[0]).toMatch(/not testable/);
     const unknownDefect = findOutputAcceptanceIssues('security.review', { ...securityReview, previousDefects: [{ defectId: id2, status: 'fixed', note: 'ok' }] }, reviewContext({ openDefectIds: [id] }));
     expect(unknownDefect).toEqual([expect.stringMatching(/Unknown defect id/), expect.stringMatching(/is missing/)]);
+    expect(unknownDefect[0]).toContain(`(not among the defects sent to you; use one of: "${id}")`);
+    expect(unknownCase[0]).toBe('criteria.0.testCaseIds: Unknown test case "TC-9" (not among this task\'s test cases; use one of: "TC-1").');
+  });
+
+  it('an unknown acceptance criterion names the valid ones, so a correction need not guess', () => {
+    const unknown = findOutputAcceptanceIssues('qa.review', { ...qaReview, criteria: [{ ...qaReview.criteria[0]!, index: 8 }] }, reviewContext({ criteriaCount: 3 }));
+    expect(unknown[0]).toBe('criteria: Unknown acceptance criterion id "8" (not among the acceptance criteria sent to you; use one of: "1", "2", "3").');
+    expect(unknown.join('\n')).not.toMatch(/criterions/);
+    // A large set is capped at 20 ids, so it cannot blow up the correction prompt.
+    const many = findOutputAcceptanceIssues('qa.review', { ...qaReview, criteria: [{ ...qaReview.criteria[0]!, index: 99 }] }, reviewContext({ criteriaCount: 25 }));
+    expect(many[0]).toContain('use one of: "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", … (5 more))');
+    expect(many[0]).not.toContain('"21"');
+    // With no open defects at all, the issue says so instead of listing nothing.
+    const noneOpen = findOutputAcceptanceIssues('security.review', { ...securityReview, previousDefects: [{ defectId: id2, status: 'fixed', note: 'ok' }] }, reviewContext());
+    expect(noneOpen[0]).toContain('(not among the defects sent to you; none were sent to you)');
   });
 
   it('a defect marked fixed that the same review reports again is a corrective issue (CR-1)', () => {
@@ -358,6 +374,7 @@ describe('quality_gate approvals (REQ-7, REQ-62)', () => {
     projectId: id,
     project: { id, name: 'P', status: 'active' },
     task: { id, title: 'API' },
+    deployment: null,
     status: 'pending',
     createdAt: now,
     decidedBy: null,
@@ -409,6 +426,8 @@ describe('defects and reviews API (REQ-57–60)', () => {
     resolvedAt: null,
     createdAt: now,
     updatedAt: now,
+    release: null,
+    releaseReviewId: null,
   };
   it('parses a list with counts, a detail and the resolution body', () => {
     expect(defectListQuerySchema.parse({}).limit).toBe(50);

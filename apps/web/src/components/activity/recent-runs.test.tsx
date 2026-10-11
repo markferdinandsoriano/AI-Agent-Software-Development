@@ -100,3 +100,16 @@ describe('RecentRuns: review runs (Phase 5 ux §13.1)', () => {
     expect(screen.getByRole('link', { name: 'Review the decision' })).toHaveAttribute('href', '/approvals#approval-0190a000-0000-7000-8000-0000000000dd');
   });
 });
+
+describe('RecentRuns: release runs (Phase 6 ux §13.1)', () => {
+  it('labels the release run, says it made no model call, and labels nested release reviews with their candidate', () => {
+    const lead = { id: uuid(), name: 'Eli Lead', role: 'ENGINEERING_LEAD' as const, archived: false, enabled: true, suspended: false };
+    const release = activity({ taskTitle: 'Release the project', agent: lead, inputTokens: 0, outputTokens: 0, costUsd: '0.000000' });
+    const review = activity({ taskTitle: 'Release the project', purpose: 'release_qa_verification', round: 2, parentRunId: release.id });
+    render(<RecentRuns runs={[release, review]} />);
+    expect(screen.getByText('Release')).toBeInTheDocument();
+    expect(screen.getAllByText('No model call').length).toBeGreaterThan(0);
+    expect(screen.getByText('Release QA verification · candidate 2')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '(the release run)' })).toHaveAttribute('href', `#run-${release.id}-toggle`);
+  });
+});

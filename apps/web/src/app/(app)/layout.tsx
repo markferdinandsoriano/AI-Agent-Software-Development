@@ -1,6 +1,7 @@
 import { redirect } from 'next/navigation';
 import { type ReactNode, Suspense } from 'react';
 import { LiveEventsProvider, NavLiveSubscription } from '@/components/live/live-events';
+import { PoliteAnnouncer } from '@/components/live/polite-announcer';
 import { AppShell } from '@/components/shell/app-shell';
 import { ApiErrorState } from '@/components/states/api-error-state';
 import { NoOrganization } from '@/components/states/no-organization';
@@ -45,6 +46,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
     <LiveEventsProvider>
       <NavLiveSubscription />
       <Notices />
+      <PoliteAnnouncer />
       <AppShell me={me.data} pendingApprovals={pendingApprovals}>
         {children}
       </AppShell>

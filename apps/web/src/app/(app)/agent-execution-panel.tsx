@@ -39,7 +39,7 @@ export function AgentExecutionPanel({
             </dd>
           </div>
           <div className="grid gap-0.5">
-            <dt className="text-xs text-muted-foreground">Plans waiting for approval</dt>
+            <dt className="text-xs text-muted-foreground">Decisions waiting for approval</dt>
             <dd className="tabular-nums">{pendingApprovals ?? UNAVAILABLE}</dd>
             <dd>
               <Link href="/approvals" className={LINK}>

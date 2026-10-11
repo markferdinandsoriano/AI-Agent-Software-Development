@@ -326,3 +326,31 @@ describe('defect announcements (Phase 5 ux §6.3, §6.6)', () => {
     expect(describeDefectChanges({ status: 'open' }, { status: 'open' })).toBe('');
   });
 });
+
+describe('liveFilter: Phase 6 pages (ux §2.1)', () => {
+  const event = (type: string, extra: Record<string, string> = {}) => ({ type, at: '2026-10-11T00:00:00.000Z', ...extra }) as unknown as LiveEvent;
+  it('follows releases, a release, environments and an environment', () => {
+    expect(liveFilter('releases', { projectId: 'p' })(event('release.status', { projectId: 'p' }))).toBe(true);
+    expect(liveFilter('releases', { projectId: 'p' })(event('release.status', { projectId: 'q' }))).toBe(false);
+    const release = liveFilter('release', { releaseId: 'r', projectId: 'p' });
+    expect(release(event('release_review.created', { releaseId: 'r' }))).toBe(true);
+    expect(release(event('release_review.created', { releaseId: 'x' }))).toBe(false);
+    expect(release(event('release.status', { releaseId: 'x', projectId: 'p' }))).toBe(true);
+    expect(release(event('deployment.status', { projectId: 'p' }))).toBe(true);
+    expect(release(event('run.status', { projectId: 'p' }))).toBe(false);
+    expect(liveFilter('environments')(event('environment.status', { projectId: 'p' }))).toBe(true);
+    const environment = liveFilter('environment', { environmentId: 'e', projectId: 'p' });
+    expect(environment(event('deployment.status', { environmentId: 'e' }))).toBe(true);
+    expect(environment(event('deployment.status', { environmentId: 'f' }))).toBe(false);
+    expect(environment(event('approval.status', { projectId: 'p' }))).toBe(true);
+    expect(liveFilter('tasks')(event('release.status'))).toBe(true);
+    expect(liveFilter('approvals')(event('deployment.status'))).toBe(true);
+  });
+
+  it('words production release approvals (§10.7)', () => {
+    const before = { items: [{ id: 'a', project: 'Beacon', status: 'pending', kind: 'production_release', task: 'v0.1.0-rc.2' }] };
+    expect(describeApprovalChanges({ items: [] }, before)).toBe('New production release waiting for a decision: v0.1.0-rc.2 of “Beacon”.');
+    expect(describeApprovalChanges(before, { items: [{ ...before.items[0]!, status: 'approved' }] })).toBe('Production release v0.1.0-rc.2 approved.');
+    expect(describeApprovalChanges(before, { items: [{ ...before.items[0]!, status: 'cancelled' }] })).toBe('Production release v0.1.0-rc.2 was withdrawn.');
+  });
+});

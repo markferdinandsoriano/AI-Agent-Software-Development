@@ -15,6 +15,21 @@ export interface StatusSnapshot {
     /** Phase 5: which approval an awaiting task waits for (a quality gate gets its own sentence). */
     approvalKind?: string | null;
   }[];
+  /** Phase 6 (§11.4): the release task's latest candidate. */
+  release?: { name: string; tag: string; status: string; phase: string | null } | null;
+}
+
+const RELEASE_FAILED = new Set(['build_failed', 'verification_failed', 'rejected']);
+
+/** "Release {tag} for “{project}”: {phase short}." only for a cut, a decision wait, production and a failure (§11.4). */
+function releaseSentence(previous: StatusSnapshot['release'], next: StatusSnapshot['release']): string | null {
+  if (!next) return null;
+  const head = `Release ${next.tag} for “${next.name}”`;
+  if (!previous || previous.tag !== next.tag) return `${head}: candidate cut.`;
+  if (next.status === 'released' && previous.status !== 'released') return `${head}: in production.`;
+  if (RELEASE_FAILED.has(next.status) && previous.status !== next.status) return `${head}: failed.`;
+  if (next.phase === 'awaiting_approval' && previous.phase !== 'awaiting_approval') return `${head}: waiting for a production decision.`;
+  return null;
 }
 
 const TASK_SENTENCES: Record<string, (title: string) => string> = {
@@ -107,13 +122,15 @@ export function describeStatusChanges(previous: StatusSnapshot, next: StatusSnap
     if (old === task.status) continue;
     const kind = isTechnical(task) ? 'The technical plan' : 'The plan';
     if (task.status === 'awaiting_approval') {
+      if (task.approvalKind === 'production_release') continue;
       if (task.approvalKind === 'quality_gate') changes.push(`“${task.title}” is waiting for a quality-gate decision.`);
       else plan.waiting.add(kind);
       continue;
     }
     // A task that is new in this refresh never gets its own sentence (40 "is blocked" sentences can't happen).
     if (old === undefined) continue;
-    if (old === 'awaiting_approval' && beforeTasks.get(task.id)?.approvalKind !== 'quality_gate') {
+    const oldKind = beforeTasks.get(task.id)?.approvalKind;
+    if (old === 'awaiting_approval' && oldKind !== 'quality_gate' && oldKind !== 'production_release') {
       if (task.status === 'cancelled' && task.blockedReason === 'plan_rejected') {
         plan.rejected.add(kind);
         continue;
@@ -136,6 +153,8 @@ export function describeStatusChanges(previous: StatusSnapshot, next: StatusSnap
   const morePullRequests = pullRequests.length - MAX_PULL_REQUEST_SENTENCES;
   if (morePullRequests > 0) sentences.push(`${morePullRequests} more ${morePullRequests === 1 ? 'pull request' : 'pull requests'} changed.`);
 
+  const release = releaseSentence(previous.release, next.release);
+  if (release) sentences.push(release);
   const outcome = projectSentence(previous.project, next.project);
   if (outcome) sentences.push(outcome);
   return sentences.join(' ');

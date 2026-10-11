@@ -6,6 +6,7 @@ import {
   liveRegion,
   mainNav,
   registerPlanningTeam,
+  setReleasesEnabled,
   setPlanApproval,
   signUp,
   submitProject,
@@ -25,6 +26,8 @@ async function ownerWithAgents(page: Page, company: string, approval: boolean) {
   await signUp(page, { name: 'Olive Owner', email: uniqueEmail('owner'), company });
   await setPlanApproval(page, approval);
   await registerPlanningTeam(page);
+  // Phase 6: releases off, so the project finishes when its pull requests merge (phase6-delivery covers releases).
+  await setReleasesEnabled(page, false);
 }
 
 async function inviteViewer(page: Page, browser: Browser) {

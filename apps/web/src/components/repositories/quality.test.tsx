@@ -18,6 +18,8 @@ const defect = (overrides: Partial<Defect> = {}): Defect => ({
   task: { id: uuid(), title: 'Build the briefs API', key: 'api', role: 'BACKEND' },
   pullRequest: { id: uuid(), number: 1, status: 'open' },
   reviewId: null,
+  release: null,
+  releaseReviewId: null,
   source: 'security_review',
   severity: 'high',
   category: 'injection',

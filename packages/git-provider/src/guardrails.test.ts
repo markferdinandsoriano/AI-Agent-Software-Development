@@ -165,6 +165,11 @@ describe('Phase 5 guardrails (REQ-14, REQ-24, AC-11, AC-19)', () => {
     },
   );
 
+  it('protects the template v3 smoke config and lets QA add smoke tests (AC-26)', () => {
+    expect(codes([file('vitest.config.smoke.ts')])).toContain('protected_path');
+    expect(checkGuardrails([file('smoke/checkout.smoke.test.ts')], { role: 'QA' })).toEqual([]);
+  });
+
   it('keeps a QA change inside tests and documentation (outside_role_scope)', () => {
     const qa = (paths: string[]) => checkGuardrails(paths.map((p) => file(p)), { role: 'QA' });
     expect(qa(['api/src/x.test.ts', 'web/__tests__/a.tsx', 'docs/plan.md'])).toEqual([]);

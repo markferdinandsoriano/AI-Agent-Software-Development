@@ -14,6 +14,7 @@ import {
   type StorageFailure,
   type TaskPullRequest,
   type TaskPullRequestRef,
+  type TaskRelease,
 } from '@aico/shared';
 
 export const ZERO_USD = '0.000000';
@@ -109,6 +110,8 @@ export interface TaskEngineering {
   qualityGateApprovals: Map<string, string>;
   /** Phase 5: review runs nested in each coding run, and their cost. */
   reviewsByRun: Map<string, { count: number; costUsd: Prisma.Decimal }>;
+  /** Phase 6: each release task's latest candidate. */
+  releases: Map<string, TaskRelease>;
 }
 
 type ProjectRow = Prisma.ProjectGetPayload<{ include: typeof projectInclude }>;
@@ -160,6 +163,7 @@ function toTask(row: TaskRow, engineering: TaskEngineering): ProjectTask {
   const prs = engineering.pullRequests.get(row.id);
   return {
     id: row.id,
+    kind: row.kind,
     parentTaskId: row.parentTaskId,
     title: row.title,
     objective: row.objective,
@@ -181,6 +185,7 @@ function toTask(row: TaskRow, engineering: TaskEngineering): ProjectTask {
     latestPullRequest: prs?.latest ?? null,
     earlierPullRequests: prs?.earlier ?? [],
     approvalKind: row.status === 'awaiting_approval' ? (engineering.approvalKinds.get(row.id) ?? null) : null,
+    release: engineering.releases.get(row.id) ?? null,
     attempts: row.attempts,
     maxAttempts: row.maxAttempts,
     createdAt: row.createdAt.toISOString(),
@@ -261,6 +266,7 @@ export function toProjectDetail(
     pendingApproval,
     repositoryId: repository?.id ?? null,
     repository,
+    releaseTaskId: tasks.find((task) => task.kind === 'release')?.id ?? null,
     tasks: orderTasks(tasks).map((task) => toTask(task, engineering)),
     runs: mappedRuns,
     totals: {

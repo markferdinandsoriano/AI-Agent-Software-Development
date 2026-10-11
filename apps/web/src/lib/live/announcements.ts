@@ -18,6 +18,10 @@ export type LiveScope =
   | 'pullRequest'
   | 'defects'
   | 'defect'
+  | 'releases'
+  | 'release'
+  | 'environments'
+  | 'environment'
   | 'nav';
 
 /** The record a page follows. A `string` is a project id (project and conversations pages). */
@@ -29,18 +33,25 @@ export interface LiveTarget {
   taskIds?: readonly string[];
   /** Defect detail page. */
   defectId?: string;
+  /** Phase 6: release detail page. */
+  releaseId?: string;
+  /** Phase 6: environment detail page. */
+  environmentId?: string;
 }
 
 /** Conversations follows one project (ux spec §1.2): these types, filtered to its `projectId`. */
 const CONVERSATION_TYPES: readonly LiveEventType[] = ['task.status', 'run.status', 'artifact.created', 'project.status'];
 
-const SCOPE_TYPES: Record<Exclude<LiveScope, 'project' | 'conversations' | 'repository' | 'pullRequest' | 'defects' | 'defect'>, readonly LiveEventType[]> = {
+type FilteredScope = 'project' | 'conversations' | 'repository' | 'pullRequest' | 'defects' | 'defect' | 'releases' | 'release' | 'environments' | 'environment';
+const SCOPE_TYPES: Record<Exclude<LiveScope, FilteredScope>, readonly LiveEventType[]> = {
   artifacts: ['artifact.created'],
-  tasks: ['task.status', 'project.status', 'approval.status', 'pull_request.status'],
+  // Phase 6 ux §2.1: the release task's card line shows the release phase.
+  tasks: ['task.status', 'project.status', 'approval.status', 'pull_request.status', 'release.status'],
   repositories: ['repository.status', 'pull_request.status'],
   activity: ['run.status', 'run.cost'],
   // Quality-gate cards also refresh when their pull request closes while waiting (Phase 5 ux §2.1).
-  approvals: ['approval.status', 'project.status', 'pull_request.status'],
+  // Phase 6: production cards refresh when their release changes or a manual request's deployment does.
+  approvals: ['approval.status', 'project.status', 'pull_request.status', 'release.status', 'deployment.status'],
   budget: ['run.cost', 'budget.org_limit', 'agent.status'],
   nav: ['approval.status'],
 };
@@ -54,7 +65,41 @@ const REPOSITORY_TYPES: readonly LiveEventType[] = ['repository.status', 'pull_r
 const sameOrMissing = (value: string | undefined, wanted: string | undefined) => value === undefined || value === wanted;
 
 export function liveFilter(scope: LiveScope, target: string | LiveTarget = {}): (event: LiveEvent) => boolean {
-  const { projectId, repositoryId, pullRequestId, taskIds = [], defectId } = typeof target === 'string' ? { projectId: target } : target;
+  const { projectId, repositoryId, pullRequestId, taskIds = [], defectId, releaseId, environmentId } = typeof target === 'string' ? { projectId: target } : target;
+  if (scope === 'releases') {
+    // Phase 6 ux §2.1: any release change, or the project filter's.
+    return (event) => event.type === 'release.status' && (projectId === undefined || sameOrMissing(event.projectId, projectId));
+  }
+  if (scope === 'release') {
+    return (event) => {
+      switch (event.type) {
+        case 'release.status':
+          // This release, or any release of its project (a successor cut, a sibling released).
+          return sameOrMissing(event.releaseId, releaseId) || (projectId !== undefined && sameOrMissing(event.projectId, projectId));
+        case 'release_review.created':
+          return sameOrMissing(event.releaseId, releaseId);
+        case 'deployment.status':
+        case 'environment.status':
+        case 'approval.status':
+        case 'defect.status':
+          return projectId !== undefined && sameOrMissing(event.projectId, projectId);
+        default:
+          return false;
+      }
+    };
+  }
+  if (scope === 'environments') {
+    return (event) =>
+      (event.type === 'environment.status' || event.type === 'deployment.status' || event.type === 'release.status') &&
+      (projectId === undefined || sameOrMissing(event.projectId, projectId));
+  }
+  if (scope === 'environment') {
+    return (event) => {
+      if (event.type === 'environment.status' || event.type === 'deployment.status') return sameOrMissing(event.environmentId, environmentId);
+      if (event.type === 'approval.status') return projectId !== undefined && sameOrMissing(event.projectId, projectId);
+      return false;
+    };
+  }
   if (scope === 'defects') {
     // Phase 5 ux §2.1: defect changes matching the active project, pull request or task filter (any when unfiltered).
     return (event) =>
@@ -186,6 +231,17 @@ function qualityGateSentence(item: ApprovalsSnapshot['items'][number], old: stri
   return null;
 }
 
+/** Phase 6 ux §10.7: `task` carries the release tag for production cards. */
+function productionSentence(item: ApprovalsSnapshot['items'][number], old: string | undefined): string | null {
+  const tag = item.task ?? 'a release';
+  if (item.status === 'pending') return old === undefined ? `New production release waiting for a decision: ${tag} of “${item.project}”.` : null;
+  if (old !== 'pending') return null;
+  if (item.status === 'approved') return `Production release ${tag} approved.`;
+  if (item.status === 'rejected') return `Production release ${tag} rejected.`;
+  if (item.status === 'cancelled') return `Production release ${tag} was withdrawn.`;
+  return null;
+}
+
 /** The project-plan sentences are unchanged; technical plans say so (Phase 4 ux §6.7). */
 export function describeApprovalChanges(previous: ApprovalsSnapshot, next: ApprovalsSnapshot): string {
   const before = new Map(previous.items.map((item) => [item.id, item.status]));
@@ -194,6 +250,11 @@ export function describeApprovalChanges(previous: ApprovalsSnapshot, next: Appro
   for (const item of next.items) {
     const old = before.get(item.id);
     if (old === item.status) continue;
+    if (item.kind === 'production_release') {
+      const sentence = productionSentence(item, old);
+      if (sentence) (item.status === 'pending' ? created : decided).push(sentence);
+      continue;
+    }
     if (item.kind === 'quality_gate') {
       const sentence = qualityGateSentence(item, old);
       if (sentence) (item.status === 'pending' ? created : decided).push(sentence);

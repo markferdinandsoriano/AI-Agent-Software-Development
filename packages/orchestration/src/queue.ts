@@ -30,28 +30,130 @@ interface ClaimRow {
   leaseToken: string;
 }
 
-/** Leases up to `limit` due jobs. Jobs with an unreadable payload are dead-lettered rather than returned. */
+/** A claimable job's facts for the fair claim (ADR 0017). */
+interface Candidate {
+  id: string;
+  projectId: string | null;
+  organizationId: string;
+  runAfter: Date;
+  prank: bigint | number;
+}
+
+/** The project a job counts against: its project, or itself when it has none (none after the Phase 6 backfill). */
+const projectKey = (job: { id: string; projectId: string | null }) => job.projectId ?? `job:${job.id}`;
+
+/**
+ * Chooses which due jobs to lease (pure; ADR 0017, REQ-87): each project's oldest due job before any project's second,
+ * interleaving organizations, skipping projects at their organization's `maxConcurrentRunsPerProject` and organizations at
+ * `maxConcurrentRuns` (null: no organization cap). Counts are updated after each pick, so caps hold within one claim.
+ */
+export function chooseFairJobs(input: {
+  candidates: readonly { id: string; projectId: string | null; organizationId: string; runAfter: Date }[];
+  leased: readonly { projectId: string | null; organizationId: string; count: number }[];
+  caps: ReadonlyMap<string, { perProject: number; perOrganization: number | null }>;
+  limit: number;
+}): string[] {
+  const projectLoad = new Map<string, number>();
+  const orgLoad = new Map<string, number>();
+  for (const row of input.leased) {
+    if (row.projectId) projectLoad.set(row.projectId, (projectLoad.get(row.projectId) ?? 0) + row.count);
+    orgLoad.set(row.organizationId, (orgLoad.get(row.organizationId) ?? 0) + row.count);
+  }
+  const byAge = [...input.candidates].sort((a, b) => a.runAfter.getTime() - b.runAfter.getTime() || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  // Rank of each job within its project and within its organization, oldest first.
+  const projectRank = new Map<string, number>();
+  const orgRank = new Map<string, number>();
+  const seenProject = new Map<string, number>();
+  const seenOrg = new Map<string, number>();
+  for (const job of byAge) {
+    const p = projectKey(job);
+    seenProject.set(p, (seenProject.get(p) ?? 0) + 1);
+    projectRank.set(job.id, seenProject.get(p) as number);
+    seenOrg.set(job.organizationId, (seenOrg.get(job.organizationId) ?? 0) + 1);
+    orgRank.set(job.id, seenOrg.get(job.organizationId) as number);
+  }
+  const ordered = [...byAge].sort(
+    (a, b) =>
+      (projectRank.get(a.id) as number) - (projectRank.get(b.id) as number) ||
+      (orgRank.get(a.id) as number) - (orgRank.get(b.id) as number) ||
+      a.runAfter.getTime() - b.runAfter.getTime() ||
+      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+  );
+  const picked: string[] = [];
+  for (const job of ordered) {
+    if (picked.length >= input.limit) break;
+    const cap = input.caps.get(job.organizationId) ?? { perProject: Number.MAX_SAFE_INTEGER, perOrganization: null };
+    const p = projectKey(job);
+    if (job.projectId && (projectLoad.get(p) ?? 0) >= cap.perProject) continue;
+    if (cap.perOrganization !== null && (orgLoad.get(job.organizationId) ?? 0) >= cap.perOrganization) continue;
+    picked.push(job.id);
+    projectLoad.set(p, (projectLoad.get(p) ?? 0) + 1);
+    orgLoad.set(job.organizationId, (orgLoad.get(job.organizationId) ?? 0) + 1);
+  }
+  return picked;
+}
+
+/** The highest per-project cap: no project can take more of one claim's candidates. */
+const MAX_CANDIDATES_PER_PROJECT = 8;
+
+/**
+ * Leases up to `limit` due `run_task` jobs of `queue` with the fair claim (ADR 0017, REQ-87): in one transaction under a
+ * transaction advisory lock per queue, so concurrent workers apply the caps exactly. Candidates are ranked (window
+ * functions cannot lock), chosen by chooseFairJobs, then leased with FOR UPDATE SKIP LOCKED. Jobs with an unreadable
+ * payload are dead-lettered rather than returned. Deploy jobs are never claimed here (their lane claims them).
+ */
 export async function claimJobs(
   prisma: PrismaClient,
-  input: { queue: string; workerId: string; limit: number; leaseMs: number },
+  input: {
+    queue: string;
+    workerId: string;
+    limit: number;
+    leaseMs: number;
+    /**
+     * S6-3: the run cap of an organization whose `maxConcurrentRuns` is null (the worker passes
+     * ceil(WORKER_CONCURRENCY / 2)), so one organization never holds every run slot of a shared host. Absent: no cap.
+     */
+    defaultOrganizationCap?: number;
+  },
 ): Promise<ClaimedJob[]> {
   if (input.limit <= 0) return [];
-  const rows = await prisma.$queryRaw<ClaimRow[]>`
-    UPDATE "Job" AS j
-    SET status = 'leased',
-        "leaseToken" = gen_random_uuid(),
-        "leasedBy" = ${input.workerId},
-        "leaseExpiresAt" = now() + ${input.leaseMs} * interval '1 millisecond',
-        attempts = j.attempts + 1,
-        "updatedAt" = now()
-    WHERE j.id IN (
-      SELECT id FROM "Job"
-      WHERE queue = ${input.queue} AND status = 'queued' AND "runAfter" <= now()
-      ORDER BY "runAfter", id
-      LIMIT ${input.limit}
-      FOR UPDATE SKIP LOCKED
-    )
-    RETURNING j.id, j."organizationId", j.queue, j.payload, j.attempts, j."maxAttempts", j."leaseToken"`;
+  const rows = await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`aico_claim:${input.queue}`}))`;
+    const candidates = await tx.$queryRaw<Candidate[]>`
+      SELECT id, "projectId", "organizationId", "runAfter", prank FROM (
+        SELECT id, "projectId", "organizationId", "runAfter",
+               row_number() OVER (PARTITION BY COALESCE("projectId", id) ORDER BY "runAfter", id) AS prank
+        FROM "Job"
+        WHERE queue = ${input.queue} AND status = 'queued' AND kind = 'run_task' AND "runAfter" <= now()
+      ) ranked
+      WHERE prank <= ${MAX_CANDIDATES_PER_PROJECT}
+      ORDER BY prank, "runAfter", id
+      LIMIT ${Math.max(input.limit * 50, 200)}`;
+    if (candidates.length === 0) return [];
+    const leased = await tx.$queryRaw<{ projectId: string | null; organizationId: string; count: bigint }[]>`
+      SELECT "projectId", "organizationId", count(*) AS count FROM "Job"
+      WHERE queue = ${input.queue} AND status = 'leased' AND kind = 'run_task'
+      GROUP BY "projectId", "organizationId"`;
+    const orgIds = [...new Set(candidates.map((c) => c.organizationId))];
+    const orgs = await tx.organization.findMany({ where: { id: { in: orgIds } }, select: { id: true, maxConcurrentRunsPerProject: true, maxConcurrentRuns: true } });
+    const ids = chooseFairJobs({
+      candidates,
+      leased: leased.map((row) => ({ projectId: row.projectId, organizationId: row.organizationId, count: Number(row.count) })),
+      caps: new Map(orgs.map((org) => [org.id, { perProject: org.maxConcurrentRunsPerProject, perOrganization: org.maxConcurrentRuns ?? input.defaultOrganizationCap ?? null }])),
+      limit: input.limit,
+    });
+    if (ids.length === 0) return [];
+    return tx.$queryRaw<ClaimRow[]>`
+      UPDATE "Job" AS j
+      SET status = 'leased',
+          "leaseToken" = gen_random_uuid(),
+          "leasedBy" = ${input.workerId},
+          "leaseExpiresAt" = now() + ${input.leaseMs} * interval '1 millisecond',
+          attempts = j.attempts + 1,
+          "updatedAt" = now()
+      WHERE j.id IN (SELECT id FROM "Job" WHERE id = ANY(${ids}::uuid[]) AND status = 'queued' FOR UPDATE SKIP LOCKED)
+      RETURNING j.id, j."organizationId", j.queue, j.payload, j.attempts, j."maxAttempts", j."leaseToken"`;
+  });
 
   const claimed: ClaimedJob[] = [];
   for (const row of rows) {
@@ -65,6 +167,61 @@ export async function claimJobs(
     claimed.push({ ...row, taskId: payload.data.taskId });
   }
   return claimed;
+}
+
+/** A leased deployment job (Phase 6, ADR 0017): payload `{ deploymentId }` on the deployments queue. */
+export interface ClaimedDeployJob {
+  id: string;
+  organizationId: string;
+  queue: string;
+  deploymentId: string;
+  attempts: number;
+  maxAttempts: number;
+  leaseToken: string;
+}
+
+const deployPayloadSchema = z.object({ deploymentId: z.uuid() });
+
+/** Leases due `deploy` jobs of `queue` (FIFO, outside the run caps); an unreadable payload is dead-lettered. */
+export async function claimDeployJobs(
+  prisma: PrismaClient,
+  input: { queue: string; workerId: string; limit: number; leaseMs: number },
+): Promise<ClaimedDeployJob[]> {
+  if (input.limit <= 0) return [];
+  // F4: rollback and stop first (they reduce exposure), then by age. A malformed payload sorts with the deploys (and is
+  // dead-lettered below).
+  const rows = await prisma.$queryRaw<ClaimRow[]>`
+    UPDATE "Job" AS j
+    SET status = 'leased', "leaseToken" = gen_random_uuid(), "leasedBy" = ${input.workerId},
+        "leaseExpiresAt" = now() + ${input.leaseMs} * interval '1 millisecond', attempts = j.attempts + 1, "updatedAt" = now()
+    WHERE j.id IN (
+      SELECT q.id FROM "Job" q
+      LEFT JOIN "Deployment" d
+        ON d.id = CASE WHEN q.payload->>'deploymentId' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (q.payload->>'deploymentId')::uuid END
+      WHERE q.queue = ${input.queue} AND q.status = 'queued' AND q.kind = 'deploy' AND q."runAfter" <= now()
+      ORDER BY CASE WHEN d.action IN ('rollback', 'stop') THEN 0 ELSE 1 END, q."runAfter", q.id
+      LIMIT ${input.limit}
+      FOR UPDATE OF q SKIP LOCKED
+    )
+    RETURNING j.id, j."organizationId", j.queue, j.payload, j.attempts, j."maxAttempts", j."leaseToken"`;
+  const claimed: ClaimedDeployJob[] = [];
+  for (const row of rows) {
+    const payload = deployPayloadSchema.safeParse(row.payload);
+    if (!payload.success) {
+      await prisma.$executeRaw`UPDATE "Job" SET status = 'dead', "lastError" = 'Unreadable job payload', "leaseToken" = NULL, "updatedAt" = now() WHERE id = ${row.id}::uuid`;
+      continue;
+    }
+    claimed.push({ id: row.id, organizationId: row.organizationId, queue: row.queue, deploymentId: payload.data.deploymentId, attempts: row.attempts, maxAttempts: row.maxAttempts, leaseToken: row.leaseToken });
+  }
+  return claimed;
+}
+
+/** Extends a deploy job's lease; false when it is gone. */
+export async function renewDeployLease(prisma: PrismaClient, job: { id: string; leaseToken: string }, leaseMs: number): Promise<boolean> {
+  const count = await prisma.$executeRaw`
+    UPDATE "Job" SET "leaseExpiresAt" = now() + ${leaseMs} * interval '1 millisecond', "updatedAt" = now()
+    WHERE id = ${job.id}::uuid AND "leaseToken" = ${job.leaseToken}::uuid AND status = 'leased'`;
+  return count === 1;
 }
 
 /**
@@ -175,9 +332,8 @@ export async function setQueuedJobsRunAfter(
     UPDATE "Job" SET "runAfter" = now() + ${input.delayMs} * interval '1 millisecond', "updatedAt" = now()
     WHERE id IN (
       SELECT j.id FROM "Job" j
-      JOIN "Task" t ON t.id = (j.payload->>'taskId')::uuid
-      WHERE j."organizationId" = ${input.organizationId}::uuid AND j.status = 'queued'
-        AND t."projectId" = ${input.projectId}::uuid
+      WHERE j."organizationId" = ${input.organizationId}::uuid AND j.status = 'queued' AND j.kind = 'run_task'
+        AND j."projectId" = ${input.projectId}::uuid
       FOR UPDATE OF j SKIP LOCKED
     )`;
 }

@@ -49,4 +49,11 @@ describe('proxy', () => {
   it('still redirects look-alike /api prefixes as pages', () => {
     expect(call('/apis').status).toBe(307);
   });
+
+  it('sends a release report download without a session to sign in, back to the release', () => {
+    const id = '0190a000-0000-7000-8000-0000000000aa';
+    const url = new URL(call(`/api/releases/${id}/report`).headers.get('location')!);
+    expect(url.pathname).toBe('/login');
+    expect(url.searchParams.get('next')).toBe(`/releases/${id}`);
+  });
 });

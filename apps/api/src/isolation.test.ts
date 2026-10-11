@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -6,9 +7,12 @@ import {
   auditLogListResponseSchema,
   createInvitationResponseSchema,
   DEFAULT_QUALITY_POLICY,
+  DEFAULT_RELEASE_POLICY,
   departmentListResponseSchema,
   memberListResponseSchema,
+  overviewResponseSchema,
   projectDetailSchema,
+  releaseReportSchema,
   repositoryListResponseSchema,
 } from '@aico/shared';
 import {
@@ -26,6 +30,7 @@ import {
 } from '../test/helpers.ts';
 import { runEngineeringWork, runProjectWork } from '../test/orchestration.ts';
 import { gatedProject } from '../test/phase5.ts';
+import { deliveredProject, deliveryStack } from '../test/phase6.ts';
 
 let app: FastifyInstance;
 beforeAll(async () => {
@@ -447,6 +452,97 @@ describe('Phase 5 isolation, role and read sweeps (REQ-57..REQ-62, AC-46..AC-48)
       for (const url of [`/api/v1/defects/${defect.id}`, `/api/v1/reviews/${review.id}`]) {
         expect((await app.inject({ method, url, headers: authed(owner.cookie) })).statusCode, `${method} ${url}`).toBe(404);
       }
+    }
+  });
+});
+
+describe('Phase 6 isolation, role and read sweeps (REQ-112)', () => {
+  it('returns 404 for another organization’s releases, environments, deployments and production approvals, 403 for viewer mutations, and lets viewers read', async () => {
+    const deployQueue = `iso-deploy-${randomUUID()}`;
+    const delivery = await createTestApp({ WORKER_DEPLOY_QUEUE: deployQueue });
+    try {
+      const stack = deliveryStack({ deployQueue });
+      const { owner, project } = await deliveredProject(delivery, stack, { policy: { productionApproval: 'always' } });
+      const release = await testPrisma.release.findFirstOrThrow({ where: { projectId: project.id } });
+      const review = await testPrisma.releaseReview.findFirstOrThrow({ where: { releaseId: release.id } });
+      const staging = await testPrisma.environment.findFirstOrThrow({ where: { projectId: project.id, name: 'staging' } });
+      const deployment = await testPrisma.deployment.findFirstOrThrow({ where: { projectId: project.id } });
+      const approval = await testPrisma.approval.findFirstOrThrow({ where: { projectId: project.id, kind: 'production_release' } });
+      const check = await testPrisma.checkRun.findFirstOrThrow({ where: { releaseId: release.id } });
+      const b = await signUp(delivery, { organizationName: 'B6' });
+      const foreign = [
+        { method: 'GET', url: `/api/v1/releases/${release.id}` },
+        { method: 'GET', url: `/api/v1/releases/${release.id}/report` },
+        { method: 'GET', url: `/api/v1/release-reviews/${review.id}` },
+        { method: 'GET', url: `/api/v1/environments/${staging.id}` },
+        { method: 'POST', url: `/api/v1/environments/${staging.id}/deployments`, payload: { action: 'start' } },
+        { method: 'POST', url: `/api/v1/projects/${project.id}/environments/staging/deployments`, payload: { action: 'start' } },
+        { method: 'POST', url: `/api/v1/projects/${project.id}/releases` },
+        { method: 'GET', url: `/api/v1/deployments/${deployment.id}` },
+        { method: 'GET', url: `/api/v1/deployments/${deployment.id}/log` },
+        { method: 'POST', url: `/api/v1/deployments/${deployment.id}/cancel` },
+        { method: 'POST', url: `/api/v1/approvals/${approval.id}/approve`, payload: { reason: 'x' } },
+        { method: 'POST', url: `/api/v1/approvals/${approval.id}/reject`, payload: { reason: 'x' } },
+        { method: 'GET', url: `/api/v1/check-runs/${check.id}/log` },
+      ] as const;
+      for (const attempt of foreign) {
+        const response = await delivery.inject({ ...attempt, headers: authed(b.cookie) });
+        expect(response.statusCode, `${attempt.method} ${attempt.url}`).toBe(404);
+      }
+      for (const url of ['/api/v1/releases', `/api/v1/releases?projectId=${project.id}`, '/api/v1/environments', `/api/v1/environments?projectId=${project.id}`, '/api/v1/approvals', `/api/v1/defects?releaseId=${release.id}`]) {
+        const body = (await delivery.inject({ method: 'GET', url, headers: authed(b.cookie) })).body;
+        expect(body, url).not.toContain(release.id);
+        expect(body, url).not.toContain(staging.id);
+        expect(body, url).not.toContain(approval.id);
+      }
+      const overview = overviewResponseSchema.parse((await delivery.inject({ method: 'GET', url: '/api/v1/overview', headers: authed(b.cookie) })).json());
+      expect(overview.delivery).toEqual({ releasesInProduction: 0, environmentsUnhealthy: 0, productionApprovalsWaiting: 0 });
+
+      const viewer = await createMemberSession(delivery, owner.organizationId, 'VIEWER');
+      const mutations = [
+        { method: 'POST', url: `/api/v1/environments/${staging.id}/deployments`, payload: { action: 'start' } },
+        { method: 'POST', url: `/api/v1/projects/${project.id}/environments/staging/deployments`, payload: { action: 'start' } },
+        { method: 'POST', url: `/api/v1/projects/${project.id}/releases` },
+        { method: 'POST', url: `/api/v1/deployments/${deployment.id}/cancel` },
+        { method: 'POST', url: `/api/v1/approvals/${approval.id}/approve`, payload: { reason: 'x' } },
+        { method: 'POST', url: `/api/v1/approvals/${approval.id}/reject`, payload: { reason: 'x' } },
+        { method: 'PATCH', url: '/api/v1/organization/settings', payload: { releasePolicy: { ...DEFAULT_RELEASE_POLICY, enabled: false } } },
+        { method: 'PATCH', url: '/api/v1/organization/settings', payload: { maxConcurrentRunsPerProject: 3 } },
+      ] as const;
+      for (const mutation of mutations) {
+        const response = await delivery.inject({ ...mutation, headers: authed(viewer.cookie) });
+        expect(response.statusCode, `${mutation.method} ${mutation.url}`).toBe(403);
+      }
+      const admin = await createMemberSession(delivery, owner.organizationId, 'ADMIN');
+      const adminSettings = await delivery.inject({ method: 'PATCH', url: '/api/v1/organization/settings', headers: authed(admin.cookie), payload: { maxConcurrentRuns: 2 } });
+      expect(adminSettings.statusCode).toBe(403);
+      expect((await testPrisma.approval.findUniqueOrThrow({ where: { id: approval.id } })).status).toBe('pending');
+      for (const url of [
+        '/api/v1/releases',
+        `/api/v1/releases/${release.id}`,
+        `/api/v1/releases/${release.id}/report?format=md`,
+        `/api/v1/release-reviews/${review.id}`,
+        '/api/v1/environments',
+        `/api/v1/environments/${staging.id}`,
+        `/api/v1/deployments/${deployment.id}`,
+        `/api/v1/deployments/${deployment.id}/log`,
+        `/api/v1/check-runs/${check.id}/log`,
+        '/api/v1/approvals',
+        '/api/v1/overview',
+      ]) {
+        expect((await delivery.inject({ method: 'GET', url, headers: authed(viewer.cookie) })).statusCode, url).toBe(200);
+      }
+      // Viewers never see decision reasons in the report (REQ-94).
+      const report = releaseReportSchema.parse((await delivery.inject({ method: 'GET', url: `/api/v1/releases/${release.id}/report`, headers: authed(viewer.cookie) })).json());
+      expect([...report.approvals, ...report.deployments, ...report.quality.acceptedRisks].every((item) => item.reason === null)).toBe(true);
+      // No other mutation routes exist on the new resources.
+      for (const method of ['PATCH', 'PUT', 'DELETE'] as const) {
+        for (const url of [`/api/v1/releases/${release.id}`, `/api/v1/environments/${staging.id}`, `/api/v1/deployments/${deployment.id}`, `/api/v1/release-reviews/${review.id}`]) {
+          expect((await delivery.inject({ method, url, headers: authed(owner.cookie) })).statusCode, `${method} ${url}`).toBe(404);
+        }
+      }
+    } finally {
+      await delivery.close();
     }
   });
 });

@@ -62,9 +62,25 @@ export interface AuditRunResult {
   aborted: boolean;
 }
 
+/**
+ * Phase 6 (REQ-31): the release image's runtime dependencies, installed offline in the sandbox (no network, no scripts)
+ * from the per-lockfile npm cache the release's install step warmed, into the assembled image context.
+ */
+export const RUNTIME_INSTALL_COMMAND: readonly string[] = ['npm', 'ci', '--omit=dev', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', '--workspace=api'];
+
+export interface RuntimeInstallRequest {
+  /** The image context's `app/` (manifests, lockfile, build outputs); mounted at /workspace. */
+  appDir: string;
+  runId: string;
+  signal: AbortSignal;
+  timeoutMs: number;
+}
+
 export interface SandboxRunner {
   readonly name: 'podman' | 'fake';
   run(request: SandboxRunRequest): Promise<SandboxRunResult>;
+  /** Phase 6: `npm ci --omit=dev --offline --ignore-scripts --workspace=api` with no network (REQ-31). */
+  runtimeInstall?(request: RuntimeInstallRequest): Promise<SandboxRunResult>;
   /** Phase 5: the dependency audit container. */
   audit(request: AuditRunRequest): Promise<AuditRunResult>;
   /** Kills and removes every container of a run (a run abandoned by a crashed worker, QA-1). */

@@ -240,6 +240,10 @@ describe('artifacts:gc and check logs (A-14)', () => {
       artifact: { findMany: async () => [] },
       pullRequestReview: { findMany: async () => [] },
       dependencyAudit: { findMany: async () => [] },
+      releaseReview: { findMany: async () => [] },
+      releaseReport: { findMany: async () => [] },
+      release: { findMany: async () => [] },
+      deployment: { findMany: async () => [] },
     };
     const result = await runArtifactsGc({ prisma: isReferencedSpy as never, store, apply: true, force: true, now: new Date(Date.now() + 2 * ARTIFACT_GC_GRACE_MS) });
     expect(result.deleted).toEqual([orphan]);

@@ -270,4 +270,24 @@ describe('review and audit key families (Phase 5, REQ-6, A-28)', () => {
     expect(() => reviewStorageKey({ ...base, reviewId: 'x/../y' })).toThrow(ArtifactStoreError);
     expect(() => auditLogStorageKey({ ...base, auditId: 'X' })).toThrow(ArtifactStoreError);
   });
+
+  it('stores the Phase 6 families (release reviews, reports, manifests, deployment logs) and refuses nested report keys (AC-2)', async () => {
+    const { phase6StorageKey } = await import('./index.ts');
+    const base = { organizationId: uuidv7(), projectId: uuidv7() };
+    const store = new FilesystemArtifactStore({ root: tempRoot() });
+    const keys = (['release-review', 'release-report', 'release-manifest', 'deployment-log'] as const).map((family) => phase6StorageKey(family, { ...base, id: uuidv7() }));
+    expect(keys[3]).toMatch(/\/deployment-log\/[0-9a-f-]{36}\.log$/);
+    expect(keys[1]).toMatch(/\/release-report\/[0-9a-f-]{36}\.json$/);
+    for (const key of keys) await store.put(key, bytes('{}'));
+    const listed: (string | null)[] = [];
+    for await (const entry of store.list()) listed.push(entry.key);
+    expect(listed.sort()).toEqual([...keys].sort());
+    // A 1 MB report reads back when its recorded size is given (above the 256 KB default cap).
+    const big = phase6StorageKey('release-report', { ...base, id: uuidv7() });
+    const put = await store.put(big, Buffer.alloc(600 * 1024, 0x20));
+    expect((await store.get(big, put.sha256, { expectedSize: put.size })).length).toBe(600 * 1024);
+    expect(await errorCode(store.put(`org/${base.organizationId}/project/${base.projectId}/release/${uuidv7()}/report-1.json`, bytes('x')))).toBe('invalid_key');
+    expect(await errorCode(store.put(keys[3]!.replace('.log', '.json'), bytes('x')))).toBe('invalid_key');
+    expect(() => phase6StorageKey('release-report', { ...base, id: '../x' })).toThrow(ArtifactStoreError);
+  });
 });

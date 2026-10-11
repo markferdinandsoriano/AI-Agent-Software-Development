@@ -1,17 +1,20 @@
 import type { Prisma, PrismaClient } from '@aico/database';
-import { decideApproval } from '@aico/orchestration/control';
+import { decideApproval, productionDecisionBlocks } from '@aico/orchestration/control';
 import {
   type Approval,
   type ApprovalListQuery,
   type ApprovalListResponse,
   type ApprovalStatus,
   AUDIT_ACTIONS,
+  type ProductionReleasePayload,
+  productionReleasePayloadSchema,
   projectPlanPayloadSchema,
   qualityGatePayloadSchema,
   technicalPlanPayloadSchema,
 } from '@aico/shared';
 import { recordAudit } from '../../lib/audit.ts';
 import { runControl } from '../../lib/control.ts';
+import type { DeployContext } from '../../lib/deploy-context.ts';
 import { badRequest, notFound } from '../../lib/errors.ts';
 import { toPage } from '../../lib/pagination.ts';
 import type { OrgContext } from '../../plugins/auth.ts';
@@ -32,9 +35,30 @@ async function toApprovals(db: Db, ctx: OrgContext, rows: ApprovalRow[]): Promis
       ? []
       : await db.task.findMany({ where: { organizationId: ctx.organizationId, id: { in: taskSubjects } }, select: { id: true, title: true } });
   const taskById = new Map(tasks.map((task) => [task.id, task]));
+  // Phase 6: manual production deploys have a deployment subject.
+  const deploymentSubjects = rows.filter((row) => row.subjectType === 'deployment').map((row) => row.subjectId);
+  const deployments =
+    deploymentSubjects.length === 0
+      ? []
+      : await db.deployment.findMany({ where: { organizationId: ctx.organizationId, id: { in: deploymentSubjects } }, select: { id: true, environmentId: true, environment: { select: { name: true } } } });
+  const deploymentById = new Map(deployments.map((d) => [d.id, { id: d.id, environmentId: d.environmentId, environmentName: d.environment.name }]));
+  const productionPayloads = new Map(rows.filter((row) => row.kind === 'production_release').map((row) => [row.id, productionReleasePayloadSchema.parse(row.payload)]));
+  // Whether this caller may decide each pending production release (role and separation of duties, A-12): one batch
+  // for the page (F2), so the query count does not grow with the number of pending approvals.
+  const pendingProduction = rows.filter((row) => row.status === 'pending' && productionPayloads.has(row.id));
+  const decided = await productionDecisionBlocks(db as Prisma.TransactionClient, {
+    organizationId: ctx.organizationId,
+    userId: ctx.userId,
+    role: ctx.role,
+    payloads: pendingProduction.map((row) => productionPayloads.get(row.id) as ProductionReleasePayload),
+  });
+  const blocks = new Map(pendingProduction.map((row, i) => [row.id, decided[i] ?? null]));
   // Quality gates (Phase 5): the current status of each listed defect, for the decided view.
   const gatePayloads = new Map(rows.filter((row) => row.kind === 'quality_gate').map((row) => [row.id, qualityGatePayloadSchema.parse(row.payload)]));
-  const listed = [...gatePayloads.values()].flatMap((payload) => payload.blockingDefects.map((d) => d.defectId));
+  const listed = [
+    ...[...gatePayloads.values()].flatMap((payload) => payload.blockingDefects.map((d) => d.defectId)),
+    ...[...productionPayloads.values()].flatMap((payload: ProductionReleasePayload) => payload.defectsInScope.map((d) => d.defectId)),
+  ];
   const defects =
     listed.length === 0 ? [] : await db.defect.findMany({ where: { organizationId: ctx.organizationId, id: { in: listed } }, select: { id: true, status: true } });
   const defectStatus = new Map(defects.map((d) => [d.id, d.status]));
@@ -49,6 +73,7 @@ async function toApprovals(db: Db, ctx: OrgContext, rows: ApprovalRow[]): Promis
       projectId: row.projectId,
       project,
       task: row.subjectType === 'task' ? (taskById.get(row.subjectId) ?? null) : null,
+      deployment: row.subjectType === 'deployment' ? (deploymentById.get(row.subjectId) ?? null) : null,
       status: row.status,
       createdAt: row.createdAt.toISOString(),
       decidedBy: row.decidedBy,
@@ -66,6 +91,19 @@ async function toApprovals(db: Db, ctx: OrgContext, rows: ApprovalRow[]): Promis
           const status = defectStatus.get(d.defectId);
           return status ? [{ defectId: d.defectId, status }] : [];
         }),
+      };
+    }
+    if (row.kind === 'production_release') {
+      const payload = productionPayloads.get(row.id) ?? productionReleasePayloadSchema.parse(row.payload);
+      return {
+        ...base,
+        kind: 'production_release',
+        payload,
+        currentDefectStatuses: payload.defectsInScope.flatMap((d) => {
+          const status = defectStatus.get(d.defectId);
+          return status ? [{ defectId: d.defectId, status }] : [];
+        }),
+        decisionBlockedReason: blocks.get(row.id) ?? null,
       };
     }
     return row.kind === 'technical_plan'
@@ -129,6 +167,7 @@ export async function decide(
   approvalId: string,
   decision: { decision: 'approve'; reason?: string } | { decision: 'reject'; reason: string },
   ip: string | null,
+  deploy: DeployContext,
 ): Promise<Approval> {
   return prisma.$transaction(async (tx) => {
     const ref = await tx.approval.findFirst({ where: { id: approvalId, organizationId: ctx.organizationId }, select: { kind: true, status: true } });
@@ -143,6 +182,11 @@ export async function decide(
         userId: ctx.userId,
         decision: decision.decision,
         reason: decision.reason,
+        // Phase 6 (REQ-67): production releases check the approver role and separation of duties under the locks.
+        role: ctx.role,
+        deployQueue: deploy.deployQueue,
+        maxRunningEnvironments: deploy.maxRunningEnvironments,
+        maxEnvironmentsPerOrganization: deploy.maxEnvironmentsPerOrganization,
       }),
     );
     if (result.changed) {

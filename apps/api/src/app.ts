@@ -29,6 +29,10 @@ import { runRoutes } from './modules/runs/routes.ts';
 import { taskRoutes } from './modules/tasks/routes.ts';
 import { usageRoutes } from './modules/usage/routes.ts';
 import { eventRoutes } from './modules/events/routes.ts';
+import { deploymentRoutes } from './modules/deployments/routes.ts';
+import { environmentRoutes } from './modules/environments/routes.ts';
+import { releaseReviewRoutes } from './modules/release-reviews/routes.ts';
+import { releaseRoutes } from './modules/releases/routes.ts';
 import type { EventHub } from './modules/events/hub.ts';
 import { registerAuth } from './plugins/auth.ts';
 import { registerCsrfProtection } from './plugins/csrf.ts';
@@ -70,6 +74,11 @@ const routes: { plugin: FastifyPluginAsyncZod; prefix: string }[] = [
   { plugin: usageRoutes, prefix: '/usage' },
   { plugin: organizationRoutes, prefix: '/organization' },
   { plugin: eventRoutes, prefix: '/events' },
+  // Phase 6 (ADRs 0015-0017).
+  { plugin: releaseRoutes, prefix: '/releases' },
+  { plugin: releaseReviewRoutes, prefix: '/release-reviews' },
+  { plugin: environmentRoutes, prefix: '/environments' },
+  { plugin: deploymentRoutes, prefix: '/deployments' },
 ];
 
 /** Fastify's types reject a bare hop count, so express it as the equivalent trust function. */

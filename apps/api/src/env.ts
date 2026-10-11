@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { z } from 'zod';
 import { ARTIFACT_STORE_DRIVERS } from '@aico/artifact-store';
-import { DEFAULT_DAILY_LIMIT_USD } from '@aico/shared';
+import { DEFAULT_DAILY_LIMIT_USD, defaultEnvironmentsPerOrganization, DEPLOYMENTS_QUEUE } from '@aico/shared';
 
 /** Mirrors what Fastify's `trustProxy` accepts: boolean, hop count, or a list of addresses/CIDRs/keywords. */
 const trustProxySchema = z.string().transform((raw, ctx): boolean | number | string[] => {
@@ -56,6 +56,18 @@ export const envSchema = z
       .string()
       .regex(/^\d{1,6}(\.\d{1,2})?$/, 'Expected a USD amount such as 5.00')
       .default(DEFAULT_DAILY_LIMIT_USD),
+    /** Phase 6 (A-30): the deployments queue the API enqueues deploy jobs on. Must match the worker's WORKER_DEPLOY_QUEUE. */
+    WORKER_DEPLOY_QUEUE: z
+      .string()
+      .regex(/^[a-z0-9][a-z0-9_-]{0,63}$/, 'Lowercase letters, digits, - and _ (at most 64)')
+      .default(DEPLOYMENTS_QUEUE),
+    /** Phase 6 (REQ-86): environments desired running on the host. Must match the worker's value. */
+    WORKER_MAX_RUNNING_ENVIRONMENTS: z.coerce.number().int().min(1).max(50).default(6),
+    /**
+     * S6-3: environments one organization may have desired running (1–50, at most WORKER_MAX_RUNNING_ENVIRONMENTS;
+     * default 3, or the host's limit when lower). Must match the worker's value.
+     */
+    WORKER_MAX_ENVIRONMENTS_PER_ORG: z.coerce.number().int().min(1).max(50).optional(),
     /** Artifact store driver (ADR 0009): `filesystem`; `s3` is reserved and refused at startup. */
     ARTIFACT_STORE_DRIVER: z.enum(ARTIFACT_STORE_DRIVERS).default('filesystem'),
     /**
@@ -69,6 +81,9 @@ export const envSchema = z
       .optional(),
   })
   .superRefine((env, ctx) => {
+    if (env.WORKER_MAX_ENVIRONMENTS_PER_ORG !== undefined && env.WORKER_MAX_ENVIRONMENTS_PER_ORG > env.WORKER_MAX_RUNNING_ENVIRONMENTS) {
+      ctx.addIssue({ code: 'custom', path: ['WORKER_MAX_ENVIRONMENTS_PER_ORG'], message: 'Must not exceed WORKER_MAX_RUNNING_ENVIRONMENTS' });
+    }
     if (env.ARTIFACT_STORE_DRIVER === 's3') {
       ctx.addIssue({ code: 'custom', path: ['ARTIFACT_STORE_DRIVER'], message: 's3 is not implemented yet (ADR 0009); use filesystem' });
     }
@@ -86,6 +101,11 @@ export const envSchema = z
   });
 
 export type Env = z.output<typeof envSchema>;
+
+/** S6-3: the per-organization environment limit in force (WORKER_MAX_ENVIRONMENTS_PER_ORG, or its default). */
+export function maxEnvironmentsPerOrganization(env: Pick<Env, 'WORKER_MAX_RUNNING_ENVIRONMENTS' | 'WORKER_MAX_ENVIRONMENTS_PER_ORG'>): number {
+  return env.WORKER_MAX_ENVIRONMENTS_PER_ORG ?? defaultEnvironmentsPerOrganization(env.WORKER_MAX_RUNNING_ENVIRONMENTS);
+}
 
 export function loadEnv(source: Record<string, string | undefined> = process.env): Env {
   const result = envSchema.safeParse(source);

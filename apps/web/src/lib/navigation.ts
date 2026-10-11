@@ -8,9 +8,11 @@ import {
   type LucideIcon,
   MessagesSquare,
   Network,
+  Server,
   Settings,
   ShieldCheck,
   SquareKanban,
+  Tag,
   Wallet,
 } from 'lucide-react';
 
@@ -48,6 +50,22 @@ export const NAV_ITEMS: readonly NavItem[] = [
     summary: 'Problems found by security and QA reviews, the dependency audit and the secret scan, with what was fixed and what was accepted.',
   },
   {
+    href: '/releases',
+    slug: 'releases',
+    label: 'Releases',
+    icon: Tag,
+    availableInPhase: null,
+    summary: 'Versions cut from main: their checks, staging verification, production approval, deployments and downloadable report.',
+  },
+  {
+    href: '/environments',
+    slug: 'environments',
+    label: 'Environments',
+    icon: Server,
+    availableInPhase: null,
+    summary: 'Each project’s staging and production on this computer: what runs where, health, history, and deploy, roll back, stop and start.',
+  },
+  {
     href: '/artifacts',
     slug: 'artifacts',
     label: 'Artifacts',
@@ -62,7 +80,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
     label: 'Approvals',
     icon: ShieldCheck,
     availableInPhase: null,
-    summary: 'Project plans, technical plans and quality-gate decisions, waiting for an owner or admin.',
+    summary: 'Project plans, technical plans, quality-gate decisions and production releases, waiting for an owner or admin.',
   },
   { href: '/budget', slug: 'budget', label: 'Budget and Usage', icon: Wallet, availableInPhase: null, summary: 'AI spend by project, agent, department and model, with the organization’s daily limit.' },
   { href: '/settings', slug: 'settings', label: 'Settings', icon: Settings, availableInPhase: null, summary: 'Members, invitations and audit log.' },

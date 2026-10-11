@@ -7,6 +7,7 @@ import {
   PASSWORD,
   registerEngineeringTeam,
   registerPlanningTeam,
+  setReleasesEnabled,
   scrollsSideways,
   setPlanApproval,
   setQualityPolicy,
@@ -95,6 +96,8 @@ test('the quality policy: the owner edits it, an admin and a viewer read it; Def
   viewer = await invite(browser, 'VIEWER', 'Vera Viewer');
   await setPlanApproval(owner, false);
   await registerPlanningTeam(owner);
+  // Phase 6: releases off, so the project finishes when its pull requests merge (phase6-delivery covers releases).
+  await setReleasesEnabled(owner, false);
   await registerEngineeringTeam(owner);
 
   // Owner: the form, with the recommended defaults (ux §11.3).
@@ -234,6 +237,9 @@ test('Defects lists what the reviews found, filters it and explains each defect'
   await expect(table.getByRole('row')).toHaveCount(2);
   await expect(owner.getByLabel('Status', { exact: true })).toBeFocused();
   await expect(liveRegion(owner)).toContainText('1 defect.');
+  // The filter navigates on the client: let it settle (URL and document title) before axe reads the page.
+  await expect(owner).toHaveURL(/\/defects\?status=accepted$/);
+  await expect(owner).toHaveTitle(/Defects/);
   await accessibleInBothThemes(owner);
   await reflows(owner, 'Defects');
 
@@ -347,8 +353,12 @@ test('an admin resolves a non-blocking defect; a viewer only reads it', async ()
   await admin.goto(defectPath);
   const title = (await admin.getByRole('heading', { level: 1 }).textContent()) ?? '';
   const record = admin.getByRole('button', { name: `Record decision for “${title}”` });
-  await record.click();
-  await expect(admin.getByRole('radio', { name: 'Accept the risk' })).toBeFocused();
+  // A click before hydration posts the form natively and skips the client focus step; an empty submit only
+  // re-validates, so click again until the hydrated form moves focus to the first choice.
+  await expect(async () => {
+    await record.click();
+    await expect(admin.getByRole('radio', { name: 'Accept the risk' })).toBeFocused({ timeout: 2_000 });
+  }).toPass({ timeout: 20_000 });
   await expect(admin.getByText('Choose accept the risk or won’t fix.')).toBeVisible();
   await accessibleInBothThemes(admin);
   await admin.getByRole('radio', { name: 'Won’t fix' }).check();

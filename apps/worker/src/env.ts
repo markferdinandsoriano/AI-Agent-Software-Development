@@ -2,9 +2,18 @@ import path from 'node:path';
 import { z } from 'zod';
 import { ARTIFACT_STORE_DRIVERS } from '@aico/artifact-store';
 import { parseFakeScenarios } from '@aico/agent-runtime';
-import { DEFAULT_DAILY_LIMIT_USD, DEFAULT_RUN_BUDGET_USD, MODEL_TRANSPORTS, ORCHESTRATION_QUEUE } from '@aico/shared';
+import { parsePortRange, PLATFORM_PORTS, portRangeProblem } from '@aico/execution-sandbox';
+import { DEFAULT_DEPLOY_CONCURRENCY } from '@aico/orchestration';
+import { DEFAULT_DAILY_LIMIT_USD, DEFAULT_RUN_BUDGET_USD, defaultEnvironmentsPerOrganization, DEPLOYMENTS_QUEUE, MODEL_TRANSPORTS, ORCHESTRATION_QUEUE } from '@aico/shared';
 
 const int = (min: number, max: number) => z.coerce.number().int().min(min).max(max);
+const queueName = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/, 'Lowercase letters, digits, - and _ (at most 64)');
+const commaList = (item: RegExp, message: string) =>
+  z
+    .string()
+    .default('')
+    .transform((value) => value.split(',').map((part) => part.trim()).filter(Boolean))
+    .pipe(z.array(z.string().regex(item, message)).max(100));
 const absolutePath = z
   .string()
   .min(1)
@@ -22,10 +31,7 @@ export const workerEnvSchema = z
      * The job queue to poll. Must stay `orchestration` (where the API enqueues) in every deployment; tests start the
      * built worker on a private queue so it never claims another test's jobs.
      */
-    WORKER_QUEUE: z
-      .string()
-      .regex(/^[a-z0-9][a-z0-9_-]{0,63}$/, 'Lowercase letters, digits, - and _ (at most 64)')
-      .default(ORCHESTRATION_QUEUE),
+    WORKER_QUEUE: queueName.default(ORCHESTRATION_QUEUE),
     WORKER_POLL_INTERVAL_MS: int(50, 60_000).default(1000),
     CLAUDE_CLI_PATH: z.string().min(1).default('claude'),
     /** Transport cap per run for agents without a daily cost limit (A-6). */
@@ -113,11 +119,46 @@ export const workerEnvSchema = z
     WORKER_FAKE_SCENARIOS: z.string().max(1000).default(''),
     /** Test-only: the fake sandbox's dependency audit result (`clean`, `high` advisory, or `error`). Refused in production. */
     WORKER_FAKE_AUDIT: z.enum(['clean', 'high', 'error']).default('clean'),
+    // ---- Phase 6: releases and environments (ADRs 0015-0017) ----
+    /** `podman` (rootless; default) or `fake` (tests and e2e; refused in production). Default `fake` under NODE_ENV=test. */
+    WORKER_DEPLOY_DRIVER: z.enum(['podman', 'fake']).optional(),
+    /** The deployments lane's queue (A-30): `deployments` everywhere; tests use a private one. Must match the API's. */
+    WORKER_DEPLOY_QUEUE: queueName.default(DEPLOYMENTS_QUEUE),
+    /** Host ports of environment edges (127.0.0.1 only), validated against the platform's ports (REQ-39). */
+    WORKER_ENV_PORT_RANGE: z.string().default('20000-20999'),
+    /** Ports never allocated inside the range (comma list). */
+    WORKER_RESERVED_PORTS: commaList(/^[0-9]{1,5}$/, 'A port number').transform((ports) => ports.map(Number)),
+    /** Cookie names the edge strips from requests to apps (must include the API's SESSION_COOKIE_NAME). */
+    WORKER_PLATFORM_COOKIE_NAMES: z
+      .string()
+      .default('aico_session')
+      .transform((value) => value.split(',').map((part) => part.trim()).filter(Boolean))
+      .pipe(z.array(z.string().regex(/^[A-Za-z0-9_-]+$/, 'Letters, digits, - and _')).min(1).max(20)),
+    /** Environments with desiredState running across the host (REQ-86). Must match the API's. */
+    WORKER_MAX_RUNNING_ENVIRONMENTS: int(1, 50).default(6),
+    /**
+     * S6-3: environments one organization may have desired running (at most WORKER_MAX_RUNNING_ENVIRONMENTS; default 3,
+     * or the host's limit when lower). Must match the API's.
+     */
+    WORKER_MAX_ENVIRONMENTS_PER_ORG: int(1, 50).optional(),
+    /** Deploy operations at once on the deployments lane (REQ-79; F4: default 2, so a slow deploy leaves a slot for a rollback). */
+    WORKER_DEPLOY_CONCURRENCY: int(1, 4).default(DEFAULT_DEPLOY_CONCURRENCY),
+    /** Whole deadline of a release run (REQ-24). */
+    WORKER_RELEASE_RUN_TIMEOUT_SECONDS: int(300, 14_400).default(3600),
+    /** Health monitor interval (REQ-82). */
+    WORKER_ENV_HEALTH_INTERVAL_MS: int(5_000, 3_600_000).default(60_000),
+    /** Newest releases per project whose images are kept besides every environment's current and previous (REQ-83). */
+    WORKER_RELEASE_IMAGE_RETENTION: int(1, 20).default(3),
+    /** Test-only: the fake deployment driver's health and smoke outcome. Refused unless the fake driver, and in production. */
+    WORKER_FAKE_DEPLOY: z.enum(['healthy', 'unhealthy', 'smoke_fail']).default('healthy'),
+    /** Absolute directory of the environments' edge run directories; default `<repo>/.data/environments`. */
+    WORKER_ENV_DIR: absolutePath.optional(),
   })
   .transform((env) => ({
     ...env,
     WORKER_MODEL_TRANSPORT: env.WORKER_MODEL_TRANSPORT ?? (env.NODE_ENV === 'test' ? 'fake' : 'claude-cli'),
     WORKER_SANDBOX_DRIVER: env.WORKER_SANDBOX_DRIVER ?? (env.NODE_ENV === 'test' ? 'fake' : 'podman'),
+    WORKER_DEPLOY_DRIVER: env.WORKER_DEPLOY_DRIVER ?? (env.NODE_ENV === 'test' ? 'fake' : 'podman'),
   }))
   .superRefine((env, ctx) => {
     if (env.WORKER_MODEL_TRANSPORT === 'anthropic-api') {
@@ -158,6 +199,25 @@ export const workerEnvSchema = z
     if (env.WORKER_FAKE_AUDIT !== 'clean' && (env.WORKER_SANDBOX_DRIVER !== 'fake' || env.NODE_ENV === 'production')) {
       ctx.addIssue({ code: 'custom', path: ['WORKER_FAKE_AUDIT'], message: 'is a test knob of the fake sandbox and is refused otherwise and in production' });
     }
+    if (env.WORKER_DEPLOY_DRIVER === 'fake' && env.NODE_ENV === 'production') {
+      ctx.addIssue({ code: 'custom', path: ['WORKER_DEPLOY_DRIVER'], message: 'fake runs no environments and is refused in production' });
+    }
+    if (env.WORKER_MAX_ENVIRONMENTS_PER_ORG !== undefined && env.WORKER_MAX_ENVIRONMENTS_PER_ORG > env.WORKER_MAX_RUNNING_ENVIRONMENTS) {
+      ctx.addIssue({ code: 'custom', path: ['WORKER_MAX_ENVIRONMENTS_PER_ORG'], message: 'must not exceed WORKER_MAX_RUNNING_ENVIRONMENTS' });
+    }
+    if (env.WORKER_FAKE_DEPLOY !== 'healthy' && (env.WORKER_DEPLOY_DRIVER !== 'fake' || env.NODE_ENV === 'production')) {
+      ctx.addIssue({ code: 'custom', path: ['WORKER_FAKE_DEPLOY'], message: 'is a test knob of the fake deployment driver and is refused otherwise and in production' });
+    }
+    const range = parsePortRange(env.WORKER_ENV_PORT_RANGE);
+    if (!range) {
+      ctx.addIssue({ code: 'custom', path: ['WORKER_ENV_PORT_RANGE'], message: 'Expected a range such as 20000-20999' });
+    } else {
+      const problem = portRangeProblem(range, forbiddenPorts(env));
+      if (problem) ctx.addIssue({ code: 'custom', path: ['WORKER_ENV_PORT_RANGE'], message: problem });
+      else if (range.to - range.from + 1 <= env.WORKER_RESERVED_PORTS.filter((p) => p >= range.from && p <= range.to).length) {
+        ctx.addIssue({ code: 'custom', path: ['WORKER_RESERVED_PORTS'], message: 'reserves every port of WORKER_ENV_PORT_RANGE' });
+      }
+    }
     if (env.WORKER_MODEL_TRANSPORT === 'fake' && env.NODE_ENV === 'production') {
       ctx.addIssue({
         code: 'custom',
@@ -175,7 +235,46 @@ export function loadWorkerEnv(source: Record<string, string | undefined> = proce
   return result.data;
 }
 
-/** One connection per in-flight run's transactions, plus headroom for the poll loop, the reaper and heartbeats. */
-export function workerPoolSize(env: Pick<WorkerEnv, 'WORKER_CONCURRENCY'>): number {
-  return env.WORKER_CONCURRENCY + 3;
+/** The ports an environment range must not contain (REQ-39): the platform's, the health port and the database's. */
+function forbiddenPorts(env: { WORKER_HEALTH_PORT?: number | undefined; DATABASE_URL: string }): { port: number; name: string }[] {
+  const ports = PLATFORM_PORTS.map((port) => ({ port, name: 'a platform port' }));
+  if (env.WORKER_HEALTH_PORT) ports.push({ port: env.WORKER_HEALTH_PORT, name: 'WORKER_HEALTH_PORT' });
+  const dbPort = databasePort(env.DATABASE_URL);
+  if (dbPort !== null) ports.push({ port: dbPort, name: 'the DATABASE_URL port' });
+  return ports;
+}
+
+function databasePort(url: string): number | null {
+  try {
+    const parsed = new URL(url);
+    return parsed.port ? Number(parsed.port) : 5432;
+  } catch {
+    return null;
+  }
+}
+
+/** The validated environment port range (env validation guarantees it parses). */
+export function envPortRange(env: Pick<WorkerEnv, 'WORKER_ENV_PORT_RANGE'>): { from: number; to: number } {
+  return parsePortRange(env.WORKER_ENV_PORT_RANGE) ?? { from: 20000, to: 20999 };
+}
+
+/**
+ * One connection per in-flight run's transactions and per deploy operation, plus headroom for the poll loops, the
+ * reapers, heartbeats and the health monitor (Phase 6: concurrency + deploy concurrency + 4).
+ */
+export function workerPoolSize(env: Pick<WorkerEnv, 'WORKER_CONCURRENCY'> & Partial<Pick<WorkerEnv, 'WORKER_DEPLOY_CONCURRENCY'>>): number {
+  return env.WORKER_CONCURRENCY + (env.WORKER_DEPLOY_CONCURRENCY ?? DEFAULT_DEPLOY_CONCURRENCY) + 4;
+}
+
+/**
+ * S6-3: the run cap of an organization whose `maxConcurrentRuns` is null: half the worker's concurrency, rounded up, so
+ * one organization never holds every run slot of the shared host (an owner may set a higher cap, up to the worker's).
+ */
+export function defaultOrganizationRunCap(env: Pick<WorkerEnv, 'WORKER_CONCURRENCY'>): number {
+  return Math.ceil(env.WORKER_CONCURRENCY / 2);
+}
+
+/** S6-3: the per-organization environment limit in force (WORKER_MAX_ENVIRONMENTS_PER_ORG, or its default). */
+export function maxEnvironmentsPerOrganization(env: Pick<WorkerEnv, 'WORKER_MAX_RUNNING_ENVIRONMENTS' | 'WORKER_MAX_ENVIRONMENTS_PER_ORG'>): number {
+  return env.WORKER_MAX_ENVIRONMENTS_PER_ORG ?? defaultEnvironmentsPerOrganization(env.WORKER_MAX_RUNNING_ENVIRONMENTS);
 }

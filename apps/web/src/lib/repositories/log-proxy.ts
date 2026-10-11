@@ -2,8 +2,14 @@ import { CHECK_LOG_CONTENT_TYPE, CHECK_LOG_MAX_BYTES, CHECK_STEPS } from '@aico/
 import { z } from 'zod';
 import { proxyAttachment, redirect } from '../downloads/attachment-proxy';
 
-/** The only Content-Disposition the API sends: the server-built `pr-<n>-<step>-<id8>.log` (checkLogFilename). */
-const DISPOSITION = new RegExp(`^attachment; filename="pr-[1-9][0-9]*-(${CHECK_STEPS.join('|')})-[0-9a-f]{8}\\.log"$`);
+const STEPS = CHECK_STEPS.join('|');
+/**
+ * The only Content-Disposition values the API sends: the server-built `pr-<n>-<step>-<id8>.log` (checkLogFilename) or,
+ * for a release check run, `release-<version>-rc<n>-<step>-<id8>.log` (releaseCheckLogFilename, REQ-109).
+ */
+const DISPOSITION = new RegExp(
+  `^attachment; filename="(pr-[1-9][0-9]*|release-[0-9]{1,6}\\.[0-9]{1,6}\\.[0-9]{1,6}-rc[1-9][0-9]*)-(${STEPS})-[0-9a-f]{8}\\.log"$`,
+);
 /** Logs are stored capped at 256 KB (head and tail with a marker); anything much larger is refused, never relayed. */
 export const MAX_LOG_BYTES = CHECK_LOG_MAX_BYTES + 16 * 1024;
 
@@ -12,8 +18,13 @@ export function checkLogHref(checkRunId: string, pullRequestId: string): string 
   return `/api/check-runs/${checkRunId}/log?pr=${pullRequestId}`;
 }
 
+/** A release check run's log (Phase 6 ux §5.4): a failure lands back on the release page. */
+export function releaseCheckLogHref(checkRunId: string, releaseId: string): string {
+  return `/api/check-runs/${checkRunId}/log?release=${releaseId}`;
+}
+
 /**
- * GET /api/check-runs/:id/log?pr=<pullRequestId> on the web origin (Phase 4 ux §5.4.1): streams the API's log with
+ * GET /api/check-runs/:id/log?pr=<pullRequestId> (or ?release=<releaseId>) on the web origin (Phase 4 ux §5.4.1): streams the API's log with
  * its plain-text type, attachment name and nosniff, never rendered. Failures redirect to the pull request page: a
  * missing or other organization's log (404) without a notice, a log that is missing or failed its integrity check
  * (500 ARTIFACT_UNAVAILABLE) with `log-unavailable`, anything else with `log-download-failed`; 401 to sign in.
@@ -22,13 +33,16 @@ export async function proxyCheckLog(input: {
   request: Request;
   id: string;
   pullRequestId: string | null;
+  /** Phase 6: a release check run returns to its release page instead (the pull request is then absent). */
+  releaseId?: string | null;
   apiUrl: string;
   cookieName: string;
   trustProxy?: boolean;
   fetchImpl?: typeof fetch;
 }): Promise<Response> {
   const pullRequest = z.uuid().safeParse(input.pullRequestId);
-  const page = pullRequest.success ? `/pull-requests/${pullRequest.data}` : '/repositories';
+  const release = z.uuid().safeParse(input.releaseId);
+  const page = pullRequest.success ? `/pull-requests/${pullRequest.data}` : release.success ? `/releases/${release.data}` : '/repositories';
   const id = z.uuid().safeParse(input.id);
   if (!id.success) return redirect(page);
   return proxyAttachment({

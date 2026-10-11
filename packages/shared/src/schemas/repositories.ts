@@ -23,6 +23,7 @@ import {
   type CheckRunStatus,
   type CheckStep,
   PROJECT_STATUSES,
+  PULL_REQUEST_CHECK_STEPS,
   PULL_REQUEST_CLOSED_REASONS,
   PULL_REQUEST_STATUSES,
   REPOSITORY_PROVIDERS,
@@ -108,7 +109,7 @@ export type CheckSummary = z.infer<typeof checkSummarySchema>;
 export function summarizeChecks(
   runs: readonly { step: CheckStep; status: CheckRunStatus; createdAt: string | Date; id: string }[],
   pullRequestStatus: PullRequestStatus = 'open',
-  stepList: readonly CheckStep[] = CHECK_STEPS,
+  stepList: readonly CheckStep[] = PULL_REQUEST_CHECK_STEPS,
 ): CheckSummary {
   const latest = new Map<CheckStep, { status: CheckRunStatus; key: string }>();
   for (const run of runs) {
@@ -413,6 +414,11 @@ export type PullRequestDetail = z.infer<typeof pullRequestDetailSchema>;
 export const CHECK_LOG_CONTENT_TYPE = 'text/plain; charset=utf-8';
 export function checkLogFilename(input: { pullRequestNumber: number; step: CheckStep; checkRunId: string }): string {
   return `pr-${input.pullRequestNumber}-${input.step}-${input.checkRunId.slice(0, 8)}.log`;
+}
+
+/** Phase 6 (REQ-109): a release check run's log name, `release-<version>-rc<n>-<step>-<id>.log`. */
+export function releaseCheckLogFilename(input: { version: string; candidate: number; step: CheckStep; checkRunId: string }): string {
+  return `release-${input.version}-rc${input.candidate}-${input.step}-${input.checkRunId.slice(0, 8)}.log`;
 }
 
 /** The latest pull request of an engineering task, shown on the project detail (A-9: derived, not stored on the task). */

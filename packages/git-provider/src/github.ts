@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { git, SHA_PATTERN } from './git.ts';
-import { CHECKS_STATUS_CONTEXT, type CommitStatusState, type GitProvider, GitProviderError, type RepositoryInfo } from './provider.ts';
+import { CHECKS_STATUS_CONTEXT, type CommitStatusState, type GitProvider, GitProviderError, RELEASE_TAG_PATTERN, type RepositoryInfo } from './provider.ts';
 import { escapeForGitHub } from './pr-body.ts';
 import { createTemplateCommit, TEMPLATE_MARKER_PATH, templateDir as defaultTemplateDir } from './template.ts';
 import type { GitWorkspace } from './workspace.ts';
@@ -280,6 +280,43 @@ export class GitHubGitProvider implements GitProvider {
 
   async closePullRequest(input: { name: string; number: number }): Promise<void> {
     await this.call('PATCH', `/repos/${this.options.owner}/${input.name}/pulls/${input.number}`, 'closing the pull request', { state: 'closed' });
+  }
+
+  /**
+   * Phase 6 (REQ-27, A-31, A-39): a lightweight tag through the refs API (Contents write). A 422 means it exists: the same
+   * sha is reused, another sha is refused (not retryable).
+   */
+  async createTag(input: { name: string; tag: string; sha: string; signal?: AbortSignal }): Promise<{ created: boolean }> {
+    if (!RELEASE_TAG_PATTERN.test(input.tag) || !SHA_PATTERN.test(input.sha)) throw new Error('Invalid tag or commit.');
+    const route = `/repos/${this.options.owner}/${input.name}`;
+    const made = await this.call('POST', `${route}/git/refs`, 'creating the release tag', { ref: `refs/tags/${input.tag}`, sha: input.sha }, [422], input.signal);
+    if (made.status !== 422) return { created: true };
+    const existing = await this.call<{ object?: { sha?: string; type?: string } }>('GET', `${route}/git/ref/tags/${input.tag}`, 'reading the release tag', undefined, [404], input.signal);
+    const sha = existing.status === 404 ? null : (existing.data?.object?.sha ?? null);
+    if (sha === input.sha) return { created: false };
+    if (sha === null) throw new GitProviderError('provider_unavailable', `GitHub refused to create the tag ${input.tag}.`, false);
+    throw new GitProviderError('provider_refused', `The tag ${input.tag} already exists on GitHub at another commit.`, false, null, 'tag_conflict');
+  }
+
+  /**
+   * Phase 6 (REQ-70, REQ-71): the release of a final tag; the body (the changelog only) is escaped like pull request text.
+   * A 422 (it already exists) is followed by a lookup of the tag's release, which is reused.
+   */
+  async publishRelease(input: { name: string; tag: string; title: string; body: string; signal?: AbortSignal }): Promise<{ created: boolean; externalUrl: string | null }> {
+    if (!RELEASE_TAG_PATTERN.test(input.tag)) throw new Error('Invalid tag.');
+    const route = `/repos/${this.options.owner}/${input.name}`;
+    const made = await this.call<{ html_url?: string }>(
+      'POST',
+      `${route}/releases`,
+      'publishing the release',
+      { tag_name: input.tag, name: escapeForGitHub(input.title).slice(0, 200), body: escapeForGitHub(input.body), draft: false, prerelease: false },
+      [422],
+      input.signal,
+    );
+    if (made.status !== 422) return { created: true, externalUrl: made.data?.html_url ?? null };
+    const existing = await this.call<{ html_url?: string }>('GET', `${route}/releases/tags/${input.tag}`, 'reading the release', undefined, [404], input.signal);
+    if (existing.status === 404) throw new GitProviderError('provider_unavailable', `GitHub refused to publish the release ${input.tag}.`, false);
+    return { created: false, externalUrl: existing.data?.html_url ?? null };
   }
 }
 

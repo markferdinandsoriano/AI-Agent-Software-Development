@@ -21,6 +21,9 @@ import {
   taskIdempotencyKey,
   TEST_PLAN_TASK_KEY,
   type TechnicalPlanPayload,
+  DEFAULT_RELEASE_POLICY,
+  RELEASE_TASK_KEY,
+  releasePolicySchema,
 } from '@aico/shared';
 import { planDelegations } from './delegation.ts';
 import { deriveProjectStatus } from './project-status.ts';
@@ -66,7 +69,11 @@ export async function transitionTask(
 async function closeFailedTaskGate(tx: Tx, taskId: string): Promise<void> {
   const now = new Date();
   await tx.pullRequest.updateMany({ where: { taskId, status: 'open' }, data: { status: 'closed', closedReason: 'run_failed', closedAt: now, phase: null } });
-  await tx.approval.updateMany({ where: { kind: 'quality_gate', subjectType: 'task', subjectId: taskId, status: 'pending' }, data: { status: 'cancelled', decidedAt: now } });
+  // Phase 6 (S-13): a release task that fails for good leaves no production decision pending either.
+  await tx.approval.updateMany({
+    where: { kind: { in: ['quality_gate', 'production_release'] }, subjectType: 'task', subjectId: taskId, status: 'pending' },
+    data: { status: 'cancelled', decidedAt: now },
+  });
 }
 
 export function blockTask(tx: Tx, taskId: string, from: TaskStatus, reason: TaskBlockedReason, data: Prisma.TaskUpdateManyMutationInput = {}) {
@@ -134,8 +141,10 @@ export async function suspendAgent(
  */
 export async function enqueueTaskJob(
   tx: Tx,
-  input: { organizationId: string; taskId: string; queue: string; delayMs?: number },
+  input: { organizationId: string; taskId: string; queue: string; delayMs?: number; projectId?: string },
 ): Promise<void> {
+  // Phase 6 (REQ-9): every job carries its project for the fair claim.
+  const projectId = input.projectId ?? (await tx.task.findUniqueOrThrow({ where: { id: input.taskId }, select: { projectId: true } })).projectId;
   const runAfter = new Date(Date.now() + (input.delayMs ?? 0));
   const reset = {
     status: 'queued' as const,
@@ -157,8 +166,9 @@ export async function enqueueTaskJob(
       idempotencyKey: taskIdempotencyKey(input.taskId),
       maxAttempts: TASK_MAX_ATTEMPTS,
       runAfter,
+      projectId,
     },
-    update: reset,
+    update: { ...reset, projectId },
   });
 }
 
@@ -265,6 +275,26 @@ const TEST_PLAN_TASK = {
   acceptanceCriteria: ['Every coding task has at least one test case.', 'Every test case traces to a requirement or story id of the input documents.'],
 };
 
+/** The orchestrator-added release task (Phase 6, REQ-17): its run is the release pipeline (no model call). */
+export const RELEASE_TASK = {
+  title: 'Release the project',
+  objective:
+    'Release the merged work: cut a release candidate from main, rerun the checks, build the release image, verify it on staging (health, platform probes, smoke tests, security and QA reviews) and promote it to production under the release policy.',
+  acceptanceCriteria: ['Every engineering task merged', 'The release passed its staging verification', 'Production serves the release'],
+};
+
+/** `release`, or `release-2`, `-3`, … when the plan already uses the key. */
+export function releaseTaskKey(used: ReadonlySet<string>): string {
+  if (!used.has(RELEASE_TASK_KEY)) return RELEASE_TASK_KEY;
+  for (let n = 2; ; n++) if (!used.has(`${RELEASE_TASK_KEY}-${n}`)) return `${RELEASE_TASK_KEY}-${n}`;
+}
+
+/** The organization's release policy, Zod-validated (a malformed row reads as the default). */
+export async function readReleasePolicy(tx: Tx, organizationId: string) {
+  const organization = await tx.organization.findUniqueOrThrow({ where: { id: organizationId }, select: { releasePolicy: true } });
+  return releasePolicySchema.safeParse(organization.releasePolicy).data ?? DEFAULT_RELEASE_POLICY;
+}
+
 /** `qa-test-plan`, or `qa-test-plan-2`, `-3`, … when the plan already uses the key. */
 export function testPlanTaskKey(used: ReadonlySet<string>): string {
   if (!used.has(TEST_PLAN_TASK_KEY)) return TEST_PLAN_TASK_KEY;
@@ -366,16 +396,47 @@ export async function createEngineeringTasks(
   );
   if (dependencies.length > 0) await tx.taskDependency.createMany({ data: dependencies });
   const taskIds = rows.map((row) => row.id);
+  // Phase 6 (REQ-17): with the release policy on and at least one coding task, the release task depends on every task
+  // of the plan (the project completes only when its release reaches production).
+  const releasePolicy = await readReleasePolicy(tx, input.organizationId);
+  const release =
+    releasePolicy.enabled && planned0.some((t) => isCodingRole(t.role))
+      ? await tx.task.create({
+          data: {
+            organizationId: input.organizationId,
+            projectId: input.projectId,
+            parentTaskId: input.parentTaskId,
+            kind: 'release',
+            title: RELEASE_TASK.title,
+            objective: RELEASE_TASK.objective,
+            acceptanceCriteria: RELEASE_TASK.acceptanceCriteria,
+            assigneeRole: 'ENGINEERING_LEAD',
+            assigneeAgentId: input.engineeringLeadAgentId,
+            createdByAgentId: null,
+            delegationKey: releaseTaskKey(new Set(tasks.map((t) => t.key))),
+            status: holdForApproval ? 'awaiting_approval' : 'pending',
+            outputSchemaId: null,
+            maxAttempts: TASK_MAX_ATTEMPTS,
+          },
+          select: { id: true, delegationKey: true },
+        })
+      : null;
+  if (release) {
+    await tx.taskDependency.createMany({ data: rows.map((row) => ({ organizationId: input.organizationId, taskId: release.id, dependsOnTaskId: row.id })) });
+    taskIds.push(release.id);
+  }
   if (!holdForApproval) return { taskIds, approvalId: null };
 
   const payload: TechnicalPlanPayload = {
     summary: input.output.summary,
     technicalPlanArtifactId: input.technicalPlanArtifactId,
     engineeringLead: { id: lead.id, name: lead.name },
-    tasks: planned.map(({ task, agent, runnable }) => ({
+    tasks: [
+      ...planned.map(({ task, agent, runnable }) => ({
       taskId: idFor(task.key),
       key: task.key,
       title: task.title,
+      kind: 'work' as const,
       role: task.role,
       objective: task.objective,
       acceptanceCriteria: task.acceptanceCriteria,
@@ -385,6 +446,25 @@ export async function createEngineeringTasks(
       runnable,
       agentName: agent?.name ?? null,
     })),
+      ...(release
+        ? [
+            {
+              taskId: release.id,
+              key: release.delegationKey ?? RELEASE_TASK_KEY,
+              title: RELEASE_TASK.title,
+              kind: 'release' as const,
+              role: 'ENGINEERING_LEAD' as const,
+              objective: RELEASE_TASK.objective,
+              acceptanceCriteria: RELEASE_TASK.acceptanceCriteria,
+              dependsOn: tasks.map((t) => t.key),
+              estimate: null,
+              traceIds: [],
+              runnable: true,
+              agentName: lead.name,
+            },
+          ]
+        : []),
+    ],
   };
   const approval = await tx.approval.create({
     data: {
@@ -430,7 +510,7 @@ export async function resolveProject(tx: Tx, input: { projectId: string; queue: 
   for (let round = 0; round < 50; round++) {
     const pending = await tx.task.findMany({
       where: { projectId: input.projectId, status: 'pending' },
-      select: { id: true, organizationId: true, dependencies: { select: { dependsOn: { select: { status: true, blockedReason: true } } } } },
+      select: { id: true, organizationId: true, projectId: true, dependencies: { select: { dependsOn: { select: { status: true, blockedReason: true } } } } },
     });
     let changed = false;
     for (const task of pending) {
@@ -452,6 +532,7 @@ export async function resolveProject(tx: Tx, input: { projectId: string; queue: 
         await enqueueTaskJob(tx, {
           organizationId: task.organizationId,
           taskId: task.id,
+          projectId: task.projectId,
           queue: input.queue,
           delayMs: project.status === 'paused' ? PAUSED_JOB_DEFER_MS : 0,
         });

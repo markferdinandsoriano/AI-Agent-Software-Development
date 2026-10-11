@@ -50,6 +50,11 @@ import {
 import { backoffMs } from './backoff.ts';
 import { type CodingOutcome, type EngineeringOptions, EngineeringPipeline } from './engineering.ts';
 import { testCasesFor } from './quality/evidence.ts';
+import { fixDefectsForTask } from './release/fix-rounds.ts';
+import { ReleasePipeline, type ReleaseOptions, type ReleaseOutcome } from './release/pipeline.ts';
+import { writePendingFinalReports } from './release/report.ts';
+import { describeError } from './describe-error.ts';
+import type { RuntimeEvent } from '@aico/agent-runtime';
 import { type HeartbeatResult, HeartbeatPolicy } from './heartbeat.ts';
 import { checkPostCall, checkPreCall, effectiveDailyLimit, orgLimitReached, runBudgetUsd } from './budget.ts';
 import {
@@ -93,6 +98,11 @@ export interface OrchestratorOptions {
   workerId: string;
   leaseMs?: number;
   heartbeatMs?: number;
+  /**
+   * S6-3: the run cap of organizations without `maxConcurrentRuns` (the worker passes ceil(WORKER_CONCURRENCY / 2)).
+   * Absent (tests and embedders only; the worker always passes it): such organizations are capped only by the worker's concurrency.
+   */
+  defaultOrganizationRunCap?: number;
   /** Deadline for one run (both model calls). Default 300 s (A-6). */
   runTimeoutMs?: number;
   /**
@@ -112,6 +122,14 @@ export interface OrchestratorOptions {
   /** Daily limit applied to agents without their own (WORKER_DEFAULT_DAILY_LIMIT_USD); null disables it. */
   defaultDailyLimitUsd?: string | null;
   /**
+   * Phase 6 releases (ADR 0016): the deployment runtime and the release image settings. Without it (or without
+   * `engineering`), a release task's run fails at once (`tool_error`, not retryable): the worker is not configured for
+   * releases.
+   */
+  release?: ReleaseOptions;
+  /** Whole deadline of a release run (WORKER_RELEASE_RUN_TIMEOUT_SECONDS, default 3,600 s). */
+  releaseRunTimeoutMs?: number;
+  /**
    * The project template directory, described to Engineering Lead and coding runs (`inputs.projectTemplate`). Default:
    * the template next to @aico/git-provider's sources; a bundled worker passes it explicitly.
    */
@@ -123,6 +141,7 @@ export const DEFAULT_HEARTBEAT_MS = 30_000;
 export const DEFAULT_RUN_TIMEOUT_MS = 300_000;
 export const DEFAULT_PLANNING_RUN_TIMEOUT_MS = 900_000;
 export const DEFAULT_CODING_RUN_TIMEOUT_MS = 7_200_000;
+export const DEFAULT_RELEASE_RUN_TIMEOUT_MS = 3_600_000;
 /** Re-exported from @aico/shared (A-7: the API reports the same default limit the worker enforces). */
 export { DEFAULT_DAILY_LIMIT_USD, DEFAULT_RUN_BUDGET_USD };
 /**
@@ -194,6 +213,8 @@ export interface StartedRun {
   testPlan: InputArtifactRef | null;
   /** The task's delegation key (test cases are filtered by it). */
   taskKey: string | null;
+  /** Phase 6: a release task's run (the release pipeline; no model call of its own). */
+  release?: boolean;
 }
 
 /** What `execute` hands to `completeRun` (CR-1): the runtime result plus what completion must re-check against. */
@@ -264,6 +285,9 @@ export class Orchestrator {
   private readonly codingRunTimeoutMs: number;
   /** Null when the worker is not configured for coding runs. */
   readonly engineering: EngineeringPipeline | null;
+  /** Null when the worker is not configured for releases (Phase 6). */
+  readonly releases: ReleasePipeline | null;
+  private readonly releaseRunTimeoutMs: number;
   private readonly defaultRunBudgetUsd: string;
   private readonly defaultDailyLimitUsd: string | null;
   private projectTemplateSummary: ProjectTemplateSummary | null | undefined;
@@ -289,6 +313,15 @@ export class Orchestrator {
           enforceOrganizationLimit: (organizationId, calls) => this.enforceOrganizationLimit(organizationId, { calls: [...calls] }),
         })
       : null;
+    this.releaseRunTimeoutMs = options.releaseRunTimeoutMs ?? DEFAULT_RELEASE_RUN_TIMEOUT_MS;
+    this.releases =
+      options.engineering && options.release
+        ? new ReleasePipeline(options.prisma, options.artifactStore, options.logger, options.engineering, options.release, {
+            defaultRunBudgetUsd: this.defaultRunBudgetUsd,
+            defaultDailyLimitUsd: this.defaultDailyLimitUsd,
+            enforceOrganizationLimit: (organizationId, calls) => this.enforceOrganizationLimit(organizationId, { calls: [...calls] }),
+          })
+        : null;
   }
 
   /** The template description (read once); null, with a warning, when the template cannot be read. */
@@ -309,7 +342,13 @@ export class Orchestrator {
   }
 
   claim(limit: number): Promise<ClaimedJob[]> {
-    return claimJobs(this.prisma, { queue: this.queue, workerId: this.options.workerId, limit, leaseMs: this.leaseMs });
+    return claimJobs(this.prisma, {
+      queue: this.queue,
+      workerId: this.options.workerId,
+      limit,
+      leaseMs: this.leaseMs,
+      ...(this.options.defaultOrganizationRunCap !== undefined ? { defaultOrganizationCap: this.options.defaultOrganizationRunCap } : {}),
+    });
   }
 
   /** Renews the lease and reports whether the run should go on (`held`), lost its lease, or is being cancelled. */
@@ -339,6 +378,7 @@ export class Orchestrator {
   async process(job: ClaimedJob, shutdown?: AbortSignal): Promise<ProcessOutcome> {
     const started = await this.startRun(job);
     if (started.kind !== 'started') return started.kind === 'finished' ? 'blocked' : started.kind;
+    if (started.release) return this.processRelease(job, started, shutdown);
 
     const controller = new AbortController();
     const onShutdown = () => controller.abort('shutdown');
@@ -367,6 +407,154 @@ export class Orchestrator {
     // REQ-46: after the decision commits, `aico/checks` says the pull request waits for the owner.
     if (outcome === 'needs_input' && executed.engineering?.decision) await this.engineering?.publishDecision(executed.engineering.decision);
     return outcome;
+  }
+
+  /**
+   * Phase 6: a release task's run (the release pipeline) with the same heartbeat, cancel and shutdown handling as any
+   * run; completion writes the task, run and job outcome (and the pipeline's atomic writes) in one transaction.
+   */
+  private async processRelease(job: ClaimedJob, started: StartedRun, shutdown?: AbortSignal): Promise<ProcessOutcome> {
+    const controller = new AbortController();
+    const onShutdown = () => controller.abort('shutdown');
+    shutdown?.addEventListener('abort', onShutdown, { once: true });
+    if (shutdown?.aborted) controller.abort('shutdown');
+    const policy = new HeartbeatPolicy();
+    const heartbeat = setInterval(() => {
+      this.heartbeat(job)
+        .catch(() => 'error' as const)
+        .then((outcome) => {
+          const reason = policy.record(outcome);
+          if (reason && !controller.signal.aborted) {
+            this.logger.warn({ jobId: job.id, outcome, reason }, 'Stopping release run');
+            controller.abort(reason);
+          }
+        });
+    }, this.heartbeatMs);
+    let result: { outcome: ReleaseOutcome; events: RuntimeEvent[] };
+    try {
+      result = this.releases
+        ? await this.releases.run(
+            { runId: started.runId, traceId: started.traceId, organizationId: started.organizationId, projectId: started.projectId, taskId: started.taskId, attempt: started.attempt, timeoutMs: this.releaseRunTimeoutMs },
+            this.transport,
+            controller.signal,
+          )
+        : {
+            outcome: { kind: 'failed', failure: { category: 'tool_error', message: 'This worker is not configured for releases (deployment runtime).', retryable: false }, detail: null, status: 'failed', block: null },
+            events: [],
+          };
+    } finally {
+      clearInterval(heartbeat);
+      shutdown?.removeEventListener('abort', onShutdown);
+    }
+    const outcome = await this.completeReleaseRun(job, started, result.outcome, result.events, controller.signal);
+    // F5: a release that ended without a successful deploy keeps no image beyond the retention (current, previous, newest).
+    if (result.outcome.kind === 'failed' && this.options.release) {
+      await this.options.release.operations.retain(started.projectId).catch((error: unknown) => this.logger.warn({ projectId: started.projectId, error: describeError(error) }, 'Image retention failed'));
+    }
+    // REQ-93: final reports of releases that ended (here, in the API or by a cancel) are written by the worker.
+    await writePendingFinalReports(this.prisma, this.artifactStore, { logger: this.logger }).catch(() => 0);
+    return outcome;
+  }
+
+  /** The release run's completion (REQ-22, REQ-61, REQ-66): one transaction, like recordCompletion. */
+  private async completeReleaseRun(job: ClaimedJob, started: StartedRun, outcome: ReleaseOutcome, events: RuntimeEvent[], signal: AbortSignal): Promise<ProcessOutcome> {
+    const log = runLogger(this.logger, { organizationId: started.organizationId, runId: started.runId, traceId: started.traceId });
+    const result = await this.prisma.$transaction(async (tx): Promise<ProcessOutcome> => {
+      const locked = await lockJob(tx, job.id);
+      const held = holdsLease(locked, job);
+      await lockProject(tx, started.projectId);
+      const eventCtx = { organizationId: started.organizationId, runId: started.runId, traceId: started.traceId };
+      await writeEvents(tx, eventCtx, runtimeEvents(events));
+      const task = await tx.task.findUniqueOrThrow({ where: { id: started.taskId } });
+      const run = await tx.agentRun.findUniqueOrThrow({ where: { id: started.runId } });
+      const finishRun = (data: Prisma.AgentRunUpdateInput) => tx.agentRun.update({ where: { id: started.runId }, data: { finishedAt: new Date(), ...data } });
+      const finished = (payload: Record<string, unknown>) => writeEvents(tx, eventCtx, [{ type: 'run.finished', payload }]);
+      const resolve = () => resolveProject(tx, { projectId: started.projectId, queue: this.queue });
+      if (!held || isTerminalTaskStatus(task.status) || run.status !== 'running') {
+        if (run.status === 'running') await finishRun({ status: 'cancelled', failureMessage: 'The worker lost its lease; this result was not used.', retryable: false });
+        if (held && locked) await finishJob(tx, job.id, 'done');
+        await finished({ status: 'cancelled', accepted: false, late: true });
+        return 'late';
+      }
+      const project = await tx.project.findUniqueOrThrow({ where: { id: started.projectId }, select: { status: true } });
+      if (project.status === 'cancelling' || project.status === 'cancelled') {
+        await finishRun({ status: 'cancelled', failureCategory: 'cancelled_by_owner', failureMessage: 'The project was cancelled; the release run was stopped.', retryable: false });
+        await transitionTask(tx, task.id, 'running', 'cancelled');
+        // REQ-96: the task's unfinished releases end cancelled and their open defects become obsolete.
+        const open = await tx.release.findMany({ where: { taskId: task.id, status: { in: ['building', 'verifying', 'verified'] } }, select: { id: true } });
+        await tx.release.updateMany({ where: { id: { in: open.map((r) => r.id) } }, data: { status: 'cancelled', phase: null } });
+        await tx.defect.updateMany({ where: { releaseId: { in: open.map((r) => r.id) }, status: 'open' }, data: { status: 'obsolete', resolvedAt: new Date() } });
+        await finishJob(tx, job.id, 'done');
+        await finished({ status: 'cancelled', accepted: false, cancelledByOwner: true });
+        await resolve();
+        return 'cancelled';
+      }
+      switch (outcome.kind) {
+        case 'done':
+          await outcome.apply?.(tx);
+          await finishRun({ status: 'succeeded' });
+          await transitionTask(tx, task.id, 'running', 'succeeded');
+          await finishJob(tx, job.id, 'done');
+          await finished({ status: 'succeeded', accepted: true });
+          await resolve();
+          return 'succeeded';
+        case 'wait':
+          // A step: the run ends, the task waits in line (window, freeze or capacity), the attempt is refunded (REQ-27, REQ-74).
+          await finishRun({ status: 'succeeded', failureMessage: outcome.message.slice(0, 500) });
+          await transitionTask(tx, task.id, 'running', 'queued');
+          await requeueJob(tx, job.id, { delayMs: outcome.delayMs, refundAttempt: true, lastError: outcome.message });
+          await finished({ status: 'succeeded', accepted: true, outcome: 'waiting' });
+          return 'requeued';
+        case 'fix_round':
+          await outcome.apply(tx);
+          await finishRun({ status: 'succeeded' });
+          await transitionTask(tx, task.id, 'running', 'pending');
+          await finishJob(tx, job.id, 'done');
+          await finished({ status: 'succeeded', accepted: true, outcome: 'fix_round' });
+          await resolve();
+          return 'succeeded';
+        case 'approval':
+          await outcome.apply(tx);
+          await finishRun({ status: 'needs_input' });
+          await transitionTask(tx, task.id, 'running', 'awaiting_approval');
+          await finishJob(tx, job.id, 'done');
+          await finished({ status: 'needs_input', accepted: false });
+          await resolve();
+          return 'needs_input';
+        case 'failed': {
+          const { failure } = outcome;
+          if (outcome.status === 'cancelled' && !(signal.aborted && signal.reason === 'owner_cancel')) {
+            await finishRun({ status: 'cancelled', failureMessage: 'The worker stopped during the release run; the task will be retried.', retryable: true });
+            await transitionTask(tx, task.id, 'running', 'queued');
+            await requeueJob(tx, job.id, { delayMs: 0, refundAttempt: true, lastError: 'Worker stopped during the run' });
+            await finished({ status: 'cancelled', accepted: false });
+            return 'requeued';
+          }
+          if (outcome.block) {
+            await finishRun({ status: 'failed', failureCategory: failure.category, failureMessage: failure.message, retryable: false, failureDetail: outcome.detail });
+            await blockTask(tx, task.id, 'running', outcome.block);
+            await finishJob(tx, job.id, 'done');
+            await finished({ status: 'failed', failureCategory: failure.category, accepted: false, retry: false });
+            await resolve();
+            return 'blocked';
+          }
+          const retry = failure.retryable && locked !== null && locked.attempts < locked.maxAttempts;
+          await finishRun({ status: outcome.status === 'timed_out' ? 'timed_out' : 'failed', failureCategory: failure.category, failureMessage: failure.message, retryable: failure.retryable, failureDetail: outcome.detail });
+          await finished({ status: outcome.status, failureCategory: failure.category, accepted: false, retry });
+          if (retry) {
+            await transitionTask(tx, task.id, 'running', 'queued');
+            await requeueJob(tx, job.id, { delayMs: backoffMs(locked.attempts), lastError: failure.message });
+            return 'retry';
+          }
+          await transitionTask(tx, task.id, 'running', 'failed');
+          await finishJob(tx, job.id, 'dead', failure.message);
+          await resolve();
+          return 'failed';
+        }
+      }
+    }, TX_OPTIONS);
+    log.info({ outcome: result, kind: outcome.kind }, 'Release run finished');
+    return result;
   }
 
   /**
@@ -605,6 +793,80 @@ export class Orchestrator {
       const resolve = () => resolveProject(tx, { projectId: task.projectId, queue: this.queue });
       const agent = task.assignee;
       const config = agent?.currentConfigVersion ?? null;
+      // Phase 6 (REQ-22, A-2): a release task is dispatched by kind, before the schema, agent usability and budget
+      // checks: its run makes no model call; it is attributed to the assigned Engineering Lead whatever its state.
+      if (task.kind === 'release') {
+        if (!agent || !config) {
+          await blockTask(tx, task.id, 'queued', 'agent_unavailable');
+          await finishJob(tx, job.id, 'done');
+          await resolve();
+          return { kind: 'finished' as const };
+        }
+        const traceId = newTraceId();
+        const attempt = task.attempts + 1;
+        const now = new Date();
+        const run = await tx.agentRun.create({
+          data: {
+            organizationId: task.organizationId,
+            projectId: task.projectId,
+            taskId: task.id,
+            agentId: agent.id,
+            agentConfigVersionId: config.id,
+            attempt,
+            idempotencyKey: taskIdempotencyKey(task.id),
+            traceId,
+            model: config.model,
+            transport: this.transport.name,
+            status: 'running',
+            startedAt: now,
+            runTimeoutSeconds: Math.round(this.releaseRunTimeoutMs / 1000),
+          },
+        });
+        await transitionTask(tx, task.id, 'queued', 'running', { attempts: attempt });
+        await writeEvents(tx, { organizationId: task.organizationId, runId: run.id, traceId }, [
+          { type: 'run.started', payload: { attempt, jobAttempt: job.attempts, agentConfigVersionId: config.id, model: config.model, transport: this.transport.name } },
+        ]);
+        return {
+          kind: 'started' as const,
+          release: true,
+          runId: run.id,
+          traceId,
+          organizationId: task.organizationId,
+          projectId: task.projectId,
+          taskId: task.id,
+          attempt,
+          agentId: agent.id,
+          agentConfigVersionId: config.id,
+          role: task.assigneeRole,
+          model: config.model,
+          systemInstructions: '',
+          maxTokensPerRun: null,
+          dailyLimitUsd: null,
+          budgetUsd: '0',
+          handoff: {
+            handoffId: run.id,
+            organizationId: task.organizationId,
+            projectId: task.projectId,
+            taskId: task.id,
+            fromAgentId: null,
+            toAgentId: agent.id,
+            agentConfigVersionId: config.id,
+            objective: task.objective,
+            context: { summary: '', artifactRefs: [] },
+            requiredInputs: {},
+            expectedOutput: { schemaId: 'engineer.code_change', schemaVersion: 1 },
+            acceptanceCriteria: task.acceptanceCriteria,
+            limits: { maxIterations: 0, timeoutSeconds: Math.round(this.releaseRunTimeoutMs / 1000), maxTokens: null, maxCostUsd: '0' },
+            idempotencyKey: taskIdempotencyKey(task.id),
+          },
+          inputArtifacts: [],
+          policy: DEFAULT_QUALITY_POLICY,
+          reviewers: {},
+          resume: null,
+          testPlan: null,
+          taskKey: task.delegationKey,
+        };
+      }
       const schemaId = task.outputSchemaId as AgentOutputSchemaId | null;
       if (!agent || !config || !schemaId || !(task.assigneeRole in ROLE_OUTPUT_SCHEMA_IDS)) {
         const laterPhase = task.assigneeRole in ROLE_OUTPUT_SCHEMA_IDS ? null : blockedReasonForRole(task.assigneeRole);
@@ -874,9 +1136,15 @@ export class Orchestrator {
     },
   ): Promise<{ handoff: TaskHandoff; inputArtifacts: InputArtifactRef[]; testPlan: InputArtifactRef | null }> {
     const { task } = input;
-    const parent = task.parentTaskId
-      ? await tx.task.findUnique({ where: { id: task.parentTaskId }, select: { output: true, assigneeRole: true } })
+    const directParent = task.parentTaskId
+      ? await tx.task.findUnique({ where: { id: task.parentTaskId }, select: { output: true, assigneeRole: true, kind: true, parentTaskId: true } })
       : null;
+    // Phase 6 (REQ-62, S-12): a release fix task's plan parent is the release task's parent (the Eng Lead task).
+    const planParentId = directParent?.kind === 'release' ? directParent.parentTaskId : task.parentTaskId;
+    const parent =
+      directParent?.kind === 'release' && planParentId
+        ? await tx.task.findUnique({ where: { id: planParentId }, select: { output: true, assigneeRole: true, kind: true, parentTaskId: true } })
+        : directParent;
     const dependencies = await tx.taskDependency.findMany({
       where: { taskId: task.id, dependsOn: { status: 'succeeded' } },
       select: {
@@ -903,6 +1171,21 @@ export class Orchestrator {
       typeof parentSummary === 'string' ? `${parentLabel}: ${parentSummary}` : 'You are the first agent on this project.',
     ].join(' ');
     const requiredInputs: Record<string, unknown> = task.parentTaskId === null ? {} : { projectBrief: task.project.brief };
+    if (directParent?.kind === 'release') {
+      // The defects this fix task is for, as inert JSON (REQ-61, at most 10).
+      requiredInputs.releaseDefects = (await fixDefectsForTask(tx, task)).map((d) => ({
+        id: d.id,
+        source: d.source,
+        severity: d.severity,
+        category: d.category,
+        cwe: d.cwe,
+        title: d.title,
+        description: d.description,
+        recommendation: d.recommendation,
+        path: d.path,
+        line: d.line,
+      }));
+    }
     // What the repository already has and which paths agents cannot change: the Eng Lead plans no scaffolding of it,
     // coding agents work inside it.
     if (task.assigneeRole === 'ENGINEERING_LEAD' || (input.schemaId === CODING_SCHEMA && isCodingRole(task.assigneeRole))) {
@@ -914,8 +1197,8 @@ export class Orchestrator {
     // Engineering runs (REQ-6, REQ-7) also get the parent's latest technical plan, and UI/UX the project's latest backlog.
     const artifactSelect = { id: true, kind: true, version: true, title: true, schemaId: true, storageKey: true, sha256: true, sizeBytes: true } as const;
     const extra = [];
-    if (parent?.assigneeRole === 'ENGINEERING_LEAD' && task.parentTaskId) {
-      const plan = await tx.artifact.findFirst({ where: { taskId: task.parentTaskId, kind: 'technical_plan' }, orderBy: { version: 'desc' }, select: artifactSelect });
+    if (parent?.assigneeRole === 'ENGINEERING_LEAD' && planParentId) {
+      const plan = await tx.artifact.findFirst({ where: { taskId: planParentId, kind: 'technical_plan' }, orderBy: { version: 'desc' }, select: artifactSelect });
       if (plan) extra.push(plan);
     }
     if (task.assigneeRole === 'UI_UX') {

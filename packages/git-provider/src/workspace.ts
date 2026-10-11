@@ -322,6 +322,36 @@ export class GitWorkspace {
     return null;
   }
 
+  /**
+   * Phase 6 changelog (REQ-26, A-34): the first-parent commits `base..head` (all of `head` when `base` is null), oldest
+   * first, with the task and pull request named by each commit's **final** trailer block only (the block the
+   * orchestrator writes; a forged trailer elsewhere in a message is ignored). At most the newest `max` commits: the
+   * older ones in range are counted in `omittedEarlierCommits`, never dropped silently.
+   */
+  async releaseLog(base: string | null, head: string, max = 2000): Promise<ReleaseLog> {
+    if (!SHA_PATTERN.test(head) || (base !== null && !SHA_PATTERN.test(base))) throw new Error('Invalid commit.');
+    if (!Number.isInteger(max) || max < 1) throw new Error('Invalid limit.');
+    const range = base === null ? head : `${base}..${head}`;
+    // Newest first (git applies -n before --reverse, which is easy to misread): reversed below into commit order.
+    const log = (await this.run(['log', '--first-parent', '-n', String(max), '--format=%H%x00%B%x1e', range])).stdout.toString('utf8');
+    const entries: ReleaseLogEntry[] = [];
+    for (const record of log.split('\x1e')) {
+      const [sha, body] = record.trim().split('\0');
+      if (!sha || !SHA_PATTERN.test(sha.trim())) continue;
+      const trailers = finalTrailers(body ?? '');
+      const task = trailers.map((line) => /^AICO-Task: ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.exec(line)?.[1]).find(Boolean) ?? null;
+      const pr = trailers.map((line) => /^AICO-Pull-Request: #([1-9][0-9]{0,6})$/.exec(line)?.[1]).find(Boolean);
+      entries.push({ sha: sha.trim(), taskId: task, pullRequestNumber: pr ? Number(pr) : null });
+    }
+    entries.reverse();
+    let omittedEarlierCommits = 0;
+    if (entries.length >= max) {
+      const total = Number((await this.run(['rev-list', '--first-parent', '--count', range])).stdout.toString('utf8').trim());
+      omittedEarlierCommits = Number.isSafeInteger(total) ? Math.max(0, total - entries.length) : 0;
+    }
+    return { entries, omittedEarlierCommits };
+  }
+
   /** Deletes the checkout, its git dir and its review export. Container-written files are host-owned (keep-id). */
   async remove(): Promise<void> {
     await removeWorkspace(this.init.root, this.init.runId);
@@ -531,6 +561,19 @@ export function unquoteGitPath(value: string): string | null {
   } catch {
     return null;
   }
+}
+
+/** A release range's commits: the newest ones, oldest first, and how many earlier ones were left out. */
+export interface ReleaseLog {
+  entries: ReleaseLogEntry[];
+  omittedEarlierCommits: number;
+}
+
+/** One commit of a release range, with the trailers the orchestrator wrote (Phase 6). */
+export interface ReleaseLogEntry {
+  sha: string;
+  taskId: string | null;
+  pullRequestNumber: number | null;
 }
 
 /** The lines of a commit message's last paragraph (git's trailer block). */

@@ -1,7 +1,8 @@
 import { utimesSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { artifactStorageKey, auditLogStorageKey, reviewStorageKey, uuidv7 } from '@aico/artifact-store';
+import { artifactStorageKey, auditLogStorageKey, phase6StorageKey, reviewStorageKey, uuidv7 } from '@aico/artifact-store';
+import { ensureEnvironmentRow } from '@aico/database';
 import { createPrismaClient } from '@aico/database';
 import { TEST_DATABASE_URL } from '@aico/database/testing';
 import { createLogger } from '@aico/observability';
@@ -119,5 +120,61 @@ describe('artifacts:gc (REQ-18, AC-13)', () => {
     expect(await store.exists(reviewKey)).toBe(true);
     expect(await store.exists(auditKey)).toBe(true);
     expect(await store.exists(orphanReview)).toBe(false);
+  });
+
+  it('keeps referenced release review, report, manifest and deployment log objects and sweeps an unreferenced one (Phase 6, AC-2)', async () => {
+    const store = testArtifactStore();
+    const company = await createCompany(prisma);
+    const { project, task } = await createProject(prisma, { ...company, ceoId: company.ceo.id, queue: uniqueQueue('gc6') });
+    const o = company.organizationId;
+    const run = await prisma.agentRun.create({
+      data: {
+        organizationId: o, projectId: project.id, taskId: task.id, agentId: company.ceo.id, agentConfigVersionId: company.ceo.currentConfigVersionId!,
+        attempt: 1, status: 'succeeded', idempotencyKey: `task:${task.id}`, traceId: 'a'.repeat(32), model: 'm', transport: 'fake',
+      },
+    });
+    const repository = await prisma.repository.create({ data: { organizationId: o, projectId: project.id, provider: 'local', name: project.id, templateVersion: 3 } });
+    const past = new Date(Date.now() - 2 * ARTIFACT_GC_GRACE_MS);
+    const put = async (key: string) => {
+      const stored = await store.put(key, Buffer.from('{}'));
+      utimesSync(path.join(store.root, key), past, past);
+      return stored;
+    };
+    const releaseId = uuidv7();
+    const manifestKey = phase6StorageKey('release-manifest', { organizationId: o, projectId: project.id, id: releaseId });
+    const manifest = await put(manifestKey);
+    await prisma.release.create({
+      data: {
+        id: releaseId, organizationId: o, projectId: project.id, repositoryId: repository.id, taskId: task.id, runId: run.id, version: '0.1.0', candidate: 1, tag: 'v0.1.0-rc.1',
+        commitSha: 'a'.repeat(40), policy: {}, changelog: { entries: [], totalCount: 0 }, manifestKey, manifestSha256: manifest.sha256, manifestSizeBytes: manifest.size,
+      },
+    });
+    const reviewId = uuidv7();
+    const reviewKey = phase6StorageKey('release-review', { organizationId: o, projectId: project.id, id: reviewId });
+    const review = await put(reviewKey);
+    const nested = await prisma.agentRun.create({
+      data: {
+        organizationId: o, projectId: project.id, taskId: task.id, agentId: company.ceo.id, agentConfigVersionId: company.ceo.currentConfigVersionId!,
+        attempt: 1, status: 'succeeded', idempotencyKey: `task:${task.id}`, traceId: 'a'.repeat(32), model: 'm', transport: 'fake', parentRunId: run.id, purpose: 'release_security_review', round: 1,
+      },
+    });
+    await prisma.releaseReview.create({
+      data: { id: reviewId, organizationId: o, projectId: project.id, releaseId, runId: nested.id, parentRunId: run.id, kind: 'security_readiness', candidate: 1, verdict: 'passed', counts: {}, documentKey: reviewKey, documentSha256: review.sha256, documentSizeBytes: review.size, summary: 's' },
+    });
+    const reportId = uuidv7();
+    const reportKey = phase6StorageKey('release-report', { organizationId: o, projectId: project.id, id: reportId });
+    const report = await put(reportKey);
+    await prisma.releaseReport.create({ data: { id: reportId, organizationId: o, projectId: project.id, releaseId, version: 1, stage: 'final', documentKey: reportKey, documentSha256: report.sha256, documentSizeBytes: report.size } });
+    const env = await ensureEnvironmentRow(prisma, { organizationId: o, projectId: project.id, name: 'staging' });
+    const deployment = await prisma.deployment.create({ data: { organizationId: o, projectId: project.id, environmentId: env.id, releaseId, action: 'deploy', trigger: 'release_pipeline', status: 'running' } });
+    const logKey = phase6StorageKey('deployment-log', { organizationId: o, projectId: project.id, id: deployment.id });
+    const log = await put(logKey);
+    await prisma.deployment.update({ where: { id: deployment.id }, data: { logKey, logSha256: log.sha256, logSizeBytes: log.size } });
+    const orphan = phase6StorageKey('release-report', { organizationId: o, projectId: project.id, id: uuidv7() });
+    await put(orphan);
+    const result = await runArtifactsGc({ prisma, store, apply: true });
+    expect(result.orphans).toEqual([orphan]);
+    for (const key of [manifestKey, reviewKey, reportKey, logKey]) expect(await store.exists(key)).toBe(true);
+    expect(await store.exists(orphan)).toBe(false);
   });
 });

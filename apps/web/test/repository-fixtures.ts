@@ -133,6 +133,8 @@ export function gates(overrides: Partial<Record<Gate['gate'], Partial<Gate>>> = 
     round: gate === 'security_review' || gate === 'qa_review' ? 0 : null,
     checkRunId: null,
     reviewId: null,
+    release: null,
+    releaseReviewId: null,
     durationMs: 1500,
     skipReason: null,
     ...overrides[gate],

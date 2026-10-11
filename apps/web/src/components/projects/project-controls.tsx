@@ -39,6 +39,10 @@ interface CancelFacts {
   qualityGateTask?: string | null;
   /** Phase 5 (A-32): the repository is on GitHub, where a closed pull request stays open. */
   github?: boolean;
+  /** Phase 6 (§11.4): a release is in flight. */
+  releaseInFlight?: boolean;
+  /** Phase 6: the tag whose production decision is waiting, if one is. */
+  productionDecisionTag?: string | null;
 }
 
 function CancelProjectDialog({
@@ -50,6 +54,8 @@ function CancelProjectDialog({
   openPullRequests = false,
   qualityGateTask = null,
   github = false,
+  releaseInFlight = false,
+  productionDecisionTag = null,
 }: { projectId: string; projectName: string } & CancelFacts) {
   const [open, setOpen] = useState(false);
   const [succeeded, setSucceeded] = useState(false);
@@ -103,6 +109,12 @@ function CancelProjectDialog({
               {github ? ' On GitHub the pull request stays open with a failed status; close it there if you like.' : null}
             </p>
           ) : null}
+          {releaseInFlight ? (
+            <p className="text-sm">
+              The release in progress stops. Staging and production keep serving what they serve now; stop them on the Environments page if needed.
+            </p>
+          ) : null}
+          {productionDecisionTag ? <p className="text-sm">The production decision waiting for {productionDecisionTag} is withdrawn.</p> : null}
           <DialogFooter>
             <DialogClose asChild>
               <Button variant="outline">Keep project</Button>

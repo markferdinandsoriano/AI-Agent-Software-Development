@@ -1,5 +1,6 @@
 'use client';
 
+import { releaseCardLine } from '@/lib/tasks/release-line';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useId, useState } from 'react';
@@ -17,7 +18,9 @@ function waitsForTechnicalPlan(task: BoardTask): boolean {
   return task.approvalKind ? task.approvalKind === 'technical_plan' : isEngineeringRunnableRole(task.assigneeRole);
 }
 
-function ColumnLine({ column, task }: { column: BoardColumnKey; task: BoardTask }) {
+function ColumnLine({ column, task, freezeActive }: { column: BoardColumnKey; task: BoardTask; freezeActive: boolean }) {
+  const release = releaseCardLine(task, column, { freezeActive });
+  if (release) return <p className="text-sm">{release}</p>;
   const pr = task.latestPullRequest;
   switch (column) {
     case 'running': {
@@ -54,7 +57,7 @@ function ColumnLine({ column, task }: { column: BoardColumnKey; task: BoardTask 
   }
 }
 
-function Card({ task, column }: { task: BoardTask; column: BoardColumnKey }) {
+function Card({ task, column, freezeActive }: { task: BoardTask; column: BoardColumnKey; freezeActive: boolean }) {
   const titleId = `board-${task.id}-title`;
   return (
     <li>
@@ -72,10 +75,11 @@ function Card({ task, column }: { task: BoardTask; column: BoardColumnKey }) {
         </p>
         <p className="flex flex-wrap gap-x-1.5 text-xs text-muted-foreground">
           <span>{AGENT_ROLE_LABELS[task.assigneeRole]}</span>
+          {task.kind === 'release' ? <Badge variant="outline">Release</Badge> : null}
           <span aria-hidden="true">·</span>
           <span className="[overflow-wrap:anywhere]">{task.assignee?.name ?? 'Unassigned'}</span>
         </p>
-        <ColumnLine column={column} task={task} />
+        <ColumnLine column={column} task={task} freezeActive={freezeActive} />
         <p className="text-xs text-muted-foreground">
           Updated <time dateTime={task.updatedAt}>{formatDateTime(task.updatedAt)}</time>
         </p>
@@ -84,7 +88,7 @@ function Card({ task, column }: { task: BoardTask; column: BoardColumnKey }) {
   );
 }
 
-function Column({ column, tasks, count, shown }: { column: BoardColumn; tasks: BoardTask[]; count: number; shown: boolean }) {
+function Column({ column, tasks, count, shown, freezeActive }: { column: BoardColumn; tasks: BoardTask[]; count: number; shown: boolean; freezeActive: boolean }) {
   const headingId = `board-column-${column.key}`;
   return (
     <section
@@ -102,7 +106,7 @@ function Column({ column, tasks, count, shown }: { column: BoardColumn; tasks: B
       ) : (
         <ol className="grid gap-2">
           {tasks.map((task) => (
-            <Card key={task.id} task={task} column={column.key} />
+            <Card key={task.id} task={task} column={column.key} freezeActive={freezeActive} />
           ))}
         </ol>
       )}
@@ -124,10 +128,13 @@ export function TaskBoard({
   columns,
   counts,
   initialColumn,
+  freezeActive = false,
 }: {
   columns: Record<BoardColumnKey, BoardTask[]>;
   counts: TaskStatusCounts;
   initialColumn: BoardColumnKey;
+  /** Phase 6: the live freeze tells the two waiting-for-window phases apart (§1.2). */
+  freezeActive?: boolean;
 }) {
   const [chosen, setChosen] = useState(initialColumn);
   const selectId = useId();
@@ -164,7 +171,7 @@ export function TaskBoard({
         className="grid gap-4 rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring md:flex md:items-start md:overflow-x-auto md:pb-2"
       >
         {BOARD_COLUMNS.map((column) => (
-          <Column key={column.key} column={column} tasks={columns[column.key]} count={columnCount(counts, column)} shown={column.key === chosen} />
+          <Column key={column.key} column={column} tasks={columns[column.key]} count={columnCount(counts, column)} shown={column.key === chosen} freezeActive={freezeActive} />
         ))}
       </div>
     </div>

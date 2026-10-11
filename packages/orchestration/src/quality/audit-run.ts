@@ -41,20 +41,30 @@ export async function runDependencyAudit(
   deps: DependencyAuditDeps,
   run: QualityRunRef,
   ws: GitWorkspace,
-  ctx: { pullRequestId: string; repositoryId: string; head: string; trigger: CheckRunTrigger; deadline: number; signal: AbortSignal; emit: (t: RuntimeEvent['type'], p: Record<string, unknown>) => void },
-): Promise<{ error: boolean; blockingIds: string[] }> {
+  ctx: {
+    /** The pull request it runs for, or null for a release's audit (Phase 6, with `releaseId`). */
+    pullRequestId: string | null;
+    releaseId?: string | null;
+    repositoryId: string;
+    head: string;
+    trigger: CheckRunTrigger;
+    deadline: number;
+    signal: AbortSignal;
+    emit: (t: RuntimeEvent['type'], p: Record<string, unknown>) => void;
+  },
+): Promise<{ error: boolean; blockingIds: string[]; fingerprints: string[] }> {
   const { prisma } = deps;
   const record = (status: CheckRunStatus, summary: string, log: Buffer, durationMs: number, timeoutSeconds: number | null, exitCode: number | null = null) =>
-    deps.storeCheckRun({ pullRequestId: ctx.pullRequestId, head: ctx.head, step: 'audit', status, trigger: ctx.trigger, durationMs, exitCode, timeoutSeconds, log, logTruncated: false, summary });
+    deps.storeCheckRun({ pullRequestId: ctx.pullRequestId, releaseId: ctx.releaseId ?? null, head: ctx.head, step: 'audit', status, trigger: ctx.trigger, durationMs, exitCode, timeoutSeconds, log, logTruncated: false, summary });
   if (!run.policy.audit) {
     await record('skipped', 'Off by policy.', Buffer.from('The dependency audit is off in the quality policy snapshot.\n'), 0, null);
-    return { error: false, blockingIds: [] };
+    return { error: false, blockingIds: [], fingerprints: [] };
   }
   const started = Date.now();
   const lockfile = await ws.readBlob(ctx.head, 'package-lock.json');
   if (!lockfile) {
     await record('error', 'The commit has no package-lock.json.', Buffer.from('No package-lock.json at the head.\n'), 0, null);
-    return { error: true, blockingIds: [] };
+    return { error: true, blockingIds: [], fingerprints: [] };
   }
   const lockfileSha256 = createHash('sha256').update(lockfile).digest('hex');
   const newest = async (hours: number) =>
@@ -136,7 +146,7 @@ export async function runDependencyAudit(
   if (!advisories) {
     await record('error', 'The dependency audit could not run and no result from the last 7 days exists.', log.length > 0 ? log : Buffer.from('npm audit failed.\n'), durationMs, containerSeconds, exitCode);
     ctx.emit('audit.finished', { status: 'error', cached: false, stale: false });
-    return { error: true, blockingIds: [] };
+    return { error: true, blockingIds: [], fingerprints: [] };
   }
   const found = advisories;
   const blockingAdvisories = found.filter((a) => severityAtLeast(a.severity, run.policy.blockSeverity));
@@ -197,5 +207,5 @@ export async function runDependencyAudit(
   const reportLog = Buffer.from(`${summary}\n\n${found.map((a) => `- ${a.severity} ${a.package} ${a.range} advisory ${a.id}${a.url ? ` ${a.url}` : ''}`).join('\n')}\n`, 'utf8');
   await record(blockingIds.length > 0 ? 'failed' : 'passed', summary, reportLog, durationMs, cached || stale ? null : containerSeconds, cached || stale ? null : exitCode);
   ctx.emit('audit.finished', { status: blockingIds.length > 0 ? 'failed' : 'passed', cached, stale: stale !== null, advisoryCount: found.length, blockingAdvisoryCount: blockingIds.length });
-  return { error: false, blockingIds };
+  return { error: false, blockingIds, fingerprints: found.map((a) => auditFingerprint({ advisoryId: a.id, packageName: a.package })) };
 }

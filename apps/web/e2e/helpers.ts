@@ -216,9 +216,9 @@ export const CHAIN_COST = '$0.038200';
  */
 export const ENGINEERING_CHAIN_COST = '$0.143200';
 
-/** The project page's single polite live region. */
+/** The page's polite live region (not the app-wide announcer for messages whose control went away, Phase 6). */
 export function liveRegion(page: Page) {
-  return page.locator('[role="status"][aria-live="polite"][aria-atomic="true"]');
+  return page.locator('[role="status"][aria-live="polite"][aria-atomic="true"]:not([data-testid="polite-announcer"])');
 }
 
 /**
@@ -255,4 +255,17 @@ export async function switchTheme(page: Page, theme: 'Light' | 'Dark'): Promise<
 /** True when the page scrolls sideways at the current viewport (it must never, ux §13). */
 export async function scrollsSideways(page: Page): Promise<boolean> {
   return page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+}
+
+/**
+ * Turns releases on or off on Settings → Release (owner only; Phase 6 ux §14.4). Specs written before Phase 6 turn
+ * them off, so their projects finish when the pull requests merge (no release task, no environments).
+ */
+export async function setReleasesEnabled(page: Page, on: boolean): Promise<void> {
+  await page.goto('/settings/release');
+  await expect(page.getByRole('heading', { level: 2, name: 'Release policy' })).toBeVisible();
+  const toggle = page.getByRole('switch', { name: 'Release projects when their work is done' });
+  if ((await toggle.getAttribute('aria-checked')) !== String(on)) await toggle.click();
+  await page.getByRole('button', { name: 'Save release policy' }).click();
+  await expect(page.getByText('Release policy saved.')).toBeVisible();
 }

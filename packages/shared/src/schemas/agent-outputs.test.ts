@@ -117,8 +117,10 @@ describe('output JSON schemas', () => {
       'engineer.remediation',
       'engineering_lead.technical_plan',
       'product_manager.backlog',
+      'qa.release_verification',
       'qa.review',
       'qa.test_plan',
+      'security.release_review',
       'security.review',
       'ui_ux.design_spec',
     ]);

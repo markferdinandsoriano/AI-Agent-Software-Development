@@ -10,7 +10,7 @@ export const DEFECTS_PAGE = 50;
 /** GET /defects with single-value filters (U-6); `counts` are the API's facets over the other filters. */
 export function loadDefects(filters: DefectFilters, limit = DEFECTS_PAGE) {
   const query = new URLSearchParams({ limit: String(limit) });
-  for (const key of ['projectId', 'pullRequestId', 'taskId', 'status', 'severity', 'source', 'cursor'] as const) {
+  for (const key of ['projectId', 'pullRequestId', 'taskId', 'releaseId', 'status', 'severity', 'source', 'cursor'] as const) {
     const value = filters[key];
     if (value) query.set(key, value);
   }

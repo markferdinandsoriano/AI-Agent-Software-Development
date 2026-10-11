@@ -376,3 +376,14 @@ describe('usdPercent and compareUsd', () => {
     expect(compareUsd('10.000001', '10.00')).toBe(1);
   });
 });
+
+describe('outcomeNote: releases (Phase 6 ux §11.4)', () => {
+  it('names the release in production, or why the release failed', () => {
+    const completed = outcomeNote('completed', [], true, { accepted: 1, open: 0 }, { releaseId: 'r', finalTag: 'v0.1.0', failureShort: null });
+    expect(completed?.text).toBe('Completed: v0.1.0 is in production. 1 defect was accepted by an owner or admin.');
+    expect(completed?.releaseLink).toEqual({ releaseId: 'r', finalTag: 'v0.1.0' });
+    expect(outcomeNote('failed', [], true, undefined, { releaseId: 'r', finalTag: null, failureShort: 'smoke tests kept failing on staging' })?.text).toBe(
+      'The release failed: smoke tests kept failing on staging. An owner or admin can retry the release task.',
+    );
+  });
+});

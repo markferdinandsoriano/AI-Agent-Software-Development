@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { findUpcomingSection, isActivePath, NAV_ITEMS, UPCOMING_SECTIONS } from './navigation';
 
 describe('navigation', () => {
-  it('lists the sections in order, Defects after Repositories (Phase 5 ux §2)', () => {
+  it('lists the sections in order, Releases and Environments after Defects (Phase 6 ux §2)', () => {
     expect(NAV_ITEMS.map((item) => item.label)).toEqual([
       'Company Overview',
       'Organization',
@@ -12,6 +12,8 @@ describe('navigation', () => {
       'Agent Conversations',
       'Repositories',
       'Defects',
+      'Releases',
+      'Environments',
       'Artifacts',
       'Approvals',
       'Budget and Usage',
@@ -29,6 +31,8 @@ describe('navigation', () => {
       'conversations',
       'repositories',
       'defects',
+      'releases',
+      'environments',
       'artifacts',
       'approvals',
       'budget',
@@ -40,7 +44,8 @@ describe('navigation', () => {
     const summary = (slug: string) => NAV_ITEMS.find((i) => i.slug === slug)?.summary;
     expect(summary('tasks')).toBe('Every task by status, across projects.');
     expect(summary('activity')).toBe('Runs in progress and recent runs, with tokens, cost and each run’s events.');
-    expect(summary('approvals')).toBe('Project plans, technical plans and quality-gate decisions, waiting for an owner or admin.');
+    expect(summary('approvals')).toBe('Project plans, technical plans, quality-gate decisions and production releases, waiting for an owner or admin.');
+    expect(summary('releases')).toBe('Versions cut from main: their checks, staging verification, production approval, deployments and downloadable report.');
     expect(summary('repositories')).toBe('Each project’s code repository: pull requests, quality gates, reviews and merge state.');
     expect(summary('defects')).toBe(
       'Problems found by security and QA reviews, the dependency audit and the secret scan, with what was fixed and what was accepted.',
@@ -55,6 +60,11 @@ describe('navigation', () => {
 
   it('has no upcoming section left, so the placeholder route serves nothing', () => {
     expect(UPCOMING_SECTIONS).toEqual([]);
+  });
+
+  it('marks Releases and Environments active on their detail pages (prefix rule)', () => {
+    expect(isActivePath('/releases/abc', '/releases')).toBe(true);
+    expect(isActivePath('/environments/abc', '/environments')).toBe(true);
   });
 
   it('finds upcoming sections by slug', () => {

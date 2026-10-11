@@ -3,8 +3,18 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isProtectedPath, PROTECTED_PATH_PATTERNS } from './guardrails.ts';
 
-/** Bump when the template changes; recorded on Repository.templateVersion (REQ-18). v2 (Phase 5): ESLint and the lint script. */
-export const TEMPLATE_VERSION = 2;
+/**
+ * Bump when the template changes; recorded on Repository.templateVersion (REQ-18). v2 (Phase 5): ESLint and the lint
+ * script. v3 (Phase 6): smoke tests (`smoke/`, `vitest.config.smoke.ts`, `npm run smoke`) and the `/api` dev proxy. v4 (Phase 6
+ * fix F1): `npm run smoke` writes nothing outside `.aico/` (`--configLoader runner`, Vitest cache off), so it runs on the
+ * read-only release workspace; v3's smoke script cannot load its config there.
+ */
+export const TEMPLATE_VERSION = 4;
+/**
+ * Repositories from this version on carry smoke tests that run on the read-only workspace (A-21); older ones (v3
+ * included, whose protected smoke script cannot run read-only) record the smoke step as skipped.
+ */
+export const SMOKE_TEMPLATE_VERSION = 4;
 
 /**
  * The file every repository created from the template carries (S-L5). Provisioning adopts an existing repository only

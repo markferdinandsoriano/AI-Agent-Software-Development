@@ -1,7 +1,7 @@
 import { chmod, mkdir, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { git, gitText, SHA_PATTERN } from './git.ts';
-import { type CommitStatusState, type GitProvider, GitProviderError, type RepositoryInfo } from './provider.ts';
+import { type CommitStatusState, type GitProvider, GitProviderError, RELEASE_TAG_PATTERN, type RepositoryInfo } from './provider.ts';
 import { createTemplateCommit, TEMPLATE_MARKER_PATH, templateDir as defaultTemplateDir } from './template.ts';
 import type { GitWorkspace } from './workspace.ts';
 
@@ -9,15 +9,22 @@ const PROJECT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 
 /**
  * Refuses every push that would change the default branch (REQ-16): main moves only through the orchestrator's merge,
- * a compare-and-swap `update-ref` on the bare repository that does not run hooks.
+ * a compare-and-swap `update-ref` on the bare repository that does not run hooks. Phase 6 (REQ-27): pushes to
+ * `refs/tags/*` are refused too; release tags are written create-only by the orchestrator.
  */
 export const PRE_RECEIVE_HOOK = `#!/bin/sh
-# AI Company: changes reach main only through a merged pull request.
+# AI Company: changes reach main only through a merged pull request; release tags only through the orchestrator.
 while read -r old new ref; do
   if [ "$ref" = "refs/heads/main" ]; then
     echo "Direct pushes to main are refused; changes reach main only through a merged pull request." >&2
     exit 1
   fi
+  case "$ref" in
+    refs/tags/*)
+      echo "Pushes to tags are refused; release tags are created by AI Company only." >&2
+      exit 1
+      ;;
+  esac
 done
 exit 0
 `;
@@ -125,5 +132,33 @@ export class LocalGitProvider implements GitProvider {
 
   async deleteBranch(input: { name: string; branch: string; workspace: GitWorkspace }): Promise<void> {
     await input.workspace.deleteRemoteBranch(input.branch);
+  }
+
+  /** Create-only: `update-ref refs/tags/<tag> <sha> <zero>` fails when the tag exists; then its sha decides (A-39). */
+  async createTag(input: { name: string; tag: string; sha: string }): Promise<{ created: boolean }> {
+    if (!RELEASE_TAG_PATTERN.test(input.tag) || !SHA_PATTERN.test(input.sha)) throw new Error('Invalid tag or commit.');
+    const bare = this.repositoryPath(input.name);
+    const ref = `refs/tags/${input.tag}`;
+    try {
+      await git(['update-ref', '-m', `release tag ${input.tag}`, ref, input.sha, '0'.repeat(40)], { gitDir: bare });
+      return { created: true };
+    } catch {
+      const existing = await this.tagSha(input.name, input.tag);
+      if (existing === input.sha) return { created: false };
+      if (existing) throw new GitProviderError('provider_refused', `The tag ${input.tag} already exists at another commit.`, false, null, 'tag_conflict');
+      throw new GitProviderError('provider_unavailable', `The tag ${input.tag} could not be created.`, true);
+    }
+  }
+
+  /** The commit a tag points at (null when absent). */
+  async tagSha(name: string, tag: string): Promise<string | null> {
+    if (!RELEASE_TAG_PATTERN.test(tag)) throw new Error('Invalid tag.');
+    const sha = await gitText(['rev-parse', '--verify', '--quiet', `refs/tags/${tag}^{commit}`], { gitDir: this.repositoryPath(name) }).catch(() => '');
+    return SHA_PATTERN.test(sha) ? sha : null;
+  }
+
+  /** The local provider has no release pages: the tag and the platform's records are the release. */
+  async publishRelease(): Promise<{ created: boolean; externalUrl: string | null }> {
+    return { created: false, externalUrl: null };
   }
 }

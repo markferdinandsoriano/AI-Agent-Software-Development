@@ -154,6 +154,9 @@ const DEFECT_SOURCE: Record<DefectSource, string> = {
   qa_review: 'QA review',
   secrets: 'Secret scan',
   audit: 'Dependency audit',
+  release_security_review: 'Release security review',
+  release_qa_verification: 'Release QA verification',
+  smoke: 'Smoke test',
 };
 export const defectSourceWord = (source: string): string => lookup(DEFECT_SOURCE, source) ?? source;
 

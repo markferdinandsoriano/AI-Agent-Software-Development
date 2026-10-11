@@ -13,6 +13,12 @@ export type GitProviderFailure =
   /** A same-named repository exists without the template marker (S-L5): never adopted. */
   | 'repository_not_adopted';
 
+/**
+ * A finer reason inside a failure, for callers that must tell refusals apart (the run's `failureDetail` stays the
+ * failure). `tag_conflict`: createTag found the tag already at another commit (a `provider_refused`, not retryable).
+ */
+export type GitProviderFailureReason = 'tag_conflict';
+
 export class GitProviderError extends Error {
   constructor(
     readonly failure: GitProviderFailure,
@@ -20,6 +26,8 @@ export class GitProviderError extends Error {
     readonly retryable: boolean,
     /** Seconds the provider asked us to wait (rate limits). */
     readonly retryAfterSeconds: number | null = null,
+    /** Set only where a caller must distinguish this refusal from others (a token refusal has none). */
+    readonly reason: GitProviderFailureReason | null = null,
   ) {
     super(message);
     this.name = 'GitProviderError';
@@ -83,4 +91,19 @@ export interface GitProvider {
   closePullRequest(input: { name: string; number: number }): Promise<void>;
   /** Deletes a merged task branch (best effort; P7). Local: a ref delete push; GitHub: the refs API. */
   deleteBranch(input: { name: string; branch: string; workspace: GitWorkspace }): Promise<void>;
+  /**
+   * Phase 6 (REQ-27, A-39): creates the lightweight tag `tag` at `sha`, create-only. An existing tag at the same sha is
+   * reused (`created: false`); at another sha it is a `provider_refused` error (not retryable) with `reason:
+   * 'tag_conflict'`; any other refusal (a token refused) has no reason. Local: `update-ref` with the zero old value in the
+   * bare repository (pushes to refs/tags are refused by the hook); GitHub: the refs API.
+   */
+  createTag(input: { name: string; tag: string; sha: string; signal?: AbortSignal }): Promise<{ created: boolean }>;
+  /**
+   * Phase 6 (REQ-70, REQ-71): the GitHub release of a final tag, whose body is the changelog only (escaped). Idempotent:
+   * an existing release of the tag is reused. Local: nothing (`created: false`, no URL).
+   */
+  publishRelease(input: { name: string; tag: string; title: string; body: string; signal?: AbortSignal }): Promise<{ created: boolean; externalUrl: string | null }>;
 }
+
+/** A release tag: `v<semver>` or `v<semver>-rc.<n>` (Phase 6). */
+export const RELEASE_TAG_PATTERN = /^v(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})(-rc\.[1-9][0-9]{0,3})?$/;

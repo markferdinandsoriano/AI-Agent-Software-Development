@@ -13,3 +13,6 @@ export const E2E_ARTIFACT_STORE_DIR = fileURLToPath(new URL('../../../.data/arti
  */
 export const E2E_GIT_REPOS_DIR = fileURLToPath(new URL('../../../.data/repos-e2e', import.meta.url));
 export const E2E_WORKSPACE_DIR = fileURLToPath(new URL('../../../.data/workspaces-e2e', import.meta.url));
+
+/** Phase 6: the environment edges' run files of the fake deployment driver, wiped like the other e2e directories. */
+export const E2E_ENV_DIR = fileURLToPath(new URL('../../../.data/environments-e2e', import.meta.url));

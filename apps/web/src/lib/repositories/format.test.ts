@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CHECK_STEPS, GUARDRAIL_LIMITS, type CheckRun, type CheckSummary } from '@aico/shared';
+import { PULL_REQUEST_CHECK_STEPS, GUARDRAIL_LIMITS, type CheckRun, type CheckSummary } from '@aico/shared';
 import {
   checkExplanation,
   checkGroupQualifier,
@@ -281,7 +281,7 @@ describe('Phase 5 vocabulary (ux §1.1, §1.3, §1.9, §3.5)', () => {
   });
 
   it('lists the steps after a stopped one over the Phase 5 step list', () => {
-    expect(notRunLine([check({ step: 'install' }), check({ step: 'build', status: 'failed' })], CHECK_STEPS)).toBe(
+    expect(notRunLine([check({ step: 'install' }), check({ step: 'build', status: 'failed' })], PULL_REQUEST_CHECK_STEPS)).toBe(
       'Lint, test, dependency audit and secret scan didn’t run because build failed.',
     );
   });

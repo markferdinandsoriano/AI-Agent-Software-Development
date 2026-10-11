@@ -9,6 +9,7 @@ import { RunStatusBadge, TestTransportBadge } from '@/components/projects/status
 import { formatDateTime } from '@/lib/format';
 import { failureExplanation, formatDuration, formatTokens, formatUsd, needsInputExplanation, taskAnchorId } from '@/lib/projects/format';
 import { roundWord, runPurposeWord } from '@/lib/quality/format';
+import { isReleaseReviewPurpose, isReleaseRun, releaseRunLabel } from '@/lib/runs/release';
 import { describeRunEvent } from '@/lib/runs/format';
 
 const COLUMNS = 8;
@@ -126,13 +127,23 @@ export function RecentRuns({ runs, manage = false }: { runs: ActivityRun[]; mana
       <TableBody>
         {runs.map((run) => {
           const isOpen = open.has(run.id);
-          const explanation = failureExplanation(run, { role: run.agent.role, purpose: run.purpose }) ?? (run.status === 'needs_input' ? needsInputExplanation() : null);
+          const explanation =
+            failureExplanation(run, { role: run.agent.role, purpose: run.purpose, manage }) ??
+            (run.status === 'needs_input'
+              ? isReleaseRun(run)
+                ? 'The release is verified and waits for a production decision. It made no model call.'
+                : needsInputExplanation()
+              : null);
+          const releaseLabel = releaseRunLabel(run);
+          const releaseRun = isReleaseRun(run);
           const purpose = runPurposeWord(run.purpose);
           const parent = run.parentRunId ? byId.get(run.parentRunId) : undefined;
           const duration = formatDuration(run);
           const started = run.startedAt ? formatDateTime(run.startedAt) : null;
           const Chevron = isOpen ? ChevronDown : ChevronRight;
-          const tokens = `${formatTokens(run.inputTokens)} in / ${formatTokens(run.outputTokens)} out`;
+          // A release run makes no model call (§13.1): "No model call" instead of zeros.
+          const noCall = releaseRun && run.inputTokens === 0 && run.outputTokens === 0;
+          const tokens = noCall ? 'No model call' : `${formatTokens(run.inputTokens)} in / ${formatTokens(run.outputTokens)} out`;
           return (
             <Fragment key={run.id}>
               <TableRow className={explanation || isOpen ? 'border-b-0' : undefined}>
@@ -149,7 +160,9 @@ export function RecentRuns({ runs, manage = false }: { runs: ActivityRun[]; mana
                     <Chevron aria-hidden="true" className="size-4 shrink-0" />
                     {run.startedAt ? <time dateTime={run.startedAt}>{started}</time> : 'Not started'}
                   </button>
-                  {purpose ? (
+                  {releaseLabel ? (
+                    <span className="block text-xs text-muted-foreground">{releaseLabel}</span>
+                  ) : purpose ? (
                     <span className="block text-xs text-muted-foreground">
                       {purpose} · {roundWord(run.round)}
                     </span>
@@ -165,7 +178,16 @@ export function RecentRuns({ runs, manage = false }: { runs: ActivityRun[]; mana
                     {run.taskTitle}
                   </Link>
                   <span className="block text-xs text-muted-foreground [overflow-wrap:anywhere]">{run.projectName}</span>
-                  {purpose && run.parentRunId ? (
+                  {isReleaseReviewPurpose(run.purpose) && run.parentRunId ? (
+                    <span className="block text-xs text-muted-foreground">
+                      Reviewing the release{' '}
+                      {parent ? (
+                        <a href={`#run-${parent.id}-toggle`} className="inline-block py-0.5 underline underline-offset-4">
+                          (the release run)
+                        </a>
+                      ) : null}
+                    </span>
+                  ) : purpose && run.parentRunId ? (
                     <span className="block text-xs text-muted-foreground">
                       Reviewing{' '}
                       {parent ? (
@@ -189,7 +211,7 @@ export function RecentRuns({ runs, manage = false }: { runs: ActivityRun[]; mana
                 <TableCell className={`${WIDE} whitespace-nowrap tabular-nums`}>{tokens}</TableCell>
                 <TableCell className="text-right tabular-nums">
                   <span className="inline-flex flex-wrap items-center justify-end gap-1.5">
-                    <span>{formatUsd(run.costUsd)}</span>
+                    <span>{noCall ? 'No model call' : formatUsd(run.costUsd)}</span>
                     {run.transport === 'fake' ? <TestTransportBadge /> : null}
                   </span>
                   <span className="block text-xs text-muted-foreground sm:hidden">{tokens}</span>
@@ -202,7 +224,7 @@ export function RecentRuns({ runs, manage = false }: { runs: ActivityRun[]; mana
                     {run.status === 'needs_input' ? (
                       <>
                         {' '}
-                        <Link href={run.qualityGateApprovalId ? `/approvals#approval-${run.qualityGateApprovalId}` : '/approvals'} className={LINK}>
+                        <Link href={run.qualityGateApprovalId ? `/approvals#approval-${run.qualityGateApprovalId}` : releaseRun ? `/projects/${run.projectId}#${taskAnchorId(run.taskId)}` : '/approvals'} className={LINK}>
                           {manage ? 'Review the decision' : 'View the decision'}
                         </Link>
                       </>

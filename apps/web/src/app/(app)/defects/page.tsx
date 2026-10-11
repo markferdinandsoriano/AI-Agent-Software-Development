@@ -42,10 +42,10 @@ export default async function DefectsPage({ searchParams }: Props) {
     );
   }
   const { items, counts, nextCursor } = page.data;
-  const filtered = Boolean(filters.projectId || filters.status || filters.severity || filters.source || filters.pullRequestId || filters.taskId);
+  const filtered = Boolean(filters.projectId || filters.status || filters.severity || filters.source || filters.pullRequestId || filters.taskId || filters.releaseId);
   const snapshot = { newest: !filters.cursor, items: items.map((item) => ({ id: item.id, status: item.status })) };
   const reset = {
-    resetKey: [filters.projectId, filters.status, filters.severity, filters.source, filters.pullRequestId, filters.taskId].map((v) => v ?? '').join('|'),
+    resetKey: [filters.projectId, filters.status, filters.severity, filters.source, filters.pullRequestId, filters.taskId, filters.releaseId].map((v) => v ?? '').join('|'),
     resetMessage: items.length === 0 ? 'No defects match these filters.' : pageCountSentence(items.length, nextCursor !== null, 'defect', 'defects'),
   };
   const live = <LiveRegion scope="defects" filters={liveFilters} snapshot={snapshot} {...reset} />;
@@ -69,7 +69,11 @@ export default async function DefectsPage({ searchParams }: Props) {
     projectOptions.unshift({ id: filters.projectId, label: items[0]?.project.name ?? 'Selected project' });
   }
   const first = items[0];
-  const context = filters.pullRequestId
+  const context = filters.releaseId
+    ? first?.release && first.release.id === filters.releaseId
+      ? `Showing defects of release ${first.release.tag}`
+      : 'Showing defects of one release'
+    : filters.pullRequestId
     ? first?.pullRequest && first.pullRequest.id === filters.pullRequestId
       ? `Showing defects of pull request #${first.pullRequest.number}`
       : 'Showing defects of one pull request'

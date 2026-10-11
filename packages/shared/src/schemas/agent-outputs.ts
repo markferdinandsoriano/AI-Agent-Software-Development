@@ -3,6 +3,7 @@ import { AGENT_ROLES, type AgentRole } from '../agents.ts';
 import {
   type ArtifactKind,
   GATE_STATUSES,
+  isTestPath,
   PLANNING_ROLES,
   QUALITY_GATES,
   ROLE_ARTIFACT_KINDS,
@@ -513,6 +514,94 @@ export const qaReviewOutputSchema = z
   });
 export type QaReviewOutput = z.infer<typeof qaReviewOutputSchema>;
 
+// ---- Phase 6 release reviews (ADR 0016): no verdict field; the orchestrator decides. ----
+
+/** Security release review categories: the Phase 5 ones plus `release_configuration` (environment, headers, health). */
+export const RELEASE_SECURITY_FINDING_CATEGORIES = [...SECURITY_FINDING_CATEGORIES, 'release_configuration'] as const;
+export const RELEASE_QA_FINDING_CATEGORIES = ['missing_verification', 'failing_behaviour', 'regression_risk', 'smoke_gap', 'other'] as const;
+export const RELEASE_CRITERION_STATUSES = ['verified', 'partially_verified', 'not_verified', 'not_testable'] as const;
+export const RELEASE_EVIDENCE_KINDS = ['smoke_test', 'unit_test', 'test_case', 'code'] as const;
+export const MAX_RELEASE_CRITERIA = 150;
+export const MAX_RESIDUAL_RISKS = 10;
+
+/** A release's repository-wide security readiness review (`security.release_review` v1). Model text: render as text. */
+export const securityReleaseReviewOutputSchema = z
+  .strictObject({
+    summary: text(500),
+    scope: z.array(text(500)).max(20),
+    findings: z
+      .array(
+        z.strictObject({
+          id: z.string().regex(/^RS-[1-9][0-9]{0,2}$/),
+          severity: z.enum(SEVERITIES),
+          category: z.enum(RELEASE_SECURITY_FINDING_CATEGORIES),
+          cwe: z.string().regex(CWE_PATTERN).optional(),
+          path: repoPathSchema,
+          line: z.number().int().min(1).optional(),
+          endLine: z.number().int().min(1).optional(),
+          title: text(200),
+          description: text(2000),
+          recommendation: text(2000),
+        }),
+      )
+      .max(MAX_REVIEW_FINDINGS),
+    previousDefects: previousDefectsSchema,
+    residualRisks: z.array(text(300)).max(MAX_RESIDUAL_RISKS),
+  })
+  .superRefine((value, ctx) => {
+    reportDuplicateIds(
+      ctx,
+      value.findings.map((f, i) => ({ id: f.id, path: ['findings', i, 'id'] })),
+    );
+  });
+export type SecurityReleaseReviewOutput = z.infer<typeof securityReleaseReviewOutputSchema>;
+
+/**
+ * A release's QA verification (`qa.release_verification` v1): one entry per `must` requirement and story with evidence,
+ * and findings. A `must` id left `not_verified` becomes a synthesized `high` `missing_verification` finding (REQ-59).
+ */
+export const qaReleaseVerificationOutputSchema = z
+  .strictObject({
+    summary: text(500),
+    criteria: z
+      .array(
+        z.strictObject({
+          traceId: z.string().regex(STABLE_ID_PATTERNS.traceRef),
+          status: z.enum(RELEASE_CRITERION_STATUSES),
+          evidence: z.array(z.strictObject({ kind: z.enum(RELEASE_EVIDENCE_KINDS), ref: text(500) })).max(10),
+          notes: z.string().max(2000).refine(hasNoNullCharacters, { message: NULL_CHARACTER_MESSAGE }),
+        }),
+      )
+      .max(MAX_RELEASE_CRITERIA),
+    findings: z
+      .array(
+        z.strictObject({
+          id: z.string().regex(/^RQ-[1-9][0-9]{0,2}$/),
+          severity: z.enum(SEVERITIES),
+          category: z.enum(RELEASE_QA_FINDING_CATEGORIES),
+          path: repoPathSchema.optional(),
+          line: z.number().int().min(1).optional(),
+          title: text(200),
+          description: text(2000),
+          recommendation: text(2000),
+        }),
+      )
+      .max(MAX_REVIEW_FINDINGS),
+    previousDefects: previousDefectsSchema,
+  })
+  .superRefine((value, ctx) => {
+    reportDuplicateIds(
+      ctx,
+      value.findings.map((f, i) => ({ id: f.id, path: ['findings', i, 'id'] })),
+    );
+  });
+export type QaReleaseVerificationOutput = z.infer<typeof qaReleaseVerificationOutputSchema>;
+
+/** The title of the synthesized finding for a `must` id left `not_verified` (REQ-59). */
+export function missingVerificationTitle(traceId: string): string {
+  return `${traceId} is not verified`;
+}
+
 /** What the orchestrator adds to an accepted code change when it stores it as a `code_change` artifact. */
 export const codeChangeDeliverySchema = z.strictObject({
   pullRequestNumber: z.number().int().positive(),
@@ -566,6 +655,9 @@ export const AGENT_OUTPUT_SCHEMAS = {
   'security.review': { version: 1, schema: securityReviewOutputSchema, maxBytes: MAX_REVIEW_OUTPUT_BYTES },
   'qa.review': { version: 1, schema: qaReviewOutputSchema, maxBytes: MAX_REVIEW_OUTPUT_BYTES },
   'engineer.remediation': { version: 1, schema: engineerRemediationOutputSchema, maxBytes: MAX_AGENT_OUTPUT_BYTES },
+  /** Phase 6 (ADR 0016). */
+  'security.release_review': { version: 1, schema: securityReleaseReviewOutputSchema, maxBytes: MAX_REVIEW_OUTPUT_BYTES },
+  'qa.release_verification': { version: 1, schema: qaReleaseVerificationOutputSchema, maxBytes: MAX_REVIEW_OUTPUT_BYTES },
 } as const;
 export type AgentOutputSchemaId = keyof typeof AGENT_OUTPUT_SCHEMAS;
 export const AGENT_OUTPUT_SCHEMA_IDS = Object.keys(AGENT_OUTPUT_SCHEMAS) as [AgentOutputSchemaId, ...AgentOutputSchemaId[]];
@@ -607,6 +699,8 @@ export function artifactKindForSchema(id: AgentOutputSchemaId): ArtifactKind | n
     case 'security.review':
     case 'qa.review':
     case 'engineer.remediation':
+    case 'security.release_review':
+    case 'qa.release_verification':
       return null;
   }
 }
@@ -634,7 +728,9 @@ export type ParsedAgentOutput =
   | { schemaId: 'qa.test_plan'; version: 1; data: QaTestPlanOutput }
   | { schemaId: 'security.review'; version: 1; data: SecurityReviewOutput }
   | { schemaId: 'qa.review'; version: 1; data: QaReviewOutput }
-  | { schemaId: 'engineer.remediation'; version: 1; data: EngineerRemediationOutput };
+  | { schemaId: 'engineer.remediation'; version: 1; data: EngineerRemediationOutput }
+  | { schemaId: 'security.release_review'; version: 1; data: SecurityReleaseReviewOutput }
+  | { schemaId: 'qa.release_verification'; version: 1; data: QaReleaseVerificationOutput };
 
 /**
  * Parses a stored output: the current version first, then (for requirements) the legacy v1 shape that Phase 2 runs
@@ -687,6 +783,14 @@ export function parseAgentOutput(schemaId: string, output: unknown): ParsedAgent
     }
     case 'engineer.remediation': {
       const parsed = engineerRemediationOutputSchema.safeParse(output);
+      return parsed.success ? { schemaId, version: 1, data: parsed.data } : null;
+    }
+    case 'security.release_review': {
+      const parsed = securityReleaseReviewOutputSchema.safeParse(output);
+      return parsed.success ? { schemaId, version: 1, data: parsed.data } : null;
+    }
+    case 'qa.release_verification': {
+      const parsed = qaReleaseVerificationOutputSchema.safeParse(output);
       return parsed.success ? { schemaId, version: 1, data: parsed.data } : null;
     }
     default:
@@ -767,6 +871,24 @@ export interface OutputAcceptanceContext {
   remediationDefectIds?: readonly string[];
   /** `security.review` and `qa.review`: what the references are checked against (fail closed when absent, REQ-39). */
   review?: ReviewReferenceContext;
+  /** Phase 6 release reviews: what their references are checked against (fail closed when absent, REQ-54). */
+  releaseReview?: ReleaseReviewReferenceContext;
+}
+
+/** The facts a release review's references are checked against (REQ-54). */
+export interface ReleaseReviewReferenceContext {
+  /** Tracked files of the release commit: path → line count. */
+  trackedFiles: ReadonlyMap<string, number>;
+  /** Every requirement and story id given to the reviewer (US, FR, NFR, ST). */
+  traceIds: readonly string[];
+  /** QA: the `must` ids; `criteria` lists each exactly once. */
+  mustIds: readonly string[];
+  /** QA: the names of the parsed smoke tests (`smoke_test` evidence refs). */
+  smokeTests: readonly string[];
+  /** QA: the test plan's case ids (`test_case` evidence refs). */
+  testCaseIds: readonly string[];
+  /** Open release defects of the reviewer's source sent in the prompt: `previousDefects` lists each exactly once. */
+  openDefectIds: readonly string[];
 }
 
 /** The facts a review's references are checked against (REQ-39). */
@@ -878,7 +1000,7 @@ export function findOutputAcceptanceIssues(schemaId: AgentOutputSchemaId, output
     case 'engineer.remediation': {
       const sent = context.remediationDefectIds;
       if (!sent) return ['(root): The defects this output must address were not supplied, so it cannot be checked.'];
-      return exactlyOnceIssues('addressed', (output as EngineerRemediationOutput).addressed.map((a) => a.defectId), sent, 'defect');
+      return exactlyOnceIssues('addressed', (output as EngineerRemediationOutput).addressed.map((a) => a.defectId), sent, 'defect', 'defects');
     }
     case 'qa.test_plan': {
       if (!context.referenceIds || !context.taskKeys) return [MISSING_REFERENCE_CONTEXT];
@@ -901,16 +1023,85 @@ export function findOutputAcceptanceIssues(schemaId: AgentOutputSchemaId, output
       if (!context.review) return [MISSING_REFERENCE_CONTEXT];
       return reviewReferenceIssues(schemaId, output as SecurityReviewOutput | QaReviewOutput, context.review);
     }
+    case 'security.release_review':
+    case 'qa.release_verification': {
+      if (!context.releaseReview) return [MISSING_REFERENCE_CONTEXT];
+      return releaseReviewReferenceIssues(schemaId, output as SecurityReleaseReviewOutput | QaReleaseVerificationOutput, context.releaseReview);
+    }
   }
 }
 
+/** Fail-closed reference checks of a release review (REQ-54): paths, lines, trace ids, evidence and earlier defects. */
+function releaseReviewReferenceIssues(
+  schemaId: 'security.release_review' | 'qa.release_verification',
+  output: SecurityReleaseReviewOutput | QaReleaseVerificationOutput,
+  ctx: ReleaseReviewReferenceContext,
+): string[] {
+  const issues: string[] = [];
+  const checkLocation = (where: string, path: string | undefined, line: number | undefined, endLine?: number) => {
+    if (path === undefined) return;
+    const lines = ctx.trackedFiles.get(path);
+    if (lines === undefined) {
+      issues.push(`${where}.path: "${path}" is not a tracked file of the release commit.`);
+      return;
+    }
+    if (line !== undefined && line > lines) issues.push(`${where}.line: Line ${line} is past the end of "${path}" (${lines} lines).`);
+    if (endLine !== undefined && (line === undefined || endLine < line || endLine > lines)) {
+      issues.push(`${where}.endLine: endLine must be at least line and at most ${lines} for "${path}".`);
+    }
+  };
+  if (schemaId === 'security.release_review') {
+    (output as SecurityReleaseReviewOutput).findings.forEach((f, i) => checkLocation(`findings.${i}`, f.path, f.line, f.endLine));
+  } else {
+    const qa = output as QaReleaseVerificationOutput;
+    qa.findings.forEach((f, i) => checkLocation(`findings.${i}`, f.path, f.line));
+    const known = new Set(ctx.traceIds);
+    const smoke = new Set(ctx.smokeTests);
+    const cases = new Set(ctx.testCaseIds);
+    const seen = new Set<string>();
+    qa.criteria.forEach((criterion, i) => {
+      if (!known.has(criterion.traceId)) {
+        issues.push(`criteria.${i}.traceId: Unknown id "${criterion.traceId}" (not among the requirement and story ids sent to you; ${validIdsHint(ctx.traceIds)}).`);
+      }
+      else if (seen.has(criterion.traceId)) issues.push(`criteria.${i}.traceId: "${criterion.traceId}" is listed more than once.`);
+      seen.add(criterion.traceId);
+      if (criterion.status === 'not_testable' && criterion.notes.trim() === '') issues.push(`criteria.${i}.notes: Explain why "${criterion.traceId}" is not testable.`);
+      criterion.evidence.forEach((evidence, j) => {
+        const where = `criteria.${i}.evidence.${j}.ref`;
+        if (evidence.kind === 'smoke_test' && !smoke.has(evidence.ref)) {
+          issues.push(`${where}: Unknown smoke test "${evidence.ref}" (not among the parsed smoke results; ${validIdsHint(ctx.smokeTests)}).`);
+        }
+        if (evidence.kind === 'test_case' && !cases.has(evidence.ref)) issues.push(`${where}: Unknown test case "${evidence.ref}" (not in the test plan; ${validIdsHint(ctx.testCaseIds)}).`);
+        if (evidence.kind === 'unit_test' && !(ctx.trackedFiles.has(evidence.ref) && isTestPath(evidence.ref))) {
+          issues.push(`${where}: "${evidence.ref}" is not a tracked test file of the release commit.`);
+        }
+        if (evidence.kind === 'code' && !ctx.trackedFiles.has(evidence.ref)) issues.push(`${where}: "${evidence.ref}" is not a tracked file of the release commit.`);
+      });
+    });
+    for (const id of ctx.mustIds) if (!seen.has(id)) issues.push(`criteria: The must id "${id}" is missing; list every must requirement and story exactly once.`);
+  }
+  issues.push(...exactlyOnceIssues('previousDefects', output.previousDefects.map((d) => d.defectId), ctx.openDefectIds, 'defect', 'defects'));
+  return issues;
+}
+
+/** How many valid ids an "Unknown … id" issue lists before it elides the rest, so a large set cannot blow up the correction prompt. */
+const VALID_IDS_HINT_LIMIT = 20;
+
+/** The valid ids an "Unknown … id" issue names, so a correction can pick one instead of guessing again (REQ-39 stays fail-closed). */
+function validIdsHint(valid: readonly string[]): string {
+  const ids = [...new Set(valid)];
+  if (ids.length === 0) return 'none were sent to you';
+  const shown = ids.slice(0, VALID_IDS_HINT_LIMIT).map((id) => JSON.stringify(id));
+  return `use one of: ${shown.join(', ')}${ids.length > VALID_IDS_HINT_LIMIT ? `, … (${ids.length - VALID_IDS_HINT_LIMIT} more)` : ''}`;
+}
+
 /** Issues when `listed` does not name every id of `expected` exactly once, or names another one. */
-function exactlyOnceIssues(path: string, listed: readonly string[], expected: readonly string[], noun: string): string[] {
+function exactlyOnceIssues(path: string, listed: readonly string[], expected: readonly string[], noun: string, pluralNoun: string): string[] {
   const issues: string[] = [];
   const wanted = new Set(expected);
   const seen = new Set<string>();
   for (const id of listed) {
-    if (!wanted.has(id)) issues.push(`${path}: Unknown ${noun} id "${id}" (not among the ${noun}s sent to you).`);
+    if (!wanted.has(id)) issues.push(`${path}: Unknown ${noun} id "${id}" (not among the ${pluralNoun} sent to you; ${validIdsHint(expected)}).`);
     else if (seen.has(id)) issues.push(`${path}: The ${noun} "${id}" is listed more than once.`);
     seen.add(id);
   }
@@ -939,17 +1130,17 @@ function reviewReferenceIssues(schemaId: 'security.review' | 'qa.review', output
     const qa = output as QaReviewOutput;
     qa.findings.forEach((finding, i) => checkLocation(`findings.${i}`, finding.path, finding.line));
     const expected = Array.from({ length: ctx.criteriaCount }, (_, i) => String(i + 1));
-    issues.push(...exactlyOnceIssues('criteria', qa.criteria.map((c) => String(c.index)), expected, 'acceptance criterion'));
+    issues.push(...exactlyOnceIssues('criteria', qa.criteria.map((c) => String(c.index)), expected, 'acceptance criterion', 'acceptance criteria'));
     const cases = new Set(ctx.testCaseIds);
     qa.criteria.forEach((criterion, i) => {
       if (criterion.status === 'not_testable' && criterion.notes.trim() === '') issues.push(`criteria.${i}.notes: Explain why the criterion is not testable.`);
-      for (const id of criterion.testCaseIds) if (!cases.has(id)) issues.push(`criteria.${i}.testCaseIds: Unknown test case "${id}" (not among this task's test cases).`);
+      for (const id of criterion.testCaseIds) if (!cases.has(id)) issues.push(`criteria.${i}.testCaseIds: Unknown test case "${id}" (not among this task's test cases; ${validIdsHint(ctx.testCaseIds)}).`);
       criterion.tests.forEach((test, j) => {
         if (!ctx.trackedFiles.has(test.path)) issues.push(`criteria.${i}.tests.${j}.path: "${test.path}" is not a tracked file of the reviewed commit.`);
       });
     });
   }
-  issues.push(...exactlyOnceIssues('previousDefects', output.previousDefects.map((d) => d.defectId), ctx.openDefectIds, 'defect'));
+  issues.push(...exactlyOnceIssues('previousDefects', output.previousDefects.map((d) => d.defectId), ctx.openDefectIds, 'defect', 'defects'));
   if (ctx.openDefectIdentities && ctx.openDefectIdentities.size > 0) {
     // CR-1: what this review reports, by identity (its findings, and QA's not_covered criteria as missing-test findings).
     const reported = new Map<string, string>();

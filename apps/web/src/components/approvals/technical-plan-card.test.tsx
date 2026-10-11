@@ -13,6 +13,7 @@ const task = (key: string, role: TechnicalPlanTask['role'], overrides: Partial<T
   taskId: id(),
   key,
   title: `Task ${key}`,
+  kind: role === 'ENGINEERING_LEAD' ? 'release' : 'work',
   role,
   objective: `Objective ${key}`,
   acceptanceCriteria: [`Criterion ${key}`],

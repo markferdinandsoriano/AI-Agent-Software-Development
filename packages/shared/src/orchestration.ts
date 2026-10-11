@@ -142,6 +142,17 @@ export const AGENT_EVENT_TYPES = [
   'defects.recorded',
   'remediation.started',
   'gate.decided',
+  /** Phase 6 release runs (ids, shas, statuses and counts only). */
+  'release.cut',
+  'release.checks_finished',
+  'release.packaged',
+  'deployment.started',
+  'deployment.switched',
+  'deployment.finished',
+  'release.verified',
+  'release.fix_round',
+  'release.released',
+  'release.skipped',
 ] as const;
 export type AgentEventType = (typeof AGENT_EVENT_TYPES)[number];
 
@@ -160,9 +171,10 @@ export type CostSource = (typeof COST_SOURCES)[number];
  * (Phase 5, ADR 0013): a pull request still blocked after its last remediation round waits for an Owner or Admin to
  * accept the remaining blocking defects (merge) or reject (the task fails); its subject is the task.
  */
-export const APPROVAL_KINDS = ['project_plan', 'technical_plan', 'quality_gate'] as const;
+export const APPROVAL_KINDS = ['project_plan', 'technical_plan', 'quality_gate', 'production_release'] as const;
 export type ApprovalKind = (typeof APPROVAL_KINDS)[number];
-export const APPROVAL_SUBJECT_TYPES = ['project', 'task'] as const;
+/** `deployment` (Phase 6): a manual production deploy waiting for its `production_release` approval. */
+export const APPROVAL_SUBJECT_TYPES = ['project', 'task', 'deployment'] as const;
 export type ApprovalSubjectType = (typeof APPROVAL_SUBJECT_TYPES)[number];
 export const APPROVAL_STATUSES = ['pending', 'approved', 'rejected', 'cancelled'] as const;
 export type ApprovalStatus = (typeof APPROVAL_STATUSES)[number];
@@ -284,11 +296,16 @@ export const PULL_REQUEST_CLOSED_REASONS = ['conflict', 'checks_failed', 'cancel
 export type PullRequestClosedReason = (typeof PULL_REQUEST_CLOSED_REASONS)[number];
 
 /**
- * Check steps of a pull request, in the gate order (Phase 5, ADR 0012): the sandbox steps (install has registry
- * network; build, lint and test never do), then the dependency audit and the secret scan (orchestrator-run).
+ * Every check step, in gate order: the sandbox steps (install has registry network; build, lint and test never do), the
+ * dependency audit and the secret scan (orchestrator-run, Phase 5, ADR 0012), and from Phase 6 the release image
+ * (`package`) and the staging smoke tests (`smoke`), which only release check runs have.
  */
-export const CHECK_STEPS = ['install', 'build', 'lint', 'test', 'audit', 'secrets'] as const;
+export const CHECK_STEPS = ['install', 'build', 'lint', 'test', 'audit', 'secrets', 'package', 'smoke'] as const;
 export type CheckStep = (typeof CHECK_STEPS)[number];
+/** The steps of a pull request's quality gate (Phase 5): a pull request never has `package` or `smoke` runs. */
+export const PULL_REQUEST_CHECK_STEPS = ['install', 'build', 'lint', 'test', 'audit', 'secrets'] as const satisfies readonly CheckStep[];
+/** The steps of a release's checks (Phase 6, REQ-29–REQ-31, REQ-50), in order. */
+export const RELEASE_CHECK_STEPS = ['install', 'build', 'lint', 'test', 'audit', 'package', 'smoke'] as const satisfies readonly CheckStep[];
 /** The steps that run in the sandbox on the workspace, in order (runChecks iterates these, A-2). */
 export const SANDBOX_STEPS = ['install', 'build', 'lint', 'test'] as const;
 export type SandboxCheckStep = (typeof SANDBOX_STEPS)[number];
@@ -305,7 +322,7 @@ export const CHECK_LOG_MAX_BYTES = 256 * 1024;
  * Why a check run was recorded: the first commit, the commit after the corrective call, the head rebased on main,
  * a remediation round's commit (Phase 5), or the head rebased by the run that resumes after an accepted quality gate.
  */
-export const CHECK_RUN_TRIGGERS = ['initial', 'corrected', 'rebased', 'remediation', 'resumed'] as const;
+export const CHECK_RUN_TRIGGERS = ['initial', 'corrected', 'rebased', 'remediation', 'resumed', 'release'] as const;
 export type CheckRunTrigger = (typeof CHECK_RUN_TRIGGERS)[number];
 
 /** Where an open pull request is in its run (written by the worker as it goes). */
@@ -391,6 +408,18 @@ export const RUN_FAILURE_DETAILS = [
   'review_invalid',
   /** Phase 5: an Owner or Admin rejected the pull request's quality gate. */
   'gate_rejected',
+  /** Phase 6: a release check or the package step failed because of the code on main. Retryable by an admin only. */
+  'release_build_failed',
+  /** Phase 6: the staging smoke tests failed with no fix round left. Retryable by an admin. */
+  'verification_failed',
+  /** Phase 6: the production release was rejected. Retryable by an admin. */
+  'release_rejected',
+  /** Phase 6: the production deploy failed and the previous release kept (or got back) production. Retryable. */
+  'production_deploy_failed',
+  /** Phase 6: Podman, the image store, a port or the network failed (not the code). Retryable. */
+  'deploy_infrastructure',
+  /** Phase 6: the release image is no longer in the image store. Not retryable. */
+  'release_image_missing',
 ] as const;
 export type RunFailureDetail = (typeof RUN_FAILURE_DETAILS)[number];
 
@@ -495,7 +524,7 @@ export const DEFAULT_QUALITY_POLICY: QualityPolicy = {
 export const MAX_REMEDIATION_ROUNDS = 3;
 
 /** A nested review run's purpose (ADR 0013); `task` is a top-level run. */
-export const RUN_PURPOSES = ['task', 'security_review', 'qa_review'] as const;
+export const RUN_PURPOSES = ['task', 'security_review', 'qa_review', 'release_security_review', 'release_qa_verification'] as const;
 export type RunPurpose = (typeof RUN_PURPOSES)[number];
 
 export const REVIEW_KINDS = ['security', 'qa'] as const;
@@ -506,7 +535,7 @@ export type ReviewVerdict = (typeof REVIEW_VERDICTS)[number];
 export const REVIEW_SKIP_REASONS = ['docs_only', 'policy_off'] as const;
 export type ReviewSkipReason = (typeof REVIEW_SKIP_REASONS)[number];
 
-export const DEFECT_SOURCES = ['security_review', 'qa_review', 'secrets', 'audit'] as const;
+export const DEFECT_SOURCES = ['security_review', 'qa_review', 'secrets', 'audit', 'release_security_review', 'release_qa_verification', 'smoke'] as const;
 export type DefectSource = (typeof DEFECT_SOURCES)[number];
 /** `open → fixed | accepted | wont_fix | obsolete`, all terminal (REQ-43). */
 export const DEFECT_STATUSES = ['open', 'fixed', 'accepted', 'wont_fix', 'obsolete'] as const;
@@ -558,3 +587,169 @@ export function isTestPath(path: string): boolean {
   if (/\.(test|spec)\.[^/]+$/.test(base)) return true;
   return parts.slice(0, -1).some((part) => part === '__tests__' || part === '__fixtures__' || part === '__mocks__' || part === 'test-utils');
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Phase 6: autonomous delivery (ADRs 0015–0017).
+
+/** `release` (Phase 6, ADR 0016): the one task per project whose run is the release pipeline (no model call of its own). */
+export const TASK_KINDS = ['work', 'release'] as const;
+export type TaskKind = (typeof TASK_KINDS)[number];
+/** The release task's delegation key (`release-2`, … when the plan already uses it). */
+export const RELEASE_TASK_KEY = 'release';
+/** Fix tasks of a release are keyed `release-fix-<round>-<role lowercase>[-n]`. */
+export const RELEASE_FIX_TASK_PREFIX = 'release-fix-';
+
+/**
+ * A release candidate's status (spec "Data model", A-4): `abandoned` (an interrupted attempt the next cut replaced),
+ * `cancelled` (its project was cancelled). Every status but `building`, `verifying` and `verified` is terminal.
+ */
+export const RELEASE_STATUSES = ['building', 'build_failed', 'verifying', 'verification_failed', 'verified', 'released', 'rejected', 'superseded', 'cancelled', 'abandoned'] as const;
+export type ReleaseStatus = (typeof RELEASE_STATUSES)[number];
+export const TERMINAL_RELEASE_STATUSES: readonly ReleaseStatus[] = ['build_failed', 'verification_failed', 'released', 'rejected', 'superseded', 'cancelled', 'abandoned'];
+export function isTerminalReleaseStatus(status: ReleaseStatus): boolean {
+  return TERMINAL_RELEASE_STATUSES.includes(status);
+}
+/** Where a non-terminal release is in its pipeline (`finalizing`: tags and the GitHub release, A-25). */
+export const RELEASE_PHASES = [
+  'checks',
+  'packaging',
+  'deploying_staging',
+  'smoke',
+  'reviewing',
+  'fixing',
+  'awaiting_approval',
+  'waiting_for_window',
+  'waiting_for_capacity',
+  'deploying_production',
+  'finalizing',
+] as const;
+export type ReleasePhase = (typeof RELEASE_PHASES)[number];
+/** The orchestrator's verdict on a verified (or failed) candidate; never the model's. */
+export const RELEASE_VERDICTS = ['passed', 'failed', 'risk'] as const;
+export type ReleaseVerdict = (typeof RELEASE_VERDICTS)[number];
+
+export const ENVIRONMENT_NAMES = ['staging', 'production'] as const;
+export type EnvironmentName = (typeof ENVIRONMENT_NAMES)[number];
+export const ENVIRONMENT_STATUSES = ['empty', 'deploying', 'running', 'stopped', 'failed'] as const;
+export type EnvironmentStatus = (typeof ENVIRONMENT_STATUSES)[number];
+export const ENVIRONMENT_HEALTH = ['unknown', 'healthy', 'unhealthy'] as const;
+export type EnvironmentHealth = (typeof ENVIRONMENT_HEALTH)[number];
+/** What the environment should be doing; `running` ones count toward WORKER_MAX_RUNNING_ENVIRONMENTS (host-wide). */
+export const ENVIRONMENT_DESIRED_STATES = ['running', 'stopped'] as const;
+export type EnvironmentDesiredState = (typeof ENVIRONMENT_DESIRED_STATES)[number];
+/**
+ * S6-3: WORKER_MAX_ENVIRONMENTS_PER_ORG's default, environments one organization may have desired running (never more
+ * than WORKER_MAX_RUNNING_ENVIRONMENTS, the host's limit, which caps it when lower). The API and the worker must match.
+ */
+export const DEFAULT_MAX_ENVIRONMENTS_PER_ORGANIZATION = 3;
+
+/** WORKER_MAX_ENVIRONMENTS_PER_ORG when unset: the default, or the host's limit when that is lower. */
+export function defaultEnvironmentsPerOrganization(maxRunningEnvironments: number): number {
+  return Math.min(DEFAULT_MAX_ENVIRONMENTS_PER_ORGANIZATION, maxRunningEnvironments);
+}
+
+export const DEPLOYMENT_ACTIONS = ['deploy', 'rollback', 'stop', 'start'] as const;
+export type DeploymentAction = (typeof DEPLOYMENT_ACTIONS)[number];
+/** `reconcile`: started by the worker at startup to bring an environment back to its desired state (system actor). */
+export const DEPLOYMENT_TRIGGERS = ['release_pipeline', 'manual', 'reconcile'] as const;
+export type DeploymentTrigger = (typeof DEPLOYMENT_TRIGGERS)[number];
+export const DEPLOYMENT_STATUSES = ['awaiting_approval', 'waiting', 'queued', 'running', 'succeeded', 'failed', 'rolled_back', 'cancelled', 'rejected'] as const;
+export type DeploymentStatus = (typeof DEPLOYMENT_STATUSES)[number];
+export const TERMINAL_DEPLOYMENT_STATUSES: readonly DeploymentStatus[] = ['succeeded', 'failed', 'rolled_back', 'cancelled', 'rejected'];
+/** Requests that wait before the lane takes them (A-10): at most one pending `deploy` per environment. */
+export const PENDING_DEPLOYMENT_STATUSES: readonly DeploymentStatus[] = ['awaiting_approval', 'waiting'];
+export const DEPLOYMENT_PHASES = ['starting', 'health', 'probes', 'smoke', 'switching', 'draining'] as const;
+export type DeploymentPhase = (typeof DEPLOYMENT_PHASES)[number];
+/**
+ * Why a deployment failed: `interrupted` (its worker stopped; recovered by the next lease holder or reconcile),
+ * `health_failed`, `probes_failed`, `smoke_failed` (the new pod was removed, the environment unchanged),
+ * `post_switch_failed` (production switched back, status `rolled_back`), `release_image_missing`,
+ * `deploy_infrastructure` (podman, network or edge), `ports_exhausted`, `capacity` (WORKER_MAX_RUNNING_ENVIRONMENTS).
+ */
+export const DEPLOYMENT_FAILURE_DETAILS = [
+  'interrupted',
+  'health_failed',
+  'probes_failed',
+  'smoke_failed',
+  'post_switch_failed',
+  'release_image_missing',
+  'deploy_infrastructure',
+  'ports_exhausted',
+  'capacity',
+] as const;
+export type DeploymentFailureDetail = (typeof DEPLOYMENT_FAILURE_DETAILS)[number];
+
+export const RELEASE_REVIEW_KINDS = ['security_readiness', 'qa_verification'] as const;
+export type ReleaseReviewKind = (typeof RELEASE_REVIEW_KINDS)[number];
+/** Same vocabulary as pull request reviews: the verdict is the orchestrator's. */
+export const RELEASE_REVIEW_VERDICTS = REVIEW_VERDICTS;
+export type ReleaseReviewVerdict = ReviewVerdict;
+export const RELEASE_REVIEW_SKIP_REASONS = ['policy_off'] as const;
+
+/** Deployment operations run on their own queue and worker lane (ADR 0017). */
+export const DEPLOYMENTS_QUEUE = 'deployments';
+
+/** Production approval modes (ADR 0016); `risk_accepted` is the default. */
+export const PRODUCTION_APPROVAL_MODES = ['always', 'risk_accepted', 'never'] as const;
+export type ProductionApprovalMode = (typeof PRODUCTION_APPROVAL_MODES)[number];
+export const APPROVER_ROLES = ['ADMIN', 'OWNER'] as const;
+export type ApproverRole = (typeof APPROVER_ROLES)[number];
+/** Why a `production_release` approval was asked (REQ-12, section 6 of the Phase 6 analysis). */
+export const PRODUCTION_ASKED_BECAUSE = ['always', 'accepted_risk', 'open_release_defects'] as const;
+export type ProductionAskedBecause = (typeof PRODUCTION_ASKED_BECAUSE)[number];
+export const MAX_FIX_ROUNDS = 2;
+export const MAX_RELEASE_WINDOWS = 14;
+export const WEEKDAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const;
+export type Weekday = (typeof WEEKDAYS)[number];
+
+/** A UTC deploy window: `start` inclusive, `end` exclusive; `end < start` wraps past midnight and `days` name the start day. */
+// Type aliases (not interfaces) so policies are assignable to Prisma JSON inputs.
+export type ReleaseWindow = {
+  days: Weekday[];
+  start: string;
+  end: string;
+};
+
+export type ReleasePolicy = {
+  v: 1;
+  enabled: boolean;
+  productionApproval: ProductionApprovalMode;
+  approverRole: ApproverRole;
+  separationOfDuties: boolean;
+  securityReview: boolean;
+  qaVerification: boolean;
+  maxFixRounds: number;
+  freeze: { active: boolean; reason: string | null };
+  windows: ReleaseWindow[];
+};
+
+export const DEFAULT_RELEASE_POLICY: ReleasePolicy = {
+  v: 1,
+  enabled: true,
+  productionApproval: 'risk_accepted',
+  approverRole: 'ADMIN',
+  separationOfDuties: false,
+  securityReview: true,
+  qaVerification: true,
+  maxFixRounds: 1,
+  freeze: { active: false, reason: null },
+  windows: [],
+};
+
+/** Run caps (ADR 0017): per project (default 2) and per organization (null: the worker's default, ceil(WORKER_CONCURRENCY / 2), S6-3). */
+export const DEFAULT_MAX_CONCURRENT_RUNS_PER_PROJECT = 2;
+export const MAX_RUN_CAP = 8;
+/** Default of WORKER_MAX_RUNNING_ENVIRONMENTS, read by the worker (enforcement) and the API (requests, capacity line). */
+export const DEFAULT_MAX_RUNNING_ENVIRONMENTS = 6;
+/** Release candidate changelogs keep at most this many entries (with the total). */
+export const MAX_CHANGELOG_ENTRIES = 200;
+/** A release cut reads at most this many first-parent commits (the newest); older ones are counted, not read. */
+export const RELEASE_LOG_MAX_COMMITS = 2000;
+/** The production_release payload lists at most this many defects (with the total). */
+export const PRODUCTION_RELEASE_MAX_LISTED_DEFECTS = 100;
+/** A release image larger than this fails the package step (ADR 0015). */
+export const RELEASE_IMAGE_MAX_BYTES = 1024 * 1024 * 1024;
+/** Release reports are capped at 1 MB. */
+export const RELEASE_REPORT_MAX_BYTES = 1024 * 1024;
+/** Deployment logs are capped like check logs. */
+export const DEPLOYMENT_LOG_MAX_BYTES = 256 * 1024;

@@ -2,11 +2,13 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { z } from 'zod';
+import { candidateTag, DEFAULT_RELEASE_POLICY, nextWindowStart } from '@aico/shared';
 import { Alert, Card, CardContent, CardHeader, CardTitle } from '@aico/ui';
 import { TechnicalPlanCard } from '@/components/approvals/technical-plan-card';
 import { HashFocus } from '@/components/artifacts/anchor';
 import { LiveLine } from '@/components/live/live-line';
 import { LiveRegion } from '@/components/live/live-region';
+import { NoReleasePanel, showsNoReleasePanel } from '@/components/projects/no-release-panel';
 import { ProjectControls } from '@/components/projects/project-controls';
 import { ProjectTotals } from '@/components/projects/project-totals';
 import { showsTechnicalPlanCard, StatusBanner } from '@/components/projects/status-banner';
@@ -15,9 +17,12 @@ import { TaskTree } from '@/components/projects/task-tree';
 import { ApiErrorState } from '@/components/states/api-error-state';
 import { PageHeader } from '@/components/states/page-header';
 import { getUsage } from '@/lib/data/live-pages';
+import { getOrganizationSettings } from '@/lib/data/organization';
 import { getProject } from '@/lib/data/projects';
 import { formatDateTime } from '@/lib/format';
-import { canManage, getActiveRole } from '@/lib/permissions';
+import { canManage, getActiveRole, isOwner } from '@/lib/permissions';
+import { formatUtcSlot, opensNow } from '@/lib/releases/windows';
+import { releaseFailureShort } from '@/lib/releases/format';
 import { loadDefects } from '@/lib/data/defects';
 import { outcomeNote } from '@/lib/projects/format';
 import { getMe } from '@/lib/session';
@@ -39,7 +44,7 @@ const characters = new Intl.NumberFormat('en-US');
 export default async function ProjectPage({ params }: Props) {
   const id = z.uuid().safeParse((await params).projectId);
   if (!id.success) notFound();
-  const [me, result] = await Promise.all([getMe(), getProject(id.data)]);
+  const [me, result, settings] = await Promise.all([getMe(), getProject(id.data), getOrganizationSettings()]);
   if (!result.ok) {
     if (result.error.code === 'NOT_FOUND') notFound();
     return (
@@ -52,6 +57,24 @@ export default async function ProjectPage({ params }: Props) {
   const project = result.data;
   const role = getActiveRole(me);
   const manage = role !== undefined && canManage(role);
+  const owner = role !== undefined && isOwner(role);
+  const policy = settings.ok ? settings.data.releasePolicy : DEFAULT_RELEASE_POLICY;
+  // Phase 6 (§11): the release task and its latest candidate drive the release block, the outcome and the cancel copy.
+  const releaseTask = project.tasks.find((task) => task.kind === 'release') ?? null;
+  const release = releaseTask?.release ?? null;
+  const latestReleaseRun = releaseTask
+    ? project.runs.filter((run) => run.taskId === releaseTask.id).sort((a, b) => a.attempt - b.attempt || a.createdAt.localeCompare(b.createdAt)).at(-1)
+    : undefined;
+  const windowStart = nextWindowStart(policy.windows, new Date()).toISOString();
+  const phase = {
+    freezeActive: policy.freeze.active,
+    freezeReason: policy.freeze.reason,
+    nextWindow: opensNow(windowStart) ? null : formatUtcSlot(windowStart),
+    approverRole: policy.approverRole,
+    securityReview: policy.securityReview,
+    qaVerification: policy.qaVerification,
+    maxFixRounds: policy.maxFixRounds,
+  };
   // A completed project names the defects accepted and still open (Phase 5 ux §9.4): one facet read, no rows needed.
   const defects = project.status === 'completed' && project.repositoryId ? await loadDefects({ projectId: project.id }, 1) : null;
   const outcome = outcomeNote(
@@ -59,6 +82,13 @@ export default async function ProjectPage({ params }: Props) {
     project.tasks,
     manage,
     defects?.ok ? { accepted: defects.data.counts.byStatus.accepted, open: defects.data.counts.byStatus.open } : undefined,
+    releaseTask
+      ? {
+          releaseId: release?.releaseId ?? null,
+          finalTag: release?.status === 'released' ? `v${release.version}` : null,
+          failureShort: releaseTask.status === 'failed' ? releaseFailureShort(latestReleaseRun?.failureDetail ?? null) : null,
+        }
+      : undefined,
   );
   const technicalPlan = showsTechnicalPlanCard(project) && project.pendingApproval?.kind === 'technical_plan' ? project.pendingApproval : null;
   // Today's spend for the card's cost note, only when the card shows (2B spend line; never estimated).
@@ -77,6 +107,7 @@ export default async function ProjectPage({ params }: Props) {
       pullRequest: task.latestPullRequest ? { number: task.latestPullRequest.number, status: task.latestPullRequest.status } : null,
       approvalKind: task.approvalKind,
     })),
+    release: release ? { name: project.name, tag: candidateTag(release.version, release.candidate), status: release.status, phase: release.phase } : null,
   };
   const awaiting = project.tasks.some((task) => task.status === 'awaiting_approval' && task.approvalKind !== 'quality_gate');
   const qualityGateTask = project.tasks.find((task) => task.status === 'awaiting_approval' && task.approvalKind === 'quality_gate')?.title ?? null;
@@ -109,6 +140,8 @@ export default async function ProjectPage({ params }: Props) {
               openPullRequests={project.tasks.some((task) => task.latestPullRequest?.status === 'open')}
               qualityGateTask={qualityGateTask}
               github={project.repository?.provider === 'github'}
+              releaseInFlight={release !== null && (release.status === 'building' || release.status === 'verifying' || release.status === 'verified')}
+              productionDecisionTag={releaseTask?.status === 'awaiting_approval' && releaseTask.approvalKind === 'production_release' && release ? candidateTag(release.version, release.candidate) : null}
             />
           ) : null
         }
@@ -134,6 +167,14 @@ export default async function ProjectPage({ params }: Props) {
         {outcome ? (
           <Alert variant={outcome.tone} role="note">
             {outcome.text}
+            {outcome.releaseLink ? (
+              <>
+                {' '}
+                <Link href={`/releases/${outcome.releaseLink.releaseId}`} className="inline-block py-0.5 underline underline-offset-4">
+                  Open {outcome.releaseLink.finalTag}
+                </Link>
+              </>
+            ) : null}
             {outcome.repositoryLink && project.repositoryId ? (
               <>
                 {' '}
@@ -168,6 +209,7 @@ export default async function ProjectPage({ params }: Props) {
             ) : null}
           </Alert>
         ) : null}
+        {showsNoReleasePanel(project) ? <NoReleasePanel project={project} manage={manage} owner={owner} releasesEnabled={policy.enabled} /> : null}
         <ProjectTotals project={project} />
         <Card aria-labelledby="brief-heading">
           <CardHeader>
@@ -186,7 +228,7 @@ export default async function ProjectPage({ params }: Props) {
             <p className="text-xs text-muted-foreground tabular-nums">{characters.format(project.brief.length)} characters</p>
           </CardContent>
         </Card>
-        <TaskTree project={project} manage={manage} />
+        <TaskTree project={project} manage={manage} phase={phase} />
         <Link href="/projects" className="w-fit py-1 text-sm underline underline-offset-4">
           Back to projects
         </Link>
