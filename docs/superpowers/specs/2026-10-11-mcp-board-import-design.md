@@ -285,3 +285,16 @@ Total brief cap 60 KB; above it → 422 `brief_too_large` with the size, so the 
 - A-3: A selection of up to 50 tickets and a 60 KB brief fit the CEO planning step's prompt budget (Phase 3 caps input artifacts; the brief is the project's root input).
 - A-4: Imported projects behave exactly like hand-written ones; the source list is display and provenance only.
 - A-5: The GitHub-connection branch (ADR 0018) is developed in parallel; whichever lands second adopts `@aico/credentials` so the platform has one credential scheme. Flagged to the owner.
+
+## Amendments (2026-10-11, after requirements analysis)
+
+The requirements analysis (`docs/superpowers/analysis/2026-10-11-mcp-board-import-requirements.md`) checked this spec and the plan against the code. **All of its corrections C-1…C-33 (section 15.4) and assumptions A-1…A-16 are accepted and override this spec and the plan where they differ.** The ones that change behaviour:
+
+- Roles are OWNER, ADMIN, VIEWER; "member" above means Viewer (C-1).
+- Brief cap: **20,000 characters**, matching hand-written briefs, with deterministic fair-share clipping of descriptions (C-2, A-3), replacing 60 KB.
+- Error codes map to the existing closed list with `details.reason` (C-3).
+- OAuth callback: `POST /mcp-connections/oauth/callback`, called server-side by the web route handler; the proxy sends an unauthenticated callback to `/mcp?oauth=failed` without forwarding `state`/`code` (C-4, C-5). `authorizeUrl` is returned only to the admin who started sign-in (C-33).
+- Import idempotency key travels in the body; the organization lock is taken before the lookup (C-6, C-7).
+- The integrations lane reaps expired leases and renews leases (C-10); `workerPoolSize` counts it; the key is required in production only (C-14).
+- `McpTool` and `ProjectImportItem` carry `organizationId` (C-25); SSE event types are registered in the shared schema and web scopes (C-19).
+- `@aico/credentials` loads keys by env-name prefix and binds a purpose prefix into the AAD, so ADR 0018's GitHub connection can adopt it (REQ-49).
