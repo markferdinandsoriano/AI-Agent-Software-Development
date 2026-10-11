@@ -374,6 +374,43 @@ describe('ClaudeCliTransport', () => {
     expect(seen.flat().find((o) => o.window === 'five_hour')).toMatchObject({ limited: true, status: 'rejected' });
   });
 
+  it('coalesces window reports: 10,000 events give a few sink calls, the latest values, stored at call end (P2)', async () => {
+    const lines = [JSON.stringify({ type: 'system', subtype: 'init', model: 'claude-haiku-5-5', session_id: 'x' })];
+    for (let i = 0; i < 10_000; i++) lines.push(rateLimitLine(windowsInfo(0.1 + i / 100_000, 0.2)));
+    lines.push(JSON.stringify({ type: 'result', ...JSON.parse(successEnvelope) }));
+    const { cliPath } = fakeCli('ok', `${lines.join('\n')}\n`);
+    const { sink, seen } = collector();
+    const result = await new ClaudeCliTransport({ cliPath, envSource: { PATH: process.env.PATH }, onWindows: sink }).generate(request());
+    expect(result.output).toEqual({ word: 'ok', n: 7 });
+    // The first report at once, at most one per second while streaming, and the rest at call end.
+    expect(seen.length).toBeGreaterThanOrEqual(1);
+    expect(seen.length).toBeLessThanOrEqual(4);
+    for (const batch of seen) expect(new Set(batch.map((o) => `${o.provider}:${o.window}`)).size).toBe(batch.length);
+    const last = seen.at(-1) ?? [];
+    expect(last.find((o) => o.window === 'five_hour')?.utilization).toBeCloseTo(0.1 + 9_999 / 100_000, 10);
+    expect(last.find((o) => o.window === 'seven_day')?.utilization).toBe(0.2);
+  });
+
+  it('flushes at once on a rejected report after 10,000 coalesced ones (P2)', async () => {
+    const reset = nowSeconds() + 7200;
+    const lines: string[] = [];
+    for (let i = 0; i < 10_000; i++) lines.push(rateLimitLine(windowsInfo(0.5 + i / 100_000, 0.3)));
+    lines.push(rateLimitLine(windowsInfo(1, 0.4, { status: 'rejected', rateLimitType: 'five_hour', resetsAt: reset })));
+    const { cliPath } = fakeCli('lines-then-hang', `${lines.join('\n')}\n`);
+    const { sink, seen } = collector();
+    const error = (await new ClaudeCliTransport({ cliPath, envSource: { PATH: process.env.PATH }, killGraceMs: 200, onWindows: sink })
+      .generate(request({ timeoutMs: 20_000 }))
+      .catch((caught: unknown) => caught)) as TransportError;
+    expect(error.category).toBe('rate_limited');
+    expect(seen.length).toBeLessThanOrEqual(5);
+    const limitedBatch = seen.findIndex((batch) => batch.some((o) => o.limited));
+    expect(limitedBatch).toBeGreaterThanOrEqual(0);
+    expect(seen[limitedBatch]?.find((o) => o.window === 'five_hour')).toMatchObject({ limited: true, status: 'rejected', utilization: 1 });
+    expect(seen[limitedBatch]?.find((o) => o.window === 'seven_day')).toMatchObject({ utilization: 0.4 });
+    // Nothing older is stored after the rejection.
+    expect(seen.slice(limitedBatch + 1).flat().filter((o) => o.window === 'five_hour' && !o.limited)).toEqual([]);
+  });
+
   it('treats an error result with status 429 as rate_limited, with the reset of the last window report (§8.5 rule 2)', async () => {
     const limited = JSON.stringify({ ...JSON.parse(errorEnvelope), api_error_status: 429, result: 'Rate limited' });
     const { cliPath } = fakeCli('exit-1', stream(limited, windowsInfo(1, 0.3)));

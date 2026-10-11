@@ -103,11 +103,22 @@ export interface ClaudeCliTransportOptions {
 /** REQ-57: a model_error while the provider's last utilization was this high keeps a redacted diagnostic tail. */
 export const RATE_LIMIT_CAPTURE_UTILIZATION = 0.95;
 
+/**
+ * P2: a long call can emit thousands of `rate_limit_event`s; each sink call is a database upsert. Observations are
+ * coalesced to the latest per (provider, window) and flushed at most this often, at call end, and at once when a report
+ * is rejected or names a window limited (that report stops the call).
+ */
+export const WINDOW_FLUSH_INTERVAL_MS = 1_000;
+
 interface ClaudeCallState {
   result: unknown;
   lastObservations: WindowObservation[];
   rejected: RateLimitInfo | null;
   invalidReport: string | null;
+  /** Observations not yet given to the sink, latest per (provider, window). */
+  pendingWindows: Map<string, WindowObservation>;
+  /** Date.now() of the last flush (0: never, so the first report is stored at once). */
+  lastFlushAt: number;
 }
 
 type Accounting = { usage?: GenerateResult['usage']; costUsd?: string | null };
@@ -161,8 +172,16 @@ export class ClaudeCliTransport implements ModelTransport {
     }
   }
 
+  private flushWindows(state: ClaudeCallState): void {
+    if (state.pendingWindows.size === 0) return;
+    const observations = [...state.pendingWindows.values()];
+    state.pendingWindows.clear();
+    state.lastFlushAt = Date.now();
+    this.emitWindows(observations);
+  }
+
   private async call(request: GenerateRequest, cwd: string): Promise<GenerateResult> {
-    const state: ClaudeCallState = { result: undefined, lastObservations: [], rejected: null, invalidReport: null };
+    const state: ClaudeCallState = { result: undefined, lastObservations: [], rejected: null, invalidReport: null, pendingWindows: new Map(), lastFlushAt: 0 };
     const run = await runCli({
       cliPath: this.options.cliPath,
       args: buildClaudeArgs(request),
@@ -178,6 +197,8 @@ export class ClaudeCliTransport implements ModelTransport {
       notFoundMessage: 'The Claude CLI was not found on the worker host.',
       onLine: (line) => this.onLine(line, state),
     });
+    // P2: whatever is still coalesced is stored when the call ends (success, failure, timeout or abort).
+    this.flushWindows(state);
     if (state.invalidReport) {
       this.options.onWarning?.('Unusable Claude window report ignored', { provider: 'anthropic', reason: state.invalidReport });
     }
@@ -206,7 +227,8 @@ export class ClaudeCliTransport implements ModelTransport {
     }
     if (report.kind !== 'report') return undefined;
     state.lastObservations = report.observations;
-    this.emitWindows(report.observations);
+    for (const observation of report.observations) state.pendingWindows.set(`${observation.provider}:${observation.window}`, observation);
+    if (report.rejected || report.observations.some((o) => o.limited) || Date.now() - state.lastFlushAt >= WINDOW_FLUSH_INTERVAL_MS) this.flushWindows(state);
     if (report.rejected) {
       // §8.5 rule 1: the provider refused the call; stop now instead of waiting through the CLI's retries.
       state.rejected = report.rejected;
