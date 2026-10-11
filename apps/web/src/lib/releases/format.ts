@@ -53,8 +53,8 @@ export interface PhaseContext {
   nextWindow?: string | null;
   fixRound?: number;
   maxFixRounds?: number | null;
-  running?: number;
-  max?: number;
+  /** The capacity clause from `capacityView(...).waiting`. */
+  capacity?: string;
   sha7?: string;
   previousTag?: string | null;
   finalTag?: string | null;
@@ -117,8 +117,8 @@ export function phaseSentence(phase: string, ctx: PhaseContext = {}): string | n
       if (ctx.freezeActive) return `Ready for production, but production deploys are frozen: “${ctx.freezeReason ?? ''}”. It deploys when the freeze is lifted.`;
       return ctx.nextWindow ? `Ready for production. It deploys at the next deploy window: ${ctx.nextWindow}.` : 'Ready for production. It deploys at the next deploy window.';
     case 'waiting_for_capacity':
-      return ctx.running !== undefined && ctx.max !== undefined
-        ? `Waiting for a free environment slot: ${ctx.running} of ${ctx.max} environments on this computer are running. It checks again every 5 minutes.`
+      return ctx.capacity
+        ? `Waiting for a free environment slot: ${ctx.capacity}. It checks again every 5 minutes.`
         : 'Waiting for a free environment slot. It checks again every 5 minutes.';
     case 'deploying_production':
       return `Deploying to production. If the check after the switch fails, production goes back to ${ctx.previousTag ?? 'serving nothing'} automatically.`;

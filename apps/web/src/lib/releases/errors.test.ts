@@ -30,8 +30,8 @@ describe('deploymentErrorState (Phase 6 ux §16)', () => {
   });
 
   it('links the capacity error to the running environments', () => {
-    const state = deploymentErrorState(err('ENVIRONMENT_CAPACITY', { reason: 'capacity', max: 6 }), {}, ctx);
-    expect(state.status === 'error' && state.message).toBe('No free environment slot: 6 environments are already running on this computer. Stop one, then try again.');
+    const state = deploymentErrorState(err('ENVIRONMENT_CAPACITY', { reason: 'capacity', limit: 'organization', max: 3 }), {}, ctx);
+    expect(state.status === 'error' && state.message).toBe('No free environment slot: this organization already runs 3 environments, its limit. Stop one, then try again.');
     expect(state.status === 'error' && state.link).toEqual({ href: '/environments', label: 'See running environments' });
     expect(message(deploymentErrorState(err('ENVIRONMENT_CAPACITY', { reason: 'ports_exhausted' }), {}, ctx))).toContain('WORKER_ENV_PORT_RANGE');
   });

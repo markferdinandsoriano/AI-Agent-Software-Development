@@ -12,19 +12,31 @@ export function localhostHref(location: { href: string }): string {
   return url.toString();
 }
 
+const hostOf = (url: string | null): string | null => {
+  if (url === null) return null;
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return null;
+  }
+};
+
 /**
- * The 127.0.0.1 warning (Phase 6 ux §3, A-32): browser-only, after hydration, on pages that render an environment
- * link. Announced once as a status message; no dismiss, it disappears on the localhost origin. Kept self-contained so
- * it can be softened or dropped in one place when environments move to their own `*.localhost` host names.
+ * The 127.0.0.1 warning (Phase 6 ux §3, A-32, softened by V-26): browser-only, after hydration, and only when the
+ * dashboard is open on a loopback address that an environment on this page is served from too (`urls`, the API's
+ * `url` fields, never built here). Environments on their own `<env>.localhost` host names never share the dashboard's
+ * host, so the warning stays away for them. Announced once as a status message; no dismiss.
  */
-export function LoopbackWarning() {
+export function LoopbackWarning({ urls }: { urls: readonly (string | null)[] }) {
   const hydrated = useHydrated();
-  if (!hydrated || !LOOPBACK_HOSTS.has(window.location.hostname)) return null;
+  if (!hydrated) return null;
+  const here = window.location.hostname;
+  if (!LOOPBACK_HOSTS.has(here) || !urls.some((url) => hostOf(url) === here)) return null;
   return (
-    <Alert variant="warning" title="Open this dashboard at localhost, not 127.0.0.1">
-      Apps on staging and production are served from 127.0.0.1. While this dashboard is open on 127.0.0.1 too, your browser treats them as the same site,
-      so an app could receive requests carrying your dashboard session (the platform strips that cookie before the app sees it). Use the localhost address
-      to keep them apart.{' '}
+    <Alert variant="warning" title={`Open this dashboard at localhost, not ${here}`}>
+      Apps on staging and production are served from {here}. While this dashboard is open on {here} too, your browser treats them as the same site, so an
+      app could receive requests carrying your dashboard session (the platform strips that cookie before the app sees it). Use the localhost address to keep
+      them apart.{' '}
       <a href={localhostHref(window.location)} className="inline-block py-0.5 font-medium underline underline-offset-4">
         Open this page on localhost
       </a>

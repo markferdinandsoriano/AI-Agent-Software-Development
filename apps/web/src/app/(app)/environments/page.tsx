@@ -54,7 +54,7 @@ export default async function EnvironmentsPage({ searchParams }: Props) {
   const owner = role !== undefined && isOwner(role);
   const policy = settings.ok ? settings.data.releasePolicy : DEFAULT_RELEASE_POLICY;
   const { items, freeze, nextWindowStart } = list.data;
-  const view = capacityView(list.data.capacity, items);
+  const view = capacityView(list.data.capacity);
   const allGroups = groupByProject(items);
   const groups = projectId ? allGroups.filter((group) => group.project.id === projectId) : allGroups;
   const shown = groups.slice((page - 1) * PROJECTS_PAGE, page * PROJECTS_PAGE);
@@ -83,7 +83,7 @@ export default async function EnvironmentsPage({ searchParams }: Props) {
       <PageHeader title={TITLE} description={DESCRIPTION} />
       <div className="grid gap-4">
         <LiveLine className="-mt-4" />
-        <LoopbackWarning />
+        <LoopbackWarning urls={shown.flatMap((group) => [group.staging?.url ?? null, group.production?.url ?? null])} />
         <CapacityNotice view={view} running={running} manage={manage} explainRelease />
         {manage ? null : <p className="text-sm text-muted-foreground">Owners and admins can deploy, roll back, stop and start environments.</p>}
         <FreezeNotice freeze={freeze} owner={owner} />

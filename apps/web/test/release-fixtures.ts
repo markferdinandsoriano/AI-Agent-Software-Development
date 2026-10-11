@@ -132,7 +132,7 @@ export function environmentSummary(overrides: Partial<EnvironmentSummary> = {}):
     healthCheckedAt: at,
     desiredState: 'running',
     port: 20001,
-    url: 'http://127.0.0.1:20001',
+    url: 'http://4f1c2b0e9a8d4c7b8e6f5a4b3c2d1e0f-production.localhost:20001',
     currentRelease: releaseRef(),
     previousRelease: null,
     lastDeployment: { id: uuid(), action: 'deploy', trigger: 'release_pipeline', status: 'succeeded', createdAt: at, finishedAt: at },
@@ -144,7 +144,7 @@ export function environmentSummary(overrides: Partial<EnvironmentSummary> = {}):
 }
 
 export function environmentList(items: EnvironmentSummary[], overrides: Partial<EnvironmentListResponse> = {}): EnvironmentListResponse {
-  return { items, capacity: { running: items.filter((i) => i.desiredState === 'running').length, max: 6 }, freeze: { active: false, reason: null }, nextWindowStart: at, ...overrides };
+  return { items, capacity: { available: true, organizationRunning: items.filter((i) => i.desiredState === 'running').length, organizationMax: 6 }, freeze: { active: false, reason: null }, nextWindowStart: at, ...overrides };
 }
 
 export function environmentDetail(overrides: Partial<EnvironmentDetail> = {}): EnvironmentDetail {
@@ -188,7 +188,7 @@ export function productionApproval(overrides: Partial<ProductionReleaseApproval>
       defectsInScope: [],
       defectsInScopeCount: 0,
       openBlockingReleaseDefectIds: [],
-      stagingUrl: 'http://127.0.0.1:20001',
+      stagingUrl: 'http://4f1c2b0e9a8d4c7b8e6f5a4b3c2d1e0f-staging.localhost:20002',
       reportId: uuid(),
       reportVersion: 1,
       ...payload,

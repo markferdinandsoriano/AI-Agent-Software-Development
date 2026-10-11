@@ -346,7 +346,7 @@ export function StopDialog({ target, projectName, environment, currentTag }: { t
       triggerLabel="Stop…"
       triggerContext={`${projectName} ${environmentLower(environment)}`}
       title={`Stop ${projectName} ${environmentLower(environment)}?`}
-      description={`The app stops answering: its address returns “unavailable” until someone starts it. ${tag} and its image are kept, so Start brings it back. It frees an environment slot.${production}`}
+      description={`The app stops answering: its address refuses connections until someone starts it. ${tag} and its image are kept, so Start brings it back. It frees an environment slot.${production}`}
       action="stop"
       environment={environment}
       reasonMode="optional"

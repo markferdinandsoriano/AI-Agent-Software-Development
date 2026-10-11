@@ -38,7 +38,7 @@ describe('release vocabulary (Phase 6 ux §1.1–1.3)', () => {
       'Ready for production, but production deploys are frozen: “Launch week”. It deploys when the freeze is lifted.',
     );
     expect(phaseSentence('waiting_for_window', { nextWindow: 'Mon 22:00 UTC' })).toBe('Ready for production. It deploys at the next deploy window: Mon 22:00 UTC.');
-    expect(phaseSentence('waiting_for_capacity', { running: 6, max: 6 })).toBe(
+    expect(phaseSentence('waiting_for_capacity', { capacity: '6 of 6 environments on this computer are running' })).toBe(
       'Waiting for a free environment slot: 6 of 6 environments on this computer are running. It checks again every 5 minutes.',
     );
     expect(phaseSentence('reviewing', { securityReview: true, qaVerification: false })).toBe('Staging now serves this candidate. The Security agent is reviewing it.');

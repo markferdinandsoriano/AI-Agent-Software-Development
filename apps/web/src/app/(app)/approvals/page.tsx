@@ -411,7 +411,7 @@ export default async function ApprovalsPage({ searchParams }: Props) {
       environments?.ok ? environments.data.items.filter((env) => env.name === 'production').map((env) => [env.project.id, servedTag(env.currentRelease)] as const) : [],
     ),
   };
-  const stagingLinks = pending.some((item) => item.kind === 'production_release' && item.payload.stagingUrl !== null);
+  const stagingUrls = pending.flatMap((item) => (item.kind === 'production_release' ? [item.payload.stagingUrl] : []));
   const limits = usage.ok ? usage.data.limits : null;
   const spend = limits ? { spentTodayUsd: limits.organizationSpentTodayUsd, limitUsd: limits.organizationDailyLimitUsd } : null;
 
@@ -421,7 +421,7 @@ export default async function ApprovalsPage({ searchParams }: Props) {
       <PageHeader title={TITLE} description={DESCRIPTION} />
       <div className="grid gap-6">
         <LiveLine className="-mt-4" />
-        {stagingLinks ? <LoopbackWarning /> : null}
+        <LoopbackWarning urls={stagingUrls} />
         {limits && !limits.requirePlanApproval ? (
           <p className="text-sm text-muted-foreground">
             Plan approval is turned off, so new project plans and technical plans run without waiting. Quality gates and production releases follow their own policies.

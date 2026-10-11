@@ -71,7 +71,7 @@ export const isEnvironmentUrl = (url: string | null | undefined): url is string 
 
 /**
  * An environment's address (§0.11). A link (new tab, `noopener noreferrer`) with the "runs AI-written code" note only
- * while it serves; otherwise the plain address with "(not serving)", so the address is known without a link to a 503.
+ * while it serves; otherwise the plain address with "(not serving)", so the address is known without a link to an address that refuses connections.
  */
 export function EnvironmentAddress({
   url,

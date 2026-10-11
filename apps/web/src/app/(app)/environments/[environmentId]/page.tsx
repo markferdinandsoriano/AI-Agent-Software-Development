@@ -63,7 +63,7 @@ export default async function EnvironmentPage({ params, searchParams }: Props) {
   const manage = role !== undefined && canManage(role);
   const owner = role !== undefined && isOwner(role);
   const policy = settings.ok ? settings.data.releasePolicy : DEFAULT_RELEASE_POLICY;
-  const view = list.ok ? capacityView(list.data.capacity, list.data.items) : null;
+  const view = list.ok ? capacityView(list.data.capacity) : null;
   const production = env.name === 'production';
   const actions = environmentActions(env, { role, approverRole: env.approverRole, slotFree: view?.slotFree ?? true });
   const activeId = env.activeDeployment?.id;
@@ -149,7 +149,7 @@ export default async function EnvironmentPage({ params, searchParams }: Props) {
       <div className="grid gap-6">
         <HashFocus />
         <LiveLine className="-mt-4" />
-        <LoopbackWarning />
+        <LoopbackWarning urls={[env.url]} />
         {unavailable.length > 0 || actions.roleNote ? (
           <div className="grid gap-1 text-sm text-muted-foreground">
             {actions.roleNote ? <p>{actions.roleNote}</p> : null}

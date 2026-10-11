@@ -14,7 +14,7 @@ import { CapacityNotice, FreezeNotice } from './notices';
 vi.mock('@/lib/actions/deployments', () => ({ requestDeploymentAction: vi.fn(), cancelDeploymentAction: vi.fn(), createReleaseAction: vi.fn() }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: vi.fn(), replace: vi.fn() }), usePathname: () => '/environments', useSearchParams: () => new URLSearchParams() }));
 
-const view = capacityView({ running: 2, max: 6 }, [{ desiredState: 'running' }, { desiredState: 'running' }]);
+const view = capacityView({ available: true, organizationRunning: 2, organizationMax: 6 });
 const cardProps = {
   memberRole: 'ADMIN' as const,
   approverRole: 'ADMIN' as const,
@@ -34,6 +34,11 @@ beforeEach(() => {
 
 describe('EnvironmentAddress (Phase 6 ux §0.11)', () => {
   it('links a serving environment in a new tab with the AI-code note, from the API url only', () => {
+    const url = 'http://4f1c2b0e9a8d4c7b8e6f5a4b3c2d1e0f-production.localhost:20001';
+    const { unmount } = render(<EnvironmentAddress url={url} serving projectName="Beacon" environment="production" />);
+    expect(screen.getByRole('link', { name: `Open Beacon production at ${url} (opens in a new tab, runs AI-written code)` })).toHaveAttribute('href', url);
+    unmount();
+    // A payload snapshot written before per-environment host names still renders as given.
     render(<EnvironmentAddress url="http://127.0.0.1:20001" serving projectName="Beacon" environment="production" />);
     const link = screen.getByRole('link', { name: 'Open Beacon production at http://127.0.0.1:20001 (opens in a new tab, runs AI-written code)' });
     expect(link).toHaveAttribute('href', 'http://127.0.0.1:20001');
@@ -58,16 +63,23 @@ describe('LoopbackWarning (§3)', () => {
   const original = window.location;
   afterEach(() => Object.defineProperty(window, 'location', { value: original, configurable: true }));
 
-  it('warns only on 127.0.0.1 and links the same page on localhost', () => {
-    Object.defineProperty(window, 'location', { value: new URL('http://127.0.0.1:3100/environments?projectId=x#a'), configurable: true });
-    render(<LoopbackWarning />);
+  const at = (href: string) => Object.defineProperty(window, 'location', { value: new URL(href), configurable: true });
+
+  it('warns on 127.0.0.1 when an environment on the page is served from 127.0.0.1 too, and links the same page on localhost', () => {
+    at('http://127.0.0.1:3100/environments?projectId=x#a');
+    render(<LoopbackWarning urls={[null, 'http://127.0.0.1:20001']} />);
     expect(screen.getByText('Open this dashboard at localhost, not 127.0.0.1')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Open this page on localhost' })).toHaveAttribute('href', 'http://localhost:3100/environments?projectId=x#a');
   });
 
-  it('stays away on localhost', () => {
-    Object.defineProperty(window, 'location', { value: new URL('http://localhost:3100/environments'), configurable: true });
-    render(<LoopbackWarning />);
+  it('stays away when environments have their own host names (ux §3 decision), on localhost, or without an environment link', () => {
+    at('http://127.0.0.1:3100/environments');
+    const { rerender } = render(<LoopbackWarning urls={['http://beacon-staging.localhost:20001']} />);
+    expect(screen.queryByText(/Open this dashboard at localhost/)).not.toBeInTheDocument();
+    rerender(<LoopbackWarning urls={[]} />);
+    expect(screen.queryByText(/Open this dashboard at localhost/)).not.toBeInTheDocument();
+    at('http://localhost:3100/environments');
+    rerender(<LoopbackWarning urls={['http://127.0.0.1:20001']} />);
     expect(screen.queryByText(/Open this dashboard at localhost/)).not.toBeInTheDocument();
     expect(localhostHref({ href: 'http://[::1]:3100/x' })).toBe('http://localhost:3100/x');
   });
@@ -91,7 +103,7 @@ describe('EnvironmentCard (§7)', () => {
     const stopped = environmentSummary({ status: 'stopped', desiredState: 'stopped' });
     const { rerender } = render(<EnvironmentCard {...cardProps} memberRole="VIEWER" env={stopped} />);
     expect(screen.queryByRole('button')).not.toBeInTheDocument();
-    rerender(<EnvironmentCard {...cardProps} env={stopped} capacity={capacityView({ running: 6, max: 6 }, [])} />);
+    rerender(<EnvironmentCard {...cardProps} env={stopped} capacity={capacityView({ available: false, organizationRunning: 6, organizationMax: 6 })} />);
     expect(screen.getByText('Start: not available. No free environment slot.')).toBeInTheDocument();
   });
 
@@ -112,10 +124,11 @@ describe('EnvironmentCard (§7)', () => {
 });
 
 describe('notices (§6)', () => {
-  it('lists this organization’s running environments, staging first, when the host is full', () => {
+  it('lists this organization’s running environments, staging first, when no slot is free', () => {
     const running = [environmentSummary({ name: 'production' }), environmentSummary({ name: 'staging' })];
-    render(<CapacityNotice view={capacityView({ running: 6, max: 6 }, running)} running={running} manage />);
-    expect(screen.getByText('No free environment slot (6 of 6 running)')).toBeInTheDocument();
+    render(<CapacityNotice view={capacityView({ available: false, organizationRunning: 6, organizationMax: 6 })} running={running} manage />);
+    expect(screen.getByText('No free environment slot (6 of 6 for this organization in use)')).toBeInTheDocument();
+    expect(screen.getByText(/This organization already runs as many environments as it may\. New deploys and starts wait/)).toBeInTheDocument();
     const links = screen.getAllByRole('link');
     expect(links.map((l) => l.textContent)).toEqual(['Beacon · Staging', 'Beacon · Production']);
   });
@@ -151,11 +164,12 @@ describe('action dialogs (§9.5)', () => {
     render(<StopDialog target={target} projectName="Beacon" environment="production" currentTag="v0.1.0" />);
     await user.click(screen.getByRole('button', { name: /^Stop/ }));
     expect(screen.getByRole('button', { name: 'Keep it running' })).toHaveFocus();
+    expect(screen.getByRole('dialog')).toHaveTextContent('its address refuses connections until someone starts it');
     expect(screen.getByText(/Anyone using the production app loses it/)).toBeInTheDocument();
   });
 
   it('keeps the error and the typed reason in the dialog', async () => {
-    vi.mocked(requestDeploymentAction).mockResolvedValue({ status: 'error', message: 'No free environment slot: 6 environments are already running on this computer. Stop one, then try again.', fieldErrors: {}, values: {}, link: { href: '/environments', label: 'See running environments' } });
+    vi.mocked(requestDeploymentAction).mockResolvedValue({ status: 'error', message: 'No free environment slot: this organization already runs 3 environments, its limit. Stop one, then try again.', fieldErrors: {}, values: {}, link: { href: '/environments', label: 'See running environments' } });
     const user = userEvent.setup();
     render(<RollbackDialog target={target} projectName="Beacon" environment="production" currentTag="v0.1.0" previousTag="v0.0.9" />);
     await user.click(screen.getByRole('button', { name: /Roll back to v0.0.9/ }));

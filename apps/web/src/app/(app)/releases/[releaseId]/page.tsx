@@ -89,7 +89,7 @@ export default async function ReleasePage({ params }: Props) {
   const base = release.baseReleaseId ? all.find((item) => item.id === release.baseReleaseId) : undefined;
   const baseTag = base ? { id: base.id, tag: base.finalTag ?? base.tag } : null;
   const approval = pending?.ok ? pending.data.items.find((item) => item.id === release.approval?.id && item.kind === 'production_release') : undefined;
-  const view = environments.ok ? capacityView(environments.data.capacity, envItems) : null;
+  const view = environments.ok ? capacityView(environments.data.capacity) : null;
   const displayTag = release.finalTag ?? release.tag;
 
   // Deploy this release (§5.10): with an image, Staging always, Production for verified or released releases and a
@@ -136,7 +136,10 @@ export default async function ReleasePage({ params }: Props) {
       : manage && deployable && !productionAllowed
         ? 'Only owners deploy to production in this organization.'
         : null;
-  const environmentLink = envItems.some((env) => env.currentRelease?.id === release.id && env.url !== null);
+  const environmentUrls = [
+    ...envItems.filter((env) => env.currentRelease?.id === release.id).map((env) => env.url),
+    approval?.kind === 'production_release' ? approval.payload.stagingUrl : null,
+  ];
   const rolledBack = release.deployments.find((d) => d.environmentName === 'production' && d.release?.id === release.id && d.status === 'rolled_back');
   const blocking = (kind: string) => {
     const review = release.reviews.find((r) => r.kind === kind && r.candidate === release.candidate);
@@ -163,8 +166,7 @@ export default async function ReleasePage({ params }: Props) {
     nextWindow: opensNow(windowStart) ? null : formatUtcSlot(windowStart),
     fixRound: release.fixRound + 1,
     maxFixRounds: release.policy?.maxFixRounds ?? null,
-    running: view?.running,
-    max: view?.max,
+    capacity: view?.waiting,
     sha7: release.commitShort,
     previousTag: productionTag,
     finalTag: `v${release.version}`,
@@ -213,7 +215,7 @@ export default async function ReleasePage({ params }: Props) {
       <div className="grid gap-8">
         <HashFocus />
         <LiveLine className="-mt-6" />
-        {environmentLink || (approval?.kind === 'production_release' && approval.payload.stagingUrl) ? <LoopbackWarning /> : null}
+        <LoopbackWarning urls={environmentUrls} />
         {productionNote && deployAction ? <p className="-mt-4 text-sm text-muted-foreground">{productionNote}</p> : null}
         <WhereItIs release={release} environments={envItems} phaseContext={phaseContext} productionTag={productionTag} manage={manage} />
         {approval?.kind === 'production_release' ? (

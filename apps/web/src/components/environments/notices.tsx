@@ -19,7 +19,7 @@ export function CapacityNotice({ view, running, manage, explainRelease = false }
     <div className="grid gap-1">
       {view.full ? (
         <Alert variant="warning" role="note" title={view.title}>
-          New deploys and starts wait, and release candidates queue until a slot frees up. Roll back and stop still work. Stopping an environment frees its slot.
+          {view.reason} New deploys and starts wait, and release candidates queue until a slot frees up. Roll back and stop still work. Stopping an environment frees its slot.
           {manage && ordered.length > 0 ? (
             <ul className="mt-1 grid gap-0.5">
               {ordered.map((env) => (
@@ -35,7 +35,6 @@ export function CapacityNotice({ view, running, manage, explainRelease = false }
       ) : (
         <p className="text-sm text-muted-foreground tabular-nums">
           {view.line}
-          {view.others ? ` ${view.others}` : ''}
         </p>
       )}
       {explainRelease ? (

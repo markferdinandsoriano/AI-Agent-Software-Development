@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   actionPhases,
-  capacityLine,
+  capacityErrorMessage,
+  capacityView,
   deploymentActionWord,
   deploymentByWord,
   deploymentFailureSentence,
@@ -44,7 +45,7 @@ describe('environment vocabulary (Phase 6 ux §1.4)', () => {
       'Stopped automatically when v0.1.0 went to production, so it doesn’t hold an environment slot. It starts again for the next release candidate. Its release is kept, so it can be started now.',
     );
     expect(environmentSentence({ ...base, status: 'stopped', lastDeployment: { action: 'stop', trigger: 'manual', finishedAt: '2026-10-11T08:00:00.000Z' }, stoppedBy: 'Olive' })).toBe(
-      'Stopped by Olive Oct 11, 2026, 8:00 AM UTC. The address answers “unavailable” until it’s started. Its release (v0.1.0-rc.1) is kept.',
+      'Stopped by Olive Oct 11, 2026, 8:00 AM UTC. Its address doesn’t answer until it’s started. Its release (v0.1.0-rc.1) is kept.',
     );
     expect(environmentSentence({ ...base, name: 'production', status: 'failed', currentTag: null })).toContain('nothing is served');
     expect(environmentSentence({ ...base, status: 'empty', currentTag: null })).toBe('Nothing has been deployed here yet. The release pipeline deploys each candidate here.');
@@ -94,10 +95,43 @@ describe('deployment vocabulary (§1.7)', () => {
   });
 });
 
-describe('capacityLine (§6.1)', () => {
-  it('counts other organizations’ slots without naming them', () => {
-    expect(capacityLine({ running: 3, max: 6 }, 3)).toEqual({ full: false, text: '3 of 6 environments on this computer are running.', others: null });
-    expect(capacityLine({ running: 5, max: 6 }, 2)).toEqual({ full: false, text: '5 of 6 environments on this computer are running.', others: '3 of them belong to other organizations.' });
-    expect(capacityLine({ running: 6, max: 6 }, 6).full).toBe(true);
+describe('capacityView (§6.1, V-27): every capacity sentence comes from here', () => {
+  it('counts this organization’s environments against its quota; no host-wide count exists', () => {
+    expect(capacityView({ available: true, organizationRunning: 1, organizationMax: 4 })).toEqual({
+      full: false,
+      slotFree: true,
+      line: '1 of 4 environment slots for this organization are in use.',
+      title: 'No free environment slot (1 of 4 for this organization in use)',
+      reason: 'This organization already runs as many environments as it may.',
+      inUse: '(1 of 4 for this organization in use)',
+      waiting: '1 of 4 environment slots for this organization are in use',
+    });
+  });
+
+  it('tells the organization’s quota apart from a full computer', () => {
+    const quota = capacityView({ available: false, organizationRunning: 4, organizationMax: 4 });
+    expect(quota).toMatchObject({ full: true, slotFree: false, title: 'No free environment slot (4 of 4 for this organization in use)' });
+    expect(quota.reason).toBe('This organization already runs as many environments as it may.');
+    const host = capacityView({ available: false, organizationRunning: 1, organizationMax: 4 });
+    expect(host).toMatchObject({ full: true, title: 'No free environment slot on this computer' });
+    expect(host.reason).toBe('Every environment slot on this computer is taken.');
+    expect(host.waiting).toBe('every environment slot on this computer is taken');
+    expect(capacityView({ available: true, organizationRunning: 1, organizationMax: 1 }).line).toBe('1 of 1 environment slot for this organization is in use.');
+  });
+});
+
+describe('capacityErrorMessage (§16, V-27)', () => {
+  it('names the limit that was hit: the organization’s quota, this computer’s, or the port range', () => {
+    expect(capacityErrorMessage({ reason: 'capacity', limit: 'organization', max: 3 })).toBe(
+      'No free environment slot: this organization already runs 3 environments, its limit. Stop one, then try again.',
+    );
+    expect(capacityErrorMessage({ reason: 'capacity', limit: 'host', max: 6 })).toBe(
+      'No free environment slot on this computer: all 6 are taken. Try again when one frees up, or stop one of this organization’s environments.',
+    );
+    expect(capacityErrorMessage({ reason: 'capacity' })).toBe(
+      'No free environment slot on this computer. Try again when one frees up, or stop one of this organization’s environments.',
+    );
+    expect(capacityErrorMessage({ reason: 'ports_exhausted' })).toContain('WORKER_ENV_PORT_RANGE');
+    expect(capacityErrorMessage(undefined)).toContain('No free environment slot');
   });
 });

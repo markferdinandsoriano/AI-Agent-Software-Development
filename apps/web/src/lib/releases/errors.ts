@@ -1,5 +1,6 @@
 import type { ApiError } from '../api/request';
 import { type ActionState, apiErrorState, formErrorState } from '../actions/state';
+import { capacityErrorMessage } from '../environments/format';
 import { approverPlural } from './format';
 
 /**
@@ -12,12 +13,6 @@ type Role = 'ADMIN' | 'OWNER';
 const reasonOf = (error: ApiError): string | null => {
   const details = error.details;
   return typeof details === 'object' && details !== null && 'reason' in details && typeof details.reason === 'string' ? details.reason : null;
-};
-const numberDetail = (error: ApiError, key: string): number | null => {
-  const details = error.details;
-  if (typeof details !== 'object' || details === null || !(key in details)) return null;
-  const value = (details as Record<string, unknown>)[key];
-  return typeof value === 'number' ? value : null;
 };
 
 const withField = (message: string, values: Record<string, string>, field: string, fieldMessage: string): ActionState => ({
@@ -63,19 +58,9 @@ export function deploymentErrorState(error: ApiError, values: Record<string, str
       }
     case 'RELEASE_IMAGE_MISSING':
       return formErrorState(`The image of ${tag} was removed from this computer, so it can’t be rolled back to. Deploy a newer release instead.`, values);
-    case 'ENVIRONMENT_CAPACITY': {
-      if (reason === 'ports_exhausted') {
-        return formErrorState('Every port reserved for environments is in use. The worker’s port range (WORKER_ENV_PORT_RANGE) has to be widened by whoever runs it.', values);
-      }
-      const max = numberDetail(error, 'max');
-      return {
-        status: 'error',
-        message: `No free environment slot: ${max ?? 'All'} environments are already running on this computer. Stop one, then try again.`,
-        fieldErrors: {},
-        values,
-        link: { href: '/environments', label: 'See running environments' },
-      };
-    }
+    case 'ENVIRONMENT_CAPACITY':
+      if (reason === 'ports_exhausted') return formErrorState(capacityErrorMessage(error.details), values);
+      return { status: 'error', message: capacityErrorMessage(error.details), fieldErrors: {}, values, link: { href: '/environments', label: 'See running environments' } };
     case 'CONFLICT':
       switch (reason) {
         case 'already_running':

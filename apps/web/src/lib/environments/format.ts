@@ -1,7 +1,6 @@
-import type { DeploymentAction, DeploymentPhase, DeploymentStatus, EnvironmentHealth, EnvironmentStatus } from '@aico/shared';
+import type { DeploymentAction, DeploymentPhase, DeploymentStatus, EnvironmentHealth, EnvironmentListResponse, EnvironmentStatus } from '@aico/shared';
 import { formatDateTime } from '../format';
 import type { StatusBadge } from '../projects/format';
-import { plural } from '../quality/format';
 
 /**
  * The Phase 6 environment and deployment vocabulary (ux spec §1.4, §1.7, §6.1). Status and health are two words that
@@ -148,7 +147,7 @@ export function environmentSentence(input: EnvironmentSentenceInput): string {
       const at = last?.finishedAt ?? last?.createdAt;
       const when = at ? ` ${formatDateTime(at)}` : '';
       const kept = tag ? ` Its release (${tag}) is kept.` : '';
-      return `Stopped by ${who}${when}. The address answers “unavailable” until it’s started.${kept}`;
+      return `Stopped by ${who}${when}. Its address doesn’t answer until it’s started.${kept}`;
     }
     case 'failed':
       return 'The first production deploy failed its check after the switch, and there was no earlier release to go back to, so nothing is served. Deploy a verified release to recover.';
@@ -202,43 +201,54 @@ export function pendingLine(input: { action: string; status: string; tag: string
   return `Waiting: ${what} — ${why}`;
 }
 
-/** The capacity line (§6.1): host-wide counts; other organizations' share counted, never named. */
-export function capacityLine(capacity: { running: number; max: number }, ownRunning: number): { full: boolean; text: string; others: string | null } {
-  const others = capacity.running - ownRunning;
-  return {
-    full: capacity.running >= capacity.max,
-    text: `${capacity.running} of ${capacity.max} environments on this computer are running.`,
-    others: others > 0 ? `${plural(others, 'of them belongs', 'of them belong')} to other organizations.`: null,
-  };
-}
-
 /**
- * Everything the pages say about capacity, from one place (§6.1): the GET /environments `capacity` and this
- * organization's environments. When the contract changes shape (per-organization counts), only this changes.
+ * Everything the pages say about capacity, from one place (§6.1 as amended by V-27, §1.2 `waiting_for_capacity`,
+ * §16): built from the GET /environments `capacity`, which counts this organization's environments against its quota
+ * and says whether another may start (`available`: the computer has a slot and the organization is under its quota).
+ * No host-wide count exists, so other organizations are never counted or named.
  */
+export type EnvironmentCapacity = EnvironmentListResponse['capacity'];
+
 export interface CapacityView {
   full: boolean;
   slotFree: boolean;
+  /** The muted line: "1 of 4 environment slots for this organization are in use." */
   line: string;
-  others: string | null;
-  /** "(3 of 6 in use)" for the Start dialog. */
-  inUse: string;
+  /** The full alert's title. */
   title: string;
-  running: number;
-  max: number;
+  /** The full alert's first sentence: which limit is reached. */
+  reason: string;
+  /** "(1 of 4 for this organization in use)" for the Start dialog. */
+  inUse: string;
+  /** The clause of the release phase sentence. */
+  waiting: string;
 }
 
-export function capacityView(capacity: { running: number; max: number }, items: readonly { desiredState: string }[]): CapacityView {
-  const own = items.filter((item) => item.desiredState === 'running').length;
-  const line = capacityLine(capacity, own);
+export function capacityView(capacity: EnvironmentCapacity): CapacityView {
+  const { available, organizationRunning: running, organizationMax: max } = capacity;
+  const share = `${running} of ${max}`;
+  const counted = `${share} ${max === 1 ? 'environment slot for this organization is' : 'environment slots for this organization are'} in use`;
+  const hostFull = !available && running < max;
   return {
-    full: line.full,
-    slotFree: !line.full,
-    line: line.text,
-    others: line.others,
-    inUse: `(${capacity.running} of ${capacity.max} in use)`,
-    title: `No free environment slot (${capacity.running} of ${capacity.max} running)`,
-    running: capacity.running,
-    max: capacity.max,
+    full: !available,
+    slotFree: available,
+    line: `${counted}.`,
+    title: hostFull ? 'No free environment slot on this computer' : `No free environment slot (${share} for this organization in use)`,
+    reason: hostFull ? 'Every environment slot on this computer is taken.' : 'This organization already runs as many environments as it may.',
+    inUse: `(${share} for this organization in use)`,
+    waiting: hostFull ? 'every environment slot on this computer is taken' : counted,
   };
+}
+
+/** ENVIRONMENT_CAPACITY (§16, V-27): which limit its details report (`limit`: the organization's quota or the computer's). */
+export function capacityErrorMessage(details: unknown): string {
+  const d = typeof details === 'object' && details !== null ? (details as Record<string, unknown>) : {};
+  if (d.reason === 'ports_exhausted') {
+    return 'Every port reserved for environments is in use. The worker’s port range (WORKER_ENV_PORT_RANGE) has to be widened by whoever runs it.';
+  }
+  const max = typeof d.max === 'number' ? d.max : null;
+  if (d.limit === 'organization') {
+    return `No free environment slot: this organization already runs ${max ?? 'as many'} environments${max === null ? ' as it may' : ', its limit'}. Stop one, then try again.`;
+  }
+  return `No free environment slot on this computer${max === null ? '' : `: all ${max} are taken`}. Try again when one frees up, or stop one of this organization’s environments.`;
 }
