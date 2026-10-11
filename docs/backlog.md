@@ -93,6 +93,8 @@ Spec: [`docs/superpowers/specs/2026-10-11-phase5-security-quality-design.md`](su
 6. Pull request gate panel, Defects page, quality-gate approval card, test plan artifact, Quality settings. UX spec next (`2026-10-11-phase5-ux.md`).
 
 ## Phase 5 follow-ups
+- Live updates: an event that arrives during a full page load, before the tab's SSE stream first opens, is not replayed (the in-tab 10 s replay covers only pages that subscribe after the stream is open). Refreshing on first open would break the idle no-refresh checks; a server-side `since` cursor would close it.
+- A resume run whose rebased checks fail while `main` has not moved is refused as not merge-ready on retry and its pull request closes (never merged): the owner must retry the task.
 - The approvals list carries each `quality_gate` card's full payload with up to 100 listed defects (plus their current statuses), page after page (performance P-7): send a summary in the list and load the defects with `GET /approvals/:id` or `GET /defects?pullRequestId=…` when the card opens.
 - A coding run that fails because one review failed reruns everything on retry (coding call, gates, both reviews): a resume path that reruns only the reviews of the unchanged head would save the coding call and the gates (performance P-2 follow-up).
 - The secret scanner is line-based: split, concatenated and encoded secrets are not detected (ADR 0012); the security review is the second line.
