@@ -66,6 +66,10 @@ describe('GitHub card, not connected (ux §7.1, §7.3, §7.5)', () => {
     expect(screen.getByLabelText(/^GitHub owner/)).toHaveValue('acme');
     expect(token).toBeDefined();
     expect(document.body.innerHTML).not.toContain(TOKEN);
+    // The error clears as the field is edited (a11y fix 4).
+    await user.type(screen.getByLabelText(/^Token/), 'g');
+    expect(screen.getByLabelText(/^Token/)).not.toHaveAttribute('aria-invalid');
+    expect(screen.queryByText(/GitHub didn’t accept this token/)).not.toBeInTheDocument();
   });
 
   it('tells Viewers who can connect, with no form', () => {

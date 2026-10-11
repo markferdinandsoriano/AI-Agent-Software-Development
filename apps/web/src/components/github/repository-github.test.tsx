@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GitHubConnection, RepositoryGitHubBranch } from '@aico/shared';
 import { createBranchAction, retryLinkAction, setTargetBranchAction } from '@/lib/actions/github';
 import { connectionState } from '@/lib/github/format';
+import { announcePolite } from '@/components/live/polite-announcer';
+import { FocusRescue } from '@/components/forms/focus-rescue';
 import { RepositoryTable } from '@/components/repositories/repository-table';
 import { repository, repositoryDetail, sha } from '../../../test/repository-fixtures';
 import { ConnectionBanner } from './connection-banner';
@@ -18,6 +20,7 @@ vi.mock('@/lib/actions/github', () => ({
   setTargetBranchAction: vi.fn(),
   linkRepositoryAction: vi.fn(),
 }));
+vi.mock('@/components/live/polite-announcer', () => ({ announcePolite: vi.fn() }));
 const params = { current: new URLSearchParams() };
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }), usePathname: () => '/repositories/r', useSearchParams: () => params.current }));
 
@@ -200,7 +203,7 @@ describe('GitHub branches section (GitHub ux §6.5)', () => {
     expect(within(rows[0]!).getByText('Protected by AI Company')).toBeInTheDocument();
     expect(within(rows[0]!).getAllByText('Agents’ target').length).toBeGreaterThan(0);
     expect(within(rows[1]!).getByText('Default')).toBeInTheDocument();
-    expect(within(rows[1]!).getAllByRole('button', { name: 'Set as agent base: main…' }).length).toBeGreaterThan(0);
+    expect(within(rows[1]!).getAllByRole('button', { name: 'Set as agent base…: main' }).length).toBeGreaterThan(0);
     expect(within(rows[2]!).getAllByText('Can’t be the target: protected on GitHub by other rules.').length).toBeGreaterThan(0);
     expect(screen.getByRole('navigation', { name: 'GitHub branch pages' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'More branches' })).toHaveAttribute('href', '/repositories/r?branches=2#github-branches-heading');
@@ -210,7 +213,7 @@ describe('GitHub branches section (GitHub ux §6.5)', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(respond({ items: [branch('aico/shop'), branch('main', { isDefault: true })], nextCursor: null })));
     const user = userEvent.setup();
     render(<GitHubBranchesSection {...props} />);
-    const [button] = await screen.findAllByRole('button', { name: 'Set as agent base: main…' });
+    const [button] = await screen.findAllByRole('button', { name: 'Set as agent base…: main' });
     await user.click(button!);
     const dialog = screen.getByRole('dialog', { name: 'Make main the agents’ target branch?' });
     expect(within(dialog).getByRole('button', { name: 'Keep aico/shop' })).toHaveFocus();
@@ -292,3 +295,140 @@ describe('Project page Repository section (GitHub ux §9)', () => {
     expect(screen.getByRole('link', { name: 'Fix the connection' })).toHaveAttribute('href', '/settings/integrations#github-heading');
   });
 });
+
+describe('Focus and announcements when live state removes a control (a11y fixes 3, 7, 8, 9)', () => {
+  const props = {
+    repositoryId: '01900000-0000-7000-8000-000000000010',
+    repositoryName: 'shop',
+    targetBranch: 'aico/shop',
+    githubOwner: 'acme',
+    manage: true,
+    unavailableLine: null,
+    canCreate: true,
+  };
+  const statusTarget = <div id="repository-status" tabIndex={-1} />;
+  beforeEach(() => vi.mocked(announcePolite).mockReset());
+
+  it('moves focus to the status note when the focused control unmounts', async () => {
+    const { rerender } = render(
+      <>
+        {statusTarget}
+        <FocusRescue targetId="repository-status">
+          <button type="button">Check again</button>
+        </FocusRescue>
+      </>,
+    );
+    screen.getByRole('button', { name: 'Check again' }).focus();
+    rerender(<>{statusTarget}</>);
+    await waitFor(() => expect(document.getElementById('repository-status')).toHaveFocus());
+  });
+
+  it('leaves focus alone when the removed control wasn’t focused', async () => {
+    const { rerender } = render(
+      <>
+        {statusTarget}
+        <input aria-label="elsewhere" />
+        <FocusRescue targetId="repository-status">
+          <button type="button">Check again</button>
+        </FocusRescue>
+      </>,
+    );
+    screen.getByLabelText('elsewhere').focus();
+    rerender(
+      <>
+        {statusTarget}
+        <input aria-label="elsewhere" />
+      </>,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(screen.getByLabelText('elsewhere')).toHaveFocus();
+  });
+
+  it('keeps Set as agent base out of the row header and names the branch after the visible text', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(respond({ items: [branch('aico/shop'), branch('main')], nextCursor: null })));
+    render(<GitHubBranchesSection {...props} />);
+    const row = (await screen.findAllByRole('row'))[2]!;
+    expect(within(within(row).getByRole('rowheader')).queryByRole('button')).not.toBeInTheDocument();
+    expect(within(row).getByRole('button', { name: 'Set as agent base…: main' })).toBeInTheDocument();
+  });
+
+  it('announces a new availability line, and explains an open confirmation that went away', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(respond({ items: [branch('aico/shop'), branch('main')], nextCursor: null })));
+    const line = 'Set as agent base: not available while an agent pull request is open (1). It becomes available when they merge or close.';
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <>
+        {statusTarget}
+        <GitHubBranchesSection {...props} />
+      </>,
+    );
+    await user.click(await screen.findByRole('button', { name: 'Set as agent base…: main' }));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    rerender(
+      <>
+        {statusTarget}
+        <GitHubBranchesSection {...props} unavailableLine={line} />
+      </>,
+    );
+    await waitFor(() =>
+      expect(announcePolite).toHaveBeenCalledWith('This action is no longer available: while an agent pull request is open (1). It becomes available when they merge or close.'),
+    );
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    await waitFor(() => expect(document.getElementById('repository-status')).toHaveFocus());
+    const later = 'Set as agent base: not available while an engineering task is running.';
+    rerender(
+      <>
+        {statusTarget}
+        <GitHubBranchesSection {...props} unavailableLine={later} />
+      </>,
+    );
+    await waitFor(() => expect(announcePolite).toHaveBeenLastCalledWith(later));
+  });
+
+  it('writes loading and retry results into a persistent status region; focus moves only after a successful retry', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(respond({ error: { code: 'SERVICE_UNAVAILABLE', message: 'x', details: { reason: 'github_unavailable' } } }, 503))
+      .mockResolvedValueOnce(respond({ error: { code: 'SERVICE_UNAVAILABLE', message: 'x', details: { reason: 'github_unavailable' } } }, 503))
+      .mockResolvedValueOnce(respond({ items: [branch('aico/shop')], nextCursor: null }));
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    render(<GitHubBranchesSection {...props} />);
+    const region = within(screen.getByRole('region', { name: 'GitHub branches' }));
+    expect(region.getAllByRole('status').some((node) => node.textContent === 'Loading branches from GitHub…')).toBe(true);
+    await user.click(await screen.findByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(region.getAllByRole('status').some((node) => node.textContent === 'Still couldn’t load. Try again.')).toBe(true));
+    expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus();
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'GitHub branches' })).toHaveFocus());
+  });
+
+  it('clears a New branch field error as the name is edited (a11y fix 4)', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(respond({ items: [branch('aico/shop')], nextCursor: null })));
+    vi.mocked(createBranchAction).mockResolvedValue({ status: 'error', message: 'Check the highlighted fields and try again.', fieldErrors: { name: ['Required.'] }, values: {} });
+    const user = userEvent.setup();
+    render(<GitHubBranchesSection {...props} />);
+    await user.click(await screen.findByRole('button', { name: 'New branch…' }));
+    const dialog = screen.getByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: 'Create branch' }));
+    await waitFor(() => expect(within(dialog).getByLabelText(/^Branch name/)).toHaveAttribute('aria-invalid', 'true'));
+    await user.type(within(dialog).getByLabelText(/^Branch name/), 'f');
+    expect(within(dialog).getByLabelText(/^Branch name/)).not.toHaveAttribute('aria-invalid');
+    expect(within(dialog).queryByText('Required.')).not.toBeInTheDocument();
+  });
+
+  it('closes Remove link with an explanation when the failure ends live, and rescues focus from Check again', async () => {
+    const failed = linked({ status: 'failed', failureDetail: 'link_incompatible', incompatibleReason: 'not_npm' });
+    const user = userEvent.setup();
+    const { rerender } = render(<RepositoryStatusNotes repository={failed} manage connection={connected()} />);
+    await user.click(screen.getByRole('button', { name: 'Remove link…' }));
+    rerender(<RepositoryStatusNotes repository={linked({ status: 'ready' })} manage connection={connected()} />);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(announcePolite).toHaveBeenCalledWith('This action is no longer available: the repository isn’t failing its check any more.');
+    rerender(<RepositoryStatusNotes repository={failed} manage connection={connected()} />);
+    screen.getByRole('button', { name: 'Check again' }).focus();
+    rerender(<RepositoryStatusNotes repository={linked({ status: 'provisioning' })} manage connection={connected()} />);
+    await waitFor(() => expect(document.getElementById('repository-status')).toHaveFocus());
+  });
+});
+

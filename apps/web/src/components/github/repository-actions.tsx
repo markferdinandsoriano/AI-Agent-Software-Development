@@ -1,6 +1,6 @@
 'use client';
 
-import { useActionState, useId, useRef, useState } from 'react';
+import { useActionState, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Button, Dialog, DialogClose, DialogContent, DialogFooter, DialogTrigger } from '@aico/ui';
 import { ActionForm } from '@/components/forms/action-form';
 import { SubmitButton } from '@/components/forms/submit-button';
@@ -52,10 +52,31 @@ export function RemoveLinkDialog({
   target: string;
   createdTargetBranch: boolean;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpenState] = useState(false);
+  const openRef = useRef(false);
+  const setOpen = (next: boolean) => {
+    openRef.current = next;
+    setOpenState(next);
+  };
+  // The dialog goes away with its trigger when a live refresh ends the failure (another admin's check passed): say why
+  // and move focus to the status note (§6.7). A successful removal navigates away, so it isn't "no longer available".
+  const removing = useRef(false);
+  useLayoutEffect(
+    () => () => {
+      if (!openRef.current || removing.current) return;
+      announcePolite('This action is no longer available: the repository isn’t failing its check any more.');
+      focusWhenReady(REPOSITORY_STATUS_ID);
+    },
+    [],
+  );
   const dismissId = useId();
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const [state, formAction, pending] = useActionState(removeLinkAction, idleState);
+  const [state, formAction, pending] = useActionState(async (previous: ActionState, formData: FormData) => {
+    removing.current = true;
+    const result = await removeLinkAction(previous, formData);
+    removing.current = false;
+    return result;
+  }, idleState);
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>

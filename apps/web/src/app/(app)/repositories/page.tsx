@@ -129,10 +129,12 @@ export default async function RepositoriesPage({ searchParams }: Props) {
   const banner = state ? <ConnectionBanner state={state} manage={manage} /> : null;
 
   if (items.length === 0 && !cursor.success) {
+    // The empty state carries "Link repository…" when linking is possible, so the header doesn't repeat it.
+    const emptyOffersLink = manage && state !== null && connectionUsable(state);
     return (
       <>
         <LiveRegion scope="repositories" snapshot={snapshot} />
-        <PageHeader title={TITLE} description={DESCRIPTION} actions={actions} />
+        <PageHeader title={TITLE} description={DESCRIPTION} actions={emptyOffersLink ? undefined : actions} />
         <div className="grid gap-4">
           <LiveLine className="-mt-4" />
           {banner}

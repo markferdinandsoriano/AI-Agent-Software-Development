@@ -173,11 +173,11 @@ test('connect GitHub, link a repository, create a branch and move the target bra
   });
 
   await test.step('Set feature/x as the agents’ base: the target moves live', async () => {
-    await branchRow(page, 'feature/x').getByRole('button', { name: /^Set as agent base\s*:\s*feature\/x/ }).first().click();
+    await branchRow(page, 'feature/x').getByRole('button', { name: /^Set as agent base….*feature\/x$/ }).first().click();
     const dialog = page.getByRole('dialog', { name: 'Make feature/x the agents’ target branch?' });
     await expect(dialog.getByRole('button', { name: 'Keep aico/todo-app' })).toBeFocused();
     await dialogAccessibleInBothThemes(page, async () => {
-      await branchRow(page, 'feature/x').getByRole('button', { name: /^Set as agent base\s*:\s*feature\/x/ }).first().click();
+      await branchRow(page, 'feature/x').getByRole('button', { name: /^Set as agent base….*feature\/x$/ }).first().click();
       await expect(dialog).toBeVisible();
     });
     await dialog.getByRole('button', { name: 'Set as agent base' }).click();

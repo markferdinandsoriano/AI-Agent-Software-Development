@@ -182,6 +182,8 @@ describe('Defect detail (Phase 5 ux §6.4–6.5)', () => {
     expect(screen.getByLabelText(/^Reason/)).toHaveValue('Logs are internal.');
     await user.click(screen.getByRole('radio', { name: 'Won’t fix' }));
     await user.click(screen.getByRole('button', { name: /^Record decision/ }));
+    // The action runs in a transition after the click: wait for the call instead of reading it at once (flaky under load).
+    await waitFor(() => expect(resolveDefectAction).toHaveBeenCalledTimes(2));
     const data = vi.mocked(resolveDefectAction).mock.calls[1]![1] as FormData;
     expect(data.get('status')).toBe('wont_fix');
     expect(data.get('reason')).toBe('Logs are internal.');

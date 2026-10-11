@@ -6,7 +6,8 @@ import { TextField } from '@/components/forms/field';
 import { SubmitButton } from '@/components/forms/submit-button';
 import { announcePolite } from '@/components/live/polite-announcer';
 import { connectGitHubAction } from '@/lib/actions/github';
-import { type ActionState, errorsFor, idleState, valueFor } from '@/lib/actions/state';
+import { useFieldErrors } from '@/components/forms/use-field-errors';
+import { type ActionState, idleState, valueFor } from '@/lib/actions/state';
 import { focusWhenReady } from '@/lib/focus';
 import { GITHUB_HEADING_ID } from '@/lib/github/format';
 
@@ -18,6 +19,8 @@ export const TOKEN_HINT = 'Starts with github_pat_. It’s checked with GitHub, 
  * is empty after every submit: the action never echoes it (C-25) and ActionForm remounts the fields per result.
  */
 export function ConnectionFields({ state, ownerDefault, ownerHint = OWNER_HINT }: { state: ActionState; ownerDefault: string; ownerHint?: string }) {
+  // A field's error clears as it is edited (GitHub ux §7.1: on submit, then on change).
+  const { errors, clear } = useFieldErrors(state);
   return (
     <>
       <p className="text-sm text-muted-foreground">Fields marked * are required.</p>
@@ -30,7 +33,8 @@ export function ConnectionFields({ state, ownerDefault, ownerHint = OWNER_HINT }
           autoCapitalize="none"
           spellCheck={false}
           hint={ownerHint}
-          errors={errorsFor(state, 'owner')}
+          errors={errors('owner')}
+          onChange={() => clear('owner')}
           defaultValue={valueFor(state, 'owner', ownerDefault)}
         />
         <TextField
@@ -42,7 +46,8 @@ export function ConnectionFields({ state, ownerDefault, ownerHint = OWNER_HINT }
           autoCapitalize="none"
           spellCheck={false}
           hint={TOKEN_HINT}
-          errors={errorsFor(state, 'token')}
+          errors={errors('token')}
+          onChange={() => clear('token')}
           data-initial-focus="token"
         />
       </div>

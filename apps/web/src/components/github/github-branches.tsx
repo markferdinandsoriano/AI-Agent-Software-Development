@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname, useSearchParams } from 'next/navigation';
-import { useActionState, useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useActionState, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { githubPageCursorSchema, type RepositoryGitHubBranch, repositoryGitHubBranchListResponseSchema } from '@aico/shared';
 import {
   Badge,
@@ -25,10 +25,12 @@ import {
   TableRowHeader,
 } from '@aico/ui';
 import { ActionForm } from '@/components/forms/action-form';
+import { FocusRescue } from '@/components/forms/focus-rescue';
+import { useFieldErrors } from '@/components/forms/use-field-errors';
 import { SubmitButton } from '@/components/forms/submit-button';
 import { announcePolite } from '@/components/live/polite-announcer';
 import { createBranchAction, setTargetBranchAction } from '@/lib/actions/github';
-import { type ActionState, errorsFor, idleState } from '@/lib/actions/state';
+import { type ActionState, idleState } from '@/lib/actions/state';
 import type { ApiError } from '@/lib/api/request';
 import { focusWhenReady } from '@/lib/focus';
 import { readJson } from '@/lib/github/client-read';
@@ -71,14 +73,41 @@ function BranchWords({ branch, target }: { branch: RepositoryGitHubBranch; targe
 }
 
 /** "Set as agent base…" (§8.2): a confirmation with "What changes", dismiss-first focus, focus to the status note after. */
-function SetAgentBaseDialog({ repositoryId, branch, currentTarget }: { repositoryId: string; branch: RepositoryGitHubBranch; currentTarget: string }) {
-  const [open, setOpen] = useState(false);
+function SetAgentBaseDialog({
+  repositoryId,
+  branch,
+  currentTarget,
+  dialogs,
+}: {
+  repositoryId: string;
+  branch: RepositoryGitHubBranch;
+  currentTarget: string;
+  /** The section's record of an open dialog and of its own request, for the live "no longer available" message (§6.7). */
+  dialogs: { open: number; requestedAt: number; lostOpen: boolean };
+}) {
+  const [open, setOpenState] = useState(false);
+  const openRef = useRef(false);
+  const setOpen = (next: boolean) => {
+    if (next !== openRef.current) dialogs.open += next ? 1 : -1;
+    openRef.current = next;
+    setOpenState(next);
+  };
+  // A live refresh can remove this row's action while the dialog is open; the section then says why.
+  useLayoutEffect(
+    () => () => {
+      if (!openRef.current) return;
+      dialogs.open -= 1;
+      dialogs.lostOpen = true;
+    },
+    [dialogs],
+  );
   const dismissId = useId();
   const succeeded = useRef<string | null>(null);
   const [state, formAction, pending] = useActionState(async (previous: ActionState, formData: FormData) => {
     const result = await setTargetBranchAction(previous, formData);
     if (result.status === 'success') {
       succeeded.current = result.message;
+      dialogs.requestedAt = Date.now();
       setOpen(false);
     }
     return result;
@@ -92,9 +121,9 @@ function SetAgentBaseDialog({ repositoryId, branch, currentTarget }: { repositor
       }}
     >
       <DialogTrigger asChild>
+        {/* The visible text first, then the branch (SC 2.5.3): "Set as agent base…: feature/x". */}
         <Button variant="outline" size="sm" className="w-full sm:w-auto">
-          Set as agent base
-          <span className="sr-only">: {branch.name}</span>…
+          Set as agent base…<span className="sr-only">: {branch.name}</span>
         </Button>
       </DialogTrigger>
       <DialogContent
@@ -190,7 +219,7 @@ function NewBranchDialog({
   }, idleState);
   const names = branches.some((branch) => branch.name === fromBranch) ? branches : [{ name: fromBranch } as RepositoryGitHubBranch, ...branches];
   const errorId = (key: string) => `${id}-${key}-error`;
-  const error = (key: string) => errorsFor(state, key);
+  const { errors: error, clear } = useFieldErrors(state);
   return (
     <Dialog
       open={open}
@@ -235,7 +264,10 @@ function NewBranchDialog({
               autoCapitalize="none"
               value={name}
               readOnly={pending}
-              onChange={(event) => setName(event.target.value)}
+              onChange={(event) => {
+                setName(event.target.value);
+                clear('name');
+              }}
               aria-invalid={error('name') ? true : undefined}
               aria-describedby={[`${id}-name-hint`, error('name') ? errorId('name') : null].filter(Boolean).join(' ')}
             />
@@ -264,7 +296,10 @@ function NewBranchDialog({
                   id={`${id}-from-branch`}
                   name="fromBranch"
                   value={fromBranch}
-                  onChange={(event) => setFromBranch(event.target.value)}
+                  onChange={(event) => {
+                    setFromBranch(event.target.value);
+                    clear('fromBranch');
+                  }}
                   aria-invalid={error('fromBranch') ? true : undefined}
                   aria-describedby={error('fromBranch') ? errorId('fromBranch') : undefined}
                 >
@@ -316,7 +351,10 @@ function NewBranchDialog({
                   spellCheck={false}
                   autoCapitalize="none"
                   value={fromSha}
-                  onChange={(event) => setFromSha(event.target.value)}
+                  onChange={(event) => {
+                    setFromSha(event.target.value);
+                    clear('fromSha');
+                  }}
                   aria-invalid={error('fromSha') ? true : undefined}
                   aria-describedby={[`${id}-sha-hint`, error('fromSha') ? errorId('fromSha') : null].filter(Boolean).join(' ')}
                 />
@@ -392,6 +430,10 @@ export function GitHubBranchesSection(props: GitHubBranchesProps) {
   const cursor = githubPageCursorSchema.safeParse(rawCursor).success ? (rawCursor as string) : null;
   const [load, setLoad] = useState<Load>({ status: 'loading' });
   const [retrying, setRetrying] = useState(false);
+  const [status, setStatus] = useState('');
+  // Mutable on purpose: dialogs report into it without re-rendering the table.
+  const [dialogs] = useState(() => ({ open: 0, requestedAt: 0, lostOpen: false }));
+  const previousLine = useRef(unavailableLine);
   const [extra, setExtra] = useState<{ items: RepositoryGitHubBranch[]; nextCursor: string | null } | null>(null);
 
   const fetchPage = useCallback(
@@ -410,15 +452,30 @@ export function GitHubBranchesSection(props: GitHubBranchesProps) {
   useEffect(() => {
     let cancelled = false;
     setLoad({ status: 'loading' });
+    // Written into the section's persistent status region (one mounted empty is announced; one mounted filled isn't).
+    setStatus('Loading branches from GitHub…');
     void fetchPage(cursor).then((result) => {
       if (cancelled) return;
       setExtra(null);
       setLoad(result.ok ? { status: 'ready', items: result.data.items, nextCursor: result.data.nextCursor } : { status: 'error', error: result.error });
+      setStatus(result.ok ? (cursor ? 'Showing more branches.' : '') : '');
     });
     return () => {
       cancelled = true;
     };
   }, [fetchPage, cursor]);
+
+  // §6.7: when a live refresh makes "Set as agent base" unavailable, say so; an open confirmation closed with it.
+  // (Our own request is announced by its dialog, so a line that follows it within a few seconds isn't repeated.)
+  useEffect(() => {
+    if (previousLine.current === unavailableLine) return;
+    previousLine.current = unavailableLine;
+    const lostOpen = dialogs.lostOpen;
+    dialogs.lostOpen = false;
+    if (!manage || !unavailableLine || Date.now() - dialogs.requestedAt < 10_000) return;
+    announcePolite(lostOpen ? `This action is no longer available: ${unavailableLine.replace(/^Set as agent base: not available /, '')}` : unavailableLine);
+    if (lostOpen) focusWhenReady(REPOSITORY_STATUS_ID);
+  }, [unavailableLine, manage, dialogs]);
 
   const href = (branches: string | null) => {
     const next = new URLSearchParams(params.toString());
@@ -447,6 +504,7 @@ export function GitHubBranchesSection(props: GitHubBranchesProps) {
           </p>
         </div>
         {manage && canCreate && ready ? (
+          <FocusRescue targetId={REPOSITORY_STATUS_ID}>
           <NewBranchDialog
             repositoryId={repositoryId}
             repositoryName={repositoryName}
@@ -460,14 +518,15 @@ export function GitHubBranchesSection(props: GitHubBranchesProps) {
             }}
             onCreated={() => void refetch()}
           />
+          </FocusRescue>
         ) : null}
       </div>
       {manage && unavailableLine ? <p className="text-sm">{unavailableLine}</p> : null}
+      <p role="status" aria-live="polite" className="sr-only">
+        {status}
+      </p>
       {load.status === 'loading' ? (
         <div className="grid gap-2" aria-busy="true">
-          <span className="sr-only" role="status">
-            Loading branches from GitHub…
-          </span>
           {Array.from({ length: 4 }, (_, index) => (
             <Skeleton key={index} className="h-10 motion-safe:animate-pulse" />
           ))}
@@ -481,9 +540,11 @@ export function GitHubBranchesSection(props: GitHubBranchesProps) {
           onRetry={async () => {
             if (retrying) return;
             setRetrying(true);
-            await refetch();
+            const ok = await refetch();
             setRetrying(false);
-            focusWhenReady(GITHUB_BRANCHES_HEADING_ID);
+            // Only a loaded section takes focus; a second failure keeps it on "Try again" and says so (§11).
+            if (ok) focusWhenReady(GITHUB_BRANCHES_HEADING_ID);
+            else setStatus('Still couldn’t load. Try again.');
           }}
         />
       ) : (
@@ -493,7 +554,7 @@ export function GitHubBranchesSection(props: GitHubBranchesProps) {
               <TableRow>
                 <TableHead>Branch</TableHead>
                 <TableHead className={TABLET_UP}>Commit</TableHead>
-                {manage ? <TableHead className={TABLET_UP}>Action</TableHead> : null}
+                {manage ? <TableHead>Action</TableHead> : null}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -504,7 +565,9 @@ export function GitHubBranchesSection(props: GitHubBranchesProps) {
                 ) : branch.protection === 'other' ? (
                   <span className="text-sm text-muted-foreground">Can’t be the target: protected on GitHub by other rules.</span>
                 ) : (
-                  <SetAgentBaseDialog repositoryId={repositoryId} branch={branch} currentTarget={targetBranch} />
+                  <FocusRescue targetId={REPOSITORY_STATUS_ID}>
+                    <SetAgentBaseDialog repositoryId={repositoryId} branch={branch} currentTarget={targetBranch} dialogs={dialogs} />
+                  </FocusRescue>
                 );
                 return (
                   <TableRow key={branch.name}>
@@ -514,14 +577,13 @@ export function GitHubBranchesSection(props: GitHubBranchesProps) {
                       <span className="mt-1 block text-xs text-muted-foreground sm:hidden">
                         commit <code className="font-mono">{shortSha(branch.sha)}</code>
                       </span>
-                      {action ? <span className="mt-2 block sm:hidden">{action}</span> : null}
                     </TableRowHeader>
                     <TableCell className={`${TABLET_UP} align-top`}>
                       <code title={branch.sha} className="font-mono text-xs">
                         {shortSha(branch.sha)}
                       </code>
                     </TableCell>
-                    {manage ? <TableCell className={`${TABLET_UP} align-top`}>{action}</TableCell> : null}
+                    {manage ? <TableCell className="align-top">{action}</TableCell> : null}
                   </TableRow>
                 );
               })}
@@ -532,9 +594,6 @@ export function GitHubBranchesSection(props: GitHubBranchesProps) {
           ) : null}
           {cursor || ready?.nextCursor ? (
             <>
-              <p role="status" className="sr-only">
-                {cursor ? 'Showing more branches' : 'Showing the first branches'}
-              </p>
               <nav aria-label="GitHub branch pages" className="flex gap-2">
                 {cursor ? (
                   <Button asChild variant="outline" size="sm">

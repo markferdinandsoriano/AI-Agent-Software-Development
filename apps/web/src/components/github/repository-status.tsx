@@ -5,6 +5,7 @@ import { formatDateTime } from '@/lib/format';
 import { type ConnectionState, connectionShortReason, INTEGRATIONS_GITHUB_HREF, INTEGRATIONS_PATH } from '@/lib/github/format';
 import { taskAnchorId } from '@/lib/projects/format';
 import { repositoryFailureText, retargetFailureText } from '@/lib/repositories/format';
+import { FocusRescue } from '@/components/forms/focus-rescue';
 import { CheckAgainButton, RemoveLinkDialog, REPOSITORY_STATUS_ID } from './repository-actions';
 
 const MONO = 'font-mono text-xs [overflow-wrap:anywhere]';
@@ -64,7 +65,8 @@ function Note({ repository, manage, connection }: { repository: RepositoryDetail
       <Alert variant="warning" role="note" title="This repository can’t be used yet" className="[overflow-wrap:anywhere]">
         {repositoryFailureText(repository.failureDetail, failureContext)} Agents haven’t changed anything in it.
         {manage ? (
-          <div className={ACTIONS}>
+          // A live refresh that ends the failure removes these; focus then moves to the status note (§6.7).
+          <FocusRescue targetId={REPOSITORY_STATUS_ID} className={ACTIONS}>
             <CheckAgainButton repositoryId={repository.id} name={repository.name} />
             <RemoveLinkDialog
               projectId={repository.project.id}
@@ -74,7 +76,7 @@ function Note({ repository, manage, connection }: { repository: RepositoryDetail
               target={target}
               createdTargetBranch={repository.createdTargetBranch}
             />
-          </div>
+          </FocusRescue>
         ) : (
           ' An owner or admin can check it again once it’s fixed, or remove the link.'
         )}

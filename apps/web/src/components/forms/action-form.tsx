@@ -33,7 +33,8 @@ export function ActionForm({
     const form = ref.current;
     if (!form || state.status === 'idle') return;
     if (state.status === 'error') {
-      const target = form.querySelector<HTMLElement>('[aria-invalid="true"]') ?? form.querySelector<HTMLElement>('[data-form-alert]');
+      // `data-invalid` marks controls that can't carry aria-invalid (a radio group's first radio), in document order.
+      const target = form.querySelector<HTMLElement>('[aria-invalid="true"], [data-invalid="true"]') ?? form.querySelector<HTMLElement>('[data-form-alert]');
       target?.focus();
       return;
     }

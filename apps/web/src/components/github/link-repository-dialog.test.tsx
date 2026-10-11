@@ -140,7 +140,7 @@ describe('Link repository dialog (GitHub ux §4)', () => {
       status: 'error',
       message: 'Check the highlighted fields and try again.',
       fieldErrors: { newBranchName: ['A branch named aico/todo-app already exists in acme/shop.'] },
-      values: {},
+      values: { newBranchName: 'aico/todo-app' },
       reason: 'branch_exists',
     });
     const user = userEvent.setup();
@@ -206,5 +206,99 @@ describe('Link repository dialog (GitHub ux §4)', () => {
     expect(await screen.findByText(/The GitHub connection isn’t working, so repositories can’t be listed/)).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: 'Close' })).toHaveLength(2);
     expect(screen.queryByRole('button', { name: 'Link repository' })).not.toBeInTheDocument();
+  });
+
+  it('focuses the dialog on a cold open, then the Project select when it arrives (a11y fix 1)', async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const fetchMock = stubRoutes({});
+    const routes = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string) => {
+      await gate;
+      return routes(url);
+    });
+    const user = userEvent.setup();
+    render(<LinkRepositoryDialog ownerLogin="acme" />);
+    await user.click(screen.getByRole('button', { name: 'Link repository…' }));
+    const dialog = screen.getByRole('dialog', { name: 'Link a GitHub repository' });
+    expect(dialog).toHaveFocus();
+    expect(within(dialog).getAllByRole('status').map((region) => region.textContent)).toContain('Loading projects and repositories from GitHub…');
+    release();
+    await waitFor(() => expect(within(dialog).getByLabelText(/^Project/)).toHaveFocus());
+  });
+
+  it('counts filter matches in the hint and announces the result once typing pauses (a11y fix 2)', async () => {
+    stubRoutes({});
+    const user = userEvent.setup();
+    const dialog = await open(user);
+    const filter = within(dialog).getByLabelText('Filter loaded repositories');
+    await user.type(filter, 'shop');
+    expect(filter).toHaveAccessibleDescription('1 of 2 repositories match.');
+    await waitFor(() => expect(within(dialog).getAllByRole('status').map((region) => region.textContent)).toContain('1 of 2 repositories match.'), { timeout: 2000 });
+    await user.type(filter, 'zz');
+    await waitFor(() => expect(within(dialog).getAllByRole('status').map((region) => region.textContent)).toContain('No loaded repository matches “shopzz”.'), { timeout: 2000 });
+  });
+
+  it('describes and focuses the first choosable repository when none is chosen, and clears errors as fields change (a11y fixes 4, 6)', async () => {
+    stubRoutes({});
+    const user = userEvent.setup();
+    const dialog = await open(user, { fixedProject: { id: PROJECT, name: 'Todo App!', status: 'active' }, triggerLabel: 'Link a GitHub repository…' });
+    await user.click(within(dialog).getByRole('button', { name: 'Link repository' }));
+    // ActionForm remounts the fields for each result, so elements are queried again after a submit.
+    const radio = () => within(dialog).getByRole('radio', { name: 'acme/shop' });
+    await waitFor(() => expect(radio()).toHaveFocus());
+    const shop = radio();
+    expect(shop).toHaveAccessibleDescription(/^Choose a repository\./);
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('Choose a repository.');
+    await user.click(shop);
+    expect(within(dialog).queryByText('Choose a repository.', { selector: 'p.text-destructive' })).not.toBeInTheDocument();
+    expect(shop).not.toHaveAttribute('data-invalid');
+  });
+
+  it('drops “Use the existing branch” once the failed name is edited (a11y fix 4)', async () => {
+    stubRoutes({});
+    vi.mocked(linkRepositoryAction).mockResolvedValue({
+      status: 'error',
+      message: 'Check the highlighted fields and try again.',
+      fieldErrors: { newBranchName: ['A branch named aico/todo-app already exists in acme/shop.'] },
+      values: { newBranchName: 'aico/todo-app' },
+      reason: 'branch_exists',
+    });
+    const user = userEvent.setup();
+    const dialog = await open(user);
+    await user.selectOptions(await within(dialog).findByLabelText(/^Project/), PROJECT);
+    await user.click(within(dialog).getByRole('radio', { name: 'acme/shop' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Link repository' }));
+    await within(dialog).findByRole('button', { name: 'Use the existing branch aico/todo-app' });
+    const name = within(dialog).getByLabelText(/^New branch name/);
+    expect(name).toHaveAttribute('aria-invalid', 'true');
+    await user.type(name, '-2');
+    expect(within(dialog).queryByRole('button', { name: /Use the existing branch/ })).not.toBeInTheDocument();
+    expect(name).not.toHaveAttribute('aria-invalid');
+  });
+
+  it('keeps “Try again” focused while a list reloads, then focuses the loaded field or says it still failed (a11y fix 5)', async () => {
+    let fail = true;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url === '/api/github/linkable-projects') return json({ items: [{ id: PROJECT, name: 'Todo', slug: 'todo', status: 'active' }] });
+        if (fail) return json({ error: { code: 'SERVICE_UNAVAILABLE', message: 'x', details: { reason: 'github_unavailable' } } }, 503);
+        return json({ items: [repo('1', 'acme/shop')], nextCursor: null });
+      }),
+    );
+    const user = userEvent.setup();
+    render(<LinkRepositoryDialog ownerLogin="acme" />);
+    await user.click(screen.getByRole('button', { name: 'Link repository…' }));
+    const dialog = screen.getByRole('dialog');
+    const retryButton = await within(dialog).findByRole('button', { name: 'Try again' });
+    await user.click(retryButton);
+    await waitFor(() => expect(within(dialog).getAllByRole('status').map((region) => region.textContent)).toContain('Still couldn’t load. Try again.'));
+    expect(within(dialog).getByRole('button', { name: 'Try again' })).toHaveFocus();
+    fail = false;
+    await user.click(within(dialog).getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(within(dialog).getByLabelText('Filter loaded repositories')).toHaveFocus());
   });
 });

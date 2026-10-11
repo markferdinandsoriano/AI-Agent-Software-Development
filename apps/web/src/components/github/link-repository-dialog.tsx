@@ -1,7 +1,7 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { type ReactNode, type Ref, useActionState, useEffect, useId, useRef, useState } from 'react';
+import { type ReactNode, useActionState, useEffect, useId, useRef, useState } from 'react';
 import {
   defaultTargetBranch,
   type GitHubRepositoryBranch,
@@ -13,10 +13,11 @@ import {
 } from '@aico/shared';
 import { Alert, Button, Dialog, DialogClose, DialogContent, DialogFooter, DialogTrigger, Input, Label, Select, Skeleton } from '@aico/ui';
 import { ActionForm } from '@/components/forms/action-form';
+import { useFieldErrors } from '@/components/forms/use-field-errors';
 import { SubmitButton } from '@/components/forms/submit-button';
 import { announcePolite } from '@/components/live/polite-announcer';
 import { linkRepositoryAction } from '@/lib/actions/github';
-import { type ActionState, errorsFor, type FieldErrors, idleState } from '@/lib/actions/state';
+import { type ActionState, type FieldErrors, idleState } from '@/lib/actions/state';
 import type { ApiError } from '@/lib/api/request';
 import { readJson } from '@/lib/github/client-read';
 import { GITHUB_TOKENS_PAGE, githubReadErrorText, INTEGRATIONS_GITHUB_HREF, isConnectionError } from '@/lib/github/format';
@@ -49,14 +50,27 @@ export interface FixedProject {
   status: string;
 }
 
-function ErrorWithRetry({ error, onRetry, retryRef, owner }: { error: ApiError; onRetry: () => void; retryRef?: Ref<HTMLButtonElement>; owner: string }) {
+/**
+ * A failed list with "Try again". The button stays mounted (aria-disabled, "Loading…") while the list reloads, so focus
+ * isn't lost; afterwards the caller focuses the loaded field, or focus stays here and "Still couldn’t load" is announced.
+ */
+function ErrorWithRetry({ error, onRetry, retrying, owner }: { error: ApiError; onRetry: () => void; retrying: boolean; owner: string }) {
   return (
     <div className="grid justify-items-start gap-2">
-      <Alert variant="destructive" className="[overflow-wrap:anywhere]">
+      <Alert variant="destructive" role="note" className="[overflow-wrap:anywhere]">
         {githubReadErrorText(error, owner)}
       </Alert>
-      <Button ref={retryRef} type="button" variant="outline" size="sm" onClick={onRetry}>
-        Try again
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        aria-disabled={retrying || undefined}
+        className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+        onClick={() => {
+          if (!retrying) onRetry();
+        }}
+      >
+        {retrying ? 'Loading…' : 'Try again'}
       </Button>
     </div>
   );
@@ -116,7 +130,10 @@ export function LinkRepositoryDialog({
   const [wantedBranch, setWantedBranch] = useState<string | null>(null);
   const [disabledIds, setDisabledIds] = useState<ReadonlySet<string>>(new Set());
   const [message, setMessage] = useState('');
-  const repoRetry = useRef<HTMLButtonElement>(null);
+  const [retrying, setRetrying] = useState<{ projects?: boolean; repositories?: boolean; branches?: boolean }>({});
+  const [filterStatus, setFilterStatus] = useState('');
+  const contentRef = useRef<HTMLDivElement>(null);
+  const announcedFilter = useRef('');
   const loadMoreRef = useRef<HTMLButtonElement>(null);
   const branchSelectRef = useRef<HTMLSelectElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -137,17 +154,30 @@ export function LinkRepositoryDialog({
     return () => clearTimeout(timer);
   }, [message]);
 
-  async function loadProjects() {
-    if (fixedProject) return;
-    setProjects({ status: 'loading' });
+  /** `quiet`: a retry keeps the error (and its focused "Try again") on screen until the result is in. */
+  async function loadProjects(quiet = false): Promise<boolean> {
+    if (fixedProject) return true;
+    if (!quiet) setProjects({ status: 'loading' });
     const result = await readJson('/api/github/linkable-projects', linkableProjectListResponseSchema);
     setProjects(result.ok ? { status: 'ready', data: result.data.items } : { status: 'error', error: result.error });
+    return result.ok;
   }
 
-  async function loadRepositories(): Promise<void> {
-    setRepositories({ status: 'loading' });
+  async function loadRepositories(quiet = false): Promise<boolean> {
+    if (!quiet) setRepositories({ status: 'loading' });
     const result = await readJson('/api/github/repositories', githubRepositoryListResponseSchema);
     setRepositories(result.ok ? { status: 'ready', data: { items: result.data.items, nextCursor: result.data.nextCursor, pages: 1 } } : { status: 'error', error: result.error });
+    return result.ok;
+  }
+
+  /** "Try again" (§4.3): on success focus the loaded field; on failure keep focus on the button and say so. */
+  async function retry(region: 'projects' | 'repositories' | 'branches', load: () => Promise<boolean>, target: string) {
+    if (retrying[region]) return;
+    setRetrying((current) => ({ ...current, [region]: true }));
+    const ok = await load();
+    setRetrying((current) => ({ ...current, [region]: false }));
+    if (ok) setTimeout(() => contentRef.current?.querySelector<HTMLElement>(target)?.focus(), 0);
+    else setMessage('Still couldn’t load. Try again.');
   }
 
   async function loadMoreRepositories() {
@@ -173,21 +203,25 @@ export function LinkRepositoryDialog({
     }
   }
 
-  async function loadBranches(item: GitHubRepositoryItem, cursor?: string) {
+  async function loadBranches(item: GitHubRepositoryItem, cursor?: string, quiet = false): Promise<boolean> {
     const current = branches[item.id];
     const previous = current?.status === 'ready' ? current.data : null;
     if (cursor) setLoadingMoreBranches(true);
-    else setBranches((all) => ({ ...all, [item.id]: { status: 'loading' } }));
+    else if (!quiet) {
+      setBranches((all) => ({ ...all, [item.id]: { status: 'loading' } }));
+      setMessage('Loading branches…');
+    }
     const url = `/api/github/repositories/${encodeURIComponent(item.id)}/branches${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`;
     const result = await readJson(url, githubRepositoryBranchListResponseSchema);
     setLoadingMoreBranches(false);
     if (!result.ok) {
       if (cursor) setMessage(githubReadErrorText(result.error, ownerLogin));
       else setBranches((all) => ({ ...all, [item.id]: { status: 'error', error: result.error } }));
-      return;
+      return false;
     }
     const items = cursor && previous ? [...previous.items, ...result.data.items.filter((b) => !previous.items.some((p) => p.name === b.name))] : result.data.items;
     setBranches((all) => ({ ...all, [item.id]: { status: 'ready', data: { items, nextCursor: result.data.nextCursor, pages: (cursor && previous ? previous.pages : 0) + 1 } } }));
+    return true;
   }
 
   // "Use the existing branch {name}" (§4.6): select it once the list has it, then focus the Branch select.
@@ -204,9 +238,22 @@ export function LinkRepositoryDialog({
     if (next) linked.current = null;
     setOpen(next);
     if (!next) return;
-    if (projects.status === 'idle' || projects.status === 'error') void loadProjects();
-    if (repositories.status === 'idle' || repositories.status === 'error') void loadRepositories();
+    const needsProjects = !fixedProject && (projects.status === 'idle' || projects.status === 'error');
+    const needsRepositories = repositories.status === 'idle' || repositories.status === 'error';
+    // The dialog's one persistent status region says what is loading (never a region mounted already filled, §12).
+    if (needsProjects || needsRepositories) setMessage(needsProjects ? 'Loading projects and repositories from GitHub…' : 'Loading repositories from GitHub…');
+    if (needsProjects) void loadProjects();
+    if (needsRepositories) void loadRepositories();
   }
+
+  // Initial focus (§11): the Project select, or the filter with the project fixed. On a cold open neither exists yet, so
+  // focus waits on the dialog itself and moves to the field when it first appears, only if the reader hasn't moved on.
+  useEffect(() => {
+    if (!open) return;
+    const content = contentRef.current;
+    if (!content || document.activeElement !== content) return;
+    content.querySelector<HTMLElement>('[data-initial-focus="link"]')?.focus();
+  }, [open, projects.status, repositories.status]);
 
   function chooseProject(nextId: string) {
     setProjectId(nextId);
@@ -228,7 +275,8 @@ export function LinkRepositoryDialog({
 
   const [state, formAction, pending] = useActionState(async (previous: ActionState, formData: FormData): Promise<ActionState> => {
     const fieldErrors = validate({ projectId: fixedProject?.id ?? projectId, repository, mode, newBranchName, existingBranch });
-    if (Object.keys(fieldErrors).length > 0) return { status: 'error', message: 'Check the highlighted fields and try again.', fieldErrors, values: {} };
+    // The form alert names what is missing, so the reader hears it even before reaching the field (§4.5).
+    if (Object.keys(fieldErrors).length > 0) return { status: 'error', message: Object.values(fieldErrors).flat().join(' '), fieldErrors, values: {} };
     const result = await linkRepositoryAction(previous, formData);
     if (result.status === 'success') {
       // Announced and navigated once the dialog has closed (the page is hidden from assistive technology while it's open).
@@ -259,7 +307,23 @@ export function LinkRepositoryDialog({
   const connectionBroken = (repositories.status === 'error' && isConnectionError(repositories.error)) || (state.status === 'error' && state.reason === 'connection');
   const noProject = !fixedProject && projectList !== null && projectList.length === 0;
   const errorId = (key: string) => `${id}-${key}-error`;
-  const fieldErrors = (key: string) => errorsFor(state, key);
+  const { errors: fieldErrors, clear: clearError, isCleared } = useFieldErrors(state);
+  // "Use the existing branch" names the branch that failed, and goes away once the name is edited (§4.6).
+  const failedName = state.status === 'error' && state.reason === 'branch_exists' && !isCleared('newBranchName') ? (state.values.newBranchName ?? '').trim() || null : null;
+  const filterText = filter.trim().toLowerCase();
+  const filtered = repositoryList ? repositoryList.items.filter((item) => item.fullName.toLowerCase().includes(filterText)) : [];
+  const total = repositoryList?.items.length ?? 0;
+  const countText = filterText ? `${filtered.length} of ${total} ${total === 1 ? 'repository matches' : 'repositories match'}.` : `${total} ${total === 1 ? 'repository' : 'repositories'} loaded.`;
+  const noMatchText = `No loaded repository matches “${filter.trim()}”.`;
+  // The filter's result is announced once typing pauses (500 ms), never on every key (§11).
+  useEffect(() => {
+    if (!repositoryList || announcedFilter.current === filterText) return;
+    const timer = setTimeout(() => {
+      announcedFilter.current = filterText;
+      setFilterStatus(filtered.length === 0 ? noMatchText : countText);
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [repositoryList, filterText, filtered.length, countText, noMatchText]);
 
   let body: ReactNode;
   if (connectionBroken) {
@@ -267,10 +331,11 @@ export function LinkRepositoryDialog({
     body = (
       <>
         <p className="text-sm">
-          The GitHub connection {removed ? 'was removed' : 'isn’t working'}, so repositories can’t be listed. Fix it in Settings → Integrations.{' '}
+          The GitHub connection {removed ? 'was removed' : 'isn’t working'}, so repositories can’t be listed. Fix it in{' '}
           <a href={INTEGRATIONS_GITHUB_HREF} className={LINK}>
             Settings → Integrations
           </a>
+          .
         </p>
         <DialogFooter>
           <DialogClose asChild>
@@ -297,7 +362,6 @@ export function LinkRepositoryDialog({
       </>
     );
   } else {
-    const filtered = repositoryList ? repositoryList.items.filter((item) => item.fullName.toLowerCase().includes(filter.trim().toLowerCase())) : [];
     const canLoadMore = repositoryList !== null && repositoryList.nextCursor !== null && repositoryList.pages < MAX_PAGES;
     const capped = repositoryList !== null && repositoryList.nextCursor !== null && repositoryList.pages >= MAX_PAGES;
     const branchName = mode === 'create' ? newBranchName.trim() || 'the chosen branch' : existingBranch || 'the chosen branch';
@@ -336,7 +400,10 @@ export function LinkRepositoryDialog({
                 data-initial-focus="link"
                 value={projectId}
                 disabled={pending}
-                onChange={(event) => chooseProject(event.target.value)}
+                onChange={(event) => {
+                  chooseProject(event.target.value);
+                  clearError('projectId');
+                }}
                 aria-invalid={fieldErrors('projectId') ? true : undefined}
                 aria-describedby={[`${id}-project-hint`, fieldErrors('projectId') ? errorId('projectId') : null].filter(Boolean).join(' ')}
               >
@@ -349,14 +416,14 @@ export function LinkRepositoryDialog({
                 ))}
               </Select>
             ) : projects.status === 'error' ? (
-              <ErrorWithRetry error={projects.error} onRetry={() => void loadProjects()} owner={ownerLogin} />
+              <ErrorWithRetry
+                error={projects.error}
+                retrying={Boolean(retrying.projects)}
+                onRetry={() => void retry('projects', () => loadProjects(true), '[data-initial-focus="link"]')}
+                owner={ownerLogin}
+              />
             ) : (
-              <>
-                <Skeleton className="h-9" />
-                <span className="sr-only" role="status">
-                  Loading projects…
-                </span>
-              </>
+              <Skeleton className="h-9" />
             )}
             <p id={`${id}-project-hint`} className="text-xs text-muted-foreground">
               Open projects without a repository whose engineering work hasn’t started.
@@ -393,15 +460,18 @@ export function LinkRepositoryDialog({
                     aria-describedby={`${id}-count`}
                   />
                   <p id={`${id}-count`} className="text-xs text-muted-foreground">
-                    {repositories.data.items.length} {repositories.data.items.length === 1 ? 'repository' : 'repositories'} loaded.
+                    {countText}
                   </p>
                 </div>
                 {filtered.length === 0 ? (
-                  <p className="text-sm">No loaded repository matches “{filter.trim()}”.</p>
+                  <p className="text-sm">{noMatchText}</p>
                 ) : (
                   <div ref={listRef} className="grid gap-1 sm:max-h-72 sm:overflow-y-auto">
-                    {filtered.map((item) => {
+                    {filtered.map((item, index) => {
                       const linked = item.linkedProject !== null || disabledIds.has(item.id);
+                      // A missing choice is described on, and focuses, the first choosable radio (§4.5).
+                      const firstEnabled = filtered.findIndex((other) => other.linkedProject === null && !disabledIds.has(other.id)) === index;
+                      const invalid = firstEnabled && fieldErrors('githubRepositoryId') !== undefined;
                       const lineId = `${id}-repo-${item.id}-line`;
                       return (
                         <label
@@ -415,9 +485,13 @@ export function LinkRepositoryDialog({
                             className={`${RADIO} mt-0.5`}
                             checked={repositoryId === item.id}
                             disabled={linked || pending}
-                            onChange={() => chooseRepository(item)}
+                            onChange={() => {
+                              chooseRepository(item);
+                              clearError('githubRepositoryId');
+                            }}
                             aria-labelledby={`${lineId}-name`}
-                            aria-describedby={lineId}
+                            aria-describedby={invalid ? `${errorId('githubRepositoryId')} ${lineId}` : lineId}
+                            data-invalid={invalid ? 'true' : undefined}
                           />
                           <span id={`${lineId}-name`} className={MONO}>
                             {item.fullName}
@@ -443,15 +517,17 @@ export function LinkRepositoryDialog({
               </>
             )
           ) : repositories.status === 'error' ? (
-            <ErrorWithRetry error={repositories.error} onRetry={() => void loadRepositories().then(() => repoRetry.current?.focus())} retryRef={repoRetry} owner={ownerLogin} />
+            <ErrorWithRetry
+              error={repositories.error}
+              retrying={Boolean(retrying.repositories)}
+              onRetry={() => void retry('repositories', () => loadRepositories(true), `#${CSS.escape(`${id}-filter`)}`)}
+              owner={ownerLogin}
+            />
           ) : (
-            <div className="grid gap-2">
+            <div className="grid gap-2" aria-busy="true">
               {Array.from({ length: 3 }, (_, index) => (
                 <Skeleton key={index} className="h-10 motion-safe:animate-pulse" />
               ))}
-              <span className="sr-only" role="status">
-                Loading repositories from GitHub…
-              </span>
             </div>
           )}
         </fieldset>
@@ -487,6 +563,7 @@ export function LinkRepositoryDialog({
                 onChange={(event) => {
                   setNewBranchName(event.target.value);
                   setNameEdited(true);
+                  clearError('newBranchName');
                 }}
                 aria-invalid={fieldErrors('newBranchName') ? true : undefined}
                 aria-describedby={[`${id}-new-branch-from`, fieldErrors('newBranchName') ? errorId('newBranchName') : null].filter(Boolean).join(' ')}
@@ -501,20 +578,19 @@ export function LinkRepositoryDialog({
                 )}
               </p>
               <FieldError id={errorId('newBranchName')} messages={fieldErrors('newBranchName')} />
-              {state.status === 'error' && state.reason === 'branch_exists' && repository ? (
+              {failedName && repository ? (
                 <Button
                   type="button"
                   variant="outline"
                   size="sm"
                   className="h-auto min-h-8 w-fit whitespace-normal text-left [overflow-wrap:anywhere]"
                   onClick={() => {
-                    const name = newBranchName.trim();
                     setMode('existing');
-                    setWantedBranch(name);
+                    setWantedBranch(failedName);
                     if (branches[repository.id]?.status !== 'ready') void loadBranches(repository);
                   }}
                 >
-                  Use the existing branch {newBranchName.trim()}
+                  Use the existing branch {failedName}
                 </Button>
               ) : null}
             </div>
@@ -539,7 +615,10 @@ export function LinkRepositoryDialog({
                     required
                     value={existingBranch}
                     disabled={pending}
-                    onChange={(event) => setExistingBranch(event.target.value)}
+                    onChange={(event) => {
+                      setExistingBranch(event.target.value);
+                      clearError('existingBranch');
+                    }}
                     aria-invalid={fieldErrors('existingBranch') ? true : undefined}
                     aria-describedby={fieldErrors('existingBranch') ? errorId('existingBranch') : undefined}
                   >
@@ -574,7 +653,8 @@ export function LinkRepositoryDialog({
                     </Button>
                   ) : null}
                   {chosenBranch?.isDefault ? (
-                    <Alert variant="warning" title="Agents will merge into your default branch" className="[overflow-wrap:anywhere]">
+                    // role="alert": it appears in response to the choice, and a status region mounted already filled isn't announced.
+                    <Alert variant="warning" role="alert" title="Agents will merge into your default branch" className="[overflow-wrap:anywhere]">
                       AI Company will protect <span className={MONO}>{chosenBranch.name}</span>: from now on, direct pushes to it are refused for everyone, including admins, and
                       every change needs a pull request whose <code className="font-mono">aico/checks</code> passed. A new branch keeps{' '}
                       <span className={MONO}>{chosenBranch.name}</span> as it is.
@@ -587,14 +667,14 @@ export function LinkRepositoryDialog({
                   ) : null}
                 </>
               ) : branchLoad?.status === 'error' ? (
-                <ErrorWithRetry error={branchLoad.error} onRetry={() => void loadBranches(repository)} owner={ownerLogin} />
+                <ErrorWithRetry
+                  error={branchLoad.error}
+                  retrying={Boolean(retrying.branches)}
+                  onRetry={() => void retry('branches', () => loadBranches(repository, undefined, true), `#${CSS.escape(`${id}-branch`)}`)}
+                  owner={ownerLogin}
+                />
               ) : (
-                <>
-                  <Skeleton className="h-9 motion-safe:animate-pulse" />
-                  <span className="sr-only" role="status">
-                    Loading branches…
-                  </span>
-                </>
+                <Skeleton className="h-9 motion-safe:animate-pulse" />
               )}
             </div>
           ) : null}
@@ -665,13 +745,11 @@ export function LinkRepositoryDialog({
             its check is failing.
           </>
         }
+        ref={contentRef}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
-          const dialog = (event.currentTarget as HTMLElement | null) ?? document.querySelector<HTMLElement>('[role="dialog"]');
-          const target =
-            dialog?.querySelector<HTMLElement>('[data-initial-focus="link"]') ??
-            dialog?.querySelector<HTMLElement>('input:not([type="hidden"]), select, button:not([aria-label="Close"])');
-          target?.focus();
+          const content = contentRef.current;
+          (content?.querySelector<HTMLElement>('[data-initial-focus="link"]') ?? content)?.focus();
         }}
         onCloseAutoFocus={(event) => {
           const done = linked.current;
@@ -683,6 +761,9 @@ export function LinkRepositoryDialog({
       >
         <p role="status" aria-live="polite" className="sr-only">
           {message}
+        </p>
+        <p role="status" aria-live="polite" className="sr-only">
+          {filterStatus}
         </p>
         {body}
       </DialogContent>
