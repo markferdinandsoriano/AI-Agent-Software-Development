@@ -353,8 +353,12 @@ test('an admin resolves a non-blocking defect; a viewer only reads it', async ()
   await admin.goto(defectPath);
   const title = (await admin.getByRole('heading', { level: 1 }).textContent()) ?? '';
   const record = admin.getByRole('button', { name: `Record decision for “${title}”` });
-  await record.click();
-  await expect(admin.getByRole('radio', { name: 'Accept the risk' })).toBeFocused();
+  // A click before hydration posts the form natively and skips the client focus step; an empty submit only
+  // re-validates, so click again until the hydrated form moves focus to the first choice.
+  await expect(async () => {
+    await record.click();
+    await expect(admin.getByRole('radio', { name: 'Accept the risk' })).toBeFocused({ timeout: 2_000 });
+  }).toPass({ timeout: 20_000 });
   await expect(admin.getByText('Choose accept the risk or won’t fix.')).toBeVisible();
   await accessibleInBothThemes(admin);
   await admin.getByRole('radio', { name: 'Won’t fix' }).check();
