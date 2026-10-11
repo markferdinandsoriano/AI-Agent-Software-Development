@@ -89,6 +89,7 @@ export function project(overrides: Partial<ProjectDetail> = {}): ProjectDetail {
     updatedAt: at,
     brief: 'Build a launch plan.',
     createdBy: { id: uuid(), name: 'Olive Owner' },
+    source: null,
     completedAt: null,
     pausedAt: null,
     pausedBy: null,

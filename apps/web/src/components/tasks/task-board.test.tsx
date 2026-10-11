@@ -13,6 +13,7 @@ const card = (overrides: Partial<BoardTask> = {}): BoardTask => ({
   kind: 'work',
   projectId: uuid(),
   projectName: 'Spring launch',
+  projectSource: null,
   parentTaskId: null,
   title: 'Specify requirements',
   assigneeRole: 'BUSINESS_ANALYST',

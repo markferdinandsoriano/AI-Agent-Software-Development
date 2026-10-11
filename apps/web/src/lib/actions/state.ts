@@ -12,6 +12,8 @@ export type ActionState =
       values: Record<string, string>;
       /** An optional next step rendered inside the form alert (for example "Register agent"). */
       link?: { href: string; label: string };
+      /** Machine-readable outcome for the calling component (for example `reason`, or ids to drop from a selection). */
+      details?: Record<string, string>;
     };
 
 export const BAD_SUBMISSION = 'That submission could not be read. Reload the page and try again.';

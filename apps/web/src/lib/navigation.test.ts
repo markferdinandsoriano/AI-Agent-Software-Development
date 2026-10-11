@@ -1,3 +1,4 @@
+import { Plug } from 'lucide-react';
 import { describe, expect, it } from 'vitest';
 import { findUpcomingSection, isActivePath, NAV_ITEMS, UPCOMING_SECTIONS } from './navigation';
 
@@ -8,6 +9,7 @@ describe('navigation', () => {
       'Organization',
       'Projects',
       'Task Board',
+      'MCP Servers',
       'Agent Activity',
       'Agent Conversations',
       'Repositories',
@@ -27,6 +29,7 @@ describe('navigation', () => {
       'organization',
       'projects',
       'tasks',
+      'mcp',
       'activity',
       'conversations',
       'repositories',
@@ -38,6 +41,21 @@ describe('navigation', () => {
       'budget',
       'settings',
     ]);
+  });
+
+  it('places MCP Servers right after the Task Board, with the Plug icon (MCP UX §2)', () => {
+    const index = NAV_ITEMS.findIndex((item) => item.href === '/tasks');
+    expect(NAV_ITEMS[index + 1]).toMatchObject({
+      href: '/mcp',
+      slug: 'mcp',
+      label: 'MCP Servers',
+      icon: Plug,
+      availableInPhase: null,
+      summary: 'External MCP servers this organization connects to: task boards to import from, and later tools for agents.',
+    });
+    expect(isActivePath('/mcp/0190a000-0000-7000-8000-0000000000aa', '/mcp')).toBe(true);
+    expect(isActivePath('/tasks/import', '/tasks')).toBe(true);
+    expect(isActivePath('/tasks/import', '/mcp')).toBe(false);
   });
 
   it('summarises the new pages without promising tool calls, logs or channels', () => {
