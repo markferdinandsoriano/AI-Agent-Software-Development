@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cancelDeploymentAction, requestDeploymentAction } from '@/lib/actions/deployments';
@@ -175,7 +175,7 @@ describe('action dialogs (§9.5)', () => {
     await user.click(screen.getByRole('button', { name: /Roll back to v0.0.9/ }));
     await user.type(screen.getByLabelText('Reason (optional)'), 'Broken');
     await user.click(screen.getByRole('button', { name: 'Roll back to v0.0.9' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('No free environment slot');
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('No free environment slot'));
     expect(screen.getByRole('link', { name: 'See running environments' })).toBeInTheDocument();
     expect(screen.getByLabelText('Reason (optional)')).toHaveValue('Broken');
   });
