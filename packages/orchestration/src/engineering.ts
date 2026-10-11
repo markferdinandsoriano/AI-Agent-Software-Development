@@ -188,7 +188,16 @@ function providerFatal(error: unknown, fallback: string): Fatal {
   return new Fatal({ category: 'tool_error', message: fallback, retryable: true }, 'provider_unavailable');
 }
 
-const STEP_WORDS: Record<CheckStep, string> = { install: 'Install', build: 'Build', lint: 'Lint', test: 'Test', audit: 'The dependency audit', secrets: 'The secret scan' };
+const STEP_WORDS: Record<CheckStep, string> = {
+  install: 'Install',
+  build: 'Build',
+  lint: 'Lint',
+  test: 'Test',
+  audit: 'The dependency audit',
+  secrets: 'The secret scan',
+  package: 'The release image',
+  smoke: 'The smoke tests',
+};
 
 /** Strips `addressed` from a remediation output: what remains is a code change. */
 function codeChangeOf(output: EngineerCodeChangeOutput | EngineerRemediationOutput): EngineerCodeChangeOutput {
@@ -778,6 +787,8 @@ export class EngineeringPipeline {
     await removeWorkspace(this.options.workspaceRoot, runId).catch((error: unknown) =>
       this.logger.warn({ runId, error: describeError(error) }, 'Could not remove an abandoned workspace'),
     );
+    // Phase 6 (A-7): a release run's image context and smoke results.
+    if (/^[0-9a-f-]{36}$/.test(runId)) await rm(path.join(this.options.workspaceRoot, 'img', runId), { recursive: true, force: true }).catch(() => undefined);
     await this.options.sandbox.killRun?.(runId).catch((error: unknown) => this.logger.warn({ runId, error: describeError(error) }, 'Could not kill abandoned containers'));
   }
 
@@ -1131,6 +1142,7 @@ export class EngineeringPipeline {
         organizationId: input.organizationId,
         projectId: input.projectId,
         pullRequestId: row.pullRequestId,
+        releaseId: row.releaseId ?? null,
         runId: input.runId,
         headSha: row.head,
         step: row.step,

@@ -1,5 +1,14 @@
-import type { Prisma } from '@aico/database';
+import { ensureEnvironmentRow, type Prisma } from '@aico/database';
 import {
+  approvalNeeded,
+  DEPLOYMENTS_QUEUE,
+  ENGINEERING_TASK_ROLES,
+  type DeploymentAction,
+  type EnvironmentName,
+  hasAtLeastRole,
+  type MemberRole,
+  productionReleasePayloadSchema,
+  type ProductionReleasePayload,
   approvalTaskIds,
   type DefectResolutionStatus,
   type ErrorCode,
@@ -16,7 +25,20 @@ import {
 } from '@aico/shared';
 import { checkPreCall, effectiveDailyLimit, orgLimitReached } from './budget.ts';
 import { lockOrganizationRow, orgSpentTodayUsd, PAUSED_JOB_DEFER_MS, setQueuedJobsRunAfter, spentTodayUsd } from './queue.ts';
-import { enqueueTaskJob, resolveProject, settleCancellingProject, transitionTask } from './workflow.ts';
+import { enqueueTaskJob, RELEASE_TASK, releaseTaskKey, resolveProject, settleCancellingProject, transitionTask } from './workflow.ts';
+import {
+  buildProductionPayload,
+  countDesiredRunning,
+  cycleReleases,
+  enqueueDeployJob,
+  makeWaitingProductionJobsDue,
+  productionGate,
+  productionDecisionBlock,
+  readReleasePolicyOf,
+  releaseEnvironmentSlot,
+  releaseScope,
+  reserveEnvironmentSlot,
+} from './delivery-rules.ts';
 
 /**
  * `@aico/orchestration/control`: the owner's controls (pause, resume, cancel, retry, plan decisions) as functions
@@ -42,6 +64,15 @@ export type ControlErrorCode = Extract<
   | 'TOO_MANY_ACTIVE_PROJECTS'
   | 'APPROVAL_ALREADY_DECIDED'
   | 'DEFECT_DECIDED_BY_APPROVAL'
+  | 'VALIDATION_FAILED'
+  | 'DEPLOYMENT_IN_PROGRESS'
+  | 'RELEASE_NOT_DEPLOYABLE'
+  | 'RELEASE_IMAGE_MISSING'
+  | 'ENVIRONMENT_CAPACITY'
+  | 'RELEASE_TASK_EXISTS'
+  | 'RELEASE_POLICY_DISABLED'
+  | 'APPROVER_ROLE_REQUIRED'
+  | 'SEPARATION_OF_DUTIES'
 >;
 
 /** A refused control. `details.reason` is a stable machine-readable reason; the message is user-safe. */
@@ -185,6 +216,18 @@ export async function cancelProject(
     where: { organizationId: input.organizationId, projectId: input.projectId, status: 'open', task: { status: { not: 'running' } } },
     data: { status: 'closed', closedReason: 'cancelled', closedAt: now, phase: null },
   });
+  // Phase 6 (REQ-96, A-19): waiting deployments are cancelled (environments keep serving; a running operation finishes),
+  // and releases end cancelled unless their release run is running (it aborts at its next heartbeat and ends them).
+  const waiting = await tx.deployment.findMany({ where: { projectId: input.projectId, status: { in: ['awaiting_approval', 'waiting', 'queued'] } }, select: { id: true, environmentId: true } });
+  for (const deployment of waiting) await cancelWaitingDeployment(tx, deployment.id, now);
+  const releaseRunning = await tx.task.count({ where: { projectId: input.projectId, kind: 'release', status: 'running' } });
+  if (releaseRunning === 0) {
+    const open = await tx.release.findMany({ where: { projectId: input.projectId, status: { in: ['building', 'verifying', 'verified'] } }, select: { id: true } });
+    if (open.length > 0) {
+      await tx.release.updateMany({ where: { id: { in: open.map((r) => r.id) } }, data: { status: 'cancelled', phase: null } });
+      await tx.defect.updateMany({ where: { releaseId: { in: open.map((r) => r.id) }, status: 'open' }, data: { status: 'obsolete', resolvedAt: now } });
+    }
+  }
   await tx.project.update({
     where: { id: input.projectId },
     data: { status: 'cancelling', cancelledAt: now, cancelledById: input.userId, pausedAt: null, pausedById: null, pausedReason: null },
@@ -346,6 +389,11 @@ export async function decideApproval(
     decision: 'approve' | 'reject';
     reason?: string;
     queue?: string;
+    /** Phase 6: the decider's membership role (production releases check the policy's approver role). */
+    role?: MemberRole;
+    /** Phase 6: the deployments queue for an approved manual production deploy. */
+    deployQueue?: string;
+    maxRunningEnvironments?: number;
   },
 ): Promise<ControlResult & { projectId: string; kind: string }> {
   const ref = await tx.approval.findFirst({
@@ -353,7 +401,7 @@ export async function decideApproval(
     select: { projectId: true, kind: true },
   });
   if (!ref) throw notFound('Approval');
-  if (ref.kind === 'quality_gate') await lockOrganizationRow(tx, input.organizationId);
+  if (ref.kind === 'quality_gate' || ref.kind === 'production_release') await lockOrganizationRow(tx, input.organizationId);
   await lockedProject(tx, input.organizationId, ref.projectId);
   const [approval] = await tx.$queryRaw<{ status: string; payload: unknown }[]>`
     SELECT status::text AS status, payload FROM "Approval" WHERE id = ${input.approvalId}::uuid FOR NO KEY UPDATE`;
@@ -366,11 +414,35 @@ export async function decideApproval(
     });
   }
   const now = new Date();
+  // Phase 6 (REQ-67): the approver role, separation of duties and the reason rule, before anything is written.
+  let production: ProductionReleasePayload | null = null;
+  if (ref.kind === 'production_release') {
+    production = productionReleasePayloadSchema.parse(approval.payload);
+    const block = await productionDecisionBlock(tx, { organizationId: input.organizationId, userId: input.userId, role: input.role ?? 'VIEWER', payload: production, forReject: input.decision === 'reject' });
+    if (block === 'approver_role') {
+      throw new ControlError('APPROVER_ROLE_REQUIRED', `Only ${production.policy.approverRole === 'OWNER' ? 'owners' : 'owners and admins'} decide production releases.`, { reason: 'approver_role', approverRole: production.policy.approverRole });
+    }
+    if (block) {
+      throw new ControlError(
+        'SEPARATION_OF_DUTIES',
+        block === 'requested_deployment' ? 'You requested this deployment, so another approver must decide.' : 'You accepted a risk in this release, so another approver must decide.',
+        { reason: block },
+      );
+    }
+    if (input.decision === 'approve' && production.openBlockingReleaseDefectIds.length > 0 && !input.reason) {
+      throw new ControlError('VALIDATION_FAILED', 'Give a reason for accepting the open blocking defects.', { reason: 'reason_required', fieldErrors: { reason: ['Required'] } });
+    }
+  }
   await tx.approval.update({
     where: { id: input.approvalId },
     // A-24: the reason is stored for either decision when given.
     data: { status: target, decidedById: input.userId, decidedAt: now, reason: input.reason ?? null },
   });
+  if (production) {
+    await decideProductionRelease(tx, { ...input, approvalId: input.approvalId, projectId: ref.projectId, payload: production, now });
+    await resolveProject(tx, { projectId: ref.projectId, queue: input.queue ?? ORCHESTRATION_QUEUE });
+    return { changed: true, projectId: ref.projectId, kind: ref.kind };
+  }
   if (ref.kind === 'quality_gate') {
     await decideQualityGate(tx, { ...input, projectId: ref.projectId, payload: approval.payload, now });
     await resolveProject(tx, { projectId: ref.projectId, queue: input.queue ?? ORCHESTRATION_QUEUE });
@@ -466,6 +538,307 @@ export async function resolveDefect(
   if (count !== 1) throw new ControlError('CONFLICT', 'This defect changed while this request ran.', { reason: 'concurrent_change' });
   return { changed: true, ...result };
 }
+
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Phase 6: releases and deployments (ADRs 0015–0017).
+
+async function cancelWaitingDeployment(tx: Tx, deploymentId: string, now: Date): Promise<void> {
+  const deployment = await tx.deployment.findUniqueOrThrow({ where: { id: deploymentId }, select: { status: true, approvalId: true, environmentId: true } });
+  await tx.deployment.updateMany({ where: { id: deploymentId, status: { in: ['awaiting_approval', 'waiting', 'queued'] } }, data: { status: 'cancelled', phase: null, finishedAt: now } });
+  if (deployment.approvalId) await tx.approval.updateMany({ where: { id: deployment.approvalId, status: 'pending' }, data: { status: 'cancelled', decidedAt: now } });
+  await tx.job.updateMany({ where: { idempotencyKey: `deploy:${deploymentId}`, status: 'queued' }, data: { status: 'done', leaseToken: null } });
+  if (deployment.status === 'queued') await releaseEnvironmentSlot(tx, deployment.environmentId);
+}
+
+/** Production release decision effects (REQ-68). */
+async function decideProductionRelease(
+  tx: Tx,
+  input: { organizationId: string; userId: string; decision: 'approve' | 'reject'; reason?: string; projectId: string; payload: ProductionReleasePayload; now: Date; deployQueue?: string; maxRunningEnvironments?: number; approvalId: string },
+): Promise<void> {
+  const { payload, now } = input;
+  if (input.decision === 'approve') {
+    if (payload.openBlockingReleaseDefectIds.length > 0) {
+      await tx.$queryRaw`SELECT id FROM "Defect" WHERE id = ANY(${payload.openBlockingReleaseDefectIds}::uuid[]) AND status = 'open' ORDER BY id FOR NO KEY UPDATE`;
+      await tx.defect.updateMany({
+        where: { organizationId: input.organizationId, id: { in: payload.openBlockingReleaseDefectIds }, status: 'open' },
+        data: { status: 'accepted', resolvedAt: now, resolvedById: input.userId, resolutionReason: input.reason ?? null },
+      });
+    }
+    if (payload.trigger === 'release_pipeline') {
+      const approval = await tx.approval.findUniqueOrThrow({ where: { id: input.approvalId }, select: { subjectId: true } });
+      const task = await tx.task.findFirst({ where: { id: approval.subjectId, projectId: input.projectId }, select: { id: true, status: true, attempts: true } });
+      if (task?.status === 'awaiting_approval') await transitionTask(tx, task.id, 'awaiting_approval', 'pending', { maxAttempts: task.attempts + TASK_MAX_ATTEMPTS });
+      return;
+    }
+    if (!payload.deploymentId) return;
+    const deployment = await tx.deployment.findUniqueOrThrow({ where: { id: payload.deploymentId }, select: { id: true, status: true, environmentId: true, action: true } });
+    if (deployment.status !== 'awaiting_approval') return;
+    const gate = productionGate(await readReleasePolicyOf(tx, input.organizationId), now);
+    if (gate.open) {
+      await reserveEnvironmentSlot(tx, deployment.environmentId, input.maxRunningEnvironments ?? Number.MAX_SAFE_INTEGER);
+      await tx.deployment.update({ where: { id: deployment.id }, data: { status: 'queued' } });
+      await enqueueDeployJob(tx, { organizationId: input.organizationId, projectId: input.projectId, deploymentId: deployment.id, queue: input.deployQueue ?? DEPLOYMENTS_QUEUE });
+    } else {
+      await tx.deployment.update({ where: { id: deployment.id }, data: { status: 'waiting', notBefore: gate.notBefore } });
+      await enqueueDeployJob(tx, { organizationId: input.organizationId, projectId: input.projectId, deploymentId: deployment.id, queue: input.deployQueue ?? DEPLOYMENTS_QUEUE, runAfter: gate.notBefore ?? new Date(now.getTime() + 60 * 60_000) });
+    }
+    return;
+  }
+  // Reject.
+  if (payload.trigger === 'release_pipeline') {
+    const release = await tx.release.findUniqueOrThrow({ where: { id: payload.releaseId }, select: { id: true, taskId: true } });
+    await tx.release.updateMany({ where: { id: release.id, status: 'verified' }, data: { status: 'rejected', phase: null, failureDetail: 'release_rejected' } });
+    const cycle = (await cycleReleases(tx, release.taskId)).map((r) => r.id);
+    await tx.defect.updateMany({ where: { releaseId: { in: [release.id, ...cycle] }, status: 'open' }, data: { status: 'obsolete', resolvedAt: now } });
+    const task = await tx.task.findUnique({ where: { id: release.taskId }, select: { id: true, status: true } });
+    if (task?.status === 'awaiting_approval') await transitionTask(tx, task.id, 'awaiting_approval', 'failed');
+    return;
+  }
+  if (payload.deploymentId) await tx.deployment.updateMany({ where: { id: payload.deploymentId, status: 'awaiting_approval' }, data: { status: 'rejected', finishedAt: now } });
+}
+
+/**
+ * POST /projects/:id/releases (REQ-19, A-23): creates the release task of a project that has none, under the
+ * organization lock then the project lock. The task depends on every engineering task (and the test plan); a finished
+ * project reopens under the open-projects cap and the release is queued.
+ */
+export async function createReleaseTask(
+  tx: Tx,
+  input: { organizationId: string; projectId: string; queue?: string },
+): Promise<{ taskId: string; projectReopened: boolean; projectName: string }> {
+  await lockOrganizationRow(tx, input.organizationId);
+  const project = await lockedProject(tx, input.organizationId, input.projectId);
+  if (project.status === 'cancelling' || project.status === 'cancelled') {
+    throw new ControlError('PROJECT_CANCELLED', 'The project was cancelled; it cannot be released.', { reason: 'project_cancelled' });
+  }
+  if ((await tx.task.count({ where: { projectId: input.projectId, kind: 'release' } })) > 0) {
+    throw new ControlError('RELEASE_TASK_EXISTS', 'This project already has its release task.', { reason: 'release_task_exists' });
+  }
+  if (!(await readReleasePolicyOf(tx, input.organizationId)).enabled) {
+    throw new ControlError('RELEASE_POLICY_DISABLED', "The organization's release policy is off.", { reason: 'release_policy_disabled' });
+  }
+  const repository = await tx.repository.findUnique({ where: { projectId: input.projectId }, select: { status: true } });
+  if (repository?.status !== 'ready') throw new ControlError('CONFLICT', 'The project has no repository to release.', { reason: 'no_repository' });
+  const lead = await tx.task.findFirst({ where: { projectId: input.projectId, assigneeRole: 'ENGINEERING_LEAD', kind: 'work' }, orderBy: { createdAt: 'asc' }, select: { id: true, assigneeAgentId: true } });
+  const engineering = lead
+    ? await tx.task.findMany({ where: { projectId: input.projectId, parentTaskId: lead.id, assigneeRole: { in: [...ENGINEERING_TASK_ROLES] } }, select: { id: true, status: true, delegationKey: true } })
+    : [];
+  if (!lead || engineering.length === 0 || engineering.some((t) => t.status !== 'succeeded')) {
+    throw new ControlError('CONFLICT', 'Every engineering task must have succeeded first.', { reason: 'engineering_not_done' });
+  }
+  const reopen = project.status === 'completed' || project.status === 'failed';
+  if (reopen && (await openProjectCount(tx, input.organizationId)) >= MAX_ACTIVE_PROJECTS_PER_ORGANIZATION) throw tooManyProjects();
+  const task = await tx.task.create({
+    data: {
+      organizationId: input.organizationId,
+      projectId: input.projectId,
+      parentTaskId: lead.id,
+      kind: 'release',
+      title: RELEASE_TASK.title,
+      objective: RELEASE_TASK.objective,
+      acceptanceCriteria: RELEASE_TASK.acceptanceCriteria,
+      assigneeRole: 'ENGINEERING_LEAD',
+      assigneeAgentId: lead.assigneeAgentId,
+      createdByAgentId: null,
+      delegationKey: releaseTaskKey(new Set(engineering.flatMap((t) => (t.delegationKey ? [t.delegationKey] : [])))),
+      status: 'pending',
+      outputSchemaId: null,
+      maxAttempts: TASK_MAX_ATTEMPTS,
+    },
+    select: { id: true },
+  });
+  await tx.taskDependency.createMany({ data: engineering.map((t) => ({ organizationId: input.organizationId, taskId: task.id, dependsOnTaskId: t.id })) });
+  if (reopen) await tx.project.update({ where: { id: input.projectId }, data: { status: 'active', completedAt: null } });
+  await resolveProject(tx, { projectId: input.projectId, queue: input.queue ?? ORCHESTRATION_QUEUE });
+  const name = (await tx.project.findUniqueOrThrow({ where: { id: input.projectId }, select: { name: true } })).name;
+  return { taskId: task.id, projectReopened: reopen, projectName: name };
+}
+
+export interface RequestDeploymentInput {
+  organizationId: string;
+  userId: string;
+  userName: string;
+  role: MemberRole;
+  target: { environmentId: string } | { projectId: string; name: EnvironmentName };
+  action: DeploymentAction;
+  releaseId?: string;
+  reason?: string;
+  maxRunningEnvironments: number;
+  deployQueue?: string;
+}
+
+/**
+ * POST /environments/:id/deployments and POST /projects/:id/environments/:name/deployments (REQ-72, REQ-77): one
+ * transaction (organization → project → environment). Writes the Deployment and either its job (queued, or waiting for a
+ * window or a freeze) or a pending `production_release` approval. Rollback and stop are never held (A-10, REQ-74).
+ */
+export async function requestDeployment(
+  tx: Tx,
+  input: RequestDeploymentInput,
+): Promise<{ changed: true; deploymentId: string; projectId: string; projectName: string; environmentId: string; environmentName: EnvironmentName; status: string; approvalId: string | null }> {
+  await lockOrganizationRow(tx, input.organizationId);
+  let environmentId: string;
+  let projectId: string;
+  if ('environmentId' in input.target) {
+    const env = await tx.environment.findFirst({ where: { id: input.target.environmentId, organizationId: input.organizationId }, select: { id: true, projectId: true } });
+    if (!env) throw notFound('Environment');
+    environmentId = env.id;
+    projectId = env.projectId;
+    await lockedProject(tx, input.organizationId, projectId);
+  } else {
+    projectId = input.target.projectId;
+    await lockedProject(tx, input.organizationId, projectId);
+    // A-41: the first deploy creates the environment (port null; the worker allocates it).
+    environmentId = (await ensureEnvironmentRow(tx, { organizationId: input.organizationId, projectId, name: input.target.name })).id;
+  }
+  const [env] = await tx.$queryRaw<{ id: string; name: EnvironmentName; desiredState: string; status: string; currentReleaseId: string | null; previousReleaseId: string | null }[]>`
+    SELECT id, name::text AS name, "desiredState", status, "currentReleaseId", "previousReleaseId" FROM "Environment" WHERE id = ${environmentId}::uuid FOR NO KEY UPDATE`;
+  if (!env) throw notFound('Environment');
+  const production = env.name === 'production';
+  const policy = await readReleasePolicyOf(tx, input.organizationId);
+  if (production && input.action === 'deploy' && !input.reason) {
+    throw new ControlError('VALIDATION_FAILED', 'Give a reason for a production deploy.', { reason: 'reason_required', fieldErrors: { reason: ['Required'] } });
+  }
+  if (production && input.action === 'deploy' && !hasAtLeastRole(input.role, policy.approverRole)) {
+    throw new ControlError('APPROVER_ROLE_REQUIRED', 'Only owners request production deploys under this release policy.', { reason: 'approver_role', approverRole: policy.approverRole });
+  }
+  const active = await tx.deployment.findFirst({ where: { environmentId, status: { in: ['queued', 'running'] } }, select: { id: true, status: true } });
+  if (active) throw new ControlError('DEPLOYMENT_IN_PROGRESS', 'Another operation on this environment has not finished.', { reason: 'in_progress', deploymentId: active.id });
+  if (input.action === 'deploy') {
+    const pending = await tx.deployment.findFirst({ where: { environmentId, action: 'deploy', status: { in: ['awaiting_approval', 'waiting'] } }, select: { id: true } });
+    if (pending) throw new ControlError('DEPLOYMENT_IN_PROGRESS', 'A deploy request of this environment is still waiting.', { reason: 'pending_request', deploymentId: pending.id });
+  }
+  let releaseId: string | null = null;
+  const missing = () => new ControlError('RELEASE_IMAGE_MISSING', "The release's image is no longer in the image store.", { reason: 'image_removed' });
+  if (input.action === 'deploy') {
+    const release = await tx.release.findFirst({ where: { id: input.releaseId, organizationId: input.organizationId }, select: { id: true, projectId: true, status: true, imageId: true, imageRemovedAt: true } });
+    if (!release) throw notFound('Release');
+    if (release.projectId !== projectId) throw new ControlError('RELEASE_NOT_DEPLOYABLE', 'This release belongs to another project.', { reason: 'other_project' });
+    if (!release.imageId) throw new ControlError('RELEASE_NOT_DEPLOYABLE', 'This release has no image.', { reason: 'no_image' });
+    if (release.imageRemovedAt) throw missing();
+    if (production && release.status !== 'verified' && release.status !== 'released') {
+      throw new ControlError('RELEASE_NOT_DEPLOYABLE', 'Production takes only verified or released releases.', { reason: 'not_verified' });
+    }
+    if (env.currentReleaseId === release.id && env.desiredState === 'running') throw new ControlError('CONFLICT', 'This release is already current.', { reason: 'already_current' });
+    releaseId = release.id;
+  } else if (input.action === 'rollback') {
+    if (!env.previousReleaseId) throw new ControlError('RELEASE_NOT_DEPLOYABLE', 'There is no previous release to roll back to.', { reason: 'no_previous_release' });
+    const previous = await tx.release.findUniqueOrThrow({ where: { id: env.previousReleaseId }, select: { imageRemovedAt: true } });
+    if (previous.imageRemovedAt) throw missing();
+    releaseId = env.previousReleaseId;
+  } else if (input.action === 'stop') {
+    if (env.desiredState === 'stopped' && env.status !== 'running') throw new ControlError('CONFLICT', 'This environment is already stopped.', { reason: 'already_stopped' });
+  } else {
+    if (!env.currentReleaseId) throw new ControlError('RELEASE_NOT_DEPLOYABLE', 'This environment has no release to start.', { reason: 'no_current_release' });
+    if (env.desiredState === 'running' && env.status === 'running') throw new ControlError('CONFLICT', 'This environment is already running.', { reason: 'already_running' });
+    const current = await tx.release.findUniqueOrThrow({ where: { id: env.currentReleaseId }, select: { imageRemovedAt: true } });
+    if (current.imageRemovedAt) throw missing();
+    releaseId = env.currentReleaseId;
+  }
+  const needsSlot = (input.action === 'deploy' || input.action === 'start') && env.desiredState !== 'running';
+  if (needsSlot && (await countDesiredRunning(tx, environmentId)) >= input.maxRunningEnvironments) {
+    throw new ControlError('ENVIRONMENT_CAPACITY', `${input.maxRunningEnvironments} environments are already running on this host. Stop one first.`, { reason: 'capacity', max: input.maxRunningEnvironments });
+  }
+  const now = new Date();
+  // Production deploys follow the current policy (A-14); start is held by a freeze or window too (A-11).
+  let status: 'queued' | 'waiting' | 'awaiting_approval' = 'queued';
+  let notBefore: Date | null = null;
+  let approvalPayload: ProductionReleasePayload | null = null;
+  if (production && input.action === 'deploy' && releaseId) {
+    const scope = await releaseScope(tx, releaseId);
+    const needed = approvalNeeded(policy.productionApproval, { openBlocking: scope.openBlockingIds.length, otherRisk: scope.otherRiskCount });
+    if (needed.needed) {
+      status = 'awaiting_approval';
+      const report = await tx.releaseReport.findFirst({ where: { releaseId }, orderBy: { version: 'desc' }, select: { id: true, version: true } });
+      approvalPayload = await buildProductionPayload(tx, {
+        releaseId,
+        askedBecause: needed.askedBecause,
+        scope,
+        report,
+        deployment: { id: '00000000-0000-0000-0000-000000000000', requestedBy: { id: input.userId, name: input.userName } },
+        policy: { productionApproval: policy.productionApproval, approverRole: policy.approverRole, separationOfDuties: policy.separationOfDuties },
+      });
+    }
+  }
+  if (status === 'queued' && production && (input.action === 'deploy' || input.action === 'start')) {
+    const gate = productionGate(policy, now);
+    if (!gate.open) {
+      status = 'waiting';
+      notBefore = gate.notBefore;
+    }
+  }
+  const deployment = await tx.deployment.create({
+    data: {
+      organizationId: input.organizationId,
+      projectId,
+      environmentId,
+      releaseId: input.action === 'stop' ? null : releaseId,
+      fromReleaseId: env.currentReleaseId,
+      action: input.action,
+      trigger: 'manual',
+      status: status === 'awaiting_approval' ? 'queued' : status,
+      requestedById: input.userId,
+      reason: input.reason ?? null,
+      notBefore,
+    },
+    select: { id: true },
+  });
+  let approvalId: string | null = null;
+  if (status === 'awaiting_approval' && approvalPayload) {
+    const approval = await tx.approval.create({
+      data: {
+        organizationId: input.organizationId,
+        kind: 'production_release',
+        subjectType: 'deployment',
+        subjectId: deployment.id,
+        projectId,
+        payload: { ...approvalPayload, deploymentId: deployment.id } as unknown as Prisma.InputJsonObject,
+      },
+      select: { id: true },
+    });
+    approvalId = approval.id;
+    await tx.deployment.update({ where: { id: deployment.id }, data: { status: 'awaiting_approval', approvalId } });
+  } else {
+    if (status === 'queued' && needsSlot) await reserveEnvironmentSlot(tx, environmentId, input.maxRunningEnvironments);
+    await enqueueDeployJob(tx, {
+      organizationId: input.organizationId,
+      projectId,
+      deploymentId: deployment.id,
+      queue: input.deployQueue ?? DEPLOYMENTS_QUEUE,
+      runAfter: status === 'waiting' ? (notBefore ?? new Date(now.getTime() + 60 * 60_000)) : now,
+    });
+  }
+  const project = await tx.project.findUniqueOrThrow({ where: { id: projectId }, select: { name: true } });
+  return { changed: true, deploymentId: deployment.id, projectId, projectName: project.name, environmentId, environmentName: env.name, status, approvalId };
+}
+
+/** POST /deployments/:id/cancel (REQ-78): only a request that has not started; repeating is a no-op. */
+export async function cancelDeployment(
+  tx: Tx,
+  input: { organizationId: string; deploymentId: string },
+): Promise<ControlResult & { projectId: string; environmentId: string; action: string }> {
+  const ref = await tx.deployment.findFirst({ where: { id: input.deploymentId, organizationId: input.organizationId }, select: { projectId: true, environmentId: true } });
+  if (!ref) throw notFound('Deployment');
+  await lockOrganizationRow(tx, input.organizationId);
+  await lockedProject(tx, input.organizationId, ref.projectId);
+  const [row] = await tx.$queryRaw<{ status: string; action: string }[]>`SELECT status::text AS status, action::text AS action FROM "Deployment" WHERE id = ${input.deploymentId}::uuid FOR NO KEY UPDATE`;
+  const base = { projectId: ref.projectId, environmentId: ref.environmentId, action: row?.action ?? 'deploy' };
+  if (row?.status === 'cancelled') return { changed: false, ...base };
+  if (row?.status === 'running') throw new ControlError('CONFLICT', 'This operation is running and cannot be cancelled.', { reason: 'deployment_running' });
+  if (!row || !['awaiting_approval', 'waiting', 'queued'].includes(row.status)) {
+    throw new ControlError('CONFLICT', 'This deployment has already finished.', { reason: 'deployment_finished', status: row?.status ?? null });
+  }
+  await cancelWaitingDeployment(tx, input.deploymentId, new Date());
+  return { changed: true, ...base };
+}
+
+/** REQ-14: settings side effects of a release policy change (the caller holds the organization lock). */
+export async function onReleasePolicyChanged(tx: Tx, input: { organizationId: string; freezeOrWindowsChanged: boolean }): Promise<number> {
+  return input.freezeOrWindowsChanged ? makeWaitingProductionJobsDue(tx, input.organizationId) : 0;
+}
+
+export { productionDecisionBlock, releaseScope } from './delivery-rules.ts';
 
 export { budgetState, effectiveDailyLimit, orgLimitReached } from './budget.ts';
 export { orgSpentTodayUsd, spentTodayUsd } from './queue.ts';

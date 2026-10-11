@@ -5,7 +5,7 @@ import path from 'node:path';
 import { FAKE_OUTPUTS, type FakeResponder } from '@aico/agent-runtime';
 import { FilesystemArtifactStore } from '@aico/artifact-store';
 import type { AgentRole, Prisma, PrismaClient } from '@aico/database';
-import { ROLE_OUTPUT_SCHEMA_IDS, TASK_MAX_ATTEMPTS, taskIdempotencyKey } from '@aico/shared';
+import { DEFAULT_RELEASE_POLICY, ROLE_OUTPUT_SCHEMA_IDS, TASK_MAX_ATTEMPTS, taskIdempotencyKey } from '@aico/shared';
 
 /**
  * Test-only builders for orchestration scenarios. They write rows the way the API does
@@ -60,6 +60,11 @@ export interface OrganizationSpec {
   /** Defaults to false so 2A flows (CEO → BA) run unattended (A-21); approval tests set it to true. */
   requirePlanApproval?: boolean;
   dailyCostLimitUsd?: string | null;
+  /**
+   * Phase 6: the release policy is on (a release task after the technical plan). Defaults to false so Phase 2–5 flows
+   * complete after their merges; release tests set it to true (or pass a whole policy).
+   */
+  release?: boolean | Partial<typeof DEFAULT_RELEASE_POLICY>;
 }
 
 export async function createOrganization(prisma: PrismaClient, spec: OrganizationSpec = {}) {
@@ -70,6 +75,7 @@ export async function createOrganization(prisma: PrismaClient, spec: Organizatio
       slug: `org-${suffix}`,
       requirePlanApproval: spec.requirePlanApproval ?? false,
       dailyCostLimitUsd: spec.dailyCostLimitUsd ?? null,
+      releasePolicy: { ...DEFAULT_RELEASE_POLICY, ...(typeof spec.release === 'object' ? spec.release : {}), enabled: typeof spec.release === 'object' ? (spec.release.enabled ?? true) : spec.release === true },
     },
   });
   const user = await prisma.user.create({ data: { email: `owner-${suffix}@example.com`, name: 'Owner', passwordHash: 'x' } });
@@ -137,6 +143,7 @@ export async function createProject(
       payload: { taskId: task.id },
       idempotencyKey: taskIdempotencyKey(task.id),
       maxAttempts: TASK_MAX_ATTEMPTS,
+      projectId: project.id,
     },
   });
   return { project, task, job };

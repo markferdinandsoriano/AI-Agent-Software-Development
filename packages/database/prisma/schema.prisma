@@ -1085,6 +1085,8 @@ model Release {
   manifestSha256    String?
   manifestSizeBytes Int?
   verdict           String?
+  /// Phase 6: fingerprints of the advisories this release's audit reported (REQ-65).
+  auditFingerprints Json            @default("[]")
   /// Fix rounds of this release cycle used before this candidate (A-3).
   fixRound          Int             @default(0)
   /// RUN_FAILURE_DETAILS value of a failed candidate.

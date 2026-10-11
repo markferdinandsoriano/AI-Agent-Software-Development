@@ -11,8 +11,10 @@ const TASK_TRANSITIONS: Record<TaskStatus, readonly TaskStatus[]> = {
   awaiting_approval: ['pending', 'cancelled', 'failed'],
   queued: ['running', 'blocked', 'failed', 'cancelled'],
   // running → queued: a retryable failure, or a worker shutdown, puts the task back in line. running →
-  // awaiting_approval: the quality gate stopped for an owner decision (Phase 5, A-3).
-  running: ['succeeded', 'failed', 'blocked', 'queued', 'cancelled', 'awaiting_approval'],
+  // awaiting_approval: the quality gate stopped for an owner decision (Phase 5, A-3), or production waits for its
+  // production_release approval (Phase 6). running → pending (Phase 6, REQ-4): a release run created fix tasks and waits
+  // for them (release tasks only; the release pipeline is the only caller).
+  running: ['succeeded', 'failed', 'blocked', 'queued', 'cancelled', 'awaiting_approval', 'pending'],
   succeeded: [],
   // Retry.
   failed: ['queued'],

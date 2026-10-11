@@ -124,6 +124,11 @@ export class FakeDeploymentRunner implements DeploymentRunner {
     return { address: pod.address };
   }
 
+  async addressOf(podName: string): Promise<string | null> {
+    const pod = this.pods.get(podName);
+    return pod?.running ? pod.address : null;
+  }
+
   async podState(podName: string): Promise<PodState> {
     const pod = this.pods.get(podName);
     return !pod ? 'missing' : pod.running ? 'running' : 'stopped';

@@ -284,6 +284,11 @@ export class PodmanDeploymentRunner implements DeploymentRunner {
     return { address: await this.podAddress(podName, environmentId) };
   }
 
+  async addressOf(podName: string, environmentId: string): Promise<string | null> {
+    if ((await this.podState(podName)) !== 'running') return null;
+    return this.podAddress(podName, environmentId).catch(() => null);
+  }
+
   async podState(podName: string): Promise<PodState> {
     try {
       const { stdout } = await this.exec(['pod', 'inspect', '--format', '{{.State}}', podName]);

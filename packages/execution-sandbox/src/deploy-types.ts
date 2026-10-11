@@ -116,8 +116,10 @@ export interface DeploymentRunner {
   /** Starts a stopped pod again (rollback, start, reconcile); returns its (possibly new) gateway address. */
   startExistingPod(podName: string, environmentId: string): Promise<{ address: string }>;
   podState(podName: string): Promise<PodState>;
+  /** A running pod's gateway address on its environment network; null when it is not running. */
+  addressOf(podName: string, environmentId: string): Promise<string | null>;
   /** Probes the gateway from a container on the environment network (`health`: up to `timeoutMs` for startup). */
-  probe(request: { environmentId: string; address: string; mode: 'health' | 'platform'; timeoutMs: number; signal: AbortSignal; deploymentId: string }): Promise<ProbeResult>;
+  probe(request: { environmentId: string; address: string; mode: 'health' | 'platform'; timeoutMs: number; signal: AbortSignal; deploymentId: string; runId?: string | null }): Promise<ProbeResult>;
   /** Probes through the edge from the host (`127.0.0.1:<port>`): the production post-switch check and the monitor. */
   probeEdge(request: { port: number; mode: 'health' | 'platform'; timeoutMs: number }): Promise<ProbeResult>;
   runSmoke(request: SmokeRequest): Promise<SmokeResult>;

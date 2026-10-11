@@ -2,7 +2,9 @@ import type { CheckRunStatus, CheckRunTrigger, CheckStep, QualityPolicy } from '
 
 /** One append-only CheckRun row and its log, as the pipeline stores it (the log goes to the artifact store first). */
 export interface CheckRunRecord {
-  pullRequestId: string;
+  /** Exactly one of the two: a pull request's check, or (Phase 6) a release's (trigger `release`). */
+  pullRequestId: string | null;
+  releaseId?: string | null;
   head: string;
   step: CheckStep;
   status: CheckRunStatus;

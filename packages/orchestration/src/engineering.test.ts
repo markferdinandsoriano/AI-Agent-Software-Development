@@ -276,9 +276,9 @@ describe('engineering flow on the fake transport, local provider and fake sandbo
     expect(log).toHaveLength(5);
     expect(log.some((entry) => entry.includes(`AICO-Task: ${web!.id}`))).toBe(true);
     expect(log.some((entry) => entry.includes(`AICO-Task: ${api!.id}`))).toBe(true);
-    expect(log[4]).toContain('Project template v2');
+    expect(log[4]).toContain('Project template v3');
     const repo = await prisma.repository.findUniqueOrThrow({ where: { projectId: s.project.id } });
-    expect(repo).toMatchObject({ status: 'ready', provider: 'local', mainSha: allPrs.at(-1)!.mergedSha, mergeLeaseToken: null, templateVersion: 2 });
+    expect(repo).toMatchObject({ status: 'ready', provider: 'local', mainSha: allPrs.at(-1)!.mergedSha, mergeLeaseToken: null, templateVersion: 3 });
     // Merged task branches are deleted (P7); only main remains.
     expect(execFileSync('git', ['--git-dir', s.local.repositoryPath(s.project.id), 'for-each-ref', '--format=%(refname)', 'refs/heads'], { encoding: 'utf8' }).trim()).toBe('refs/heads/main');
 
@@ -712,6 +712,8 @@ describe('merge lease fairness and loss (P2, P6)', () => {
       },
     });
     await runPlanning(s);
+    // Three runs of one project at once: above the default per-project cap of 2 (ADR 0017).
+    await prisma.organization.update({ where: { id: s.project.organizationId }, data: { maxConcurrentRunsPerProject: 3 } });
     const jobs = await s.orch.claim(3);
     expect(jobs).toHaveLength(3);
     const running = jobs.map((job) => s.orch.process(job));

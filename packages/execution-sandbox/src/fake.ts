@@ -34,6 +34,11 @@ export interface FakeSandboxOptions {
   nodeEnv?: string;
   /** Phase 5: scripted dependency audits (default: a clean report). */
   audit?: FakeAuditResponder;
+  /**
+   * Phase 6: a passing `build` writes the template's outputs (`api/dist/server.js`, `web/dist/index.html`) into the
+   * workspace, as a real build would, so the release image can be assembled. Default true.
+   */
+  buildOutputs?: boolean;
 }
 
 /**
@@ -51,6 +56,7 @@ export class FakeSandboxRunner implements SandboxRunner {
   private readonly delayMs: number;
   private readonly gate: FakeSandboxOptions['gate'];
   private readonly auditRespond: FakeAuditResponder;
+  private readonly buildOutputs: boolean;
 
   constructor(options: FakeSandboxOptions = {}) {
     if ((options.nodeEnv ?? process.env.NODE_ENV) === 'production') {
@@ -60,6 +66,7 @@ export class FakeSandboxRunner implements SandboxRunner {
     this.delayMs = options.delayMs ?? 0;
     this.gate = options.gate;
     this.auditRespond = options.audit ?? (() => ({ status: 'completed' }));
+    this.buildOutputs = options.buildOutputs ?? true;
   }
 
   async audit(request: AuditRunRequest): Promise<AuditRunResult> {
@@ -148,6 +155,7 @@ export class FakeSandboxRunner implements SandboxRunner {
     log.write(reply.log ?? `[fake sandbox] ${command}: ${reply.status}\n`);
     switch (reply.status) {
       case 'passed':
+        if (request.step === 'build' && this.buildOutputs) await writeBuildOutputs(request.workspaceDir);
         return done('passed', 0, `${command} passed.`);
       case 'failed':
         return done('failed', reply.exitCode ?? 1, `${command} exited with code ${reply.exitCode ?? 1}.`);
@@ -156,5 +164,21 @@ export class FakeSandboxRunner implements SandboxRunner {
       case 'error':
         return done('error', null, `The sandbox could not run ${command}.`);
     }
+  }
+}
+
+/** What `npm run build` of the project template leaves behind (fake builds only). */
+async function writeBuildOutputs(workspaceDir: string): Promise<void> {
+  const { mkdir, writeFile, stat } = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  if (!(await stat(workspaceDir).then((s) => s.isDirectory(), () => false))) return;
+  for (const [file, content] of [
+    ['api/dist/server.js', "// built by the fake sandbox\n"],
+    ['web/dist/index.html', '<!doctype html><title>Project</title>\n'],
+  ] as const) {
+    const target = join(workspaceDir, file);
+    if (await stat(target).then(() => true, () => false)) continue;
+    await mkdir(join(target, '..'), { recursive: true });
+    await writeFile(target, content);
   }
 }

@@ -395,7 +395,8 @@ export const releaseReportSchema = z.strictObject({
   cost: z.strictObject({
     totalUsd: usdSchema,
     byStage: z.strictObject({ planning: usdSchema, engineering: usdSchema, fixRounds: usdSchema, releaseReviews: usdSchema }),
-    byRole: z.record(z.enum(AGENT_ROLES), usdSchema),
+    // Roles with recorded cost only.
+    byRole: z.partialRecord(z.enum(AGENT_ROLES), usdSchema),
   }),
   time: z.strictObject({
     projectCreatedAt: isoDateTimeSchema,
