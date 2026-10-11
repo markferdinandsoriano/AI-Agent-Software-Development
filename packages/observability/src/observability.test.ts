@@ -55,6 +55,16 @@ describe('createLogger / runLogger', () => {
     expect(line).not.toContain('secret plan');
     expect(out.lines()[0]).toMatchObject({ prompt: '[redacted]', brief: '[redacted]', output: '[redacted]' });
   });
+
+  it('redacts MCP and OAuth credential fields, top level and one level down, but keeps codes and states (C-15)', () => {
+    const out = capture();
+    const logger = createLogger({ name: 'worker', level: 'info', destination: out.stream });
+    const secrets = { token: 'tok-1', accessToken: 'acc-2', refreshToken: 'ref-3', clientSecret: 'cs-4', authorization: 'Bearer auth-5', verifier: 'ver-6', oauthCode: 'code-7' };
+    logger.info({ ...secrets, headers: { authorization: 'Bearer nested-8' }, secret: { accessToken: 'nested-9' }, code: 'auth_rejected', state: 'connected' }, 'x');
+    const line = JSON.stringify(out.lines()[0]);
+    for (const value of [...Object.values(secrets), 'nested-8', 'nested-9']) expect(line).not.toContain(value);
+    expect(out.lines()[0]).toMatchObject({ code: 'auth_rejected', state: 'connected', token: '[redacted]' });
+  });
 });
 
 describe('summarizeText', () => {

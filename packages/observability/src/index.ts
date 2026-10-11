@@ -7,7 +7,25 @@ export type { Logger } from 'pino';
  * Fields that may carry prompts, briefs or model outputs. They are redacted at every level: logs carry ids,
  * sizes and hashes, never the text (agent prompts, briefs and outputs live only in size-capped AgentEvents).
  */
-const REDACTED_FIELDS = ['prompt', 'system', 'brief', 'output', 'rawText', 'stdout', 'stderr', 'systemInstructions'];
+const REDACTED_FIELDS = [
+  'prompt',
+  'system',
+  'brief',
+  'output',
+  'rawText',
+  'stdout',
+  'stderr',
+  'systemInstructions',
+  // ADR 0019 (C-15): MCP and OAuth credentials, should one ever reach a log object. Specific names only: generic `code`
+  // and `state` would hide error codes and statuses.
+  'token',
+  'accessToken',
+  'refreshToken',
+  'clientSecret',
+  'authorization',
+  'verifier',
+  'oauthCode',
+];
 const REDACT_PATHS = [...REDACTED_FIELDS, ...REDACTED_FIELDS.map((field) => `*.${field}`)];
 
 export interface LoggerOptions {
