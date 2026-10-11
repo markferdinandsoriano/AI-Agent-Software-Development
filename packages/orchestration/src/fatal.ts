@@ -1,5 +1,5 @@
 import type { RunFailure } from '@aico/agent-runtime';
-import type { CheckStep, RunFailureDetail } from '@aico/shared';
+import type { CheckStep, GitHubPermission, RunFailureDetail, RunFailureReason } from '@aico/shared';
 
 /** A failure that ends a coding run, with its detail, status, failed step and block reason (Phase 4, Phase 5). */
 export class Fatal extends Error {
@@ -9,6 +9,8 @@ export class Fatal extends Error {
     readonly status: 'failed' | 'cancelled' | 'timed_out' = 'failed',
     readonly failedStep: CheckStep | null = null,
     readonly block: 'agent_unavailable' | 'org_budget_exceeded' | null = null,
+    /** ADR 0018: `branch_exists` under provider_refused; the permission under github_permission_missing. */
+    readonly extra: { reason?: RunFailureReason | null; permission?: GitHubPermission | null } = {},
   ) {
     super(failure.message);
   }

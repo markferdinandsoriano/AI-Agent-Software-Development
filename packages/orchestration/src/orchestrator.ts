@@ -13,7 +13,8 @@ import {
   validateAgentOutput,
 } from '@aico/agent-runtime';
 import { type ArtifactStore, ArtifactStoreError, artifactStorageKey, uuidv7 } from '@aico/artifact-store';
-import { agentValueLines, describeTemplate, type ProjectTemplateSummary, redactSecretsDeep, scanSecrets } from '@aico/git-provider';
+import { agentValueLines, describeTemplate, PROTECTED_PATH_PATTERNS, type ProjectTemplateSummary, redactSecretsDeep, scanSecrets } from '@aico/git-provider';
+import { scriptsOf } from './check-support.ts';
 import { Prisma, type PrismaClient } from '@aico/database';
 import { type Logger, newTraceId, runLogger } from '@aico/observability';
 import {
@@ -250,6 +251,24 @@ async function testPlanSecretCheck(output: unknown, ctx: PostValidateContext): P
   };
 }
 const CODING_SCHEMA = 'engineer.code_change';
+
+/** A failed release run's detail, with its finer reason and permission only where the detail allows them (DB check). */
+function releaseFailure(outcome: Extract<ReleaseOutcome, { kind: 'failed' }>): Pick<Prisma.AgentRunUpdateInput, 'failureDetail' | 'failureReason' | 'failurePermission'> {
+  return {
+    failureDetail: outcome.detail,
+    failureReason: outcome.detail === 'provider_refused' ? (outcome.reason ?? null) : null,
+    failurePermission: outcome.detail === 'github_permission_missing' ? (outcome.permission ?? null) : null,
+  };
+}
+
+/**
+ * ADR 0018 (REQ-29): a coding or release task waits (requeued, attempt refunded) while its project's linked repository
+ * is being checked or a target branch change is pending.
+ */
+export const REPOSITORY_UPDATING_DEFER_MS = 30_000;
+
+/** REQ-32 (C-19, A-10): what Eng Lead and coding agents are told about a linked repository instead of the template. */
+const LINKED_REPOSITORY_NOTE = 'An existing repository linked by an admin. Read it before changing it.';
 
 export type StartOutcome = StartedRun | { kind: 'finished' | 'skipped' | 'lost' | 'deferred' | 'cancelled' };
 export type ProcessOutcome =
@@ -531,7 +550,7 @@ export class Orchestrator {
             return 'requeued';
           }
           if (outcome.block) {
-            await finishRun({ status: 'failed', failureCategory: failure.category, failureMessage: failure.message, retryable: false, failureDetail: outcome.detail });
+            await finishRun({ status: 'failed', failureCategory: failure.category, failureMessage: failure.message, retryable: false, ...releaseFailure(outcome) });
             await blockTask(tx, task.id, 'running', outcome.block);
             await finishJob(tx, job.id, 'done');
             await finished({ status: 'failed', failureCategory: failure.category, accepted: false, retry: false });
@@ -539,7 +558,7 @@ export class Orchestrator {
             return 'blocked';
           }
           const retry = failure.retryable && locked !== null && locked.attempts < locked.maxAttempts;
-          await finishRun({ status: outcome.status === 'timed_out' ? 'timed_out' : 'failed', failureCategory: failure.category, failureMessage: failure.message, retryable: failure.retryable, failureDetail: outcome.detail });
+          await finishRun({ status: outcome.status === 'timed_out' ? 'timed_out' : 'failed', failureCategory: failure.category, failureMessage: failure.message, retryable: failure.retryable, ...releaseFailure(outcome) });
           await finished({ status: outcome.status, failureCategory: failure.category, accepted: false, retry });
           if (retry) {
             await transitionTask(tx, task.id, 'running', 'queued');
@@ -791,6 +810,21 @@ export class Orchestrator {
       }
 
       const resolve = () => resolveProject(tx, { projectId: task.projectId, queue: this.queue });
+      // ADR 0018: a linked repository is never provisioned from the template (C-8) and has no releases (C-20).
+      const needsRepository = task.kind === 'release' || (task.outputSchemaId === CODING_SCHEMA && isCodingRole(task.assigneeRole));
+      if (needsRepository) {
+        const repository = await tx.repository.findUnique({ where: { projectId: task.projectId }, select: { origin: true, status: true, pendingTargetBranch: true } });
+        if (repository?.origin === 'linked' && task.kind === 'release') {
+          await blockTask(tx, task.id, 'queued', 'release_needs_template_repository');
+          await finishJob(tx, job.id, 'done');
+          await resolve();
+          return { kind: 'finished' as const };
+        }
+        if (repository && repository.status === 'provisioning' && (repository.origin === 'linked' || repository.pendingTargetBranch !== null)) {
+          await requeueJob(tx, job.id, { delayMs: REPOSITORY_UPDATING_DEFER_MS, refundAttempt: true, lastError: 'The repository is being checked or switched' });
+          return { kind: 'deferred' as const };
+        }
+      }
       const agent = task.assignee;
       const config = agent?.currentConfigVersion ?? null;
       // Phase 6 (REQ-22, A-2): a release task is dispatched by kind, before the schema, agent usability and budget
@@ -1189,8 +1223,14 @@ export class Orchestrator {
     // What the repository already has and which paths agents cannot change: the Eng Lead plans no scaffolding of it,
     // coding agents work inside it.
     if (task.assigneeRole === 'ENGINEERING_LEAD' || (input.schemaId === CODING_SCHEMA && isCodingRole(task.assigneeRole))) {
-      const template = this.projectTemplate();
-      if (template) requiredInputs.projectTemplate = template;
+      const repository = await tx.repository.findUnique({ where: { projectId: task.projectId }, select: { origin: true, linkedScripts: true } });
+      if (repository?.origin === 'linked') {
+        // REQ-32 (C-19): no template description for a linked repository; its own root scripts instead (inert data).
+        requiredInputs.linkedRepository = { note: LINKED_REPOSITORY_NOTE, scripts: scriptsOf(repository.linkedScripts), protectedPathPatterns: [...PROTECTED_PATH_PATTERNS] };
+      } else {
+        const template = this.projectTemplate();
+        if (template) requiredInputs.projectTemplate = template;
+      }
     }
     // REQ-9: refs only here (inside the transaction); content is loaded through the store after commit. A dependency
     // with an artifact is passed only as that artifact, never also as its raw output.
@@ -1410,6 +1450,9 @@ export class Orchestrator {
       const engineeringData: Prisma.AgentRunUpdateInput = engineering
         ? {
             failureDetail: result.status === 'succeeded' ? null : engineering.failureDetail,
+            // ADR 0018: the finer reason and the missing permission, only with the detail they belong to (DB check).
+            failureReason: result.status !== 'succeeded' && engineering.failureDetail === 'provider_refused' ? engineering.failureReason : null,
+            failurePermission: result.status !== 'succeeded' && engineering.failureDetail === 'github_permission_missing' ? engineering.failurePermission : null,
             guardrailReasons: (result.status === 'succeeded' ? [] : engineering.guardrailReasons) as unknown as Prisma.InputJsonValue,
             failedStep: result.status === 'succeeded' ? null : engineering.failedStep,
           }
@@ -1483,7 +1526,7 @@ export class Orchestrator {
       if (decision) {
         await suspendForBudget();
         await tx.pullRequest.updateMany({ where: { id: decision.pullRequestId, status: 'open' }, data: { phase: 'awaiting_decision' } });
-        await finishRun({ status: 'needs_input', failureDetail: null, guardrailReasons: [], failedStep: null });
+        await finishRun({ status: 'needs_input', failureDetail: null, failureReason: null, failurePermission: null, guardrailReasons: [], failedStep: null });
         await transitionTask(tx, task.id, 'running', 'awaiting_approval');
         const approval = await tx.approval.create({
           data: {
@@ -1532,7 +1575,7 @@ export class Orchestrator {
       // Phase 5 (REQ-32, REQ-41): a reviewer or the organization could not pay: the task is blocked, not retried.
       if (result.status !== 'succeeded' && result.status !== 'cancelled' && engineering?.block) {
         const failure = result.failure ?? { category: 'tool_error' as const, message: 'A required reviewer was unavailable.', retryable: false };
-        await finishRun({ status: 'failed', failureCategory: failure.category, failureMessage: failure.message, retryable: false, failureDetail: 'review_unavailable' });
+        await finishRun({ status: 'failed', failureCategory: failure.category, failureMessage: failure.message, retryable: false, failureDetail: 'review_unavailable', failureReason: null, failurePermission: null });
         await blockTask(tx, task.id, 'running', engineering.block);
         await finishJob(tx, job.id, 'done');
         await finished({ status: 'failed', failureCategory: failure.category, accepted: false, retry: false });
@@ -1682,7 +1725,8 @@ export class Orchestrator {
   /** Closes runs whose worker lost its lease and puts their jobs back in line (or dead-letters the last attempt). */
   async reapExpiredLeases(limit = 20): Promise<number> {
     let reaped = 0;
-    for (const jobId of await expiredLeaseJobIds(this.prisma, this.queue, limit)) {
+    // Run jobs only: repository and deploy jobs have their own queues and lanes (C-3); never dead-lettered here.
+    for (const jobId of await expiredLeaseJobIds(this.prisma, this.queue, limit, 'run_task')) {
       const abandoned: string[] = [];
       /** Pull requests the last attempt's failure closes in the database; closed on GitHub after the commit. */
       const closedPullRequests: string[] = [];

@@ -15,6 +15,7 @@ import { createAgent, createCompany, createProject, testArtifactStore, uniqueQue
 import { cancelProject, decideApproval } from './control.ts';
 import { containedResultsFile } from './engineering.ts';
 import { secretFingerprint } from './quality/defects.ts';
+import { StaticGitProviderResolver } from './git-providers.ts';
 import { Orchestrator } from './orchestrator.ts';
 
 // A made-up value for the secret scanner tests, assembled at runtime so repository secret scanners don't flag the fixture.
@@ -88,7 +89,7 @@ async function setup(options: SetupOptions = {}) {
     heartbeatMs: options.heartbeatMs ?? 30_000,
     ...(options.codingRunTimeoutMs ? { codingRunTimeoutMs: options.codingRunTimeoutMs } : {}),
     engineering: {
-      gitProvider: options.gitProvider ? options.gitProvider(local) : local,
+      gitProviders: new StaticGitProviderResolver(options.gitProvider ? options.gitProvider(local) : local),
       sandbox,
       workspaceRoot,
       stepTimeoutMs: options.stepTimeoutMs ?? 60_000,
@@ -595,14 +596,14 @@ describe('exhaustion, the owner decision and resume (AC-36, AC-37, AC-38, AC-40)
     const api = await s.byKey('api');
     const pr = await pullRequestOf(s, api.id);
     // A sibling change lands on main meanwhile.
-    const ws = await GitWorkspace.create({ root: s.workspaceRoot, runId: '00000000-0000-4000-8000-0000000000aa', remoteUrl: s.local.remoteUrl(s.project.id), protocol: 'file', defaultBranch: 'main' });
-    const main = await ws.fetchDefaultBranch();
+    const ws = await GitWorkspace.create({ root: s.workspaceRoot, runId: '00000000-0000-4000-8000-0000000000aa', remoteUrl: s.local.remoteUrl(s.project.id), protocol: 'file', baseBranch: 'main' });
+    const main = await ws.fetchBaseBranch();
     await ws.checkoutBranch('task/side-1', main);
     writeFileSync(path.join(ws.dir, 'web/src/Side.tsx'), 'export const Side = () => null;\n');
     await ws.collectChanges(main);
     const head = await ws.commit('side\n');
     const squash = await ws.commitTree(await ws.treeOf(head), main, squashMessage({ title: 'Side', summary: 's', taskId: 'side', pullRequestNumber: 99 }));
-    await s.local.merge({ name: s.project.id, number: 99, squashSha: squash, expectedMainSha: main, workspace: ws });
+    await s.local.merge({ name: s.project.id, number: 99, squashSha: squash, expectedMainSha: main, baseBranch: 'main', workspace: ws });
     await ws.remove();
     const approval = await prisma.approval.findFirstOrThrow({ where: { subjectId: api.id } });
     await tx((db) => decideApproval(db, { organizationId: s.organizationId, approvalId: approval.id, userId: s.userId, decision: 'approve', reason: 'Ship it', queue: s.orch.queue }));

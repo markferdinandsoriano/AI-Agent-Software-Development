@@ -12,6 +12,7 @@ import { createLogger } from '@aico/observability';
 import { DEFAULT_QUALITY_POLICY, type EngineeringLeadTechnicalPlanOutput, type QualityPolicy, type TechnicalPlanPayload } from '@aico/shared';
 import { createAgent, createCompany, createProject, testArtifactStore, uniqueQueue } from '../test/fixtures.ts';
 import { cancelProject, decideApproval } from './control.ts';
+import { StaticGitProviderResolver } from './git-providers.ts';
 import { Orchestrator } from './orchestrator.ts';
 
 const prisma = createPrismaClient(TEST_DATABASE_URL);
@@ -67,7 +68,7 @@ async function setup(options: SetupOptions = {}) {
     workerId: 'w1',
     heartbeatMs: options.heartbeatMs ?? 30_000,
     engineering: {
-      gitProvider: options.gitProvider ? options.gitProvider(local) : local,
+      gitProviders: new StaticGitProviderResolver(options.gitProvider ? options.gitProvider(local) : local),
       sandbox: options.wrapSandbox ? options.wrapSandbox(sandbox) : sandbox,
       workspaceRoot,
       stepTimeoutMs: options.stepTimeoutMs ?? 60_000,
@@ -854,7 +855,7 @@ describe('repository provisioning: lease, cancel and provider (P5, CR-1, CR-3)',
   it('refuses a ready repository created with another git provider, as a non-retryable provider_mismatch', async () => {
     const s = await setup({ plan: onlyBackend() });
     await prisma.repository.create({
-      data: { organizationId: s.organizationId, projectId: s.project.id, provider: 'github', name: 'todo-app', status: 'ready', templateVersion: 1, externalUrl: 'https://github.com/o/todo-app' },
+      data: { organizationId: s.organizationId, projectId: s.project.id, provider: 'github', name: 'todo-app', status: 'ready', templateVersion: 1, externalUrl: 'https://github.com/o/todo-app', githubOwner: 'o' },
     });
     await s.orch.drain();
     const task = await s.byKey('api');

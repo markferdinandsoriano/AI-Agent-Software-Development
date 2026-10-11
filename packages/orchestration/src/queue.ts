@@ -1,5 +1,5 @@
 import { Prisma, type PrismaClient } from '@aico/database';
-import type { ProjectStatus } from '@aico/shared';
+import { type ProjectStatus, type RepositoryJobPayload, repositoryJobPayloadSchema } from '@aico/shared';
 import { z } from 'zod';
 
 /**
@@ -216,6 +216,47 @@ export async function claimDeployJobs(
   return claimed;
 }
 
+/** A leased repository job (ADR 0018, C-3): `link` or `retarget` on the repositories queue. */
+export interface ClaimedRepositoryJob {
+  id: string;
+  organizationId: string;
+  queue: string;
+  payload: RepositoryJobPayload;
+  attempts: number;
+  maxAttempts: number;
+  leaseToken: string;
+}
+
+/** Leases due `repository` jobs of `queue` (FIFO, outside the run caps); an unreadable payload is dead-lettered. */
+export async function claimRepositoryJobs(
+  prisma: PrismaClient,
+  input: { queue: string; workerId: string; limit: number; leaseMs: number },
+): Promise<ClaimedRepositoryJob[]> {
+  if (input.limit <= 0) return [];
+  const rows = await prisma.$queryRaw<ClaimRow[]>`
+    UPDATE "Job" AS j
+    SET status = 'leased', "leaseToken" = gen_random_uuid(), "leasedBy" = ${input.workerId},
+        "leaseExpiresAt" = now() + ${input.leaseMs} * interval '1 millisecond', attempts = j.attempts + 1, "updatedAt" = now()
+    WHERE j.id IN (
+      SELECT q.id FROM "Job" q
+      WHERE q.queue = ${input.queue} AND q.status = 'queued' AND q.kind = 'repository' AND q."runAfter" <= now()
+      ORDER BY q."runAfter", q.id
+      LIMIT ${input.limit}
+      FOR UPDATE OF q SKIP LOCKED
+    )
+    RETURNING j.id, j."organizationId", j.queue, j.payload, j.attempts, j."maxAttempts", j."leaseToken"`;
+  const claimed: ClaimedRepositoryJob[] = [];
+  for (const row of rows) {
+    const payload = repositoryJobPayloadSchema.safeParse(row.payload);
+    if (!payload.success) {
+      await prisma.$executeRaw`UPDATE "Job" SET status = 'dead', "lastError" = 'Unreadable job payload', "leaseToken" = NULL, "updatedAt" = now() WHERE id = ${row.id}::uuid`;
+      continue;
+    }
+    claimed.push({ id: row.id, organizationId: row.organizationId, queue: row.queue, payload: payload.data, attempts: row.attempts, maxAttempts: row.maxAttempts, leaseToken: row.leaseToken });
+  }
+  return claimed;
+}
+
 /** Extends a deploy job's lease; false when it is gone. */
 export async function renewDeployLease(prisma: PrismaClient, job: { id: string; leaseToken: string }, leaseMs: number): Promise<boolean> {
   const count = await prisma.$executeRaw`
@@ -309,9 +350,11 @@ export async function requeueJob(
     WHERE id = ${jobId}::uuid`;
 }
 
-export async function expiredLeaseJobIds(prisma: PrismaClient, queue: string, limit: number): Promise<string[]> {
+/** Expired leases of `queue` (only jobs of `kind` when given: a lane never reaps another lane's jobs, C-3). */
+export async function expiredLeaseJobIds(prisma: PrismaClient, queue: string, limit: number, kind?: 'run_task' | 'deploy' | 'repository'): Promise<string[]> {
+  const kindFilter = kind ? Prisma.sql`AND kind = ${kind}::"JobKind"` : Prisma.empty;
   const rows = await prisma.$queryRaw<{ id: string }[]>`
-    SELECT id FROM "Job" WHERE queue = ${queue} AND status = 'leased' AND "leaseExpiresAt" < now()
+    SELECT id FROM "Job" WHERE queue = ${queue} AND status = 'leased' AND "leaseExpiresAt" < now() ${kindFilter}
     ORDER BY "leaseExpiresAt" LIMIT ${limit}`;
   return rows.map((row) => row.id);
 }

@@ -638,7 +638,11 @@ export async function createReleaseTask(
   if (!(await readReleasePolicyOf(tx, input.organizationId)).enabled) {
     throw new ControlError('RELEASE_POLICY_DISABLED', "The organization's release policy is off.", { reason: 'release_policy_disabled' });
   }
-  const repository = await tx.repository.findUnique({ where: { projectId: input.projectId }, select: { status: true } });
+  const repository = await tx.repository.findUnique({ where: { projectId: input.projectId }, select: { status: true, origin: true } });
+  // ADR 0018 (C-20, A-4, REQ-33): releases and environments need a repository created from the project template.
+  if (repository?.origin === 'linked') {
+    throw new ControlError('CONFLICT', 'Releases aren’t available for linked repositories yet.', { reason: 'linked_repository' });
+  }
   if (repository?.status !== 'ready') throw new ControlError('CONFLICT', 'The project has no repository to release.', { reason: 'no_repository' });
   const lead = await tx.task.findFirst({ where: { projectId: input.projectId, assigneeRole: 'ENGINEERING_LEAD', kind: 'work' }, orderBy: { createdAt: 'asc' }, select: { id: true, assigneeAgentId: true } });
   const engineering = lead
