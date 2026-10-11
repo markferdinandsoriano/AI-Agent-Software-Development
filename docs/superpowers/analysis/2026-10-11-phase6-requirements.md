@@ -1777,7 +1777,7 @@ None block the work (owner decision mode). The owner may override, in particular
 - **A-13:** only production `deploy` requires the approver role (changes REQ-77);
 - **A-19:** cancelling a project leaves its environments serving (the alternative is to stop them);
 - **A-20:** a disabled policy completes a waiting release task without a release (the alternative keeps releasing tasks created under the enabled policy);
-- **A-36:** staging keeps running after a release and holds a capacity slot (the alternative is to stop staging automatically after promotion; future work).
+- **A-36 (master override):** staging stops automatically after a successful production promotion (REQ-130), so a released project holds one environment slot; staging time-to-live remains future work.
 
 ## 21. Scope
 - **In scope:** REQ-1 to REQ-128.
@@ -1798,7 +1798,7 @@ None block the work (owner decision mode). The owner may override, in particular
   - multiple workers or hosts sharing environments;
   - the GitHub Deployments and Environments APIs.
 - **Future work:**
-  - automatic stop of staging after promotion, or a staging time-to-live, to free capacity (A-36);
+  - a staging time-to-live to free capacity (A-36; the automatic stop after promotion is in scope, REQ-130);
   - port reclamation for stopped environments of cancelled or long-finished projects (A-17);
   - a server-side `since` cursor for live events (Phase 5 follow-up, more relevant with more event types);
   - an automatic template upgrade path for v1/v2 repositories (smoke tests);
