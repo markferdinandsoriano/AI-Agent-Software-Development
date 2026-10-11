@@ -187,7 +187,7 @@ export function describeAuditEntry(entry: AuditLogEntry): string {
       return `${actor} changed the release policy`;
     case AUDIT_ACTIONS.ORGANIZATION_SCHEDULING_UPDATED:
       return `${actor} changed scheduling`;
-    // ADR 0018. Logins, repository and branch names are hidden from viewers by the API, so each has a fallback.
+    // ADR 0019. Logins, repository and branch names are hidden from viewers by the API, so each has a fallback.
     case AUDIT_ACTIONS.GITHUB_CONNECTED:
       return `${actor} connected GitHub${parenthesized(text(m, 'ownerLogin'))}`;
     case AUDIT_ACTIONS.GITHUB_RECONNECTED:

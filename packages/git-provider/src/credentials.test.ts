@@ -24,7 +24,7 @@ function failure(fn: () => unknown): CredentialDecryptError {
   throw new Error('expected a CredentialDecryptError');
 }
 
-describe('credential encryption (ADR 0018, TS-1)', () => {
+describe('credential encryption (ADR 0019, TS-1)', () => {
   it('round-trips with the same key and organization', () => {
     const secret = encryptSecret(TOKEN, TEST_CREDENTIAL_KEY, ORG_A);
     expect(secret.iv).toHaveLength(12);

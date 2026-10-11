@@ -1,5 +1,5 @@
 /**
- * The npm compatibility check of a linked repository (ADR 0018, C-11): read at the target branch head from the root
+ * The npm compatibility check of a linked repository (ADR 0019, C-11): read at the target branch head from the root
  * tree (lockfile existence only, so a large package-lock.json is fine) and `package.json` (at most 1 MB). `build` and
  * `test` scripts are required; `lint` and `smoke` are optional and recorded as capabilities.
  */

@@ -131,7 +131,7 @@ describe('ProductionReleaseCard (Phase 6 ux §10)', () => {
     expect(screen.queryByText(/^Accepted earlier/)).not.toBeInTheDocument();
   });
 
-  it('names the target branch a rejected release would be cut from again, with the fallback for older payloads (ADR 0018)', async () => {
+  it('names the target branch a rejected release would be cut from again, with the fallback for older payloads (ADR 0019)', async () => {
     const user = userEvent.setup();
     const { unmount } = render(<ProductionReleaseCard {...props({ payload: { ...approval.payload, targetBranch: 'aico/beacon' } })} />);
     await user.click(screen.getByRole('button', { name: /^Reject/ }));

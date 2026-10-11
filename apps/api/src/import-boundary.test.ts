@@ -41,7 +41,7 @@ describe('apps/api dependency rule (docs/architecture/overview.md)', () => {
     expect(messages.filter((m) => m.includes('Only apps/worker runs'))).toHaveLength(2);
   });
 
-  it('allows only the @aico/git-provider/github subpath (ADR 0018, C-1, AC-14)', async () => {
+  it('allows only the @aico/git-provider/github subpath (ADR 0019, C-1, AC-14)', async () => {
     expect(await restrictedImports("import { GitHubClient } from '@aico/git-provider/github';\nexport const used = GitHubClient;\n")).toEqual([]);
     const messages = await restrictedImports(
       [

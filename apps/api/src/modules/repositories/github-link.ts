@@ -23,7 +23,7 @@ import { loadRepositorySummary, repositoryInclude } from './service.ts';
 import { targetChangeBlockedReason } from './target-branch.ts';
 
 /**
- * Linked repositories, GitHub branches and the target branch (ADR 0018). Order in every write: organization-scoped
+ * Linked repositories, GitHub branches and the target branch (ADR 0019). Order in every write: organization-scoped
  * lookup (404 before any GitHub call), unlocked pre-checks, GitHub calls outside any transaction (REQ-58), then one
  * transaction: project lock → re-checks → write → job → audit. The unique indexes on `projectId` and
  * `(organizationId, githubRepositoryId)` decide concurrent links.

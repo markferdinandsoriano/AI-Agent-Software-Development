@@ -3,7 +3,7 @@
 **Date:** 2026-10-11
 **Branch:** `feat/github-repository-connection` (stacked on `feat/phase6-autonomous-delivery`)
 **Scope:** an organization connects its GitHub account from the UI, links existing GitHub repositories to projects, creates branches on them, and chooses the branch agents work against.
-**Decision record:** ADR 0018 (narrows ADR 0011's "the API reads repository state from the database only").
+**Decision record:** ADR 0019 (narrows ADR 0011's "the API reads repository state from the database only").
 **Owner decisions (2026-10-11):** connect account + link existing repository + branch creation; fine-grained token authentication; the created branch becomes the project's agent base ("target branch").
 
 ## Goal and acceptance
@@ -35,7 +35,7 @@ GitHub App and OAuth (the token sits behind the same interface; ADR 0011 already
 |---|---|
 | Credential | Fine-grained personal access token, one per organization. Required repository permissions: Contents RW, Pull requests RW, Commit statuses RW, Administration RW (create repositories, branch protection), Metadata R. Verified on connect and on "Verify again". |
 | Encryption | AES-256-GCM, 12-byte random IV, 16-byte tag, key from `GIT_CREDENTIALS_KEY` (base64, 32 bytes) with `GIT_CREDENTIALS_KEY_VERSION` (int, default 1) stored per row so keys can rotate. AAD = `organizationId`, so a ciphertext copied to another org fails to decrypt. Implemented once in `packages/git-provider/src/credentials.ts`, used by API (encrypt, verify) and worker (decrypt). |
-| Who calls GitHub | The worker keeps every pipeline write (push, PR, status, merge, protection, tags, releases). The API gets a narrow `GitHubClient` for interactive calls only: verify token, list accessible repositories, list branches, create a branch. ADR 0018. |
+| Who calls GitHub | The worker keeps every pipeline write (push, PR, status, merge, protection, tags, releases). The API gets a narrow `GitHubClient` for interactive calls only: verify token, list accessible repositories, list branches, create a branch. ADR 0019. |
 | Provider selection | Per organization, not per process: `GitProviderRegistry.forOrganization(orgId)` → GitHub provider built from the org's active connection; else the env GitHub provider when configured (deprecated fallback, logs a one-time warning); else `local`. Providers are cached per org with the connection's `updatedAt` as the cache key, so a reconnect or disconnect takes effect on the next run. |
 | Target branch | New `Repository.targetBranch` (backfilled from `defaultBranch`). Every orchestration caller that today passes `repository.defaultBranch` as the PR base, merge compare-and-swap branch, release base or protection branch passes `targetBranch`. `defaultBranch` keeps meaning GitHub's default branch (display only). `mainSha` keeps its column name and now means "target branch head". |
 | Linked repositories | `origin = linked`. The `.aico-template` marker rule (S-L5) applies only to `origin = created`: linking is an explicit admin act on a repository the admin picked by GitHub ID. `templateVersion` is null; steps the template guarantees are detected instead (see Compatibility). |
@@ -49,7 +49,7 @@ enum GitHubConnectionStatus { active invalid }
 enum GitHubOwnerType { User Organization }
 enum RepositoryOrigin { created linked }
 
-/// One per organization. The token is encrypted (ADR 0018); never selected by API read paths.
+/// One per organization. The token is encrypted (ADR 0019); never selected by API read paths.
 model GitHubConnection {
   id               String                 @id @default(uuid(7)) @db.Uuid
   organizationId   String                 @unique @db.Uuid

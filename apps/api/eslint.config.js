@@ -6,7 +6,7 @@ import root from '../../eslint.config.js';
  * package. The orchestration root and the agent runtime would pull model-transport code into the API process.
  * `@aico/artifact-store` is allowed (Phase 3, C-6): the API reads artifacts through its `ArtifactReader` interface.
  * Phase 4: only the worker runs git and podman, so `@aico/git-provider` and `@aico/execution-sandbox` are refused.
- * ADR 0018 (C-1): `@aico/git-provider/github` is the one exception — credentials, the interactive GitHub client and the
+ * ADR 0019 (C-1): `@aico/git-provider/github` is the one exception — credentials, the interactive GitHub client and the
  * compatibility check, with no git, workspace or template code (its own boundary test keeps it that way).
  */
 export default defineConfig(root, {
@@ -23,7 +23,7 @@ export default defineConfig(root, {
           { name: '@aico/execution-sandbox', message: 'Only apps/worker runs sandboxes; the API reads check results from the database.' },
           {
             name: '@aico/git-provider',
-            message: 'Only apps/worker runs git; the API may import only @aico/git-provider/github (ADR 0018).',
+            message: 'Only apps/worker runs git; the API may import only @aico/git-provider/github (ADR 0019).',
           },
         ],
         patterns: [
@@ -35,7 +35,7 @@ export default defineConfig(root, {
           { group: ['@aico/execution-sandbox/*'], message: 'Only apps/worker runs git and sandboxes.' },
           {
             group: ['@aico/git-provider/*', '!@aico/git-provider/github'],
-            message: 'Only apps/worker runs git and sandboxes; the API may import only @aico/git-provider/github (ADR 0018).',
+            message: 'Only apps/worker runs git and sandboxes; the API may import only @aico/git-provider/github (ADR 0019).',
           },
         ],
       },

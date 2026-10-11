@@ -139,7 +139,7 @@ describe('GitHub tags and releases (REQ-70, REQ-71, AC-36)', () => {
       const refused = mock(() => ({ status }));
       const error = await refused.provider.createTag({ name: 'r', tag: 'v0.1.0-rc.1', sha }).catch((e: unknown) => e);
       expect(error).toBeInstanceOf(GitProviderError);
-      // ADR 0018 (C-16): the token's refusal is told apart (401 rejected, 403 a missing permission), never tag_conflict.
+      // ADR 0019 (C-16): the token's refusal is told apart (401 rejected, 403 a missing permission), never tag_conflict.
       expect(error).toMatchObject({ failure: 'provider_refused', retryable: false, reason: status === 401 ? 'token_rejected' : 'permission_missing' });
       // No lookup of the tag: the token refusal ends the call.
       expect(refused.calls).toHaveLength(1);

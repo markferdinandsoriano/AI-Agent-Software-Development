@@ -102,22 +102,22 @@ export const workerEnvSchema = z
     /** Simulated duration of each fake sandbox step (e2e). */
     WORKER_FAKE_SANDBOX_DELAY_MS: int(0, 600_000).default(0),
     /**
-     * ADR 0018: providers are per organization (its GitHub connection, else this setting, else local). `github` here is
+     * ADR 0019: providers are per organization (its GitHub connection, else this setting, else local). `github` here is
      * the deprecated process-wide fallback for organizations without a connection (needs GITHUB_TOKEN and GITHUB_OWNER).
      */
     WORKER_GIT_PROVIDER: z.enum(['local', 'github']).default('local'),
-    /** ADR 0018: base64 of 32 bytes; decrypts organizations' GitHub tokens. Must match the API's. Required in production when a connection exists. */
+    /** ADR 0019: base64 of 32 bytes; decrypts organizations' GitHub tokens. Must match the API's. Required in production when a connection exists. */
     GIT_CREDENTIALS_KEY: credentialKey,
     /** The key's version stored with each encrypted token (rotation). Must match the API's. */
     GIT_CREDENTIALS_KEY_VERSION: z.preprocess(blankAsUnset, int(1, 1_000_000).default(1)),
     /** S6: the previous key during a rotation, decrypt-only (the API re-encrypts on verify). Must match the API's. */
     GIT_CREDENTIALS_KEY_PREVIOUS: credentialKey,
     GIT_CREDENTIALS_KEY_PREVIOUS_VERSION: z.preprocess(blankAsUnset, int(1, 1_000_000).optional()),
-    /** ADR 0018 (F3): repository link and retarget operations at once on the repository lane. */
+    /** ADR 0019 (F3): repository link and retarget operations at once on the repository lane. */
     WORKER_REPOSITORY_CONCURRENCY: int(1, 4).default(DEFAULT_REPOSITORY_CONCURRENCY),
     /** Test-only: a fake GitHub REST server for connection-based providers (refused unless NODE_ENV=test). */
     GITHUB_API_URL: z.string().optional(),
-    /** ADR 0018 (C-3): the repository lane's queue (link and retarget jobs). Must match the API's; tests use a private one. */
+    /** ADR 0019 (C-3): the repository lane's queue (link and retarget jobs). Must match the API's; tests use a private one. */
     WORKER_REPOSITORY_QUEUE: queueName.default(REPOSITORIES_QUEUE),
     /** Fine-grained token for the github provider: read by the worker only, never logged, never given to agents. */
     GITHUB_TOKEN: z.string().min(1).optional(),
@@ -318,7 +318,7 @@ export function envPortRange(env: Pick<WorkerEnv, 'WORKER_ENV_PORT_RANGE'>): { f
  * reapers, heartbeats and the health monitor (Phase 6: concurrency + deploy concurrency + 4).
  */
 export function workerPoolSize(env: Pick<WorkerEnv, 'WORKER_CONCURRENCY'> & Partial<Pick<WorkerEnv, 'WORKER_DEPLOY_CONCURRENCY' | 'WORKER_REPOSITORY_CONCURRENCY'>>): number {
-  // ADR 0018: plus the repository lane's operations.
+  // ADR 0019: plus the repository lane's operations.
   return env.WORKER_CONCURRENCY + (env.WORKER_DEPLOY_CONCURRENCY ?? DEFAULT_DEPLOY_CONCURRENCY) + (env.WORKER_REPOSITORY_CONCURRENCY ?? DEFAULT_REPOSITORY_CONCURRENCY) + 4;
 }
 

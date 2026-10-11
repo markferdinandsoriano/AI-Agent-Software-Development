@@ -23,7 +23,7 @@ import {
 
 const TOKEN = `github_pat_${'a1B2'.repeat(20)}`;
 
-describe('GitHub connection contract (ADR 0018, TS-2)', () => {
+describe('GitHub connection contract (ADR 0019, TS-2)', () => {
   it('accepts valid branch names and refuses git-invalid and reserved ones (AC-22)', () => {
     for (const name of ['aico/todo-app', 'feature/x.y', 'main', 'release-1.2', 'a'.repeat(200)]) expect(branchNameSchema.safeParse(name).success, name).toBe(true);
     for (const name of ['-x', 'a..b', 'a.lock', 'a/.b', 'a b', '@', 'HEAD', 'task/x', 'refs/heads/x', 'a'.repeat(201), '', 'a/', '/a', 'a.', 'a//b', 'a@{1', 'a~1', 'a^', 'a:b', 'a?', 'a*', 'a[', 'a\\b', 'a\tb', 'x/y.lock/z']) {

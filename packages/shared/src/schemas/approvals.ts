@@ -105,7 +105,7 @@ export const qualityGatePayloadSchema = z.object({
     branch: z.string(),
     externalUrl: z.url({ protocol: /^https$/ }).nullable(),
   }),
-  /** ADR 0018: the repository's target branch the pull request would merge into (absent in older approvals). */
+  /** ADR 0019: the repository's target branch the pull request would merge into (absent in older approvals). */
   targetBranch: z.string().optional(),
   /** Remediation rounds that ran, and the snapshot's maximum. */
   rounds: z.number().int().nonnegative(),
@@ -143,7 +143,7 @@ export const productionReleasePayloadSchema = z.object({
   projectName: z.string(),
   /** Where the project's repository lives (`github`: tags and a GitHub release are published on promotion). */
   repositoryProvider: z.enum(REPOSITORY_PROVIDERS),
-  /** ADR 0018: the repository's target branch the release was cut from. Absent in payloads written before ADR 0018. */
+  /** ADR 0019: the repository's target branch the release was cut from. Absent in payloads written before ADR 0019. */
   targetBranch: z.string().optional(),
   trigger: z.enum(['release_pipeline', 'manual']),
   deploymentId: z.uuid().nullable(),

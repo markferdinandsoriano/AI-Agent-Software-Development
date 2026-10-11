@@ -10,7 +10,7 @@ import { taskAnchorId } from '@/lib/projects/format';
 import { defectSourceWord, defectStatusWord, gateLabel, gateResult, orderGates, stopReasonSentence, unreviewedNotice } from '@/lib/quality/format';
 import { shortSha } from '@/lib/repositories/format';
 
-/** The branch name in MONO, or "the target branch" when the approval predates ADR 0018 (GitHub ux §13 #15–16). */
+/** The branch name in MONO, or "the target branch" when the approval predates ADR 0019 (GitHub ux §13 #15–16). */
 function Target({ name }: { name: string | undefined }) {
   return name ? <code className={MONO}>{name}</code> : <>the target branch</>;
 }

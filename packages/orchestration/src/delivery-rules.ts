@@ -300,7 +300,7 @@ export async function buildProductionPayload(
     imageId: release.imageId ?? `sha256:${'0'.repeat(64)}`,
     projectName: release.project.name,
     repositoryProvider: release.repository.provider,
-    // ADR 0018: the branch the release was cut from (the repository's target branch).
+    // ADR 0019: the branch the release was cut from (the repository's target branch).
     targetBranch: release.repository.targetBranch,
     trigger: input.deployment ? 'manual' : 'release_pipeline',
     deploymentId: input.deployment?.id ?? null,

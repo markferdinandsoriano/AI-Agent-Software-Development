@@ -216,7 +216,7 @@ export async function claimDeployJobs(
   return claimed;
 }
 
-/** A leased repository job (ADR 0018, C-3): `link` or `retarget` on the repositories queue. */
+/** A leased repository job (ADR 0019, C-3): `link` or `retarget` on the repositories queue. */
 export interface ClaimedRepositoryJob {
   id: string;
   organizationId: string;

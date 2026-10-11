@@ -12,7 +12,7 @@ import { loadWorkerEnv } from './env.ts';
 import { createGitProviderRegistry } from './engineering.ts';
 import { assertWorkerCredentialKey, WorkerGitProviderRegistry } from './git-registry.ts';
 
-/** ADR 0018 worker provider registry (REQ-25, REQ-26, REQ-37, AC-30–AC-32, AC-43) against the real test database. */
+/** ADR 0019 worker provider registry (REQ-25, REQ-26, REQ-37, AC-30–AC-32, AC-43) against the real test database. */
 
 const prisma = createPrismaClient(TEST_DATABASE_URL);
 const scratch = mkdtempSync(path.join(tmpdir(), 'aico-registry-'));

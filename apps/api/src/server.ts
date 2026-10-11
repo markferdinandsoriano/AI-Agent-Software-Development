@@ -20,7 +20,7 @@ try {
 }
 
 const prisma = createPrismaClient(env.DATABASE_URL);
-// ADR 0018 (REQ-9): production needs the credentials key once any organization has connected GitHub.
+// ADR 0019 (REQ-9): production needs the credentials key once any organization has connected GitHub.
 try {
   await assertCredentialKeyConfigured(env, () => prisma.gitHubConnection.count());
 } catch (error) {

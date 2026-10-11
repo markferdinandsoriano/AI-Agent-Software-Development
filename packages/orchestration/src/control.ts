@@ -639,7 +639,7 @@ export async function createReleaseTask(
     throw new ControlError('RELEASE_POLICY_DISABLED', "The organization's release policy is off.", { reason: 'release_policy_disabled' });
   }
   const repository = await tx.repository.findUnique({ where: { projectId: input.projectId }, select: { status: true, origin: true } });
-  // ADR 0018 (C-20, A-4, REQ-33): releases and environments need a repository created from the project template.
+  // ADR 0019 (C-20, A-4, REQ-33): releases and environments need a repository created from the project template.
   if (repository?.origin === 'linked') {
     throw new ControlError('CONFLICT', 'Releases aren’t available for linked repositories yet.', { reason: 'linked_repository' });
   }

@@ -32,7 +32,7 @@ export function testEnv(overrides: Record<string, string> = {}): Env {
     WEB_ORIGIN,
     LOG_LEVEL: 'silent',
     AUTH_RATE_LIMIT_MAX: '1000',
-    // ADR 0018: the fixed test key (overridable with '' to test a missing key). S4: refused in production, so a
+    // ADR 0019: the fixed test key (overridable with '' to test a missing key). S4: refused in production, so a
     // production-mode test app gets none unless it passes its own.
     ...(overrides.NODE_ENV === 'production' ? {} : { GIT_CREDENTIALS_KEY: TEST_CREDENTIAL_KEY_BASE64 }),
     ...overrides,
@@ -48,7 +48,7 @@ export interface TestAppOptions {
   logStream?: Writable;
   /** Live updates hub (SSE tests); built with the app's database client. */
   events?: (prisma: PrismaClient) => EventHub;
-  /** ADR 0018: a fake GitHub at the fetch layer. Without it any GitHub call throws (never the network). */
+  /** ADR 0019: a fake GitHub at the fetch layer. Without it any GitHub call throws (never the network). */
   github?: GitHubAccessOptions;
 }
 

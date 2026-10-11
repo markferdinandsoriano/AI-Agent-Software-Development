@@ -29,7 +29,7 @@ export interface ReleaseStatusInput {
   runs: readonly ProjectRun[];
   phase: PhaseContext;
   manage: boolean;
-  /** ADR 0018: the project's target branch ("nothing changed on {b}", GitHub ux §13 #23). */
+  /** ADR 0019: the project's target branch ("nothing changed on {b}", GitHub ux §13 #23). */
   targetBranch?: string | null;
 }
 

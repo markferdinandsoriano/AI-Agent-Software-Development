@@ -329,7 +329,7 @@ export interface MergePathInput {
   maxRounds?: number | null;
   /** Any required gate failed, timed out or couldn’t run (Phase 5). */
   gateStopped?: boolean;
-  /** The branch it merges into (ADR 0018). */
+  /** The branch it merges into (ADR 0019). */
   baseBranch: string;
 }
 

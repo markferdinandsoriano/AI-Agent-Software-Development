@@ -1,7 +1,7 @@
 import { SMOKE_TEMPLATE_VERSION } from '@aico/git-provider';
 import type { GateSkipReason, RepositoryOrigin } from '@aico/shared';
 
-/** The optional check steps a repository supports, and why one is skipped (ADR 0018, REQ-31). */
+/** The optional check steps a repository supports, and why one is skipped (ADR 0019, REQ-31). */
 export interface CheckSupport {
   lint: boolean;
   smoke: boolean;

@@ -39,7 +39,7 @@ const logger = createLogger({ name: 'worker', level: env.LOG_LEVEL });
 
 const prisma = createPrismaClient(env.DATABASE_URL, { poolSize: workerPoolSize(env) });
 
-// ADR 0018 (REQ-9): in production, no start without the credentials key while organizations have GitHub connections.
+// ADR 0019 (REQ-9): in production, no start without the credentials key while organizations have GitHub connections.
 try {
   await assertWorkerCredentialKey(env, parseCredentialKey(env.GIT_CREDENTIALS_KEY, env.GIT_CREDENTIALS_KEY_VERSION), () => prisma.gitHubConnection.count());
 } catch (error) {
@@ -103,7 +103,7 @@ const lane = new DeploymentLane({
   maxRunningEnvironments: env.WORKER_MAX_RUNNING_ENVIRONMENTS,
   maxEnvironmentsPerOrganization: maxEnvironmentsPerOrganization(env),
 });
-// ADR 0018 (C-3): the repository lane (link and retarget jobs), its own queue, claim and reaper.
+// ADR 0019 (C-3): the repository lane (link and retarget jobs), its own queue, claim and reaper.
 const repositoryLane = new RepositoryLane({
   prisma,
   // F3: the lane's providers give each GitHub request 10 s; the pipeline's (engineering.registry) 30 s.
@@ -179,7 +179,7 @@ try {
       healthPort: health?.port ?? null,
       sandbox: env.WORKER_SANDBOX_DRIVER,
       sandboxImage: engineering.sandboxImage,
-      // ADR 0018 (C-24): providers are per organization; the env GitHub configuration is a deprecated fallback.
+      // ADR 0019 (C-24): providers are per organization; the env GitHub configuration is a deprecated fallback.
       gitProvider: 'per-organization',
       githubEnvFallback: env.WORKER_GIT_PROVIDER === 'github',
       credentialsKey: env.GIT_CREDENTIALS_KEY !== undefined,

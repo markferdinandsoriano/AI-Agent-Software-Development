@@ -19,7 +19,7 @@ import { requireOrg } from '../plugins/auth.ts';
 import { AppError } from './errors.ts';
 
 /**
- * The API's GitHub access (ADR 0018): interactive calls only (verify, list repositories and branches, create a branch),
+ * The API's GitHub access (ADR 0019): interactive calls only (verify, list repositories and branches, create a branch),
  * with an 8 s deadline (A-7). Every pipeline write stays in the worker. This module is the API's only decrypt call
  * site: token columns are selected here and nowhere else.
  */

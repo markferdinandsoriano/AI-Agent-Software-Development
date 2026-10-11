@@ -8,7 +8,7 @@
 
 **Tech Stack:** TypeScript, Fastify plus Zod (`packages/shared`), Prisma/PostgreSQL, Next.js App Router (`apps/web`), Vitest, Playwright plus axe, Node `crypto`, `fetch`.
 
-**Spec:** `docs/superpowers/specs/2026-10-11-github-repository-connection-design.md`, ADR `docs/decisions/0018-organization-github-connection.md`.
+**Spec:** `docs/superpowers/specs/2026-10-11-github-repository-connection-design.md`, ADR `docs/decisions/0019-organization-github-connection.md`.
 
 ## Global Constraints
 
@@ -282,7 +282,7 @@ UX spec first: `docs/superpowers/specs/2026-10-11-github-repository-connection-u
   - Env vars `GIT_CREDENTIALS_KEY` and `GIT_CREDENTIALS_KEY_VERSION`.
   - How to create the fine-grained token (exact permissions list).
   - The env fallback marked deprecated.
-- [ ] Update `docs/architecture/overview.md`: the API may call GitHub for interactive operations (ADR 0018); the credentials module.
+- [ ] Update `docs/architecture/overview.md`: the API may call GitHub for interactive operations (ADR 0019); the credentials module.
 - [ ] Add `docs/backlog.md` entries: remove the env GitHub fallback; GitHub App; branch deletion; unlinking.
 - [ ] Run all five gates uncached: `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`, `pnpm e2e`. All exit 0.
 - [ ] Commit `docs: GitHub connection`.

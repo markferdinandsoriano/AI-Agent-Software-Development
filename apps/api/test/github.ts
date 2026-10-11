@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { GitHubFetch, GitHubPermission } from '@aico/git-provider/github';
 
 /**
- * An in-memory GitHub REST API at the fetch layer (ADR 0018 tests): the API's real GitHubClient runs against it, so
+ * An in-memory GitHub REST API at the fetch layer (ADR 0019 tests): the API's real GitHubClient runs against it, so
  * request shapes and error mapping are exercised end to end and nothing reaches api.github.com.
  */
 export interface FakeBranch {

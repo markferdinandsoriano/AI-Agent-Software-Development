@@ -64,7 +64,7 @@ export interface GitWorkspaceInit {
   runId: string;
   remoteUrl: string;
   protocol: GitProtocol;
-  /** The branch the run starts from and merges into: the repository's target branch (ADR 0018). */
+  /** The branch the run starts from and merges into: the repository's target branch (ADR 0019). */
   baseBranch: string;
   /** Provider auth (GitHub http.extraHeader via GIT_CONFIG_*), env only. */
   authEnv?: Record<string, string>;

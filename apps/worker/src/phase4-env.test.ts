@@ -116,7 +116,7 @@ describe('Phase 4 worker configuration (AC-16, REQ-13, REQ-17, REQ-23)', () => {
     const env = loadWorkerEnv({ ...base, NODE_ENV: 'test', WORKER_GIT_REPOS_DIR: path.join(root, 'repos'), WORKER_WORKSPACE_DIR: path.join(root, 'work') });
     const { options, sandboxImage, registry } = await prepareEngineering(env, { prisma, logger: { warn: () => undefined } });
     expect(sandboxImage).toBeNull();
-    // ADR 0018: providers are per organization; an organization without a connection gets the local provider.
+    // ADR 0019: providers are per organization; an organization without a connection gets the local provider.
     expect(options.gitProviders).toBe(registry);
     expect(await registry.forNewRepository(randomUUID())).toBeInstanceOf(LocalGitProvider);
     expect(options.sandbox.name).toBe('fake');

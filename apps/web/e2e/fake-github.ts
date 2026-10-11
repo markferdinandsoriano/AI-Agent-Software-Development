@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 
 /**
  * A local fake of the GitHub REST endpoints the API's GitHub client and the worker's link and retarget jobs call (ADR
- * 0018, REQ-57): users, the token's user, an organization's repositories, repositories by id, branches, branch
+ * 0019, REQ-57): users, the token's user, an organization's repositories, repositories by id, branches, branch
  * protection, commits, git refs, trees and contents. In-memory and dependency-free (run with `node`), it refuses to start
  * unless NODE_ENV=test, so no e2e run ever reaches api.github.com or github.com (REQ-37, C-33). Git transport (push,
  * fetch) is not served: e2e never starts a coding run on a GitHub repository.

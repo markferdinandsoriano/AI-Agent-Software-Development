@@ -72,13 +72,13 @@ export const envSchema = z
      * default 3, or the host's limit when lower). Must match the worker's value.
      */
     WORKER_MAX_ENVIRONMENTS_PER_ORG: z.coerce.number().int().min(1).max(50).optional(),
-    /** ADR 0018 (C-3): the queue the API enqueues repository link and retarget jobs on. Must match the worker's. */
+    /** ADR 0019 (C-3): the queue the API enqueues repository link and retarget jobs on. Must match the worker's. */
     WORKER_REPOSITORY_QUEUE: z
       .string()
       .regex(/^[a-z0-9][a-z0-9_-]{0,63}$/, 'Lowercase letters, digits, - and _ (at most 64)')
       .default(REPOSITORIES_QUEUE),
     /**
-     * ADR 0018: base64 of exactly 32 bytes; encrypts organizations' GitHub tokens. The worker must use the same key. Without
+     * ADR 0019: base64 of exactly 32 bytes; encrypts organizations' GitHub tokens. The worker must use the same key. Without
      * it, connecting GitHub answers 503 (and production refuses to start once a connection exists).
      */
     GIT_CREDENTIALS_KEY: z

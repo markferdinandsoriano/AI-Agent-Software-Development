@@ -80,7 +80,7 @@ describe('loadEnv malformed WEB_ORIGIN', () => {
   });
 });
 
-describe('loadEnv GitHub connection (ADR 0018, AC-12, AC-13)', () => {
+describe('loadEnv GitHub connection (ADR 0019, AC-12, AC-13)', () => {
   const key = Buffer.alloc(32, 9).toString('base64');
   it('reads the credentials key, its version and the repository queue', () => {
     expect(loadEnv(minimal)).toMatchObject({ GIT_CREDENTIALS_KEY_VERSION: 1, WORKER_REPOSITORY_QUEUE: 'repositories' });

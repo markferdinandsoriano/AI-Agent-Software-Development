@@ -3,7 +3,7 @@ import { type FetchLike, GitHubGitProvider } from './github.ts';
 import { GitProviderError } from './provider.ts';
 
 /**
- * ADR 0018 provider behaviour against a mocked fetch: target-branch protection (URL-encoded, never over rules the
+ * ADR 0019 provider behaviour against a mocked fetch: target-branch protection (URL-encoded, never over rules the
  * platform did not set), linking by GitHub id with the npm compatibility check from the root tree, renames, and the
  * 401/403 failure reasons that drive the connection state (C-11, C-16, C-23, REQ-18, REQ-35, REQ-37).
  */

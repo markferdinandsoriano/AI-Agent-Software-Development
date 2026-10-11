@@ -72,7 +72,7 @@ enum TaskBlockedReason {
   org_budget_exceeded
   plan_rejected
   dependency_not_runnable_until_phase_5
-  /// GitHub connection (ADR 0018, C-20): the release task of a project whose repository is linked (no releases yet).
+  /// GitHub connection (ADR 0019, C-20): the release task of a project whose repository is linked (no releases yet).
   release_needs_template_repository
 }
 
@@ -141,13 +141,13 @@ enum RepositoryStatus {
   failed
 }
 
-/// ADR 0018: created from the project template, or an existing GitHub repository linked by an Owner or Admin.
+/// ADR 0019: created from the project template, or an existing GitHub repository linked by an Owner or Admin.
 enum RepositoryOrigin {
   created
   linked
 }
 
-/// ADR 0018: an organization's GitHub connection.
+/// ADR 0019: an organization's GitHub connection.
 enum GitHubConnectionStatus {
   active
   invalid
@@ -248,7 +248,7 @@ enum ApprovalStatus {
 enum JobKind {
   run_task
   deploy
-  /// ADR 0018 (C-3): link or retarget a repository, on the `repositories` queue (payload { repositoryId, operation, branch? }).
+  /// ADR 0019 (C-3): link or retarget a repository, on the `repositories` queue (payload { repositoryId, operation, branch? }).
   repository
 }
 
@@ -377,7 +377,7 @@ model User {
   githubConnections     GitHubConnection[]
 }
 
-/// One per organization (ADR 0018). The fine-grained token is encrypted with AES-256-GCM (AAD = organizationId, key
+/// One per organization (ADR 0019). The fine-grained token is encrypted with AES-256-GCM (AAD = organizationId, key
 /// GIT_CREDENTIALS_KEY of version `keyVersion`); the token columns are never selected by API read paths.
 model GitHubConnection {
   id              String                 @id @default(uuid(7)) @db.Uuid
@@ -678,13 +678,13 @@ model AgentRun {
   runTimeoutSeconds      Int?
   /// The check step whose failure ended an engineering run (Phase 4).
   failedStep             CheckStep?
-  /// ADR 0018: a finer reason under `failureDetail` (`branch_exists` under provider_refused, C-18).
+  /// ADR 0019: a finer reason under `failureDetail` (`branch_exists` under provider_refused, C-18).
   failureReason          String?
-  /// ADR 0018: the token permission GitHub refused (`github_permission_missing` runs).
+  /// ADR 0019: the token permission GitHub refused (`github_permission_missing` runs).
   failurePermission      String?
-  /// ADR 0018: `link_incompatible` runs: which compatibility rule the linked repository failed.
+  /// ADR 0019: `link_incompatible` runs: which compatibility rule the linked repository failed.
   failureIncompatibleReason String?
-  /// ADR 0018: `github_connection_invalid` runs: why the connection was invalid (token_rejected, key_unavailable, …).
+  /// ADR 0019: `github_connection_invalid` runs: why the connection was invalid (token_rejected, key_unavailable, …).
   failureStatusDetail    String?
   /// Phase 5 (ADR 0013): the coding run a review run belongs to; null for top-level runs.
   parentRunId            String?             @db.Uuid
@@ -882,7 +882,7 @@ model Repository {
   failureDetail         String?
   /// The task whose run provisioned (or tried to) the repository.
   provisioningTaskId    String?            @db.Uuid
-  /// The template version a `created` repository started from; null for `linked` repositories (ADR 0018).
+  /// The template version a `created` repository started from; null for `linked` repositories (ADR 0019).
   templateVersion       Int?
   /// The target branch's commit as last recorded by the orchestrator (the column name predates target branches).
   mainSha               String?
@@ -890,13 +890,13 @@ model Repository {
   mergeLeaseExpiresAt   DateTime?          @db.Timestamptz(3)
   /// S5-6: the HMAC key of this repository's secret fingerprints (64 hex, random). Worker-only: never in an API response.
   secretSalt            String             @default(dbgenerated("encode(sha256((((gen_random_uuid())::text || (gen_random_uuid())::text))::bytea), 'hex'::text)"))
-  /// ADR 0018: `created` from the template or `linked` by an Owner or Admin.
+  /// ADR 0019: `created` from the template or `linked` by an Owner or Admin.
   origin                RepositoryOrigin   @default(created)
   /// GitHub's numeric repository id (stable across renames); null for local and for GitHub rows created before it was recorded.
   githubRepositoryId    BigInt?
   /// GitHub's login of the repository's owner (C-17): picks the connection (or the env fallback) whose owner matches.
   githubOwner           String?
-  /// The branch agents branch from, open pull requests against and merge into (ADR 0018). `main` for created repositories.
+  /// The branch agents branch from, open pull requests against and merge into (ADR 0019). `main` for created repositories.
   targetBranch          String             @default("main")
   /// A target branch change waiting for its `retarget` job (status `provisioning` meanwhile).
   pendingTargetBranch   String?
@@ -966,7 +966,7 @@ model PullRequest {
   remediationRounds Int                 @default(0)
   /// Phase 5: the agent-authored head the audit, the secret scan and the reviews ran on (a rebase keeps it).
   reviewedHeadSha   String?
-  /// ADR 0018 (C-27): the branch it targets, written at open (backfilled from the repository's default branch).
+  /// ADR 0019 (C-27): the branch it targets, written at open (backfilled from the repository's default branch).
   baseBranch        String?
   organization      Organization        @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   project           Project             @relation(fields: [projectId], references: [id], onDelete: Restrict)

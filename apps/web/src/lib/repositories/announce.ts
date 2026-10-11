@@ -20,7 +20,7 @@ export interface RepositoryListSnapshot {
   items: RepositoryRowSnapshot[];
 }
 
-/** One repository's announced facts (GitHub ux §3.6); the ADR 0018 fields are optional for older snapshots. */
+/** One repository's announced facts (GitHub ux §3.6); the ADR 0019 fields are optional for older snapshots. */
 export interface RepositoryRowSnapshot {
   id: string;
   project: string;
@@ -77,7 +77,7 @@ export function describeRepositoryListChanges(previous: RepositoryListSnapshot, 
 export interface RepositorySnapshot {
   status: string;
   pullRequests: { id: string; number: number; title: string; status: string }[];
-  // ADR 0018 (GitHub ux §6.7); optional for older snapshots.
+  // ADR 0019 (GitHub ux §6.7); optional for older snapshots.
   name?: string;
   origin?: string;
   targetBranch?: string;
@@ -143,7 +143,7 @@ export interface PullRequestSnapshot {
   maxRounds?: number | null;
   acceptedBy?: string | null;
   rejectedBy?: string | null;
-  /** ADR 0018: the branch the pull request targets. */
+  /** ADR 0019: the branch the pull request targets. */
   baseBranch: string;
 }
 

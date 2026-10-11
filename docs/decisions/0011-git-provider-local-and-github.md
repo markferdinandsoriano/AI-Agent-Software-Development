@@ -1,6 +1,6 @@
 # ADR 0011: Git provider interface with local bare repositories and GitHub
 
-- **Status:** Accepted (2026-10-10); amended by [ADR 0018](0018-organization-github-connection.md) (per-organization GitHub connection, linked repositories, target branch, narrow API GitHub client)
+- **Status:** Accepted (2026-10-10); amended by [ADR 0019](0019-organization-github-connection.md) (per-organization GitHub connection, linked repositories, target branch, narrow API GitHub client)
 
 ## Context
 Phase 4 delivers agent work as branches and pull requests with checks and protected `main`. Tests and e2e must not depend on a network service, and the owner chose a throwaway GitHub repository for real runs. The installed `gh` login has `repo` scope, but the worker should not depend on a developer's CLI login.

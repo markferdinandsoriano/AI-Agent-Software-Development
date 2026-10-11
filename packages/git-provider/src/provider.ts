@@ -14,13 +14,13 @@ export type GitProviderFailure =
   | 'branch_protection_unavailable'
   /** A same-named repository exists without the template marker (S-L5): never adopted. */
   | 'repository_not_adopted'
-  /** ADR 0018: the repository's target branch does not exist on the remote (a fetch, a link or a retarget). */
+  /** ADR 0019: the repository's target branch does not exist on the remote (a fetch, a link or a retarget). */
   | 'target_branch_missing';
 
 /**
  * A finer reason inside a failure, for callers that must tell refusals apart (the run's `failureDetail` stays the
  * failure unless the caller maps the reason). `tag_conflict`: createTag found the tag already at another commit (a
- * `provider_refused`, not retryable). ADR 0018 (C-16, C-18, C-23):
+ * `provider_refused`, not retryable). ADR 0019 (C-16, C-18, C-23):
  * - `token_rejected`: GitHub answered 401 (the connection's token is revoked or expired);
  * - `permission_missing`: GitHub answered 403 for a missing token permission (`permission` names it when known);
  * - `branch_exists`: a task branch already exists on the remote and this run did not create it (never overwritten);
@@ -57,9 +57,9 @@ export class GitProviderError extends Error {
 
 export interface RepositoryInfo {
   name: string;
-  /** The provider's default branch (display only, ADR 0018); `main` for created repositories. */
+  /** The provider's default branch (display only, ADR 0019); `main` for created repositories. */
   defaultBranch: string;
-  /** The branch agents work against (ADR 0018); `main` for created repositories. */
+  /** The branch agents work against (ADR 0019); `main` for created repositories. */
   targetBranch: string;
   externalUrl: string | null;
   /** The target branch's commit after provisioning. */
@@ -71,7 +71,7 @@ export interface RepositoryInfo {
   githubOwner: string | null;
 }
 
-/** A linked repository after its check (ADR 0018): the optional steps it has scripts for, and its root scripts. */
+/** A linked repository after its check (ADR 0019): the optional steps it has scripts for, and its root scripts. */
 export interface LinkedRepositoryInfo extends RepositoryInfo {
   capabilities: CheckCapabilities;
   /** The root package.json `scripts` (names and commands), for the agents' linked-repository description (REQ-32). */
@@ -106,7 +106,7 @@ export interface GitProvider {
    */
   ensureRepository(input: { projectId: string; projectName: string; githubRepositoryId?: string | null; signal?: AbortSignal }): Promise<RepositoryInfo>;
   /**
-   * ADR 0018 (REQ-18): checks an existing repository picked by its GitHub id (owner must be this provider's; npm
+   * ADR 0019 (REQ-18): checks an existing repository picked by its GitHub id (owner must be this provider's; npm
    * compatibility at the target head), protects the target branch and returns it with its capabilities. Local: refused.
    */
   linkRepository(input: { githubRepositoryId: string; targetBranch: string; signal?: AbortSignal }): Promise<LinkedRepositoryInfo>;

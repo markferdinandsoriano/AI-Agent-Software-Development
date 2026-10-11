@@ -247,7 +247,7 @@ describe('production approval (REQ-65–REQ-68, AC-33, AC-34)', () => {
     expect(release).toMatchObject({ status: 'verified', phase: 'awaiting_approval' });
     const approval = await prisma.approval.findFirstOrThrow({ where: { projectId: s.project.id, kind: 'production_release', status: 'pending' } });
     const payload = productionReleasePayloadSchema.parse(approval.payload);
-    // ADR 0018: the branch the release was cut from.
+    // ADR 0019: the branch the release was cut from.
     expect(payload.targetBranch).toBe('main');
     expect(payload).toMatchObject({ askedBecause: 'always', trigger: 'release_pipeline', releaseId: release!.id, verdict: 'passed', openBlockingReleaseDefectIds: [], reportVersion: 1 });
     // S6-2: the staging link is the environment's own hostname on its port.

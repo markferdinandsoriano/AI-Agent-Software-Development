@@ -15,7 +15,7 @@ import { REPOSITORY_JOB_MAX_ATTEMPTS, type RepositoryJobPayload } from '@aico/sh
 import { WorkerGitProviderRegistry } from './git-registry.ts';
 
 /**
- * ADR 0018 repository lane end to end in the worker (C-3, C-29, REQ-18, REQ-24, REQ-35, REQ-36, AC-23, AC-29, AC-41,
+ * ADR 0019 repository lane end to end in the worker (C-3, C-29, REQ-18, REQ-24, REQ-35, REQ-36, AC-23, AC-29, AC-41,
  * AC-42): the real registry and GitHubGitProvider against the REST-only fake GitHub (the e2e path: no git transport),
  * on the real test database.
  */

@@ -1,7 +1,7 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 
 /**
- * Credential encryption (ADR 0018): AES-256-GCM with a 12-byte random IV, a 16-byte tag, the organization id as
+ * Credential encryption (ADR 0019): AES-256-GCM with a 12-byte random IV, a 16-byte tag, the organization id as
  * additional authenticated data (a ciphertext copied to another organization fails to decrypt) and a key version stored
  * per row so keys can rotate. The one place a stored token is decrypted: the API (verify, list, branches) and the worker
  * (providers) both call `decryptSecret` here and nowhere else.

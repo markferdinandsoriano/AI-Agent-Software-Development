@@ -175,13 +175,13 @@ export const engineeringRunFieldsSchema = z.object({
   runTimeoutSeconds: z.number().int().positive().nullable(),
   /** The check step whose failure ended the run (`checks_failed`, `check_infrastructure`); null otherwise. */
   failedStep: z.enum(CHECK_STEPS).nullable(),
-  /** ADR 0018: a finer reason under `failureDetail` (`branch_exists` under provider_refused: a branch the run didn't create). */
+  /** ADR 0019: a finer reason under `failureDetail` (`branch_exists` under provider_refused: a branch the run didn't create). */
   failureReason: z.enum(RUN_FAILURE_REASONS).nullable(),
-  /** ADR 0018: `github_permission_missing` runs: the token permission GitHub refused. */
+  /** ADR 0019: `github_permission_missing` runs: the token permission GitHub refused. */
   failurePermission: z.enum(GITHUB_PERMISSIONS).nullable(),
-  /** ADR 0018: `link_incompatible` runs: the compatibility rule the linked repository failed; null otherwise. */
+  /** ADR 0019: `link_incompatible` runs: the compatibility rule the linked repository failed; null otherwise. */
   incompatibleReason: z.enum(INCOMPATIBLE_REASONS).nullable().optional(),
-  /** ADR 0018: `github_connection_invalid` runs: why the connection was invalid (connection `statusDetail`); null otherwise. */
+  /** ADR 0019: `github_connection_invalid` runs: why the connection was invalid (connection `statusDetail`); null otherwise. */
   connectionStatusDetail: githubStatusDetailSchema.nullable().optional(),
   /** Phase 5 (ADR 0013): `task` for a top-level run, `security_review` or `qa_review` for a nested review run. */
   purpose: z.enum(RUN_PURPOSES),
@@ -261,14 +261,14 @@ export const projectDetailSchema = projectSummarySchema.extend({
       name: z.string(),
       provider: z.enum(REPOSITORY_PROVIDERS),
       status: z.enum(REPOSITORY_STATUSES),
-      /** ADR 0018. */
+      /** ADR 0019. */
       origin: z.enum(REPOSITORY_ORIGINS),
       targetBranch: z.string(),
       githubOwner: z.string().nullable(),
     })
     .nullable(),
   /**
-   * ADR 0018 (REQ-39): an Owner or Admin may link a GitHub repository to this project now (active or paused, no
+   * ADR 0019 (REQ-39): an Owner or Admin may link a GitHub repository to this project now (active or paused, no
    * repository, no coding or release run yet). The web shows the link entry point to Owners and Admins only.
    */
   linkable: z.boolean(),

@@ -32,7 +32,7 @@ export const pullRequestSelect = {
   gatePolicy: true,
   diffStats: true,
   baseBranch: true,
-  // F4: a null base branch (opened before ADR 0018) is read as the repository's target.
+  // F4: a null base branch (opened before ADR 0019) is read as the repository's target.
   repository: { select: { targetBranch: true } },
 } as const;
 export type PullRequestRow = Prisma.PullRequestGetPayload<{ select: typeof pullRequestSelect }>;

@@ -265,7 +265,7 @@ function releaseFailure(
 }
 
 /**
- * ADR 0018 (REQ-29): a coding or release task waits (requeued, attempt refunded) while its project's linked repository
+ * ADR 0019 (REQ-29): a coding or release task waits (requeued, attempt refunded) while its project's linked repository
  * is being checked or a target branch change is pending.
  */
 export const REPOSITORY_UPDATING_DEFER_MS = 30_000;
@@ -815,7 +815,7 @@ export class Orchestrator {
       }
 
       const resolve = () => resolveProject(tx, { projectId: task.projectId, queue: this.queue });
-      // ADR 0018: a linked repository is never provisioned from the template (C-8) and has no releases (C-20).
+      // ADR 0019: a linked repository is never provisioned from the template (C-8) and has no releases (C-20).
       const needsRepository = task.kind === 'release' || (task.outputSchemaId === CODING_SCHEMA && isCodingRole(task.assigneeRole));
       if (needsRepository) {
         const repository = await tx.repository.findUnique({ where: { projectId: task.projectId }, select: { id: true, origin: true, status: true, pendingTargetBranch: true, updatedAt: true } });
@@ -1496,7 +1496,7 @@ export class Orchestrator {
       const engineeringData: Prisma.AgentRunUpdateInput = engineering
         ? {
             failureDetail: result.status === 'succeeded' ? null : engineering.failureDetail,
-            // ADR 0018: the finer reason and the missing permission, only with the detail they belong to (DB check).
+            // ADR 0019: the finer reason and the missing permission, only with the detail they belong to (DB check).
             failureReason: result.status !== 'succeeded' && engineering.failureDetail === 'provider_refused' ? engineering.failureReason : null,
             failurePermission: result.status !== 'succeeded' && engineering.failureDetail === 'github_permission_missing' ? engineering.failurePermission : null,
             failureIncompatibleReason: result.status !== 'succeeded' && engineering.failureDetail === 'link_incompatible' ? engineering.failureIncompatibleReason : null,

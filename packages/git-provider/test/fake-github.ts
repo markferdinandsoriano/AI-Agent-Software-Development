@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { FetchLike } from '../src/github.ts';
 
 /**
- * An in-memory GitHub REST API at the fetch layer for worker and orchestration tests (ADR 0018): repositories by id and
+ * An in-memory GitHub REST API at the fetch layer for worker and orchestration tests (ADR 0019): repositories by id and
  * name, branches, branch protection (read and write), git trees and contents (package.json), refs, pull requests and
  * statuses. Tokens map to users; a revoked token answers 401; a permission can be made to answer 403. Nothing reaches
  * api.github.com. REST only: git transport is never served (C-33).

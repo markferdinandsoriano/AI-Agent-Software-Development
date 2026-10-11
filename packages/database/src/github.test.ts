@@ -6,7 +6,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { createPrismaClient } from './index.ts';
 import { TEST_DATABASE_URL } from './testing.ts';
 
-/** GitHub connection schema (ADR 0018, REQ-38, AC-44): connection checks, repository rules, unique link, backfills. */
+/** GitHub connection schema (ADR 0019, REQ-38, AC-44): connection checks, repository rules, unique link, backfills. */
 const prisma = createPrismaClient(TEST_DATABASE_URL);
 afterAll(() => prisma.$disconnect());
 const migration = readFileSync(
@@ -36,7 +36,7 @@ const connection = (organizationId: string, connectedById: string, extra: Record
   ...extra,
 });
 
-describe('GitHubConnection (ADR 0018)', () => {
+describe('GitHubConnection (ADR 0019)', () => {
   it('stores one connection per organization and checks its values', async () => {
     const g = await org();
     const row = await prisma.gitHubConnection.create({ data: connection(g.organization.id, g.user.id) });
@@ -120,7 +120,7 @@ describe('Repository rules (C-6, C-7, C-9)', () => {
   });
 });
 
-describe('Run failure reasons (ADR 0018)', () => {
+describe('Run failure reasons (ADR 0019)', () => {
   it('allows the GitHub run failure details', () => {
     for (const detail of ['github_not_connected', 'github_connection_invalid', 'github_permission_missing', 'target_branch_missing', 'link_incompatible']) {
       expect(migration).toContain(`'${detail}'`);
@@ -133,7 +133,7 @@ const workerMigration = readFileSync(
   'utf8',
 );
 
-describe('GitHub owner and linked scripts (ADR 0018 slice 2, C-17, REQ-32)', () => {
+describe('GitHub owner and linked scripts (ADR 0019 slice 2, C-17, REQ-32)', () => {
   it('a ready GitHub repository must record its owner; linked scripts are an object on linked rows only', async () => {
     const g = await org();
     const base = { organizationId: g.organization.id, provider: 'github' as const, name: 'app', templateVersion: 4 };

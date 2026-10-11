@@ -51,7 +51,7 @@ export const TASK_BLOCKED_REASONS = [
   'plan_rejected',
   'dependency_not_runnable_until_phase_5',
   /**
-   * ADR 0018 (C-20, A-4): the release task of a project whose repository is linked; releases need a template
+   * ADR 0019 (C-20, A-4): the release task of a project whose repository is linked; releases need a template
    * repository. Counts as complete for the project.
    */
   'release_needs_template_repository',
@@ -288,14 +288,14 @@ export const REPOSITORY_PROVIDERS = ['local', 'github'] as const;
 export type RepositoryProvider = (typeof REPOSITORY_PROVIDERS)[number];
 export const REPOSITORY_STATUSES = ['provisioning', 'ready', 'failed'] as const;
 export type RepositoryStatus = (typeof REPOSITORY_STATUSES)[number];
-/** ADR 0018: `created` from the project template, or `linked` (an existing GitHub repository an Owner or Admin chose). */
+/** ADR 0019: `created` from the project template, or `linked` (an existing GitHub repository an Owner or Admin chose). */
 export const REPOSITORY_ORIGINS = ['created', 'linked'] as const;
 export type RepositoryOrigin = (typeof REPOSITORY_ORIGINS)[number];
-/** ADR 0018 (C-6): why a linked repository failed its npm compatibility check (`failureDetail` link_incompatible). */
+/** ADR 0019 (C-6): why a linked repository failed its npm compatibility check (`failureDetail` link_incompatible). */
 export const INCOMPATIBLE_REASONS = ['no_package_json', 'package_json_invalid', 'no_lockfile', 'not_npm', 'missing_script_build', 'missing_script_test'] as const;
 export type IncompatibleReason = (typeof INCOMPATIBLE_REASONS)[number];
 /**
- * ADR 0018 (A-2, REQ-24): why a target branch change failed; the repository stays `ready` on its previous target.
+ * ADR 0019 (A-2, REQ-24): why a target branch change failed; the repository stays `ready` on its previous target.
  * `target_branch_busy`: an agent pull request opened meanwhile; `target_branch_protected`: protected by rules the
  * platform did not set (C-23).
  */
@@ -315,7 +315,7 @@ export type RetargetFailureDetail = (typeof RETARGET_FAILURE_DETAILS)[number];
 /** The token permissions the platform needs beyond Metadata (read), named in `permission_missing` details. */
 export const GITHUB_PERMISSIONS = ['administration', 'contents', 'pull_requests', 'statuses'] as const;
 export type GitHubPermission = (typeof GITHUB_PERMISSIONS)[number];
-/** ADR 0018 (C-18): a finer reason under a run's `failureDetail` (`branch_exists` under provider_refused). */
+/** ADR 0019 (C-18): a finer reason under a run's `failureDetail` (`branch_exists` under provider_refused). */
 export const RUN_FAILURE_REASONS = ['branch_exists'] as const;
 export type RunFailureReason = (typeof RUN_FAILURE_REASONS)[number];
 
@@ -457,17 +457,17 @@ export const RUN_FAILURE_DETAILS = [
   /** Phase 6: the release image is no longer in the image store. Not retryable. */
   'release_image_missing',
   /**
-   * ADR 0018: the repository is on GitHub and no connection (nor the deprecated env configuration) covers its owner.
+   * ADR 0019: the repository is on GitHub and no connection (nor the deprecated env configuration) covers its owner.
    * Not retried automatically (C-21); an admin retries after connecting.
    */
   'github_not_connected',
-  /** ADR 0018: the organization's GitHub connection is invalid (token rejected, owner gone, key unavailable). Not retried automatically. */
+  /** ADR 0019: the organization's GitHub connection is invalid (token rejected, owner gone, key unavailable). Not retried automatically. */
   'github_connection_invalid',
-  /** ADR 0018: GitHub refused for a missing token permission (the run's `failurePermission`). Not retried automatically. */
+  /** ADR 0019: GitHub refused for a missing token permission (the run's `failurePermission`). Not retried automatically. */
   'github_permission_missing',
-  /** ADR 0018: the repository's target branch no longer exists on the remote. Not retried automatically. */
+  /** ADR 0019: the repository's target branch no longer exists on the remote. Not retried automatically. */
   'target_branch_missing',
-  /** ADR 0018: the linked repository failed its compatibility check (`incompatibleReason`). Not retried automatically. */
+  /** ADR 0019: the linked repository failed its compatibility check (`incompatibleReason`). Not retried automatically. */
   'link_incompatible',
 ] as const;
 export type RunFailureDetail = (typeof RUN_FAILURE_DETAILS)[number];
@@ -534,7 +534,7 @@ export type GateStatus = (typeof GATE_STATUSES)[number];
 /**
  * Why a gate did not run: `policy_off` (the organization's quality policy turned it off), `template_v1` (lint on a
  * repository created before template v2), `docs_only` (reviews of a documentation-only change), `no_change` (a SECURITY
- * or QA result with no change), `script_missing` (ADR 0018: lint on a linked repository whose package.json has no
+ * or QA result with no change), `script_missing` (ADR 0019: lint on a linked repository whose package.json has no
  * `lint` script).
  */
 export const GATE_SKIP_REASONS = ['policy_off', 'template_v1', 'docs_only', 'no_change', 'script_missing'] as const;
@@ -739,7 +739,7 @@ export const RELEASE_REVIEW_SKIP_REASONS = ['policy_off'] as const;
 /** Deployment operations run on their own queue and worker lane (ADR 0017). */
 export const DEPLOYMENTS_QUEUE = 'deployments';
 
-/** ADR 0018 (C-3): link and retarget jobs (JobKind `repository`) run on their own queue and worker lane. */
+/** ADR 0019 (C-3): link and retarget jobs (JobKind `repository`) run on their own queue and worker lane. */
 export const REPOSITORIES_QUEUE = 'repositories';
 export const REPOSITORY_JOB_OPERATIONS = ['link', 'retarget'] as const;
 export type RepositoryJobOperation = (typeof REPOSITORY_JOB_OPERATIONS)[number];

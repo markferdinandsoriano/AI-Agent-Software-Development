@@ -120,7 +120,7 @@ export interface FailureContext {
   manage?: boolean;
   /** Phase 6: facts of a release run's release (commit, previous production tag, decision), for its failure text. */
   release?: Omit<ReleaseFailureInput, 'failureDetail' | 'manage'>;
-  /** ADR 0018: the project's repository, so failures name its target branch and GitHub owner (ux §1.7, §13). */
+  /** ADR 0019: the project's repository, so failures name its target branch and GitHub owner (ux §1.7, §13). */
   repository?: { id: string; targetBranch: string; githubOwner: string | null; origin?: string } | null;
 }
 
@@ -376,7 +376,7 @@ export function outcomeNote(
   manage: boolean,
   defects?: { accepted: number; open: number },
   release?: ReleaseOutcome,
-  /** ADR 0018: the project's target branch ("merged into {b}") and whether its repository was linked (no release). */
+  /** ADR 0019: the project's target branch ("merged into {b}") and whether its repository was linked (no release). */
   repository?: { targetBranch: string; origin: string } | null,
 ): OutcomeNote | null {
   const artifactsLink = tasks.some((t) => (t.artifacts?.length ?? 0) > 0);

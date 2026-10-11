@@ -11,7 +11,7 @@ import { LINK, MONO, Sha } from './parts';
 
 const PROSE = 'max-w-prose whitespace-pre-wrap text-sm [overflow-wrap:anywhere]';
 
-/** The branch this pull request targets (ADR 0018, REQ-40): history, so a pull request merged before a retarget keeps it. */
+/** The branch this pull request targets (ADR 0019, REQ-40): history, so a pull request merged before a retarget keeps it. */
 function Base({ pr }: { pr: PullRequestDetail }) {
   return <span className={MONO}>{pr.baseBranch}</span>;
 }

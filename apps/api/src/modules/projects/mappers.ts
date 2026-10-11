@@ -106,7 +106,7 @@ export function engineeringRunFields(
     failedStep: row.failedStep,
     failureReason: (RUN_FAILURE_REASONS as readonly string[]).includes(row.failureReason ?? '') ? (row.failureReason as RunFailureReason) : null,
     failurePermission: (GITHUB_PERMISSIONS as readonly string[]).includes(row.failurePermission ?? '') ? (row.failurePermission as GitHubPermission) : null,
-    // ADR 0018: the finer cause of a link_incompatible or github_connection_invalid run.
+    // ADR 0019: the finer cause of a link_incompatible or github_connection_invalid run.
     incompatibleReason:
       row.failureDetail === 'link_incompatible' && (INCOMPATIBLE_REASONS as readonly string[]).includes(row.failureIncompatibleReason ?? '')
         ? (row.failureIncompatibleReason as IncompatibleReason)

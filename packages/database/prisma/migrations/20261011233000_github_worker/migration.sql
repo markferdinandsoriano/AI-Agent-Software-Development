@@ -1,4 +1,4 @@
--- GitHub connection, slice 2 (ADR 0018): the worker records a created GitHub repository's owner (C-17) and a linked
+-- GitHub connection, slice 2 (ADR 0019): the worker records a created GitHub repository's owner (C-17) and a linked
 -- repository's root scripts for the agents' description (REQ-32).
 
 ALTER TABLE "Repository" ADD COLUMN "linkedScripts" JSONB;

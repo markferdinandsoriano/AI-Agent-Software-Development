@@ -1,4 +1,4 @@
--- GitHub connection, linked repositories and target branches (ADR 0018; analysis section 8, C-6, C-7, C-17, C-27).
+-- GitHub connection, linked repositories and target branches (ADR 0019; analysis section 8, C-6, C-7, C-17, C-27).
 
 -- ---------------------------------------------------------------------------------------------------------------------
 -- Columns.

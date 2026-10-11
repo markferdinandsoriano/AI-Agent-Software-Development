@@ -2,7 +2,7 @@ import type { GitProvider } from '@aico/git-provider';
 import type { GitHubPermission, RepositoryProvider } from '@aico/shared';
 
 /**
- * Per-repository git provider resolution (ADR 0018, REQ-25, C-17, C-35). The worker's registry builds a GitHub provider
+ * Per-repository git provider resolution (ADR 0019, REQ-25, C-17, C-35). The worker's registry builds a GitHub provider
  * from the organization's connection whose owner matches the repository's `githubOwner`, else the deprecated env
  * configuration, else refuses; local repositories always get the local provider. Orchestration never holds one
  * process-wide provider.

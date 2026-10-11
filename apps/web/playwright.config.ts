@@ -12,7 +12,7 @@ const E2E_DEPLOY_QUEUE = 'deployments-e2e';
 const E2E_MAX_RUNNING_ENVIRONMENTS = '4';
 const E2E_MAX_ENVIRONMENTS_PER_ORG = '3';
 /**
- * ADR 0018: GitHub is a local fake (e2e/fake-github.ts, REST only, refused outside NODE_ENV=test), the API and the
+ * ADR 0019: GitHub is a local fake (e2e/fake-github.ts, REST only, refused outside NODE_ENV=test), the API and the
  * worker share a fixed test credentials key and a private repositories queue (link and retarget jobs).
  */
 const E2E_REPOSITORY_QUEUE = 'repositories-e2e';

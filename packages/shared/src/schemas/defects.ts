@@ -43,7 +43,7 @@ export const defectSchema = z.object({
       id: z.uuid(),
       number: z.number().int().positive(),
       status: z.enum(PULL_REQUEST_STATUSES),
-      /** ADR 0018 (C-27): the branch it targets (recorded at open; the repository's target branch for older pull requests). */
+      /** ADR 0019 (C-27): the branch it targets (recorded at open; the repository's target branch for older pull requests). */
       baseBranch: z.string(),
     })
     .nullable(),
