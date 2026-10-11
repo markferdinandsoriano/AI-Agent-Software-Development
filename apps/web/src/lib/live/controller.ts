@@ -21,10 +21,27 @@ export interface LiveSubscriber {
   matches: (event: LiveEvent) => boolean;
   /** True for live pages: they poll while the stream is unavailable. The nav badge alone never polls. */
   poll: boolean;
+  /**
+   * A slower refresh for a page whose render is costly and whose figures need not be second-fresh (Usage over 30
+   * days): trailing debounce and maximum wait for the refreshes it asks for. Defaults to 300 ms and 2 s.
+   */
+  timing?: RefreshTiming;
+}
+
+export interface RefreshTiming {
+  debounceMs: number;
+  maxWaitMs: number;
 }
 
 export const DEBOUNCE_MS = 300;
 export const MAX_WAIT_MS = 2000;
+const DEFAULT_TIMING: RefreshTiming = { debounceMs: DEBOUNCE_MS, maxWaitMs: MAX_WAIT_MS };
+/** The fastest timing among the subscribers an event matched: one responsive page is never slowed by a slow one. */
+const fastest = (subscribers: readonly LiveSubscriber[]): RefreshTiming =>
+  subscribers.reduce<RefreshTiming | null>((best, { timing = DEFAULT_TIMING }) => {
+    if (!best) return timing;
+    return { debounceMs: Math.min(best.debounceMs, timing.debounceMs), maxWaitMs: Math.min(best.maxWaitMs, timing.maxWaitMs) };
+  }, null) ?? DEFAULT_TIMING;
 export const FAILURES_BEFORE_FALLBACK = 3;
 export const FALLBACK_POLL_MS = 10_000;
 export const FALLBACK_RETRY_MS = 60_000;
@@ -66,7 +83,8 @@ export class LiveEventsController {
   private openedBeforePage = false;
   private dirty = false;
   private running = false;
-  private firstRequestAt: number | null = null;
+  /** The latest time the pending refresh may run (the maximum wait of the most urgent request since the last one). */
+  private deadline: number | null = null;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private reopenTimer: ReturnType<typeof setTimeout> | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -98,7 +116,7 @@ export class LiveEventsController {
     if (subscriber.poll && this.openedBeforePage) {
       this.openedBeforePage = false;
       this.requestRefresh();
-    } else if (this.recent.some((entry) => entry.at > since && subscriber.matches(entry.event))) this.requestRefresh();
+    } else if (this.recent.some((entry) => entry.at > since && subscriber.matches(entry.event))) this.requestRefresh(subscriber.timing);
     return () => this.subscribers.delete(subscriber);
   }
 
@@ -115,7 +133,7 @@ export class LiveEventsController {
     for (const timer of [this.debounceTimer, this.reopenTimer]) if (timer) clearTimeout(timer);
     if (this.pollTimer) clearInterval(this.pollTimer);
     this.debounceTimer = this.reopenTimer = this.pollTimer = null;
-    this.firstRequestAt = null;
+    this.deadline = null;
     this.recent = [];
     this.openedBeforePage = false;
   }
@@ -126,16 +144,19 @@ export class LiveEventsController {
     this.runRefresh();
   }
 
-  /** Debounced refresh request (300 ms trailing, 2 s maximum wait). */
-  requestRefresh(): void {
+  /**
+   * Debounced refresh request (300 ms trailing, 2 s maximum wait by default). A slower request never pushes back a
+   * pending refresh's maximum wait; a faster one brings it forward.
+   */
+  requestRefresh(timing: RefreshTiming = DEFAULT_TIMING): void {
     if (!this.running) return;
     const now = this.now();
-    this.firstRequestAt ??= now;
+    this.deadline = Math.min(this.deadline ?? Number.POSITIVE_INFINITY, now + timing.maxWaitMs);
     if (this.debounceTimer) clearTimeout(this.debounceTimer);
-    const wait = Math.max(0, Math.min(DEBOUNCE_MS, this.firstRequestAt + MAX_WAIT_MS - now));
+    const wait = Math.max(0, Math.min(timing.debounceMs, this.deadline - now));
     this.debounceTimer = setTimeout(() => {
       this.debounceTimer = null;
-      this.firstRequestAt = null;
+      this.deadline = null;
       this.flush();
     }, wait);
   }
@@ -233,6 +254,7 @@ export class LiveEventsController {
     const event = parsed.data;
     const now = this.now();
     this.recent = [...this.recent.filter((entry) => entry.at > now - REPLAY_MS).slice(-(REPLAY_MAX_EVENTS - 1)), { at: now, event }];
-    if ([...this.subscribers].some((subscriber) => subscriber.matches(event))) this.requestRefresh();
+    const matched = [...this.subscribers].filter((subscriber) => subscriber.matches(event));
+    if (matched.length > 0) this.requestRefresh(fastest(matched));
   }
 }

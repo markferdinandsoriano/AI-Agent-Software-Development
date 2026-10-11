@@ -38,12 +38,14 @@ import {
   type RepositoryListSnapshot,
   type RepositorySnapshot,
 } from '@/lib/repositories/announce';
-import { useLiveConnection, useLiveEvents } from './live-events';
+import { type LiveOptions, useLiveConnection, useLiveEvents } from './live-events';
 
 /** Cleared afterwards so a screen reader user moving through the page doesn't find a stale message. */
 export const MESSAGE_CLEAR_MS = 5000;
 export const STOPPED_MESSAGE = 'Updates stopped: the page couldn’t refresh.';
 export const FALLBACK_MESSAGE = 'Live updates are unavailable. The page refreshes every 10 seconds.';
+/** A page that doesn't poll (`live.poll` false) says so instead of promising refreshes. */
+export const FALLBACK_NO_POLL_MESSAGE = 'Live updates are unavailable. Reload the page to see the latest figures.';
 export const RESTORED_MESSAGE = 'Live updates restored.';
 
 interface Reset {
@@ -53,6 +55,8 @@ interface Reset {
    */
   resetKey?: string;
   resetMessage?: string;
+  /** How the page follows the stream (default: polls while the stream is down, 300 ms / 2 s refreshes). */
+  live?: LiveOptions | undefined;
 }
 
 export type LiveRegionProps = Reset &
@@ -142,6 +146,7 @@ export function LiveRegion(props: LiveRegionProps) {
     ...(props.scope === 'defect' ? { defectId: props.defectId } : {}),
     ...(props.scope === 'release' ? { releaseId: props.releaseId } : {}),
     ...(props.scope === 'environment' ? { environmentId: props.environmentId } : {}),
+    ...props.live,
   });
   const signature = JSON.stringify(props.snapshot);
   const resetKey = props.resetKey ?? '';
@@ -165,7 +170,7 @@ export function LiveRegion(props: LiveRegionProps) {
   const [seenState, setSeenState] = useState(state);
   if (seenState !== state) {
     setSeenState(state);
-    if (state === 'fallback') announce(FALLBACK_MESSAGE);
+    if (state === 'fallback') announce(props.live?.poll === false ? FALLBACK_NO_POLL_MESSAGE : FALLBACK_MESSAGE);
     else if (state === 'live' && seenState === 'fallback') announce(RESTORED_MESSAGE);
   }
 

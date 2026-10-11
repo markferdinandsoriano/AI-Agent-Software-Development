@@ -18,7 +18,7 @@ import { canManage, getActiveRole } from '@/lib/permissions';
 import { formatTokens, formatUsd } from '@/lib/projects/format';
 import { getMe } from '@/lib/session';
 import { cacheTokens, cardState, providerTitle } from '@/lib/usage/format';
-import { earliestFuture, USAGE_RESET_OFFSET_MS } from '@/lib/usage/schedule';
+import { earliestFuture, usageLiveOptions, USAGE_RESET_OFFSET_MS } from '@/lib/usage/schedule';
 
 export const metadata: Metadata = { title: 'Usage' };
 
@@ -112,7 +112,7 @@ export default async function UsagePage({ searchParams }: Props) {
   if (!usage.ok) {
     return (
       <>
-        <LiveRegion scope="usage" snapshot={null} />
+        <LiveRegion scope="usage" snapshot={null} live={usageLiveOptions(range)} />
         <PageHeader title={TITLE} description={DESCRIPTION} />
         <ApiErrorState error={usage.error} />
       </>
@@ -124,12 +124,12 @@ export default async function UsagePage({ searchParams }: Props) {
 
   return (
     <>
-      <LiveRegion scope="usage" snapshot={usageSnapshot(subscriptions)} />
+      <LiveRegion scope="usage" snapshot={usageSnapshot(subscriptions)} live={usageLiveOptions(range)} />
       <HashFocus />
       <RefreshAt at={nextReset(subscriptions)} offsetMs={USAGE_RESET_OFFSET_MS} />
       <PageHeader title={TITLE} description={DESCRIPTION} />
       <div className="grid gap-6">
-        <LiveLine className="-mt-4" />
+        <LiveLine className="-mt-4" polling={usageLiveOptions(range)?.poll !== false} />
         {subscriptions ? <SubscriptionsSection result={subscriptions} /> : <SubscriptionsViewerLine />}
         <section aria-labelledby="totals-heading" className="grid gap-4">
           <h2 id="totals-heading" className="sr-only">

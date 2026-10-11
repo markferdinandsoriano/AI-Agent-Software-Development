@@ -2,7 +2,8 @@ import { act, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { StatusSnapshot } from '@/lib/projects/announce';
 import { LiveEventsProvider, NavLiveSubscription, RefreshAt } from './live-events';
-import { FALLBACK_TEXT, LiveLine } from './live-line';
+import { SLOW_USAGE_LIVE } from '@/lib/usage/schedule';
+import { FALLBACK_NO_POLL_TEXT, FALLBACK_TEXT, LiveLine } from './live-line';
 import { LiveRegion } from './live-region';
 
 const refresh = vi.fn();
@@ -96,6 +97,33 @@ describe('live updates on a page', () => {
     await act(async () => latest().onopen?.());
     expect(live).toHaveTextContent('Live updates restored.');
     expect(screen.getByText('Updates appear here as they happen.')).toBeInTheDocument();
+  });
+
+  it('Usage over 30 days: refreshes 10 s after a run event, never polls, and never promises polling', async () => {
+    const base = { v: 1, organizationId: '0190a000-0000-7000-8000-000000000001', at: '2026-10-10T09:00:00.000Z' };
+    render(
+      <LiveEventsProvider>
+        <LiveRegion scope="usage" snapshot={{ providers: [] }} live={SLOW_USAGE_LIVE} />
+        <LiveLine polling={false} />
+      </LiveEventsProvider>,
+    );
+    await act(async () => latest().onopen?.());
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    refresh.mockClear();
+    await act(async () => latest().emit('run.cost', { ...base, type: 'run.cost', projectId: PROJECT }));
+    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    expect(refresh).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTimeAsync(8000));
+    expect(refresh).toHaveBeenCalledTimes(1);
+    // Stream down: the page says reload instead of promising a 10-second refresh, and doesn't poll.
+    const live = screen.getByRole('status');
+    for (let i = 0; i < 3; i += 1) await act(async () => latest().onerror?.());
+    expect(screen.getByText(FALLBACK_NO_POLL_TEXT)).toBeInTheDocument();
+    expect(screen.queryByText(FALLBACK_TEXT)).not.toBeInTheDocument();
+    expect(live).toHaveTextContent('Live updates are unavailable. Reload the page to see the latest figures.');
+    refresh.mockClear();
+    await act(async () => vi.advanceTimersByTimeAsync(30_000));
+    expect(refresh).not.toHaveBeenCalled();
   });
 
   it('keeps one live region for the page next to the nav subscription', async () => {

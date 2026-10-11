@@ -3,7 +3,7 @@
 import { useRouter } from 'next/navigation';
 import { createContext, type ReactNode, useContext, useEffect, useRef, useState, useSyncExternalStore, useTransition } from 'react';
 import { type LiveScope, type LiveTarget, liveFilter } from '@/lib/live/announcements';
-import { LiveEventsController, type LiveSnapshot } from '@/lib/live/controller';
+import { LiveEventsController, type LiveSnapshot, type RefreshTiming } from '@/lib/live/controller';
 
 export const LIVE_EVENTS_URL = '/api/events';
 
@@ -52,13 +52,21 @@ export function useLiveConnection(): LiveSnapshot {
   );
 }
 
+/** How a page follows the stream: whether it polls while the stream is down, and an optional slower refresh. */
+export interface LiveOptions {
+  poll?: boolean;
+  timing?: RefreshTiming | undefined;
+}
+
 /**
  * Subscribes the current page to the events that change what it shows. `poll` pages refresh every 10 s while the
- * stream is unavailable; the nav badge subscription does not.
+ * stream is unavailable; the nav badge subscription does not. `timing` slows a costly page's refreshes.
  */
-export function useLiveEvents(scope: LiveScope, options: LiveTarget & { poll?: boolean } = {}): void {
+export function useLiveEvents(scope: LiveScope, options: LiveTarget & LiveOptions = {}): void {
   const controller = useContext(LiveContext);
-  const { projectId, repositoryId, pullRequestId, taskIds, defectId, releaseId, environmentId, poll = true } = options;
+  const { projectId, repositoryId, pullRequestId, taskIds, defectId, releaseId, environmentId, poll = true, timing } = options;
+  const debounceMs = timing?.debounceMs;
+  const maxWaitMs = timing?.maxWaitMs;
   // The task ids arrive as a new array on each render; subscribe again only when their values change.
   const taskKey = taskIds?.join(',') ?? '';
   useEffect(() => {
@@ -72,8 +80,12 @@ export function useLiveEvents(scope: LiveScope, options: LiveTarget & { poll?: b
       ...(releaseId ? { releaseId } : {}),
       ...(environmentId ? { environmentId } : {}),
     };
-    return controller.subscribe({ matches: liveFilter(scope, target), poll });
-  }, [controller, scope, projectId, repositoryId, pullRequestId, taskKey, defectId, releaseId, environmentId, poll]);
+    return controller.subscribe({
+      matches: liveFilter(scope, target),
+      poll,
+      ...(debounceMs !== undefined && maxWaitMs !== undefined ? { timing: { debounceMs, maxWaitMs } } : {}),
+    });
+  }, [controller, scope, projectId, repositoryId, pullRequestId, taskKey, defectId, releaseId, environmentId, poll, debounceMs, maxWaitMs]);
 }
 
 /** Renders nothing; keeps the layout (the Approvals nav badge) current on `approval.status`. */
