@@ -31,26 +31,55 @@ Monorepo, shared contract, PostgreSQL and Prisma with integrity constraints, ses
 
 ## Phase 2A follow-ups
 - Retention for `Job` (done/dead rows), `AgentEvent` and `CostRecord`. Events and cost records are append-only by trigger, so retention needs an archival/partitioning plan (e.g. monthly partitions dropped by a privileged role) rather than DELETE. The claim and reaper indexes are already partial, so finished jobs do not slow polling.
-- `GET /projects/:id` returns every task output (worst case about 0.7 MB with 11 tasks at the 64 KB cap) and the project page polls it every 3 s while work is active. Phase 2B replaces polling with SSE (LISTEN/NOTIFY) and a status-only payload, loading outputs on demand.
-- Create delegated tasks with `createMany` instead of one insert per delegation (at most 10 today).
+- ~~Project detail payload and 3 s polling~~ — done in Phase 2B (SSE via LISTEN/NOTIFY, outputs on demand).
+- ~~`createMany` for delegated tasks~~ — done in Phase 2B.
 - Re-probe the `claude` CLI on every upgrade to confirm user memory (`~/.claude/CLAUDE.md`) stays out of agent prompts (ADR 0007).
+- Load agent skill links during agent execution: fetch and snapshot the linked SKILL.md at run time, with SSRF protections and size limits. Today links are stored and shown only.
 
-## Phase 2: Functional Agent Orchestration
+## Phase 2B follow-ups
+- SSE has no replay; pages refetch on reconnect. Add replay (event ids backed by a table) only if a consumer needs history.
+- Cancel waits up to one heartbeat (30 s) to abort an in-flight run. A worker `LISTEN` on project status would make it instant.
+- Cancelling a project leaves its cancelled tasks' `queued` job rows until a later claim drains them; clean them up in `cancelProject`.
+- Pages don't refresh when organization settings or an agent's configuration change (no live event for those yet).
+- Concurrency tests for a control racing `startRun` / `completeRun`; lock order is verified by review only.
+- Agent Conversations page moves to Phase 3 (structured handoffs between more than two roles).
+
+## Phase 3 follow-ups
+- The latest-per-task artifact list (`GET /artifacts`) uses a NOT EXISTS over newer versions; its cost grows with superseded versions. Past about 5 versions per task, add a `latest` marker (a separate table or a partial index) instead.
+- The API sends no response compression. Add it at the reverse proxy if the API is ever exposed beyond the web server.
+- `GET /projects/:id/handoffs` carries every task's full objective (up to 4,000 characters, ≤ 51 tasks). Truncate objectives in the list if projects grow.
+- The filesystem artifact store checks intermediate directories by path, not by file descriptor (ADR 0009 Consequences); a hardened driver would use descriptor-relative operations. Fold in `artifacts:gc --apply`: it lists the store twice (plan, then delete) and applies the 50% rail only to the first listing; the hardened driver should delete from one snapshot.
+- Real-model run, 2026-10-10 (master, `claude-cli`, `claude-haiku-5-5`, fake-free): the full chain CEO → BA → PM → Eng Lead succeeded on the first try for $0.038820 in total. The PM produced 9 epics with 29 stories; the Eng Lead produced 32 engineering tasks, and its call took 194 s, within the 300 s default then in force, which is why PM and Eng Lead runs now default to 900 s (`WORKER_PLANNING_RUN_TIMEOUT_SECONDS`). Per agent: CEO $0.000931 / 13 s (BA, PM and Eng Lead delegated in the right order); BA $0.003645 / 34 s (46 stable ids); PM $0.007259 / 51 s; Eng Lead $0.026985 / 194 s (6 components, 7 decisions, 32 tasks across BACKEND, FRONTEND, UI_UX, SECURITY and QA). Every output passed schema and reference checks with no corrective call.
+
+## Phase 2: Functional Agent Orchestration (2A and 2B done)
 1. Spike and ADR: durable workflow engine (Temporal vs a PostgreSQL job table with an outbox).
 2. Spike and ADR: agent loop (Anthropic SDK tool runner vs a thin in-house loop).
 3. `apps/worker`, `packages/orchestration`, `packages/agent-runtime`, `packages/observability`.
 4. Data model: projects, workflows, workflow runs, tasks, task dependencies, agent runs, agent events, cost records, budget policies, approvals.
 5. Finalize the agent execution contract; structured outputs validated before acceptance.
 6. Budget enforcement in the orchestrator (pre-call and post-call checks, automatic suspension).
-7. Retries with limits, timeouts, cancellation, pause and resume.
-8. SSE live updates; Agent Activity, Projects, Task Board, Approvals, Budget and Usage pages.
+7. ~~Retries with limits, timeouts, cancellation, pause and resume.~~ Done (2A retries/timeouts, 2B cancel/pause/resume).
+8. ~~SSE live updates; Agent Activity, Projects, Task Board, Approvals, Budget and Usage pages.~~ Done in 2B (Conversations moved to Phase 3).
 9. Acceptance: the owner submits a brief, the CEO agent delegates a real task to the Business Analyst, and the result is stored and shown.
 
 ## Phase 3: Autonomous Project Planning
 Business Analyst, Product Manager and Engineering Lead workflows; requirements specification, prioritized backlog, epics and tasks with acceptance criteria, technical plan, dependency tracking; artifacts in object storage; Artifacts page.
 
+## Phase 4 follow-ups
+- A task blocked `no_eligible_agent` is not reassigned when an agent of its role is registered later; retry needs an assignee (the analysis's future work).
+- Cancelling a project closes the open pull requests of its non-running tasks in the database only; on GitHub those (crash leftovers) stay open until the next attempt supersedes them or someone closes them.
+- Install has registry network (`npm ci --ignore-scripts`): a registry mirror or a vendored cache would remove it (ADR 0010).
+- Coding runs are slow and costly compared to planning; measure the manual real run (cost, duration) and consider per-project caps.
+- Bare repositories under `WORKER_GIT_REPOS_DIR` are never deleted; add retention with project deletion when that exists.
+- The project detail carries the full pending technical_plan payload (about 60 KB typical, bounded near 1 MB by 40 tasks): move it to `GET /approvals/:id` and send only the approval id and kind with the project.
+- Shared npm caches under `WORKER_NPM_CACHE_DIR` (one per lockfile) are never pruned.
+
 ## Phase 4: Autonomous Engineering
 Isolated execution sandboxes; GitHub App integration (repositories, branches, pushes, PRs, CI status, branch protection); frontend and backend coding agents; build and test execution; Repositories page.
+
+## Phase 4 code-review follow-ups
+- `findTaskCommit` scans only the newest 500 commits on `main`; with the local driver a retry after more than 500 later merges would rerun an already merged task. Theoretical today (retries follow within minutes).
+- `escapeForGitHub` backslash-escapes characters in PR titles that GitHub then renders literally (cosmetic).
 
 ## Phase 5: Security and Quality Assurance
 Security and QA agents; dependency, secret and static scanning; test plan generation and execution; defect creation and remediation loops with retry limits; PR quality gates.

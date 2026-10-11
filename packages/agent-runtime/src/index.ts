@@ -1,3 +1,4 @@
+export * from './artifact-inputs.ts';
 export * from './money.ts';
 export * from './prompt.ts';
 export * from './run-agent-task.ts';

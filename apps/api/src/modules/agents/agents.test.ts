@@ -55,6 +55,56 @@ function newVersion(session: TestSession, agentId: string, payload: Record<strin
 }
 
 describe('agents', () => {
+  it('stores skill links on the config version and versions changes to them', async () => {
+    const owner = await signUp(app);
+    const skill = 'https://github.com/anthropics/skills/tree/main/skills/pdf';
+    const created = agentSchema.parse((await createAgent(owner, { config: { ...config, skills: [skill] } })).json());
+    expect(created.currentConfig.skills).toEqual([skill]);
+
+    const response = await newVersion(owner, created.id, { ...config, skills: [skill, 'https://example.com/writing'] });
+    expect(response.statusCode).toBe(201);
+    const version = agentConfigVersionSchema.parse(response.json());
+    expect(version).toMatchObject({ version: 2, skills: [skill, 'https://example.com/writing'] });
+  });
+
+  it('keeps the previous version\'s skills when a new version omits them, and clears them only on skills: [] (API-1)', async () => {
+    const owner = await signUp(app);
+    const skill = 'https://github.com/anthropics/skills/tree/main/skills/pdf';
+    const created = agentSchema.parse((await createAgent(owner, { config: { ...config, skills: [skill] } })).json());
+
+    const omitted = await newVersion(owner, created.id, { ...config, systemInstructions: 'Lead the company well.' });
+    expect(omitted.statusCode).toBe(201);
+    expect(agentConfigVersionSchema.parse(omitted.json())).toMatchObject({ version: 2, skills: [skill], systemInstructions: 'Lead the company well.' });
+
+    const cleared = await newVersion(owner, created.id, { ...config, skills: [] });
+    expect(cleared.statusCode).toBe(201);
+    expect(agentConfigVersionSchema.parse(cleared.json())).toMatchObject({ version: 3, skills: [] });
+
+    // Omitted again: the previous version now has none, so neither does the new one.
+    const afterClear = await newVersion(owner, created.id, config);
+    expect(agentConfigVersionSchema.parse(afterClear.json())).toMatchObject({ version: 4, skills: [] });
+
+    const stored = await testPrisma.agentConfigVersion.findMany({ where: { agentId: created.id }, orderBy: { version: 'asc' } });
+    expect(stored.map((v) => v.skills)).toEqual([[skill], [skill], [], []]);
+    const audit = await testPrisma.auditLog.findFirstOrThrow({ where: { action: 'agent.config_version_created', targetId: stored[1]!.id } });
+    expect(audit.metadata).toMatchObject({ agentId: created.id, version: 2 });
+  });
+
+  it('defaults skills to an empty list when omitted', async () => {
+    const owner = await signUp(app);
+    const created = agentSchema.parse((await createAgent(owner)).json());
+    expect(created.currentConfig.skills).toEqual([]);
+  });
+
+  it('rejects non-https skill links with the item path', async () => {
+    const owner = await signUp(app);
+    const response = await createAgent(owner, {
+      config: { ...config, skills: ['https://example.com/ok', 'http://example.com/no'] },
+    });
+    expect(response.statusCode).toBe(400);
+    expect(JSON.stringify(errorResponseSchema.parse(response.json()).error.details)).toContain('skills');
+  });
+
   it('registers an agent with configuration version 1', async () => {
     const owner = await signUp(app);
     const response = await createAgent(owner);

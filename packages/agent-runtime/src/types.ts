@@ -1,5 +1,6 @@
 import type {
   AgentEventType,
+  AgentRole,
   AgentOutputSchemaId,
   CostSource,
   ModelTransportName,
@@ -33,6 +34,20 @@ export interface GenerateRequest {
   maxBudgetUsd: string;
   timeoutMs: number;
   signal: AbortSignal;
+  /**
+   * Coding runs (Phase 4, ADR 0010): the model gets file tools (Read, Write, Edit, Glob, Grep) confined to this
+   * directory, which is its working directory. The caller owns it: the transport neither creates nor deletes it.
+   * Without it the call has no tools at all.
+   */
+  workspace?: { dir: string };
+  /** Lets the fake transport pick a role's fixture (frontend vs backend files); real transports ignore it. */
+  agentRole?: AgentRole;
+}
+
+/** Tool uses the CLI refused (outside the workspace): the count and tool names only, never paths (UX §10). */
+export interface PermissionDenials {
+  count: number;
+  tools: string[];
 }
 
 export interface GenerateResult {
@@ -43,6 +58,8 @@ export interface GenerateResult {
   costUsd: string;
   costSource: CostSource;
   stopReason: string;
+  /** Present for tool-using calls (`permission_denials` in the CLI envelope). */
+  permissionDenials?: PermissionDenials;
 }
 
 export interface ModelTransport {
@@ -76,12 +93,23 @@ export class TransportError extends Error {
   }
 }
 
-/** Reference to a stored artifact. Always empty in Phase 2A (artifacts arrive in Phase 3). */
+/**
+ * Reference to a stored artifact (Phase 3: the latest artifact of each succeeded dependency). Carries no storage key
+ * (S7): the orchestrator keeps keys to itself, and refs are never written into the prompt.
+ */
 export interface ArtifactRef {
   artifactId: string;
-  kind: 'requirements' | 'backlog' | 'design_spec' | 'architecture' | 'code_change' | 'test_report' | 'security_report' | 'release_report';
+  kind:
+    | 'requirements'
+    | 'backlog'
+    | 'technical_plan'
+    | 'design_spec'
+    | 'architecture'
+    | 'code_change'
+    | 'test_report'
+    | 'security_report'
+    | 'release_report';
   version: number;
-  storageKey: string;
   sha256: string;
 }
 
@@ -130,4 +158,6 @@ export interface AgentRunResult {
   failure?: { category: RunFailureCategory; message: string; retryable: boolean };
   calls: CallRecord[];
   events: RuntimeEvent[];
+  /** True when a call was stopped mid-flight: its cost was never reported, so `calls` omits it (A-3). */
+  costUnknown: boolean;
 }

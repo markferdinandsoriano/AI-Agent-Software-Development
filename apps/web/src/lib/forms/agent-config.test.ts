@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { agentConfigInputSchema } from '@aico/shared';
-import { agentConfigErrorState, agentConfigFromForm, optionalInteger, parseCapabilities } from './agent-config';
+import { agentConfigErrorState, agentConfigFromForm, optionalInteger, parseCapabilities, parseSkills } from './agent-config';
 
 describe('agent config form parsing', () => {
   it('splits capabilities on new lines only and drops blanks', () => {
@@ -37,5 +37,22 @@ describe('agent config form parsing', () => {
     if (result.success) throw new Error('expected a validation error');
     const state = agentConfigErrorState(result.error, { maxTokensPerRun: '5k' });
     expect(state).toMatchObject({ status: 'error', fieldErrors: { maxTokensPerRun: ['Enter a whole number, for example 5000.'] } });
+  });
+
+  it('splits skill links on new lines, trims, drops blanks and removes duplicates', () => {
+    expect(
+      parseSkills('  https://example.com/a  \r\n\r\nhttps://example.com/b\nhttps://example.com/a\n'),
+    ).toEqual(['https://example.com/a', 'https://example.com/b']);
+  });
+
+  it('includes skills in the parsed config', () => {
+    const data = new FormData();
+    data.set('model', 'claude-sonnet-5-5');
+    data.set('systemInstructions', 'Be helpful.');
+    data.set('capabilities', '');
+    data.set('skills', 'https://example.com/a');
+    data.set('maxTokensPerRun', '');
+    data.set('dailyCostLimitUsd', '');
+    expect(agentConfigInputSchema.parse(agentConfigFromForm(data)).skills).toEqual(['https://example.com/a']);
   });
 });

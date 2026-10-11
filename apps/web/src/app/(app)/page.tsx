@@ -4,17 +4,23 @@ import { overviewResponseSchema } from '@aico/shared';
 import { Card, CardContent, CardHeader, CardTitle } from '@aico/ui';
 import { ApiErrorState } from '@/components/states/api-error-state';
 import { EmptyState } from '@/components/states/empty-state';
-import { NotYetActive } from '@/components/states/not-yet-active';
 import { PageHeader } from '@/components/states/page-header';
 import { apiGet } from '@/lib/api/client';
+import { getPendingApprovalCount, getUsage } from '@/lib/data/live-pages';
 import { getMe } from '@/lib/session';
 import { describeAuditEntry, formatDateTime } from '@/lib/format';
+import { AgentExecutionPanel } from './agent-execution-panel';
 import { OverviewStats } from './overview-stats';
 
 export const metadata: Metadata = { title: 'Company Overview' };
 
 export default async function OverviewPage() {
-  const [overview, me] = await Promise.all([apiGet('/api/v1/overview', overviewResponseSchema), getMe()]);
+  const [overview, me, usage, pendingApprovals] = await Promise.all([
+    apiGet('/api/v1/overview', overviewResponseSchema),
+    getMe(),
+    getUsage('today'),
+    getPendingApprovalCount(),
+  ]);
   if (!overview.ok) {
     return (
       <>
@@ -65,16 +71,14 @@ export default async function OverviewPage() {
             </Link>
           </CardContent>
         </Card>
-        <NotYetActive
-          title="Company-wide agent activity"
-          phase="2B"
-          description="Agents now do real work on projects. Each project page shows its tasks, runs, tokens and cost. Company-wide live figures arrive in Phase 2B."
-          items={['Running agents', 'Tasks in progress', 'Blocked tasks', 'Pending approvals', 'AI spending']}
-        >
-          <Link href="/projects" className="w-fit py-1 text-sm underline underline-offset-4">
-            View projects
-          </Link>
-        </NotYetActive>
+        <AgentExecutionPanel
+          spend={
+            usage.ok
+              ? { spentTodayUsd: usage.data.limits.organizationSpentTodayUsd, limitUsd: usage.data.limits.organizationDailyLimitUsd }
+              : null
+          }
+          pendingApprovals={pendingApprovals}
+        />
       </div>
     </>
   );

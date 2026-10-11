@@ -1,0 +1,270 @@
+import type { LiveEvent, LiveEventType } from '@aico/shared';
+import { kindLabel, kindLower } from '../artifacts/format';
+import { projectSentence } from '../projects/announce';
+import { runStatusBadge } from '../projects/format';
+import { BOARD_COLUMNS } from '../tasks/board';
+
+/** Which page a live subscription belongs to; each has its own event filter (ux spec §1.4, Phase 4 ux §2.1). */
+export type LiveScope =
+  | 'project'
+  | 'conversations'
+  | 'tasks'
+  | 'activity'
+  | 'approvals'
+  | 'budget'
+  | 'artifacts'
+  | 'repositories'
+  | 'repository'
+  | 'pullRequest'
+  | 'nav';
+
+/** The record a page follows. A `string` is a project id (project and conversations pages). */
+export interface LiveTarget {
+  projectId?: string;
+  repositoryId?: string;
+  pullRequestId?: string;
+  /** Pull request page: its task first, then the tasks it depends on. */
+  taskIds?: readonly string[];
+}
+
+/** Conversations follows one project (ux spec §1.2): these types, filtered to its `projectId`. */
+const CONVERSATION_TYPES: readonly LiveEventType[] = ['task.status', 'run.status', 'artifact.created', 'project.status'];
+
+const SCOPE_TYPES: Record<Exclude<LiveScope, 'project' | 'conversations' | 'repository' | 'pullRequest'>, readonly LiveEventType[]> = {
+  artifacts: ['artifact.created'],
+  tasks: ['task.status', 'project.status', 'approval.status', 'pull_request.status'],
+  repositories: ['repository.status', 'pull_request.status'],
+  activity: ['run.status', 'run.cost'],
+  approvals: ['approval.status', 'project.status'],
+  budget: ['run.cost', 'budget.org_limit', 'agent.status'],
+  nav: ['approval.status'],
+};
+
+const REPOSITORY_TYPES: readonly LiveEventType[] = ['repository.status', 'pull_request.status', 'check_run.created'];
+
+/**
+ * An event without the id a page filters on refreshes that page anyway (Phase 4 ux §2.1 fallback): at most one
+ * refresh per debounce window.
+ */
+const sameOrMissing = (value: string | undefined, wanted: string | undefined) => value === undefined || value === wanted;
+
+export function liveFilter(scope: LiveScope, target: string | LiveTarget = {}): (event: LiveEvent) => boolean {
+  const { projectId, repositoryId, pullRequestId, taskIds = [] } = typeof target === 'string' ? { projectId: target } : target;
+  if (scope === 'project') return (event) => event.type === 'budget.org_limit' || (projectId !== undefined && event.projectId === projectId);
+  if (scope === 'repository') {
+    return (event) => REPOSITORY_TYPES.includes(event.type) && repositoryId !== undefined && sameOrMissing(event.repositoryId, repositoryId);
+  }
+  if (scope === 'pullRequest') {
+    return (event) => {
+      if (pullRequestId === undefined) return false;
+      switch (event.type) {
+        case 'pull_request.status':
+          // This pull request, or a newer attempt of the same task.
+          return event.pullRequestId === undefined || event.pullRequestId === pullRequestId || (event.taskId !== undefined && event.taskId === taskIds[0]);
+        case 'check_run.created':
+          return sameOrMissing(event.pullRequestId, pullRequestId);
+        case 'task.status':
+        case 'run.status':
+          return event.taskId === undefined || taskIds.includes(event.taskId);
+        default:
+          return false;
+      }
+    };
+  }
+  if (scope === 'conversations') {
+    return (event) => projectId !== undefined && event.projectId === projectId && CONVERSATION_TYPES.includes(event.type);
+  }
+  const types = SCOPE_TYPES[scope];
+  return (event) => types.includes(event.type);
+}
+
+const MAX_SENTENCES = 3;
+
+function capped(changes: string[], more: (n: number) => string): string[] {
+  const rest = changes.length - MAX_SENTENCES;
+  return rest > 0 ? [...changes.slice(0, MAX_SENTENCES), more(rest)] : changes;
+}
+
+// Task Board ---------------------------------------------------------------------------------------------------
+
+export interface BoardSnapshot {
+  cards: { id: string; title: string; column: string }[];
+}
+
+const ANNOUNCED_COLUMNS = new Set(['running', 'awaiting', 'blocked', 'done', 'failed']);
+const columnLabel = (key: string) => BOARD_COLUMNS.find((column) => column.key === key)?.label ?? key;
+
+export function describeBoardChanges(previous: BoardSnapshot, next: BoardSnapshot): string {
+  const before = new Map(previous.cards.map((card) => [card.id, card.column]));
+  let created = 0;
+  let changed = 0;
+  const moves: string[] = [];
+  for (const card of next.cards) {
+    const old = before.get(card.id);
+    if (old === undefined) {
+      created += 1;
+      changed += 1;
+      continue;
+    }
+    if (old === card.column) continue;
+    changed += 1;
+    if (ANNOUNCED_COLUMNS.has(card.column)) moves.push(`“${card.title}” moved to ${columnLabel(card.column)}.`);
+  }
+  if (changed > 10) return `${changed} tasks changed.`;
+  const sentences: string[] = [];
+  if (created > 0) sentences.push(`${created} new ${created === 1 ? 'task' : 'tasks'}.`);
+  sentences.push(...capped(moves, (n) => `${n} more ${n === 1 ? 'task' : 'tasks'} moved.`));
+  return sentences.join(' ');
+}
+
+// Agent Activity -----------------------------------------------------------------------------------------------
+
+export interface ActivitySnapshot {
+  running: { id: string; agent: string; task: string }[];
+  /** Run statuses of the runs on the page (recent runs and running now). */
+  statuses: Record<string, string>;
+}
+
+export function describeActivityChanges(previous: ActivitySnapshot, next: ActivitySnapshot): string {
+  const wasRunning = new Set(previous.running.map((run) => run.id));
+  const isRunning = new Set(next.running.map((run) => run.id));
+  const changes: string[] = [];
+  for (const run of next.running) if (!wasRunning.has(run.id)) changes.push(`${run.agent} started “${run.task}”.`);
+  for (const run of previous.running) {
+    if (isRunning.has(run.id)) continue;
+    const status = next.statuses[run.id];
+    changes.push(status ? `${run.agent} finished “${run.task}”: ${runStatusBadge(status).label.toLowerCase()}.` : `${run.agent} finished “${run.task}”.`);
+  }
+  return capped(changes, (n) => `${n} more ${n === 1 ? 'run' : 'runs'} changed.`).join(' ');
+}
+
+// Approvals ----------------------------------------------------------------------------------------------------
+
+export interface ApprovalsSnapshot {
+  /** `kind` is absent on project plans recorded by older snapshots; it reads as a project plan. */
+  items: { id: string; project: string; status: string; kind?: string }[];
+}
+
+/** The project-plan sentences are unchanged; technical plans say so (Phase 4 ux §6.7). */
+export function describeApprovalChanges(previous: ApprovalsSnapshot, next: ApprovalsSnapshot): string {
+  const before = new Map(previous.items.map((item) => [item.id, item.status]));
+  const decided: string[] = [];
+  const created: string[] = [];
+  for (const item of next.items) {
+    const old = before.get(item.id);
+    if (old === item.status) continue;
+    const technical = item.kind === 'technical_plan';
+    const plan = technical ? 'Technical plan' : 'Plan';
+    if (item.status === 'pending') {
+      if (old === undefined) created.push(`New ${technical ? 'technical plan' : 'plan'} waiting for approval: “${item.project}”.`);
+      continue;
+    }
+    if (old !== 'pending') continue;
+    if (item.status === 'approved') decided.push(`${plan} for “${item.project}” approved.`);
+    else if (item.status === 'rejected') decided.push(`${plan} for “${item.project}” rejected.`);
+    else if (item.status === 'cancelled') decided.push(`${plan} for “${item.project}” was withdrawn because the project was cancelled.`);
+  }
+  return capped([...decided, ...created], (n) => `${n} more ${n === 1 ? 'approval' : 'approvals'} changed.`).join(' ');
+}
+
+// Budget -------------------------------------------------------------------------------------------------------
+
+export interface BudgetSnapshot {
+  organizationState: string;
+  agents: { id: string; name: string; state: string }[];
+}
+
+const AGENT_SENTENCES: Record<string, (name: string) => string> = {
+  near: (name) => `${name} is near its daily limit.`,
+  over: (name) => `${name} reached its daily limit.`,
+  suspended: (name) => `${name} was suspended by a budget limit.`,
+};
+
+export function describeBudgetChanges(previous: BudgetSnapshot, next: BudgetSnapshot): string {
+  const sentences: string[] = [];
+  if (next.organizationState === 'over' && previous.organizationState !== 'over') sentences.push('The organization reached its daily cost limit.');
+  const before = new Map(previous.agents.map((agent) => [agent.id, agent.state]));
+  const changes: string[] = [];
+  for (const agent of next.agents) {
+    const old = before.get(agent.id) ?? 'ok';
+    if (old === agent.state) continue;
+    const sentence = Object.hasOwn(AGENT_SENTENCES, agent.state) ? AGENT_SENTENCES[agent.state] : undefined;
+    if (sentence) changes.push(sentence(agent.name));
+  }
+  sentences.push(...capped(changes, (n) => `${n} more ${n === 1 ? 'agent' : 'agents'} changed.`));
+  return sentences.join(' ');
+}
+
+// Artifacts ----------------------------------------------------------------------------------------------------
+
+export interface ArtifactsSnapshot {
+  /** Only the newest page announces: rows never move on an older (cursor) page. */
+  newest: boolean;
+  items: { id: string; kind: string; title: string }[];
+}
+
+/** "New {kind}: “{title}”." once per new row, at most three, then a count (ux spec §3.4). */
+export function describeArtifactChanges(previous: ArtifactsSnapshot, next: ArtifactsSnapshot): string {
+  if (!next.newest) return '';
+  const seen = new Set(previous.items.map((item) => item.id));
+  const added = next.items.filter((item) => !seen.has(item.id)).map((item) => `New ${kindLower(item.kind)}: “${item.title}”.`);
+  return capped(added, (n) => `${n} more new ${n === 1 ? 'artifact' : 'artifacts'}.`).join(' ');
+}
+
+// Agent Conversations ------------------------------------------------------------------------------------------
+
+export interface ConversationsSnapshot {
+  project: string;
+  entries: {
+    id: string;
+    title: string;
+    status: string;
+    /** The handing role; engineering tasks are handed by the ENGINEERING_LEAD. Null for the owner. */
+    fromRole: string | null;
+    fromName: string;
+    toName: string;
+    artifactsOut: { id: string; kind: string; version: number }[];
+  }[];
+}
+
+const HANDOFF_SENTENCES: Record<string, (title: string) => string> = {
+  running: (title) => `“${title}” is running.`,
+  succeeded: (title) => `“${title}” succeeded.`,
+  failed: (title) => `“${title}” failed.`,
+  blocked: (title) => `“${title}” is blocked.`,
+  cancelled: (title) => `“${title}” was cancelled.`,
+};
+
+/**
+ * One message per refresh (ux spec §5.3): new handoffs (engineering tasks as one sentence), status changes of
+ * handoffs that existed before (pending and queued are silent), new documents, then the project's change.
+ */
+export function describeHandoffChanges(previous: ConversationsSnapshot, next: ConversationsSnapshot): string {
+  const before = new Map(previous.entries.map((entry) => [entry.id, entry]));
+  const sentences: string[] = [];
+
+  const created = next.entries.filter((entry) => !before.has(entry.id));
+  const handed = created.filter((entry) => entry.fromRole !== 'ENGINEERING_LEAD').map((entry) => `${entry.fromName} handed “${entry.title}” to ${entry.toName}.`);
+  sentences.push(...handed.slice(0, MAX_SENTENCES));
+  const engineeringBy = new Map<string, number>();
+  for (const entry of created) if (entry.fromRole === 'ENGINEERING_LEAD') engineeringBy.set(entry.fromName, (engineeringBy.get(entry.fromName) ?? 0) + 1);
+  for (const [name, count] of engineeringBy) sentences.push(`${name} handed off ${count} engineering ${count === 1 ? 'task' : 'tasks'}.`);
+
+  const changes: string[] = [];
+  for (const entry of next.entries) {
+    const old = before.get(entry.id);
+    if (!old || old.status === entry.status) continue;
+    const sentence = Object.hasOwn(HANDOFF_SENTENCES, entry.status) ? HANDOFF_SENTENCES[entry.status] : undefined;
+    if (sentence) changes.push(sentence(entry.title));
+  }
+  sentences.push(...capped(changes, (n) => `${n} more ${n === 1 ? 'handoff' : 'handoffs'} changed.`));
+
+  const known = new Set(previous.entries.flatMap((entry) => entry.artifactsOut.map((artifact) => artifact.id)));
+  for (const entry of next.entries) {
+    for (const artifact of entry.artifactsOut) if (!known.has(artifact.id)) sentences.push(`${kindLabel(artifact.kind)} version ${artifact.version} is ready.`);
+  }
+
+  const outcome = projectSentence(previous.project, next.project);
+  if (outcome) sentences.push(outcome);
+  return sentences.join(' ');
+}

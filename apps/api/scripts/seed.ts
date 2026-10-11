@@ -12,6 +12,7 @@ if (existsSync(envFile)) process.loadEnvFile(envFile);
 const DEV_EMAIL = 'owner@example.com';
 const DEV_PASSWORD = 'dev-password-change-me';
 const ORG_NAME = 'Acme AI Studio';
+const SEED_REQUIRE_PLAN_APPROVAL = true;
 
 try {
   assertSeedAllowed(process.env);
@@ -28,6 +29,7 @@ const baseConfig = {
   provider: 'anthropic' as const,
   model: 'claude-haiku-5-5',
   capabilities: [],
+  skills: [],
   maxTokensPerRun: null,
   dailyCostLimitUsd: '1.00',
 };
@@ -36,13 +38,25 @@ const AGENTS = [
     name: 'CEO',
     role: 'CEO' as const,
     department: 'Executive Office',
-    systemInstructions: 'Interpret owner requests, set goals and delegate discovery to the Business Analyst.',
+    systemInstructions: 'Interpret owner requests, set goals and delegate planning to the Business Analyst, Product Manager and Engineering Lead.',
   },
   {
     name: 'Business Analyst',
     role: 'BUSINESS_ANALYST' as const,
     department: 'Business Analysis',
     systemInstructions: 'Turn project briefs into requirements, user stories and acceptance criteria.',
+  },
+  {
+    name: 'Product Manager',
+    role: 'PRODUCT_MANAGER' as const,
+    department: 'Product Management',
+    systemInstructions: 'Turn requirements into a prioritized backlog of epics and stories with a release plan.',
+  },
+  {
+    name: 'Engineering Lead',
+    role: 'ENGINEERING_LEAD' as const,
+    department: 'Engineering',
+    systemInstructions: 'Turn requirements and the backlog into a technical plan and engineering tasks.',
   },
 ];
 
@@ -71,6 +85,12 @@ try {
     created.push('organization');
     user = result.owner;
     organizationId = result.organizationId;
+  }
+
+  if (created.includes('organization')) {
+    // Explicit (A-21): CEO plans wait for approval before paid delegated work runs. The owner can turn this off on
+    // the Budget page. Only set on creation, so a re-run never overrides the owner's choice.
+    await prisma.organization.update({ where: { id: organizationId }, data: { requirePlanApproval: SEED_REQUIRE_PLAN_APPROVAL } });
   }
 
   const ctx = { userId: user.id, organizationId, role: 'OWNER' as const, sessionId: 'seed' };

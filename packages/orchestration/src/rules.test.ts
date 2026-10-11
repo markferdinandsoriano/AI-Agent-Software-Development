@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Prisma } from '@aico/database';
 import { backoffMs } from './backoff.ts';
-import { checkPostCall, checkPreCall, effectiveDailyLimit, runBudgetUsd } from './budget.ts';
+import { budgetState, checkPostCall, checkPreCall, effectiveDailyLimit, orgLimitReached, runBudgetUsd } from './budget.ts';
 import { planDelegations } from './delegation.ts';
 import { deriveProjectStatus } from './project-status.ts';
 import { assertTaskTransition, canTransitionTask } from './state-machine.ts';
@@ -41,6 +41,31 @@ describe('budget checks', () => {
     // Decimal, not float: 0.3 - 0.1 is exactly 0.2.
     expect(runBudgetUsd({ spentTodayUsd: D('0.1'), dailyLimitUsd: D('0.3'), defaultRunBudgetUsd: '0.50' })).toBe('0.200000');
   });
+
+  it('bounds the transport cap by what the organization limit leaves (REQ-18)', () => {
+    const base = { spentTodayUsd: D('0.25'), dailyLimitUsd: D('1.00'), defaultRunBudgetUsd: '0.50' };
+    expect(runBudgetUsd({ ...base, orgRemainingUsd: D('0.1') })).toBe('0.100000');
+    expect(runBudgetUsd({ ...base, orgRemainingUsd: D('5') })).toBe('0.750000');
+    expect(runBudgetUsd({ ...base, orgRemainingUsd: null })).toBe('0.750000');
+    expect(runBudgetUsd({ ...base, orgRemainingUsd: D('-1') })).toBe('0.000000');
+  });
+
+  it('blocks before the call when the organization spend reached its limit, never without a limit', () => {
+    expect(orgLimitReached(D('10'), D('10.00'))).toBe(true);
+    expect(orgLimitReached(D('9.999999'), D('10.00'))).toBe(false);
+    expect(orgLimitReached(D('1000'), null)).toBe(false);
+    expect(orgLimitReached(D('10'), D('10'))).toBe(true);
+    expect(orgLimitReached(D('9'), null)).toBe(false);
+  });
+
+  it('classifies spend against a limit as ok, near (80%) or over', () => {
+    expect(budgetState(D('0'), D('5'))).toBe('ok');
+    expect(budgetState(D('3.999999'), D('5'))).toBe('ok');
+    expect(budgetState(D('4'), D('5'))).toBe('near');
+    expect(budgetState(D('5'), D('5'))).toBe('over');
+    expect(budgetState(D('100'), null)).toBe('ok');
+    expect(budgetState(D('0'), D('0'))).toBe('over');
+  });
 });
 
 describe('planDelegations', () => {
@@ -53,25 +78,36 @@ describe('planDelegations', () => {
     dependsOn,
   });
 
-  it('assigns the BA, blocks non-runnable roles, and keeps dependency keys', () => {
-    const plan = planDelegations([delegation('req', 'BUSINESS_ANALYST'), delegation('backlog', 'PRODUCT_MANAGER', ['req'])], {
-      businessAnalystAgentId: 'ba-1',
-    });
+  it('assigns an agent per planning role, merges precedence edges and blocks later-phase roles (REQ-6, REQ-7)', () => {
+    const plan = planDelegations(
+      [
+        delegation('plan', 'ENGINEERING_LEAD'),
+        delegation('backlog', 'PRODUCT_MANAGER'),
+        delegation('req', 'BUSINESS_ANALYST'),
+        delegation('ui', 'FRONTEND', ['plan']),
+        delegation('qa', 'QA'),
+        delegation('design', 'UI_UX'),
+      ],
+      { BUSINESS_ANALYST: 'ba-1', PRODUCT_MANAGER: 'pm-1', ENGINEERING_LEAD: 'el-1' },
+    );
     expect(plan).toEqual([
-      expect.objectContaining({ key: 'req', assigneeAgentId: 'ba-1', status: 'pending', blockedReason: null, outputSchemaId: 'business_analyst.requirements' }),
-      expect.objectContaining({
-        key: 'backlog',
-        assigneeAgentId: null,
-        status: 'blocked',
-        blockedReason: 'role_not_runnable_until_phase_3',
-        outputSchemaId: null,
-        dependsOn: ['req'],
-      }),
+      expect.objectContaining({ key: 'plan', assigneeAgentId: 'el-1', status: 'pending', outputSchemaId: 'engineering_lead.technical_plan', dependsOn: ['req', 'backlog'] }),
+      expect.objectContaining({ key: 'backlog', assigneeAgentId: 'pm-1', status: 'pending', outputSchemaId: 'product_manager.backlog', dependsOn: ['req'] }),
+      expect.objectContaining({ key: 'req', assigneeAgentId: 'ba-1', status: 'pending', blockedReason: null, outputSchemaId: 'business_analyst.requirements', dependsOn: [] }),
+      // Phase 4: engineering roles are runnable (here without an eligible agent); the CEO plan rule refuses them anyway.
+      expect.objectContaining({ key: 'ui', assigneeAgentId: null, status: 'blocked', blockedReason: 'no_eligible_agent', outputSchemaId: 'engineer.code_change', dependsOn: ['plan'] }),
+      expect.objectContaining({ key: 'qa', status: 'blocked', blockedReason: 'role_not_runnable_until_phase_5' }),
+      expect.objectContaining({ key: 'design', status: 'blocked', blockedReason: 'no_eligible_agent' }),
     ]);
+    expect(plan.some((p) => p.blockedReason === 'role_not_runnable_until_phase_3')).toBe(false);
   });
 
-  it('blocks BA work when no eligible BA agent exists', () => {
-    expect(planDelegations([delegation('req', 'BUSINESS_ANALYST')], { businessAnalystAgentId: null })[0]).toMatchObject({
+  it('blocks planning work when no eligible agent of that role exists', () => {
+    expect(planDelegations([delegation('backlog', 'PRODUCT_MANAGER')], { BUSINESS_ANALYST: 'ba-1' })[0]).toMatchObject({
+      status: 'blocked',
+      blockedReason: 'no_eligible_agent',
+    });
+    expect(planDelegations([delegation('req', 'BUSINESS_ANALYST')], {})[0]).toMatchObject({
       status: 'blocked',
       blockedReason: 'no_eligible_agent',
     });
@@ -85,8 +121,21 @@ describe('deriveProjectStatus', () => {
     expect(deriveProjectStatus([t('succeeded'), t('queued')])).toBe('active');
   });
 
-  it('completes when runnable work succeeded and the rest awaits later phases', () => {
+  it('completes when runnable work succeeded and the rest awaits later phases (REQ-12)', () => {
     expect(deriveProjectStatus([t('succeeded'), t('blocked', 'role_not_runnable_until_phase_3')])).toBe('completed');
+    expect(
+      deriveProjectStatus([t('succeeded'), t('blocked', 'role_not_runnable_until_phase_4'), t('blocked', 'role_not_runnable_until_phase_5')]),
+    ).toBe('completed');
+    expect(deriveProjectStatus([t('succeeded'), t('blocked', 'no_eligible_agent')])).toBe('failed');
+  });
+
+  it('stays active while delegated tasks await plan approval', () => {
+    expect(deriveProjectStatus([t('succeeded'), t('awaiting_approval')])).toBe('active');
+  });
+
+  it('completes when the plan was rejected (tasks cancelled with plan_rejected)', () => {
+    expect(deriveProjectStatus([t('succeeded'), t('cancelled', 'plan_rejected'), t('blocked', 'role_not_runnable_until_phase_3')])).toBe('completed');
+    expect(deriveProjectStatus([t('succeeded'), t('cancelled')])).toBe('failed');
   });
 
   it('fails when any task failed or is blocked for another reason', () => {
@@ -103,7 +152,18 @@ describe('task state machine', () => {
     expect(canTransitionTask('running', 'succeeded')).toBe(true);
     expect(canTransitionTask('running', 'queued')).toBe(true);
     expect(canTransitionTask('succeeded', 'running')).toBe(false);
-    expect(canTransitionTask('blocked', 'queued')).toBe(false);
+    expect(canTransitionTask('cancelled', 'queued')).toBe(false);
     expect(() => assertTaskTransition('failed', 'succeeded')).toThrow(/failed → succeeded/);
+  });
+
+  it('allows the 2B transitions: approval, retry and reopening dependents', () => {
+    expect(canTransitionTask('awaiting_approval', 'pending')).toBe(true);
+    expect(canTransitionTask('awaiting_approval', 'cancelled')).toBe(true);
+    expect(canTransitionTask('awaiting_approval', 'queued')).toBe(false);
+    expect(canTransitionTask('failed', 'queued')).toBe(true);
+    expect(canTransitionTask('blocked', 'queued')).toBe(true);
+    expect(canTransitionTask('blocked', 'pending')).toBe(true);
+    expect(canTransitionTask('failed', 'pending')).toBe(false);
+    expect(canTransitionTask('succeeded', 'queued')).toBe(false);
   });
 });

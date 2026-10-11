@@ -11,9 +11,13 @@ export function runsOpenByDefault(task: ProjectTask, runCount: number): boolean 
   return task.status === 'failed' || (task.status === 'blocked' && task.blockedReason === 'budget_exceeded') || runCount > 1;
 }
 
-/** Every run of the task, attempt ascending, including failed and duplicate runs, so the costs reconcile. */
-export function RunHistory({ task, runs }: { task: ProjectTask; runs: readonly ProjectRun[] }) {
+/**
+ * Every run of the task, attempt ascending, including failed and duplicate runs, so the costs reconcile. Only the
+ * latest run's explanation says what happens next (an engineering failure's retry tail, Phase 4 ux §9.2).
+ */
+export function RunHistory({ task, runs, manage = false }: { task: ProjectTask; runs: readonly ProjectRun[]; manage?: boolean }) {
   const ordered = [...runs].sort((a, b) => a.attempt - b.attempt || a.createdAt.localeCompare(b.createdAt));
+  const latestId = ordered.at(-1)?.id;
   return (
     <details open={runsOpenByDefault(task, runs.length)} className="rounded-md border border-border px-3">
       <summary className="cursor-pointer rounded-sm py-2 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
@@ -35,7 +39,14 @@ export function RunHistory({ task, runs }: { task: ProjectTask; runs: readonly P
           <TableBody>
             {ordered.map((run) => {
               const duration = formatDuration(run);
-              const explanation = failureExplanation(run);
+              const explanation = failureExplanation(run, {
+                role: task.assigneeRole,
+                latest: run.id === latestId,
+                taskStatus: task.status,
+                attempts: task.attempts,
+                maxAttempts: task.maxAttempts,
+                manage,
+              });
               const otherAgent = task.assignee !== null && run.agent.id !== task.assignee.id;
               const explanationId = `run-${run.id}-why`;
               return [

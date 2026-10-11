@@ -1,0 +1,190 @@
+import { existsSync } from 'node:fs';
+import { availableParallelism, totalmem } from 'node:os';
+import { mkdir, readdir } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { PrismaClient } from '@aico/database';
+import {
+  DEFAULT_PODMAN_LIMITS,
+  FakeSandboxRunner,
+  limitSandboxConcurrency,
+  PodmanSandboxRunner,
+  preparePodman,
+  sandboxInstanceId,
+  type SandboxRunner,
+  sweepManagedContainers,
+} from '@aico/execution-sandbox';
+import { type GitProvider, GitHubGitProvider, LocalGitProvider, removeWorkspace } from '@aico/git-provider';
+import type { EngineeringOptions } from '@aico/orchestration';
+import type { WorkerEnv } from './env.ts';
+
+/** The repository root (src/ in development, dist/ when bundled: both two levels below apps/worker). */
+const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+export function engineeringDirectories(env: Pick<WorkerEnv, 'WORKER_GIT_REPOS_DIR' | 'WORKER_WORKSPACE_DIR' | 'WORKER_NPM_CACHE_DIR'>): {
+  reposDir: string;
+  workspaceRoot: string;
+  npmCacheDir: string;
+  templateDir: string;
+} {
+  return {
+    reposDir: env.WORKER_GIT_REPOS_DIR ?? path.join(repoRoot, '.data', 'repos'),
+    workspaceRoot: env.WORKER_WORKSPACE_DIR ?? path.join(repoRoot, '.data', 'workspaces'),
+    npmCacheDir: env.WORKER_NPM_CACHE_DIR ?? path.join(repoRoot, '.data', 'npm-cache'),
+    // The template ships with the repository (the bundle does not copy it).
+    templateDir: path.join(repoRoot, 'packages', 'git-provider', 'template'),
+  };
+}
+
+export function createGitProvider(env: WorkerEnv, dirs: { reposDir: string; templateDir: string }): GitProvider {
+  if (env.WORKER_GIT_PROVIDER === 'github') {
+    // Env validation guarantees both; the token stays in the provider's private field.
+    return new GitHubGitProvider({
+      token: env.GITHUB_TOKEN ?? '',
+      owner: env.GITHUB_OWNER ?? '',
+      templateDir: dirs.templateDir,
+      privateRepositories: !env.WORKER_GITHUB_PUBLIC_REPOSITORIES,
+    });
+  }
+  return new LocalGitProvider({ reposDir: dirs.reposDir, templateDir: dirs.templateDir });
+}
+
+/**
+ * This installation's id (S-L2): containers carry it and sweeps touch only containers that carry it, so two workers on
+ * one host (another database or workspace root) never remove each other's containers.
+ */
+export function workerInstanceId(env: Pick<WorkerEnv, 'DATABASE_URL' | 'WORKER_WORKSPACE_DIR' | 'WORKER_GIT_REPOS_DIR' | 'WORKER_NPM_CACHE_DIR'>): string {
+  return sandboxInstanceId([env.DATABASE_URL, engineeringDirectories(env).workspaceRoot]);
+}
+
+/** P4: a warning when the configured sandboxes could need more memory or CPUs than the host has. */
+export function sandboxCapacityWarning(
+  env: Pick<WorkerEnv, 'WORKER_SANDBOX_DRIVER' | 'WORKER_SANDBOX_CONCURRENCY'>,
+  host: { memoryBytes: number; cpus: number } = { memoryBytes: totalmem(), cpus: availableParallelism() },
+): string | null {
+  if (env.WORKER_SANDBOX_DRIVER !== 'podman') return null;
+  const memory = env.WORKER_SANDBOX_CONCURRENCY * 1024 * 1024 * 1024;
+  const cpus = env.WORKER_SANDBOX_CONCURRENCY * 2;
+  if (memory <= host.memoryBytes && cpus <= host.cpus) return null;
+  return (
+    `WORKER_SANDBOX_CONCURRENCY=${env.WORKER_SANDBOX_CONCURRENCY} allows ${memory / 1024 ** 3} GiB and ${cpus} CPUs of containers, ` +
+    `but this host has ${(host.memoryBytes / 1024 ** 3).toFixed(1)} GiB and ${host.cpus} CPUs; lower it to avoid swapping and slow checks.`
+  );
+}
+
+/**
+ * Worker start (REQ-13): the git provider, the sandbox (podman checked, its image pinned by digest) and the
+ * directories. Throws with a clear message when anything is unavailable, so the worker never starts half-configured.
+ */
+export async function prepareEngineering(env: WorkerEnv): Promise<{ options: EngineeringOptions; sandboxImage: string | null; instanceId: string }> {
+  const dirs = engineeringDirectories(env);
+  if (!existsSync(path.join(dirs.templateDir, 'package-lock.json'))) {
+    throw new Error(`The project template is missing (${dirs.templateDir}).`);
+  }
+  await mkdir(dirs.workspaceRoot, { recursive: true, mode: 0o700 });
+  if (env.WORKER_GIT_PROVIDER === 'local') await mkdir(dirs.reposDir, { recursive: true, mode: 0o700 });
+  let sandbox: SandboxRunner;
+  let sandboxImage: string | null = null;
+  const instanceId = workerInstanceId(env);
+  if (env.WORKER_SANDBOX_DRIVER === 'podman') {
+    const prepared = await preparePodman({ image: env.WORKER_SANDBOX_IMAGE });
+    sandboxImage = prepared.image;
+    await mkdir(dirs.npmCacheDir, { recursive: true, mode: 0o700 });
+    sandbox = new PodmanSandboxRunner({
+      image: prepared.image,
+      instanceId,
+      maxWorkspaceBytes: env.WORKER_SANDBOX_MAX_WORKSPACE_BYTES,
+      npmCacheRoot: dirs.npmCacheDir,
+      limits: { ...DEFAULT_PODMAN_LIMITS, maxFileBytes: env.WORKER_SANDBOX_MAX_FILE_BYTES },
+    });
+  } else {
+    sandbox = new FakeSandboxRunner({ delayMs: env.WORKER_FAKE_SANDBOX_DELAY_MS, nodeEnv: env.NODE_ENV });
+  }
+  return {
+    sandboxImage,
+    instanceId,
+    options: {
+      maxWorkspaceBytes: env.WORKER_SANDBOX_MAX_WORKSPACE_BYTES,
+      gitProvider: createGitProvider(env, dirs),
+      sandbox: limitSandboxConcurrency(sandbox, env.WORKER_SANDBOX_CONCURRENCY),
+      workspaceRoot: dirs.workspaceRoot,
+      stepTimeoutMs: env.WORKER_SANDBOX_STEP_TIMEOUT_SECONDS * 1000,
+      callTimeoutMs: env.WORKER_CODING_CALL_TIMEOUT_SECONDS * 1000,
+    },
+  };
+}
+
+async function runningRunIds(prisma: PrismaClient, ids: readonly string[]): Promise<Set<string>> {
+  if (ids.length === 0) return new Set();
+  const rows = await prisma.agentRun.findMany({ where: { id: { in: [...ids] }, status: 'running' }, select: { id: true } });
+  return new Set(rows.map((row) => row.id));
+}
+
+/**
+ * Deletes leftover workspaces and git dirs (`ws/<runId>`, `git/<runId>`) whose run is not running (REQ-14, AC-20):
+ * a crash or a hard exit can leave them. Returns the run ids removed.
+ */
+export async function sweepWorkspaces(prisma: PrismaClient, workspaceRoot: string): Promise<string[]> {
+  const names = new Set<string>();
+  for (const sub of ['ws', 'git']) {
+    const entries = await readdir(path.join(workspaceRoot, sub)).catch(() => [] as string[]);
+    for (const name of entries) if (UUID.test(name)) names.add(name);
+  }
+  const running = await runningRunIds(prisma, [...names]);
+  const removed: string[] = [];
+  for (const runId of names) {
+    if (running.has(runId)) continue;
+    await removeWorkspace(workspaceRoot, runId);
+    removed.push(runId);
+  }
+  return removed;
+}
+
+/** Kills and removes this instance's containers whose run is not running (startup and shutdown, AC-20, S-L2). */
+export function sweepContainers(prisma: PrismaClient, instanceId: string): Promise<string[]> {
+  return sweepManagedContainers({ instanceId, isRunning: (ids) => runningRunIds(prisma, ids) });
+}
+
+/** How often a running worker removes leftovers of runs that are no longer running (QA-1). */
+export const LEFTOVER_SWEEP_INTERVAL_MS = 10 * 60_000;
+
+/**
+ * Periodic sweep (QA-1): every `intervalMs`, the workspaces and git dirs (and, with podman, this instance's containers)
+ * of runs that are no longer running, e.g. runs another worker reaped after this one lost its lease. Errors are logged
+ * and the next tick tries again. `stop()` cancels the timer and waits for a sweep in progress.
+ */
+export function startLeftoverSweep(input: {
+  prisma: PrismaClient;
+  workspaceRoot: string;
+  /** Set with the podman driver: its containers are swept too. */
+  instanceId: string | null;
+  logger: { warn: (data: Record<string, unknown>, message: string) => void };
+  intervalMs?: number;
+}): { stop: () => Promise<void> } {
+  let current: Promise<void> | null = null;
+  const sweep = async () => {
+    try {
+      const containers = input.instanceId ? await sweepContainers(input.prisma, input.instanceId) : [];
+      const workspaces = await sweepWorkspaces(input.prisma, input.workspaceRoot);
+      if (containers.length + workspaces.length > 0) {
+        input.logger.warn({ containers: containers.length, workspaces: workspaces.length }, 'Removed leftovers of runs that are no longer running');
+      }
+    } catch (error) {
+      input.logger.warn({ error: error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300) }, 'The leftover sweep failed');
+    }
+  };
+  const timer = setInterval(() => {
+    if (current) return;
+    current = sweep().finally(() => {
+      current = null;
+    });
+  }, input.intervalMs ?? LEFTOVER_SWEEP_INTERVAL_MS);
+  timer.unref();
+  return {
+    stop: async () => {
+      clearInterval(timer);
+      await current;
+    },
+  };
+}

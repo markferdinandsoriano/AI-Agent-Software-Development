@@ -1,10 +1,10 @@
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import {
-  agentConfigInputSchema,
   agentConfigVersionSchema,
   agentListQuerySchema,
   agentListResponseSchema,
   agentSchema,
+  configVersionInputSchema,
   configVersionListResponseSchema,
   createAgentBodySchema,
   idParamsSchema,
@@ -55,7 +55,7 @@ export const agentRoutes: FastifyPluginAsyncZod = async (app) => {
 
   app.post(
     '/:id/config-versions',
-    { schema: { params: idParamsSchema, body: agentConfigInputSchema, response: { 201: agentConfigVersionSchema } } },
+    { schema: { params: idParamsSchema, body: configVersionInputSchema, response: { 201: agentConfigVersionSchema } } },
     async (request, reply) =>
       reply
         .status(201)

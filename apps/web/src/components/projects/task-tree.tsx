@@ -2,12 +2,17 @@ import Link from 'next/link';
 import { Fragment, type ReactNode } from 'react';
 import { AGENT_ROLE_LABELS, isTerminalTaskStatus, type ProjectDetail, type ProjectRun, type ProjectTask } from '@aico/shared';
 import { Badge } from '@aico/ui';
+import type { RefContext } from '@/components/artifacts/ref-list';
+import { artifactRefLabel, projectEngineeringIntro } from '@/lib/artifacts/format';
 import { formatUsd, sumUsd, taskAnchorId } from '@/lib/projects/format';
 import { BlockedNote } from './blocked-note';
+import { EngineeringTaskBlock } from './engineering-task';
 import { RunHistory } from './run-history';
 import { TaskStatusBadge } from './status-badges';
+import { retryView } from '@/lib/projects/retry';
+import { RetryTask } from './retry-task';
 import { TaskLink } from './task-link';
-import { TaskOutput } from './task-output';
+import { TaskOutputDisclosure } from './task-output-disclosure';
 
 const PROSE = 'max-w-prose whitespace-pre-wrap text-sm [overflow-wrap:anywhere]';
 const MAX_INDENTED_DEPTH = 3;
@@ -17,7 +22,15 @@ interface TreeContext {
   childrenOf: ReadonlyMap<string, ProjectTask[]>;
   runsOf: ReadonlyMap<string, ProjectRun[]>;
   manage: boolean;
+  projectId: string;
+  projectStatus: string;
+  pendingApprovalId: string | null;
+  /** Every artifact in the project: "Traces to" ids resolve against the requirements and backlog (ux spec §6.3). */
+  refs: RefContext;
+  runs: readonly ProjectRun[];
 }
+
+const LINK = 'inline-block py-0.5 underline underline-offset-4';
 
 function joinLinks(tasks: readonly ProjectTask[]): ReactNode {
   return tasks.map((task, index) => (
@@ -49,10 +62,30 @@ function StatusLine({ task, ctx }: { task: ProjectTask; ctx: TreeContext }) {
         </p>
       );
     }
+    case 'awaiting_approval':
+      return (
+        <p className="text-sm">
+          Waiting for the plan to be approved.{' '}
+          <Link href={ctx.pendingApprovalId ? `/approvals#approval-${ctx.pendingApprovalId}` : '/approvals'} className={LINK}>
+            Review the plan
+          </Link>
+        </p>
+      );
+    case 'cancelled':
+      return task.blockedReason === 'plan_rejected' ? (
+        <p className="text-sm">
+          Not run: the CEO’s plan was rejected.{' '}
+          <Link href="/approvals" className={LINK}>
+            See the decision
+          </Link>
+        </p>
+      ) : (
+        <p className="text-sm">Not run: the project was cancelled.</p>
+      );
     case 'failed':
       return (
         <p className="text-sm">
-          Failed after {task.attempts} {task.attempts === 1 ? 'attempt' : 'attempts'}. It won’t run again in this version; retrying arrives in Phase 2B.
+          Failed after {task.attempts} {task.attempts === 1 ? 'attempt' : 'attempts'}.
         </p>
       );
     case 'blocked':
@@ -71,6 +104,26 @@ function Assignee({ task }: { task: ProjectTask }) {
       </Link>
       {task.assignee.archived ? <Badge variant="neutral">Archived</Badge> : null}
     </span>
+  );
+}
+
+function ArtifactsLine({ task }: { task: ProjectTask }) {
+  if (task.artifacts.length === 0) return null;
+  const newestFirst = [...task.artifacts].sort((a, b) => b.version - a.version);
+  return (
+    <p className="flex flex-wrap items-baseline gap-x-2 text-sm">
+      <span className="text-muted-foreground">Artifacts:</span>
+      {newestFirst.map((artifact) => (
+        <Link
+          key={artifact.id}
+          href={`/artifacts/${artifact.id}`}
+          aria-label={`${artifactRefLabel(artifact)}, for “${task.title}”`}
+          className="inline-block py-0.5 underline underline-offset-4"
+        >
+          {artifactRefLabel(artifact)}
+        </Link>
+      ))}
+    </p>
   );
 }
 
@@ -104,6 +157,8 @@ function TaskBlock({ task, ctx }: { task: ProjectTask; ctx: TreeContext }) {
         ) : null}
       </p>
       <StatusLine task={task} ctx={ctx} />
+      <ArtifactsLine task={task} />
+      <RetryTask view={retryView(task, ctx.projectStatus, ctx.manage)} projectId={ctx.projectId} task={task} />
       {isChild ? (
         <div className="grid gap-1">
           <p className="text-xs font-medium text-muted-foreground">Objective</p>
@@ -136,14 +191,49 @@ function TaskBlock({ task, ctx }: { task: ProjectTask; ctx: TreeContext }) {
           </ul>
         </div>
       ) : null}
-      {task.status === 'succeeded' ? <TaskOutput task={task} delegatedTasks={delegated} /> : null}
-      {runs.length > 0 ? <RunHistory task={task} runs={runs} /> : null}
+      {task.status === 'succeeded' && task.hasOutput ? <TaskOutputDisclosure projectId={ctx.projectId} task={task} delegatedTasks={delegated} /> : null}
+      {runs.length > 0 ? <RunHistory task={task} runs={runs} manage={ctx.manage} /> : null}
     </article>
+  );
+}
+
+function EngineeringGroup({ lead, tasks, ctx }: { lead: ProjectTask; tasks: ProjectTask[]; ctx: TreeContext }) {
+  const name = lead.assignee?.name ?? AGENT_ROLE_LABELS[lead.assigneeRole];
+  const plan = [...lead.artifacts].sort((a, b) => b.version - a.version)[0];
+  return (
+    <>
+      <p className="text-sm text-muted-foreground">
+        {projectEngineeringIntro(tasks.map((t) => ({ role: t.assigneeRole, blockedReason: t.blockedReason })))}
+        {plan ? (
+          <>
+            {' '}
+            <Link href={`/artifacts/${plan.id}`} className="inline-block py-0.5 underline underline-offset-4">
+              Read the technical plan
+            </Link>
+          </>
+        ) : null}
+      </p>
+      <ol aria-label={`Engineering tasks from ${name}`} className="grid gap-3 border-l border-border pl-3 sm:pl-4">
+        {tasks.map((child) => (
+          <li key={child.id}>
+            <EngineeringTaskBlock task={child} ctx={ctx} />
+          </li>
+        ))}
+      </ol>
+    </>
   );
 }
 
 function TaskNode({ task, ctx, depth }: { task: ProjectTask; ctx: TreeContext; depth: number }) {
   const children = ctx.childrenOf.get(task.id) ?? [];
+  if (task.assigneeRole === 'ENGINEERING_LEAD' && children.length > 0) {
+    return (
+      <li className="grid gap-4">
+        <TaskBlock task={task} ctx={ctx} />
+        <EngineeringGroup lead={task} tasks={children} ctx={ctx} />
+      </li>
+    );
+  }
   return (
     <li className="grid gap-4">
       <TaskBlock task={task} ctx={ctx} />
@@ -163,7 +253,7 @@ function TaskNode({ task, ctx, depth }: { task: ProjectTask; ctx: TreeContext; d
 
 /**
  * The CEO task with the tasks it delegated, as nested ordered lists (not an ARIA tree: nothing to expand or select).
- * Keys are task and run ids, so polling refreshes update nodes in place and keep <details> state and focus.
+ * Keys are task and run ids, so live refreshes update nodes in place and keep <details> state, loaded outputs and focus.
  */
 export function TaskTree({ project, manage }: { project: ProjectDetail; manage: boolean }) {
   const tasksById = new Map(project.tasks.map((task) => [task.id, task]));
@@ -178,17 +268,41 @@ export function TaskTree({ project, manage }: { project: ProjectDetail; manage: 
   }
   const runsOf = new Map<string, ProjectRun[]>();
   for (const run of project.runs) runsOf.set(run.taskId, [...(runsOf.get(run.taskId) ?? []), run]);
-  const ctx: TreeContext = { tasksById, childrenOf, runsOf, manage };
+  const ctx: TreeContext = {
+    tasksById,
+    childrenOf,
+    runsOf,
+    manage,
+    projectId: project.id,
+    projectStatus: project.status,
+    pendingApprovalId: project.pendingApprovalId,
+    refs: { selfKind: '', inputs: project.tasks.flatMap((t) => t.artifacts) },
+    runs: project.runs,
+  };
   const finished = project.tasks.filter((task) => isTerminalTaskStatus(task.status)).length;
-  const hasOutput = project.tasks.some((task) => task.status === 'succeeded');
+  const hasOutput = project.tasks.some((task) => task.status === 'succeeded' && task.hasOutput);
 
   return (
     <section aria-labelledby="tasks-heading" className="grid gap-3">
-      <h2 id="tasks-heading" className="text-lg font-semibold">
+      {/* Focus lands here after the technical plan is decided on this page (Phase 4 ux §6.5). */}
+      <h2 id="tasks-heading" tabIndex={-1} className="text-lg font-semibold outline-none focus-visible:outline-2 focus-visible:outline-ring">
         Tasks
       </h2>
       <p className="text-sm text-muted-foreground tabular-nums">
         {project.tasks.length} {project.tasks.length === 1 ? 'task' : 'tasks'} · {finished} finished
+      </p>
+      <p className="flex flex-wrap gap-x-4 text-sm text-muted-foreground">
+        <Link href={`/artifacts?projectId=${project.id}`} className={LINK}>
+          Artifacts for this project
+        </Link>
+        <Link href={`/conversations?projectId=${project.id}`} className={LINK}>
+          Handoff timeline
+        </Link>
+        {project.repositoryId ? (
+          <Link href={`/repositories/${project.repositoryId}`} className={LINK}>
+            Repository
+          </Link>
+        ) : null}
       </p>
       {hasOutput ? (
         <p className="text-sm text-muted-foreground">

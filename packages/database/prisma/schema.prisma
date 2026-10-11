@@ -37,12 +37,22 @@ enum AgentSuspendedReason {
 
 enum ProjectStatus {
   active
+  paused
+  cancelling
+  cancelled
   completed
   failed
 }
 
+/// Why a project is paused: by an owner/admin, or by the orchestrator when the organization daily limit was reached.
+enum ProjectPausedReason {
+  owner
+  org_budget_exceeded
+}
+
 enum TaskStatus {
   pending
+  awaiting_approval
   queued
   running
   succeeded
@@ -53,10 +63,15 @@ enum TaskStatus {
 
 enum TaskBlockedReason {
   role_not_runnable_until_phase_3
+  role_not_runnable_until_phase_4
+  role_not_runnable_until_phase_5
   no_eligible_agent
   dependency_not_satisfiable
   agent_unavailable
   budget_exceeded
+  org_budget_exceeded
+  plan_rejected
+  dependency_not_runnable_until_phase_5
 }
 
 enum AgentRunStatus {
@@ -75,11 +90,69 @@ enum RunFailureCategory {
   validation_error
   policy_violation
   timeout
+  cancelled_by_owner
+  storage_error
+}
+
+/// What a task stores (Phase 3, ADR 0009); design_spec and code_change from Phase 4.
+enum ArtifactKind {
+  requirements
+  backlog
+  technical_plan
+  design_spec
+  code_change
 }
 
 enum CostSource {
   price_table
   transport_reported
+}
+
+enum ApprovalKind {
+  project_plan
+  technical_plan
+}
+
+/// Phase 4 (ADR 0011).
+enum RepositoryProvider {
+  local
+  github
+}
+
+enum RepositoryStatus {
+  provisioning
+  ready
+  failed
+}
+
+enum PullRequestStatus {
+  open
+  merged
+  closed
+}
+
+enum CheckStep {
+  install
+  build
+  test
+}
+
+enum CheckRunStatus {
+  passed
+  failed
+  timed_out
+  error
+}
+
+enum ApprovalSubjectType {
+  project
+}
+
+enum ApprovalStatus {
+  pending
+  approved
+  rejected
+  cancelled
 }
 
 enum JobKind {
@@ -99,6 +172,10 @@ model Organization {
   slug           String               @unique
   createdAt      DateTime             @default(now()) @db.Timestamptz(3)
   updatedAt      DateTime             @updatedAt @db.Timestamptz(3)
+  /// Organization-wide daily spend cap (UTC day); null means no organization cap (agent limits still apply).
+  dailyCostLimitUsd   Decimal?        @db.Decimal(10, 2)
+  /// When true, a CEO plan's delegated tasks wait for an owner/admin approval before running (Phase 2B).
+  requirePlanApproval Boolean         @default(true)
   memberships    Membership[]
   sessions       Session[]
   invitations    Invitation[]
@@ -113,6 +190,11 @@ model Organization {
   agentEvents    AgentEvent[]
   costRecords    CostRecord[]
   jobs           Job[]
+  approvals      Approval[]
+  artifacts      Artifact[]
+  repositories   Repository[]
+  pullRequests   PullRequest[]
+  checkRuns      CheckRun[]
 }
 
 model User {
@@ -129,6 +211,9 @@ model User {
   configVersionsCreated AgentConfigVersion[]
   auditLogs             AuditLog[]
   projectsCreated       Project[]
+  projectsCancelled     Project[]            @relation("ProjectCancelledBy")
+  projectsPaused        Project[]            @relation("ProjectPausedBy")
+  approvalsDecided      Approval[]
 }
 
 model Membership {
@@ -219,6 +304,7 @@ model Agent {
   createdTasks           Task[]                @relation("TaskCreatedByAgent")
   runs                   AgentRun[]
   costRecords            CostRecord[]
+  artifactsCreated       Artifact[]
 
   @@index([organizationId, departmentId])
   @@index([organizationId, role])
@@ -234,6 +320,7 @@ model AgentConfigVersion {
   model              String
   systemInstructions String
   capabilities       String[]
+  skills             String[]      @default([])
   maxTokensPerRun    Int?
   dailyCostLimitUsd  Decimal?      @db.Decimal(10, 2)
   createdById        String        @db.Uuid
@@ -276,13 +363,24 @@ model Project {
   createdAt      DateTime      @default(now()) @db.Timestamptz(3)
   updatedAt      DateTime      @updatedAt @db.Timestamptz(3)
   completedAt    DateTime?     @db.Timestamptz(3)
+  pausedAt       DateTime?     @db.Timestamptz(3)
+  pausedById     String?       @db.Uuid
+  pausedReason   ProjectPausedReason?
+  cancelledAt    DateTime?     @db.Timestamptz(3)
+  cancelledById  String?       @db.Uuid
   organization   Organization  @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   createdBy      User          @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  cancelledBy    User?         @relation("ProjectCancelledBy", fields: [cancelledById], references: [id], onDelete: Restrict)
+  pausedBy       User?         @relation("ProjectPausedBy", fields: [pausedById], references: [id], onDelete: Restrict)
   tasks          Task[]
   runs           AgentRun[]
   costRecords    CostRecord[]
+  artifacts      Artifact[]
+  repository     Repository?
+  pullRequests   PullRequest[]
 
   @@index([organizationId, id])
+  @@index([organizationId, status])
 }
 
 /// A unit of delegated work. Only the orchestrator (and project creation) writes task status.
@@ -306,6 +404,12 @@ model Task {
   attempts           Int                @default(0)
   /// Stored for display. Retries are governed by Job.maxAttempts (same value).
   maxAttempts        Int                @default(3)
+  /// Engineering tasks (Phase 3): the requirement/story ids the task fulfils.
+  traceIds           String[]           @default([])
+  /// Engineering tasks: xs | s | m | l | xl.
+  estimate           String?
+  /// The artifacts the latest attempt was given as inputs (written at each run start).
+  artifactInputIds   String[]           @default([]) @db.Uuid
   createdAt          DateTime           @default(now()) @db.Timestamptz(3)
   updatedAt          DateTime           @updatedAt @db.Timestamptz(3)
   finishedAt         DateTime?          @db.Timestamptz(3)
@@ -319,9 +423,14 @@ model Task {
   dependents         TaskDependency[]   @relation("TaskDependencyDependsOn")
   runs               AgentRun[]
   costRecords        CostRecord[]
+  artifacts          Artifact[]
+  pullRequests       PullRequest[]
 
   @@index([projectId])
   @@index([organizationId])
+  @@index([organizationId, status, id])
+  /// Task Board role filter and its counts (Phase 3).
+  @@index([organizationId, assigneeRole, status])
 }
 
 model TaskDependency {
@@ -357,6 +466,16 @@ model AgentRun {
   failureCategory      RunFailureCategory?
   failureMessage       String?
   retryable            Boolean?
+  /// True when a model call was stopped mid-flight: its cost was never reported and is not recorded (A-3).
+  costUnknown          Boolean             @default(false)
+  /// Phase 4 engineering runs: a finer failure reason (RUN_FAILURE_DETAILS in @aico/shared).
+  failureDetail        String?
+  /// Phase 4: the final diff guardrail rejection, `[{ code, path? }]`.
+  guardrailReasons     Json                @default("[]")
+  /// The whole-run deadline this run was given (seconds).
+  runTimeoutSeconds    Int?
+  /// The check step whose failure ended an engineering run (Phase 4).
+  failedStep           CheckStep?
   createdAt            DateTime            @default(now()) @db.Timestamptz(3)
   updatedAt            DateTime            @updatedAt @db.Timestamptz(3)
   organization         Organization        @relation(fields: [organizationId], references: [id], onDelete: Restrict)
@@ -366,9 +485,18 @@ model AgentRun {
   agentConfigVersion   AgentConfigVersion  @relation(fields: [agentConfigVersionId], references: [id], onDelete: Restrict)
   events               AgentEvent[]
   costRecords          CostRecord[]
+  artifacts            Artifact[]
+  pullRequests         PullRequest[]
+  checkRuns            CheckRun[]
 
   @@unique([taskId, attempt])
   @@index([projectId])
+  @@index([organizationId, id])
+  @@index([organizationId, status])
+  @@index([organizationId, agentId, id])
+  @@index([organizationId, projectId, id])
+  /// GET /usage run counts by start time.
+  @@index([organizationId, createdAt])
 }
 
 /// Append-only (UPDATE, DELETE and TRUNCATE rejected by triggers).
@@ -412,8 +540,33 @@ model CostRecord {
   agentConfigVersion   AgentConfigVersion @relation(fields: [agentConfigVersionId], references: [id], onDelete: Restrict)
 
   @@index([organizationId, agentId, createdAt])
+  @@index([organizationId, createdAt])
   @@index([projectId])
   @@index([runId])
+}
+
+/// A decision the owner (or an admin) must take before work continues. Phase 2B: project plan approval.
+/// At most one pending approval per (subjectType, subjectId, kind), enforced by a partial unique index.
+model Approval {
+  id             String              @id @default(uuid(7)) @db.Uuid
+  organizationId String              @db.Uuid
+  kind           ApprovalKind
+  subjectType    ApprovalSubjectType
+  subjectId      String              @db.Uuid
+  status         ApprovalStatus      @default(pending)
+  /// Snapshot taken at creation (A-24): `{ summary, tasks: [...] }` for project_plan.
+  payload        Json
+  decidedById    String?             @db.Uuid
+  decidedAt      DateTime?           @db.Timestamptz(3)
+  reason         String?
+  createdAt      DateTime            @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime            @updatedAt @db.Timestamptz(3)
+  organization   Organization        @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  decidedBy      User?               @relation(fields: [decidedById], references: [id], onDelete: Restrict)
+
+  @@unique([subjectType, subjectId, kind], where: raw("status = 'pending'::\"ApprovalStatus\""), map: "Approval_pending_subject_key")
+  @@index([organizationId, status, id])
+  @@index([subjectType, subjectId])
 }
 
 /// Durable work queue (ADR 0005). Claimed with FOR UPDATE SKIP LOCKED under a renewable lease.
@@ -442,4 +595,147 @@ model Job {
   /// Predicates are written in PostgreSQL's normalized form (IN becomes = ANY) so `migrate dev` sees no drift.
   @@index([queue, status, runAfter], where: raw("status = ANY (ARRAY['queued'::\"JobStatus\", 'leased'::\"JobStatus\"])"))
   @@index([queue, status, leaseExpiresAt], where: raw("status = 'leased'::\"JobStatus\""))
+}
+
+/// An accepted planning output stored in the artifact store (ADR 0009). Content is never in this row: `storageKey`
+/// names the object and `sha256` verifies it on every read. Append-only (UPDATE, DELETE and TRUNCATE rejected by
+/// triggers); the id is a UUIDv7 generated in the app before the object is written.
+model Artifact {
+  id               String       @id @db.Uuid
+  organizationId   String       @db.Uuid
+  projectId        String       @db.Uuid
+  taskId           String       @db.Uuid
+  runId            String       @db.Uuid
+  kind             ArtifactKind
+  schemaId         String
+  schemaVersion    Int
+  /// Per task, starting at 1 (max + 1 under the project lock).
+  version          Int
+  /// The producing task's title (A-10).
+  title            String
+  storageKey       String       @unique
+  sha256           String
+  sizeBytes        Int
+  contentType      String       @default("application/json")
+  createdByAgentId String       @db.Uuid
+  createdAt        DateTime     @default(now()) @db.Timestamptz(3)
+  organization     Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  project          Project      @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  task             Task         @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  run              AgentRun     @relation(fields: [runId], references: [id], onDelete: Restrict)
+  createdByAgent   Agent        @relation(fields: [createdByAgentId], references: [id], onDelete: Restrict)
+
+  @@unique([taskId, version])
+  @@index([organizationId, projectId, kind, id])
+  @@index([organizationId, kind, id])
+  @@index([organizationId, id])
+}
+
+/// One Git repository per project (Phase 4, ADR 0011), provisioned lazily by the first coding run (A-8). Git is the
+/// record of the code; these rows are what the API reads. The merge lease serializes merges per repository (A-10).
+model Repository {
+  id                  String             @id @default(uuid(7)) @db.Uuid
+  organizationId      String             @db.Uuid
+  projectId           String             @unique @db.Uuid
+  provider            RepositoryProvider
+  name                String
+  defaultBranch       String             @default("main")
+  externalUrl         String?
+  status              RepositoryStatus   @default(provisioning)
+  /// RUN_FAILURE_DETAILS value when provisioning failed.
+  failureDetail       String?
+  /// The task whose run provisioned (or tried to) the repository.
+  provisioningTaskId  String?            @db.Uuid
+  templateVersion     Int
+  /// The default branch's commit as last recorded by the orchestrator.
+  mainSha             String?
+  mergeLeaseToken     String?            @db.Uuid
+  mergeLeaseExpiresAt DateTime?          @db.Timestamptz(3)
+  createdAt           DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime           @updatedAt @db.Timestamptz(3)
+  organization        Organization       @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  project             Project            @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  pullRequests        PullRequest[]
+
+  @@index([organizationId, id])
+}
+
+/// A pull request: a database row (local provider) or a GitHub pull request mirrored here. One per run attempt that
+/// reached a commit; `open -> merged | closed`, written by the orchestrator only.
+model PullRequest {
+  id             String            @id @default(uuid(7)) @db.Uuid
+  organizationId String            @db.Uuid
+  projectId      String            @db.Uuid
+  repositoryId   String            @db.Uuid
+  taskId         String            @db.Uuid
+  runId          String            @db.Uuid
+  attempt        Int
+  number         Int
+  branch         String
+  title          String
+  status         PullRequestStatus @default(open)
+  /// PULL_REQUEST_CLOSED_REASONS value once closed.
+  closedReason   String?
+  /// PULL_REQUEST_PHASES value while open.
+  phase          String?
+  headSha        String
+  baseSha        String
+  mergedSha      String?
+  externalUrl    String?
+  /// Plain text, at most 16 KB.
+  body           String
+  /// The agent's engineer.code_change output (validated).
+  codeChange     Json
+  /// Diff stats per file, computed by the orchestrator (at most 60).
+  diffStats      Json              @default("[]")
+  createdAt      DateTime          @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime          @updatedAt @db.Timestamptz(3)
+  mergedAt       DateTime?         @db.Timestamptz(3)
+  closedAt       DateTime?         @db.Timestamptz(3)
+  /// When its run started waiting for the repository's merge lease: the oldest waiter wins (FIFO, P2).
+  mergeQueuedAt  DateTime?         @db.Timestamptz(3)
+  organization   Organization      @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  project        Project           @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  repository     Repository        @relation(fields: [repositoryId], references: [id], onDelete: Restrict)
+  task           Task              @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  run            AgentRun          @relation(fields: [runId], references: [id], onDelete: Restrict)
+  checkRuns      CheckRun[]
+
+  @@unique([repositoryId, number])
+  @@index([organizationId, id])
+  @@index([taskId])
+}
+
+/// One sandbox step's result on one head (append-only by trigger). The capped log lives in the artifact store under
+/// `org/<o>/project/<p>/check-log/<id>.log`, verified by `logSha256` on read.
+model CheckRun {
+  id             String         @id @db.Uuid
+  organizationId String         @db.Uuid
+  projectId      String         @db.Uuid
+  pullRequestId  String         @db.Uuid
+  runId          String         @db.Uuid
+  headSha        String
+  step           CheckStep
+  status         CheckRunStatus
+  /// CHECK_RUN_TRIGGERS value: initial | corrected | rebased.
+  trigger        String
+  durationMs     Int
+  exitCode       Int?
+  /// The time the step was actually given (the configured limit, or less near the run deadline).
+  timeoutSeconds Int
+  /// The configured step limit (WORKER_SANDBOX_STEP_TIMEOUT_SECONDS) when the step ran.
+  stepLimitSeconds Int
+  logKey         String         @unique
+  logSha256      String
+  logSizeBytes   Int
+  /// True when the stored log was capped (head and tail with a marker).
+  logTruncated   Boolean        @default(false)
+  summary        String
+  createdAt      DateTime       @default(now()) @db.Timestamptz(3)
+  organization   Organization   @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  pullRequest    PullRequest    @relation(fields: [pullRequestId], references: [id], onDelete: Restrict)
+  run            AgentRun       @relation(fields: [runId], references: [id], onDelete: Restrict)
+
+  @@index([pullRequestId, id])
+  @@index([organizationId, id])
 }

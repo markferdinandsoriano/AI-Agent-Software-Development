@@ -7,13 +7,20 @@ test('unauthenticated visitors are sent to sign in', async ({ page }) => {
   await expectAccessible(page);
 });
 
-test('upcoming sections are labelled honestly and the theme switches to dark', async ({ page }) => {
+test('every section is live (no phase labels left), an unknown section is not found, and the theme switches to dark', async ({ page }) => {
   await signUp(page, { name: 'Olive Owner', email: uniqueEmail('owner'), company: 'Shell Co' });
   await expect(mainNav(page).getByRole('link', { name: 'Projects', exact: true })).toBeVisible();
-  await mainNav(page).getByRole('link', { name: 'Task Board, available in Phase 2B' }).click();
-  await expect(page.getByRole('heading', { level: 1, name: 'Task Board' })).toBeVisible();
-  await expect(page.getByText('Available in Phase 2B', { exact: true })).toBeVisible();
+  await expect(mainNav(page).getByRole('link', { name: 'Artifacts', exact: true })).toBeVisible();
+  await expect(mainNav(page).getByRole('link', { name: 'Agent Conversations', exact: true })).toBeVisible();
+  await mainNav(page).getByRole('link', { name: 'Repositories', exact: true }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Repositories' })).toBeVisible();
+  await expect(mainNav(page).getByRole('link', { name: 'Repositories', exact: true })).toHaveAttribute('aria-current', 'page');
+  await expect(mainNav(page).getByText(/^Phase \d/)).toHaveCount(0);
   await expectAccessible(page);
+  await page.goto('/some-section-that-does-not-exist');
+  await expect(page.getByRole('heading', { level: 1, name: 'Page not found' })).toBeVisible();
+  await expect(mainNav(page)).toBeVisible();
+  await page.goto('/repositories');
 
   await page.getByRole('button', { name: 'Change theme' }).click();
   await expectAccessible(page);

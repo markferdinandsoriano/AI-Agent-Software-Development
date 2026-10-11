@@ -11,8 +11,24 @@ describe('SidebarNav', () => {
     expect(screen.getByRole('link', { name: /Organization/ })).toHaveAttribute('aria-current', 'page');
     expect(screen.getByRole('link', { name: /Company Overview/ })).not.toHaveAttribute('aria-current');
     expect(screen.getByRole('link', { name: /^Projects$/ })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /^Task Board, available in Phase 2B$/ })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /^Artifacts, available in Phase 3$/ })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /^Repositories, available in Phase 4$/ })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /^Task Board$/ })).toHaveAttribute('href', '/tasks');
+    expect(screen.getByRole('link', { name: /^Agent Conversations$/ })).toHaveAttribute('href', '/conversations');
+    expect(screen.getByRole('link', { name: /^Approvals$/ })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /^Artifacts$/ })).toHaveAttribute('href', '/artifacts');
+    expect(screen.queryByText('Phase 3')).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /^Repositories$/ })).toHaveAttribute('href', '/repositories');
+    expect(screen.queryByText('Phase 4')).not.toBeInTheDocument();
+  });
+
+  it('shows the pending approvals count with a spoken name, and nothing at zero or when unknown', () => {
+    const { rerender } = render(<SidebarNav pendingApprovals={2} />);
+    const link = screen.getByRole('link', { name: 'Approvals, 2 pending' });
+    expect(link).toHaveTextContent('Approvals2');
+    rerender(<SidebarNav pendingApprovals={150} />);
+    expect(screen.getByRole('link', { name: 'Approvals, more than 99 pending' })).toHaveTextContent('99+');
+    rerender(<SidebarNav pendingApprovals={0} />);
+    expect(screen.getByRole('link', { name: /^Approvals$/ })).toHaveTextContent(/^Approvals$/);
+    rerender(<SidebarNav pendingApprovals={null} />);
+    expect(screen.getByRole('link', { name: /^Approvals$/ })).toHaveTextContent(/^Approvals$/);
   });
 });

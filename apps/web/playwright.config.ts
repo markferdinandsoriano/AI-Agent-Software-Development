@@ -1,5 +1,6 @@
 import { E2E_DATABASE_URL } from '@aico/database/testing';
 import { defineConfig, devices } from '@playwright/test';
+import { E2E_ARTIFACT_STORE_DIR, E2E_GIT_REPOS_DIR, E2E_WORKSPACE_DIR } from './e2e/artifact-store';
 
 export default defineConfig({
   testDir: './e2e',
@@ -27,6 +28,8 @@ export default defineConfig({
         // `loopback`, not `true`: `true` would let any client spoof X-Forwarded-For (recorded ruling).
         TRUST_PROXY: 'loopback',
         AUTH_RATE_LIMIT_MAX: '500',
+        // The same absolute root as the worker: the API only reads what the worker wrote (A-8).
+        ARTIFACT_STORE_DIR: E2E_ARTIFACT_STORE_DIR,
         LOG_LEVEL: 'warn',
       },
     },
@@ -44,10 +47,20 @@ export default defineConfig({
         WORKER_MODEL_TRANSPORT: 'fake',
         CLAUDE_CLI_PATH: '/nonexistent/claude-must-not-run-in-e2e',
         WORKER_POLL_INTERVAL_MS: '200',
-        // Slow enough that the project page is seen in progress and then updated by polling.
+        // Slow enough that the project page is seen in progress, paused or cancelled mid-run, and updated live.
         WORKER_FAKE_DELAY_MS: '2500',
+        // Each heartbeat checks for an owner cancel: a short one lets the cancel e2e stop a run within a second.
+        WORKER_HEARTBEAT_MS: '500',
         WORKER_HEALTH_PORT: '4200',
         WORKER_HEALTH_HOST: '127.0.0.1',
+        ARTIFACT_STORE_DIR: E2E_ARTIFACT_STORE_DIR,
+        // Phase 4 engineering runs: the fake sandbox (no Podman, no network) and the local git provider (bare
+        // repositories on this host), each in its own e2e directory. github is refused under NODE_ENV=test anyway.
+        WORKER_SANDBOX_DRIVER: 'fake',
+        WORKER_FAKE_SANDBOX_DELAY_MS: '300',
+        WORKER_GIT_PROVIDER: 'local',
+        WORKER_GIT_REPOS_DIR: E2E_GIT_REPOS_DIR,
+        WORKER_WORKSPACE_DIR: E2E_WORKSPACE_DIR,
         LOG_LEVEL: 'warn',
       },
     },

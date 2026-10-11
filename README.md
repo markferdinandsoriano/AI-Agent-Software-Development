@@ -38,11 +38,12 @@ Open http://localhost:4000.
 | `pnpm db:start` | Start embedded PostgreSQL on port 54329 (data in `.data/pg`) and create the `ai_company`, `ai_company_test` and `ai_company_e2e` databases |
 | `pnpm db:migrate` | Apply (and, if the schema changed, create) Prisma migrations on the dev database |
 | `pnpm db:generate` | Regenerate the Prisma client. Turbo also does this before typecheck, lint, test, build and dev |
-| `pnpm db:seed` | Create a development owner, organization and two agents (a CEO and a Business Analyst). Idempotent |
+| `pnpm db:seed` | Create a development owner, organization and the planning team (CEO, Business Analyst, Product Manager, Engineering Lead). Idempotent |
 | `pnpm dev` | Run the API, web and worker in watch mode. The worker uses the `claude-cli` transport by default, so creating a project runs real (billed) model calls and the worker logs a warning at startup; set `WORKER_MODEL_TRANSPORT=fake` to avoid that |
 | `pnpm typecheck` / `pnpm lint` | Strict TypeScript and ESLint (including jsx-a11y) across the monorepo |
 | `pnpm test` | Unit and integration tests. Integration tests use the real `ai_company_test` database, so `pnpm db:start` must be running |
 | `pnpm build` | Production builds (API bundle with tsup, web with Next.js) |
+| `pnpm artifacts:gc [--apply [--force]]` | List artifact store objects that no Artifact row references (and temp files of interrupted writes) older than 24 h, with the store root and counts. Nothing is deleted without `--apply`; with it, deleting more than half of the stored objects is refused (a wrong `DATABASE_URL` or root looks like that) unless `--force` is also given |
 | `pnpm e2e` | Build the API and web, reset `ai_company_e2e`, start the API (:4100) and web (:3100), and run Playwright with axe accessibility scans |
 
 The first `pnpm e2e` on a machine needs a Chromium for Playwright: `pnpm --filter @aico/web exec playwright install chromium`.
@@ -77,11 +78,31 @@ The test and e2e helpers drop and recreate the `public` schema before each run. 
 | `CLAUDE_CLI_PATH` | worker | `claude` | The `claude` executable (resolved through `PATH` when bare) |
 | `WORKER_CONCURRENCY` | worker | `2` | Jobs processed at once (1–8). The worker's database pool is sized to this plus 3 |
 | `WORKER_POLL_INTERVAL_MS` | worker | `1000` | Idle delay between queue polls |
-| `WORKER_DEFAULT_DAILY_LIMIT_USD` | worker | `5.00` | Daily cost ceiling for agents whose configuration has no daily cost limit, enforced like an agent's own limit |
+| `WORKER_QUEUE` | worker | `orchestration` | Job queue to poll. Keep the default (the API enqueues there); tests use a private queue |
+| `WORKER_DEFAULT_DAILY_LIMIT_USD` | worker, api | `5.00` | Daily cost ceiling for agents whose configuration has no daily cost limit, enforced by the worker like an agent's own limit. The API reads it only to report effective limits on the Budget page and to refuse retries: **set the same value for both** |
 | `WORKER_DEFAULT_RUN_BUDGET_USD` | worker | `0.50` | `--max-budget-usd` for agents without a daily cost limit (with a limit, the remaining daily budget is used) |
-| `WORKER_RUN_TIMEOUT_SECONDS` | worker | `300` | Deadline for one run, including the corrective call |
+| `WORKER_RUN_TIMEOUT_SECONDS` | worker | `300` | Deadline for one run, including the corrective call (CEO and Business Analyst) |
+| `WORKER_PLANNING_RUN_TIMEOUT_SECONDS` | worker | `900` | The same deadline for Product Manager, Engineering Lead and UI/UX runs, whose outputs are large (a real Eng Lead call took 194 s) |
+| `WORKER_HEARTBEAT_MS` | worker | `30000` | Lease renewal interval (100–30000). Each heartbeat also checks for an owner cancel, so it bounds how long a cancelled run keeps going (plus the CLI's 5 s kill grace). e2e uses 500 |
 | `WORKER_FAKE_DELAY_MS` | worker | `0` | Simulated latency per call for the `fake` transport |
 | `WORKER_HEALTH_PORT` / `WORKER_HEALTH_HOST` | worker | unset / `127.0.0.1` | When set, serves `GET /health` (200 while polling, 503 otherwise) |
+| `ARTIFACT_STORE_DRIVER` | worker, api | `filesystem` | Artifact store driver (ADR 0009). `s3` is reserved: both processes refuse to start with it |
+| `ARTIFACT_STORE_DIR` | worker, api | `<repo>/.data/artifacts` | Absolute root of the filesystem store. **Set the same value for both**: the worker writes (and creates the root, mode 0700, at startup; it exits 1 if it cannot write there), the API only reads. e2e uses `<repo>/.data/artifacts-e2e` |
+| `WORKER_SANDBOX_DRIVER` | worker | `podman` (`fake` under `NODE_ENV=test`) | Where install, build and test of agent code run (ADR 0010): `podman` (rootless; the worker checks it and pins the image by digest at startup, and exits 1 when it is unavailable) or `fake` (runs nothing; refused in production) |
+| `WORKER_SANDBOX_IMAGE` | worker | `docker.io/library/node:24-alpine` | Sandbox image, pulled once if missing and run by its digest |
+| `WORKER_SANDBOX_CONCURRENCY` | worker | `2` | Containers running at once (each up to 1 GB, 2 CPUs, 512 processes) |
+| `WORKER_SANDBOX_STEP_TIMEOUT_SECONDS` | worker | `300` | Limit of each install, build or test step; the container is killed and removed when it is exceeded |
+| `WORKER_SANDBOX_MAX_FILE_BYTES` | worker | `536870912` (512 MiB) | Largest file a sandbox step may write (`--ulimit fsize`) |
+| `WORKER_SANDBOX_MAX_WORKSPACE_BYTES` | worker | `2147483648` (2 GiB) | A step whose workspace grows past this is stopped (`error`, summary `disk_limit`); an agent change over it is rejected before `git add` |
+| `WORKER_NPM_CACHE_DIR` | worker | `<repo>/.data/npm-cache` | Absolute root of the shared npm caches: the first install of a lockfile warms `<dir>/<lockfile sha256>`, later installs mount it read-only with `prefer-offline` (template: about 10 s cold, 2 s warm) |
+| `WORKER_FAKE_SANDBOX_DELAY_MS` | worker | `0` | Simulated duration of each `fake` sandbox step (e2e) |
+| `WORKER_GIT_PROVIDER` | worker | `local` | Where project repositories live (ADR 0011): `local` (bare repositories on the worker host; pushes to `main` are refused by a hook) or `github` (refused under `NODE_ENV=test`) |
+| `GITHUB_TOKEN` / `GITHUB_OWNER` | worker | unset | Required with `WORKER_GIT_PROVIDER=github`: a fine-grained token and the user or organization that owns the project repositories. The token needs Repository access "All repositories" (the worker creates each project's repository, which doesn't exist yet, so "Only select repositories" can't work) with Administration, Contents, Pull requests and Commit statuses set to read and write; otherwise creating the repository fails with `provider_refused`. Repositories are created private by default, so protecting `main` needs a paid plan (GitHub Pro, Team or Enterprise), or set `WORKER_GITHUB_PUBLIC_REPOSITORIES=true`. Read by the worker only; never logged, stored, given to agents, or put in a git URL or argv |
+| `WORKER_GITHUB_PUBLIC_REPOSITORIES` | worker | `false` | `true` or `false`. With `WORKER_GIT_PROVIDER=github`, `true` creates project repositories public instead of private. On GitHub Free, protecting `main` on a private repository is refused (provisioning then fails), so set `true` for throwaway sandbox repositories; anyone can then read the agents' code |
+| `WORKER_GIT_REPOS_DIR` | worker | `<repo>/.data/repos` | Absolute directory of the `local` provider's bare repositories |
+| `WORKER_WORKSPACE_DIR` | worker | `<repo>/.data/workspaces` | Absolute directory of run checkouts (`ws/<runId>`) and their git dirs (`git/<runId>`); each is deleted when its run ends, and leftovers at worker start |
+| `WORKER_CODING_RUN_TIMEOUT_SECONDS` | worker | `3600` | Whole deadline of a frontend or backend run: model calls, checks and merge |
+| `WORKER_CODING_CALL_TIMEOUT_SECONDS` | worker | `900` | Cap of one coding model call within that deadline |
 | `API_URL` | web | `http://127.0.0.1:4001` | Where the web server reaches the API |
 | `WEB_TRUST_PROXY` | web | unset (false) | Whether the web server forwards a client IP to the API. See below |
 
@@ -106,6 +127,8 @@ apps/web          Next.js dashboard (App Router, Server Components and Server Ac
 apps/worker       Polls the job queue and runs agents; the only process that calls a model
 packages/orchestration  Job queue, task state machine, budget enforcement, delegation to tasks
 packages/agent-runtime  Runs one agent task over a model transport (claude-cli, fake); validates output
+packages/execution-sandbox  Runs install, build and test of agent code in rootless Podman (or a fake); capped logs
+packages/git-provider   Git workspaces, diff guardrails, local bare repositories and GitHub; the project template
 packages/observability  Structured logging with run and trace ids, event payload capping
 packages/shared   Zod schemas and domain constants shared by api and web (the API contract)
 packages/database Prisma schema, migrations, embedded PostgreSQL runner, test DB reset
@@ -129,12 +152,23 @@ docs/             Architecture, decisions (ADRs), backlog, specs and plans
 - There is no password reset yet (it needs email delivery).
 - **Agent prompts are visible to every member.** Viewers can read agent configurations, including system instructions. Never put secrets in prompts.
 - Agent limits are enforced by the orchestrator on every run: today's (UTC) spend at or over `dailyCostLimitUsd` (or `WORKER_DEFAULT_DAILY_LIMIT_USD` when the agent has none) blocks a run before any model call, and a run that pushes the day over the limit ends `budget_exceeded`. Either way the agent is suspended until an admin re-enables it. Concurrent runs of one agent can overshoot by at most one run each (no reservation).
-- `maxTokensPerRun` is enforced **after** the call: the `claude` CLI has no output-token cap flag, so the run that crosses the limit (input, output and cache tokens) completes, is paid for, ends `budget_exceeded` with its output discarded, and suspends the agent.
-- An organization can have at most 5 active projects; `POST /projects` returns 409 `TOO_MANY_ACTIVE_PROJECTS` beyond that.
+- `maxTokensPerRun` is enforced **after** the call: the `claude` CLI has no output-token cap flag, so the run that crosses the limit (input, output and cache tokens) completes, is paid for, ends `budget_exceeded` with its output discarded, and suspends the agent. Before the call, a run whose assembled prompt alone is estimated (bytes ÷ 3) over the limit ends the same way without any model call (Phase 3: large input artifacts).
+- An organization can have at most 5 open projects (active, paused or cancelling); `POST /projects`, and a retry that would reopen a finished project, return 409 `TOO_MANY_ACTIVE_PROJECTS` beyond that.
+- **The cost of a model call stopped mid-flight is unknown.** Cancelling a project aborts its in-flight run at the next worker heartbeat (`WORKER_HEARTBEAT_MS`) by killing the `claude` CLI, which then never reports usage. Every completed call's cost is recorded; the killed call's cost is not recorded and never estimated (the run shows `costUnknown`). It is bounded by the run's `--max-budget-usd`. The same applies to a worker shutdown during a call.
+- The organization daily limit (`dailyCostLimitUsd`, Budget page) is checked before every run and bounds each run's `--max-budget-usd`. The run that crosses it keeps its output, and every active project is then paused (audited with a system actor); nothing resumes automatically at UTC midnight, and resume is refused while the organization is still at its limit. Concurrent runs can overshoot by at most one run each.
+- Live updates (SSE) carry ids and statuses only and are not replayed: on reconnect a page refetches. Each API process keeps one PostgreSQL `LISTEN` connection; at most 10 streams per session, 20 per user, 100 per organization and 200 per API process (429 beyond, naming the cap).
 - Agent runs bill the owner's local Claude login through the `claude` CLI. The worker passes the CLI only `PATH`, `HOME`, `USER`, `LANG`, `TMPDIR` and `CLAUDE_CONFIG_DIR`; the CLI reads its credentials from `$HOME/.claude`.
-- In Phase 2A only the CEO and Business Analyst run. Delegations to other roles are recorded as blocked tasks until Phase 3.
-- The project page refreshes itself every 3 seconds while a project is in progress (paused while the browser tab is hidden); live streaming arrives in Phase 2B. The project list is a snapshot and does not refresh on its own.
-- Projects and tasks can't be paused, cancelled, retried or resumed yet: a failed or blocked task stays that way, and re-enabling a suspended agent does not restart its blocked task (Phase 2B). Task Board, Agent Activity, Agent Conversations, Approvals and Budget and Usage are Phase 2B placeholders with no data.
+- The CEO, Business Analyst, Product Manager and Engineering Lead plan (Phase 3); the Eng Lead's UI/UX, frontend and backend tasks run from Phase 4, behind a technical-plan approval when plan approval is on. Security and QA tasks stay blocked until Phase 5, and a task that depends on one is blocked too (it counts as done). An engineering task whose role has no eligible agent fails the project: register the UI/UX, frontend and backend agents before the Eng Lead runs. Projects that finished before Phase 4 keep their blocked engineering tasks.
+- Frontend and backend agents edit files only, through the `claude` CLI's file tools confined to their task workspace (a CLI permission policy, re-probed on CLI upgrades; ADR 0010). Everything they write runs only inside rootless Podman: install with registry network but no package scripts and no credentials, build and test with no network. Agents cannot change dependency manifests, lockfiles, CI or agent configuration files, and cannot add dependencies.
+- The install step has the container's default network: besides the npm registry it can reach any external host (the worker host's loopback is not reachable). It runs no package scripts (`--ignore-scripts`), carries no credentials or tokens, and installs only what the lockfile (which agents cannot change) pins. Build and test have no network.
+- With the github provider, the repository's CI workflow runs the agents' code and tests on GitHub's runners, with network: treat those repositories as untrusted code. Provisioning adopts an existing repository only when it carries the template marker `.aico-template`; any other repository with the same name is refused.
+- Pull requests merge automatically when install, build and test pass and their dependencies are merged (no human review or security gate before Phase 5). Merges into a repository happen one at a time; a branch that conflicts with a newer `main` is closed and the task runs again from the latest `main`. Cancelling a project never undoes a merge.
+- Each coding run's checkout needs about 300 MB for `node_modules` while it runs; it is deleted when the run ends. Bare repositories under `WORKER_GIT_REPOS_DIR` are kept (they are the record of the code).
+- With `WORKER_GIT_PROVIDER=github`, the worker won't start without `GITHUB_TOKEN` and `GITHUB_OWNER` (the app cannot show this: engineering tasks simply stay Queued, so check the worker log), and a repository whose `main` cannot be protected (for example a private repository on a free plan) is not used: provisioning fails. For throwaway sandbox repositories on GitHub Free, set `WORKER_GITHUB_PUBLIC_REPOSITORIES=true` (public repositories can be protected on every plan). The local provider needs neither.
+- Artifacts are stored on the local filesystem (ADR 0009), so the API and the worker must share a disk and the same `ARTIFACT_STORE_DIR`. The API only reads (it is given a get/exists-only reader): in a deployment, mount the store read-only for the API process and read-write only for the worker. Back the directory up with the database. A stored document that is missing or fails its sha256 check is never served. Objects of runs whose result was not accepted remain until `artifacts:gc` removes them (after 24 h). There is no retention or deletion of artifacts.
+- Downstream agents receive at most 48 KB of each upstream document and 128 KB in total (with a truncation marker; the full id index is always included), so an Eng Lead run can use about 35k input tokens. An agent with a small `maxTokensPerRun` will be suspended after such a run.
+- Re-enabling a suspended agent does not restart its blocked task by itself: an admin retries the task (`POST /tasks/:id/retry`). Cancel is final; a cancelled project cannot be resumed or retried.
+- Plan approval is on by default for every organization (`requirePlanApproval`): a CEO plan's delegated tasks wait on the Approvals page. The Owner can turn it off on the Budget page.
 - Archiving an agent can't be undone in the UI. Archived agents keep their department, so a department that holds one can't be deleted.
 - Costs from the `fake` test transport (tests and e2e only) are labelled "Test transport" in the UI; they are fixtures, not real spend.
 - `embedded-postgres` is for development and CI. Production should use a managed or containerized PostgreSQL through `DATABASE_URL`.

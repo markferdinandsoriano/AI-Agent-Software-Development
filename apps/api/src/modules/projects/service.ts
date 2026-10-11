@@ -1,21 +1,31 @@
 import type { Prisma, PrismaClient } from '@aico/database';
+import { cancelProject, pauseProject, resumeProject } from '@aico/orchestration/control';
 import {
   AUDIT_ACTIONS,
+  type AuditAction,
   MAX_ACTIVE_PROJECTS_PER_ORGANIZATION,
+  OPEN_PROJECT_STATUSES,
   ORCHESTRATION_QUEUE,
   type CreateProjectBody,
   type PaginationQuery,
+  type PendingApproval,
   type ProjectDetail,
+  projectPlanPayloadSchema,
   type ProjectSummary,
   ROLE_OUTPUT_SCHEMA_IDS,
+  type TaskOutputResponse,
   TASK_MAX_ATTEMPTS,
   taskIdempotencyKey,
+  technicalPlanPayloadSchema,
 } from '@aico/shared';
 import { recordAudit } from '../../lib/audit.ts';
+import { runControl } from '../../lib/control.ts';
 import { AppError, notFound } from '../../lib/errors.ts';
 import { lockOrganization } from '../../lib/locks.ts';
 import { toPage } from '../../lib/pagination.ts';
+import { readAll } from '../../lib/queries.ts';
 import type { OrgContext } from '../../plugins/auth.ts';
+import { pendingApprovalKinds, taskPullRequests } from '../repositories/pull-requests.ts';
 import {
   EMPTY_USAGE,
   formatUsd,
@@ -23,6 +33,7 @@ import {
   type RunUsage,
   runInclude,
   taskInclude,
+  taskOmit,
   toProjectDetail,
   toProjectSummary,
   ZERO_USD,
@@ -36,15 +47,26 @@ async function loadDetail(db: Prisma.TransactionClient, ctx: OrgContext, id: str
   const project = await db.project.findFirst({ where: { id, organizationId: ctx.organizationId }, include: projectInclude });
   if (!project) throw notFound('Project');
   const where = { projectId: id, organizationId: ctx.organizationId };
-  const [tasks, runs, usage] = await Promise.all([
-    db.task.findMany({ where, include: taskInclude, orderBy: { id: 'asc' } }),
-    db.agentRun.findMany({ where, include: runInclude, orderBy: { id: 'asc' } }),
-    db.costRecord.groupBy({
+  // Run in order inside a transaction (one connection), concurrently otherwise.
+  const [tasks, runs, usage, pendingApproval, repository, pullRequests, approvalKinds] = await readAll(db, [
+    () => db.task.findMany({ where, include: taskInclude, omit: taskOmit, orderBy: { id: 'asc' } }),
+    () => db.agentRun.findMany({ where, include: runInclude, orderBy: { id: 'asc' } }),
+    () => db.costRecord.groupBy({
       by: ['runId'],
       where,
       _sum: { inputTokens: true, outputTokens: true, cacheReadTokens: true, cacheWriteTokens: true, costUsd: true },
     }),
-  ]);
+    () => db.approval.findFirst({
+      where: { organizationId: ctx.organizationId, subjectType: 'project', subjectId: id, status: 'pending' },
+      select: { id: true, kind: true, payload: true, createdAt: true },
+      orderBy: { id: 'asc' },
+    }),
+    () => db.repository.findFirst({ where: { organizationId: ctx.organizationId, projectId: id }, select: { id: true, name: true, provider: true, status: true } }),
+    () => db.task.findMany({ where: { ...where, assigneeRole: { in: ['FRONTEND', 'BACKEND'] } }, select: { id: true } }).then((rows) =>
+      taskPullRequests(db, ctx.organizationId, rows.map((row) => row.id)),
+    ),
+    () => pendingApprovalKinds(db, ctx.organizationId, [id]),
+  ] as const);
   const usageByRun = new Map<string, RunUsage>(
     usage.map((row) => [
       row.runId,
@@ -57,7 +79,12 @@ async function loadDetail(db: Prisma.TransactionClient, ctx: OrgContext, id: str
       },
     ]),
   );
-  return toProjectDetail(project, tasks, runs, usageByRun);
+  const pending: PendingApproval | null = !pendingApproval
+    ? null
+    : pendingApproval.kind === 'technical_plan'
+      ? { id: pendingApproval.id, kind: 'technical_plan', createdAt: pendingApproval.createdAt.toISOString(), payload: technicalPlanPayloadSchema.parse(pendingApproval.payload) }
+      : { id: pendingApproval.id, kind: 'project_plan', createdAt: pendingApproval.createdAt.toISOString(), payload: projectPlanPayloadSchema.parse(pendingApproval.payload) };
+  return toProjectDetail(project, tasks, runs, usageByRun, pending, { pullRequests, approvalKinds }, repository);
 }
 
 export function getProject(prisma: PrismaClient, ctx: OrgContext, id: string): Promise<ProjectDetail> {
@@ -110,12 +137,13 @@ export async function createProject(
     });
     if (!ceo) throw noCeoAgent();
     // Serialized by the organization lock above, so concurrent requests cannot both pass the check.
-    const active = await tx.project.count({ where: { organizationId: ctx.organizationId, status: 'active' } });
-    if (active >= MAX_ACTIVE_PROJECTS_PER_ORGANIZATION) {
+    // Paused and cancelling projects count too (A-13): pausing must not get around the cap.
+    const open = await tx.project.count({ where: { organizationId: ctx.organizationId, status: { in: [...OPEN_PROJECT_STATUSES] } } });
+    if (open >= MAX_ACTIVE_PROJECTS_PER_ORGANIZATION) {
       throw new AppError(
         409,
         'TOO_MANY_ACTIVE_PROJECTS',
-        `This organization already has ${MAX_ACTIVE_PROJECTS_PER_ORGANIZATION} active projects. Wait for one to finish before starting another.`,
+        `This organization already has ${MAX_ACTIVE_PROJECTS_PER_ORGANIZATION} open projects. Wait for one to finish (or cancel one) before starting another.`,
         { limit: MAX_ACTIVE_PROJECTS_PER_ORGANIZATION },
       );
     }
@@ -157,4 +185,54 @@ export async function createProject(
     });
     return loadDetail(tx, ctx, project.id);
   });
+}
+
+export type ProjectControl = 'pause' | 'resume' | 'cancel';
+
+const CONTROL_AUDIT: Record<ProjectControl, AuditAction> = {
+  pause: AUDIT_ACTIONS.PROJECT_PAUSED,
+  resume: AUDIT_ACTIONS.PROJECT_RESUMED,
+  cancel: AUDIT_ACTIONS.PROJECT_CANCELLED,
+};
+
+/**
+ * Pause, resume or cancel (REQ-12): the orchestration control decides and writes the status, then the audit row is
+ * written in the same transaction (status triggers notify on commit). An idempotent repeat writes nothing.
+ */
+export async function controlProject(
+  prisma: PrismaClient,
+  ctx: OrgContext,
+  id: string,
+  action: ProjectControl,
+  ip: string | null,
+): Promise<ProjectDetail> {
+  return prisma.$transaction(async (tx) => {
+    const input = { organizationId: ctx.organizationId, projectId: id, userId: ctx.userId };
+    const result = await runControl(() =>
+      action === 'pause' ? pauseProject(tx, input) : action === 'resume' ? resumeProject(tx, input) : cancelProject(tx, input),
+    );
+    const detail = await loadDetail(tx, ctx, id);
+    if (result.changed) {
+      await recordAudit(tx, {
+        organizationId: ctx.organizationId,
+        actorUserId: ctx.userId,
+        action: CONTROL_AUDIT[action],
+        targetType: 'project',
+        targetId: id,
+        metadata: { name: detail.name, from: result.from, to: result.status },
+        ip,
+      });
+    }
+    return detail;
+  });
+}
+
+/** The accepted output of one task of the project; 404 when the task has none (not succeeded, or another project). */
+export async function getTaskOutput(prisma: PrismaClient, ctx: OrgContext, projectId: string, taskId: string): Promise<TaskOutputResponse> {
+  const task = await prisma.task.findFirst({
+    where: { id: taskId, projectId, organizationId: ctx.organizationId, status: 'succeeded' },
+    select: { id: true, outputSchemaId: true, output: true },
+  });
+  if (!task || task.outputSchemaId === null || task.output === null) throw notFound('Task output');
+  return { taskId: task.id, outputSchemaId: task.outputSchemaId as TaskOutputResponse['outputSchemaId'], output: task.output };
 }

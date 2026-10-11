@@ -71,7 +71,7 @@ These are lenses; the documents decide the rules.
 - Don't change the API contract in `packages/shared`.
 - Specialist findings (accessibility, security, performance, SEO) come back to you to fix; fix
   them, then say what you changed so the specialist can revalidate.
-- Don't commit.
+- Commit only when the master's brief asks for it: stage by explicit path (never `git add -A`), use conventional commit messages, never push.
 
 ## Before reporting
 

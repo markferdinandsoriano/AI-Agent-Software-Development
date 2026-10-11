@@ -20,6 +20,14 @@ describe('AgentConfigFields', () => {
     expect(field).toHaveAccessibleDescription(/Capabilities must be unique Capability 2: Must be at most 60 characters/);
   });
 
+  it('shows the Skills field with per-link error labels', () => {
+    const state = errorState({ 'skills.1': ['Enter an https:// link'] }, { skills: 'https://example.com/a\nhttp://example.com/b' });
+    render(<AgentConfigFields state={state} errorPrefix="" />);
+    const field = screen.getByLabelText('Skills');
+    expect(field).toHaveValue('https://example.com/a\nhttp://example.com/b');
+    expect(field).toHaveAccessibleDescription(/One link per line.*Skill 2: Enter an https:\/\/ link/);
+  });
+
   it('marks required fields visibly and with the required attribute', () => {
     render(<AgentConfigFields state={{ status: 'idle' }} errorPrefix="" />);
     const field = screen.getByLabelText(/System instructions/);
@@ -36,6 +44,7 @@ describe('AgentConfigFields', () => {
       model: 'claude-sonnet-5-5',
       systemInstructions: 'x',
       capabilities: ['plan, then report', 'review'],
+      skills: [],
       maxTokensPerRun: null,
       dailyCostLimitUsd: null,
       createdAt: '2026-10-09T12:00:00.000Z',

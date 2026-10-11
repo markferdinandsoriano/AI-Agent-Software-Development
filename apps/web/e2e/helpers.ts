@@ -98,7 +98,11 @@ export function mainNav(page: Page) {
 /** Registers an agent through the UI (the e2e organization is fresh; agents are not seeded). Returns its page URL. */
 export async function registerAgent(
   page: Page,
-  input: { name: string; role: 'CEO' | 'BUSINESS_ANALYST' | 'QA'; department: string },
+  input: {
+    name: string;
+    role: 'CEO' | 'BUSINESS_ANALYST' | 'PRODUCT_MANAGER' | 'ENGINEERING_LEAD' | 'UI_UX' | 'FRONTEND' | 'BACKEND' | 'QA';
+    department: string;
+  },
 ): Promise<string> {
   await page.goto('/organization/agents/new');
   await page.getByLabel('Name').fill(input.name);
@@ -112,9 +116,37 @@ export async function registerAgent(
   return page.url();
 }
 
-export async function registerCeoAndAnalyst(page: Page): Promise<void> {
+/**
+ * The Phase 3 planning team: CEO, Business Analyst, Product Manager and Engineering Team Lead. Without the PM and the
+ * Eng Lead, a fake-transport plan now fails the project (A-18), so every chain flow registers all four.
+ */
+export async function registerPlanningTeam(page: Page): Promise<void> {
   await registerAgent(page, { name: 'Chief Executive', role: 'CEO', department: 'Executive Office' });
   await registerAgent(page, { name: 'Bea Analyst', role: 'BUSINESS_ANALYST', department: 'Business Analysis' });
+  await registerAgent(page, { name: 'Pat Manager', role: 'PRODUCT_MANAGER', department: 'Product Management' });
+  await registerAgent(page, { name: 'Eli Lead', role: 'ENGINEERING_LEAD', department: 'Engineering' });
+}
+
+/**
+ * The Phase 4 engineering team: UI/UX, Frontend and Backend. Without them the Eng Lead's engineering tasks are blocked
+ * `no_eligible_agent` and the project fails (A-2), so every chain flow that completes registers them too.
+ */
+export async function registerEngineeringTeam(page: Page): Promise<void> {
+  await registerAgent(page, { name: 'Uma Designer', role: 'UI_UX', department: 'UI/UX' });
+  await registerAgent(page, { name: 'Fern Frontend', role: 'FRONTEND', department: '— Frontend Development' });
+  await registerAgent(page, { name: 'Bo Backend', role: 'BACKEND', department: '— Backend Development' });
+}
+
+/**
+ * Approves the technical plan from the card on the project page (Phase 4 ux §6.1) once the Eng Lead has run; focus
+ * then lands on the Tasks heading. The page must be the project page.
+ */
+export async function approveTechnicalPlan(page: Page, projectName: string): Promise<void> {
+  const card = page.getByRole('article', { name: `Technical plan for “${projectName}”` });
+  await expect(card).toBeVisible({ timeout: 60_000 });
+  await card.getByRole('button', { name: `Approve technical plan for “${projectName}”` }).click();
+  await expect(page.getByRole('heading', { level: 2, name: 'Tasks' })).toBeFocused();
+  await expect(card).toHaveCount(0);
 }
 
 /** Submits a brief from /projects/new and waits for the project page. */
@@ -126,7 +158,58 @@ export async function submitProject(page: Page, input: { name: string; brief: st
   await expect(page.getByRole('heading', { level: 1, name: input.name })).toBeVisible();
 }
 
-/** The fake transport takes a few seconds per run; polling must carry the page to the finished state on its own. */
+/**
+ * The fake transport takes a few seconds per run (the planning chain is four sequential runs, then the engineering
+ * runs with their checks and merges); live updates must carry the page to the finished state on its own.
+ */
 export async function waitForProjectToFinish(page: Page): Promise<void> {
-  await expect(page.getByText('This project has finished. The page no longer updates.')).toBeVisible({ timeout: 45_000 });
+  await expect(page.getByRole('note').filter({ hasText: /^Information:(Completed|Failed)\. / }).or(
+    page.getByRole('note').filter({ hasText: /^Error:Failed\. / }),
+  )).toBeVisible({ timeout: 120_000 });
+}
+
+/** The chain's fake costs: CEO $0.004200 + BA $0.009000 + PM $0.011000 + Eng Lead $0.014000. */
+export const CHAIN_COST = '$0.038200';
+/** Plus the engineering runs: UI/UX $0.012000, and Backend and Frontend $0.020000 each (one call each when checks pass). */
+export const ENGINEERING_CHAIN_COST = '$0.090200';
+
+/** The project page's single polite live region. */
+export function liveRegion(page: Page) {
+  return page.locator('[role="status"][aria-live="polite"][aria-atomic="true"]');
+}
+
+/**
+ * Sets the organization's plan-approval setting on Budget and Usage (owner only). e2e organizations start with it on
+ * (the safe default); 2A flows that expect the CEO's delegations to run unattended turn it off (A-21).
+ */
+export async function setPlanApproval(page: Page, on: boolean): Promise<void> {
+  await page.goto('/budget');
+  await expect(page.getByRole('heading', { level: 1, name: 'Budget and Usage' })).toBeVisible();
+  const toggle = page.getByRole('switch', { name: 'Require approval before delegated tasks run' });
+  if ((await toggle.getAttribute('aria-checked')) !== String(on)) await toggle.click();
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByText('Limits saved.')).toBeVisible();
+  await expect(toggle).toHaveAttribute('aria-checked', String(on));
+}
+
+/** Counts RSC refreshes of the current page (router.refresh) from now on; link prefetches are not refreshes. */
+export function countRefreshes(page: Page): () => number {
+  let count = 0;
+  const pathname = new URL(page.url()).pathname;
+  page.on('request', (request) => {
+    const headers = request.headers();
+    if (headers.rsc === '1' && !headers['next-router-prefetch'] && new URL(request.url()).pathname === pathname) count += 1;
+  });
+  return () => count;
+}
+
+export async function switchTheme(page: Page, theme: 'Light' | 'Dark'): Promise<void> {
+  await page.getByRole('button', { name: 'Change theme' }).click();
+  await page.getByRole('menuitemradio', { name: theme }).click();
+  await expect(page.locator('html')).toHaveClass(theme === 'Dark' ? /dark/ : /^(?!.*dark)/);
+}
+
+/** True when the page scrolls sideways at the current viewport (it must never, ux §13). */
+export async function scrollsSideways(page: Page): Promise<boolean> {
+  return page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
 }

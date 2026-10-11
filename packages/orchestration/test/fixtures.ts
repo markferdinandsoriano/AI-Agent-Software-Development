@@ -1,4 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { FAKE_OUTPUTS, type FakeResponder } from '@aico/agent-runtime';
+import { FilesystemArtifactStore } from '@aico/artifact-store';
 import type { AgentRole, Prisma, PrismaClient } from '@aico/database';
 import { ROLE_OUTPUT_SCHEMA_IDS, TASK_MAX_ATTEMPTS, taskIdempotencyKey } from '@aico/shared';
 
@@ -51,24 +56,53 @@ export async function createAgent(
   return prisma.agent.update({ where: { id: agent.id }, data: { currentConfigVersionId: version.id } });
 }
 
-export async function createOrganization(prisma: PrismaClient) {
+export interface OrganizationSpec {
+  /** Defaults to false so 2A flows (CEO → BA) run unattended (A-21); approval tests set it to true. */
+  requirePlanApproval?: boolean;
+  dailyCostLimitUsd?: string | null;
+}
+
+export async function createOrganization(prisma: PrismaClient, spec: OrganizationSpec = {}) {
   const suffix = randomUUID();
-  const organization = await prisma.organization.create({ data: { name: 'Org', slug: `org-${suffix}` } });
+  const organization = await prisma.organization.create({
+    data: {
+      name: 'Org',
+      slug: `org-${suffix}`,
+      requirePlanApproval: spec.requirePlanApproval ?? false,
+      dailyCostLimitUsd: spec.dailyCostLimitUsd ?? null,
+    },
+  });
   const user = await prisma.user.create({ data: { email: `owner-${suffix}@example.com`, name: 'Owner', passwordHash: 'x' } });
   await prisma.membership.create({ data: { organizationId: organization.id, userId: user.id, role: 'OWNER' } });
   const department = await prisma.department.create({ data: { organizationId: organization.id, name: 'Company' } });
   return { organizationId: organization.id, userId: user.id, departmentId: department.id };
 }
 
-/** An organization with a CEO and (unless `ba: null`) a Business Analyst. */
+/** A filesystem artifact store in a fresh temporary directory (one per call). */
+export function testArtifactStore(): FilesystemArtifactStore {
+  return new FilesystemArtifactStore({ root: path.join(mkdtempSync(path.join(tmpdir(), 'aico-artifacts-')), 'artifacts-test') });
+}
+
+/**
+ * An organization with the planning team: a CEO and (unless `null`) a Business Analyst, a Product Manager and an
+ * Engineering Lead (C-9: without the PM and Eng Lead, the Phase 3 fake plan fails the project).
+ */
 export async function createCompany(
   prisma: PrismaClient,
-  options: { ceo?: Partial<AgentSpec>; ba?: Partial<AgentSpec> | null } = {},
+  options: {
+    ceo?: Partial<AgentSpec>;
+    ba?: Partial<AgentSpec> | null;
+    pm?: Partial<AgentSpec> | null;
+    el?: Partial<AgentSpec> | null;
+    org?: OrganizationSpec;
+  } = {},
 ) {
-  const ctx = await createOrganization(prisma);
+  const ctx = await createOrganization(prisma, options.org);
   const ceo = await createAgent(prisma, ctx, { role: 'CEO', ...options.ceo });
   const ba = options.ba === null ? null : await createAgent(prisma, ctx, { role: 'BUSINESS_ANALYST', ...options.ba });
-  return { ...ctx, ceo, ba };
+  const pm = options.pm === null ? null : await createAgent(prisma, ctx, { role: 'PRODUCT_MANAGER', ...options.pm });
+  const el = options.el === null ? null : await createAgent(prisma, ctx, { role: 'ENGINEERING_LEAD', ...options.el });
+  return { ...ctx, ceo, ba, pm, el };
 }
 
 /** Same rows as POST /projects: the project, the CEO root task (queued) and its run_task job. */
@@ -153,4 +187,26 @@ export async function seedSpend(
       costSource: 'transport_reported',
     },
   });
+}
+
+/**
+ * The fake Eng Lead plan without the Phase 4 engineering roles: only its SECURITY and QA tasks (Phase 5, blocked), so a
+ * planning-only project completes. For tests whose subject is planning, not engineering.
+ */
+export const PLANNING_ONLY_TECHNICAL_PLAN = (() => {
+  const plan = FAKE_OUTPUTS['engineering_lead.technical_plan'];
+  const kept = plan.engineeringTasks.filter((t) => t.role === 'SECURITY' || t.role === 'QA');
+  const keys = new Set(kept.map((t) => t.key));
+  return { ...plan, engineeringTasks: kept.map((t) => ({ ...t, dependsOn: t.dependsOn.filter((k) => keys.has(k)) })) };
+})();
+
+/** Wraps a responder: the Eng Lead's fixture reply becomes PLANNING_ONLY_TECHNICAL_PLAN. */
+export function planningOnly(respond: FakeResponder = () => ({ kind: 'fixture' })): FakeResponder {
+  return (request, callIndex) => {
+    const reply = respond(request, callIndex);
+    if (request.outputSchemaId === 'engineering_lead.technical_plan' && reply.kind === 'fixture') {
+      return { ...reply, kind: 'output', output: PLANNING_ONLY_TECHNICAL_PLAN };
+    }
+    return reply;
+  };
 }

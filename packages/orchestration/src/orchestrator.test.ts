@@ -4,7 +4,7 @@ import { createPrismaClient } from '@aico/database';
 import { TEST_DATABASE_URL } from '@aico/database/testing';
 import { createLogger } from '@aico/observability';
 import { EVENT_PAYLOAD_MAX_BYTES } from '@aico/observability';
-import { createAgent, createCompany, createProject, seedSpend, uniqueQueue } from '../test/fixtures.ts';
+import { createAgent, createCompany, createProject, planningOnly, seedSpend, testArtifactStore, uniqueQueue } from '../test/fixtures.ts';
 import { backoffMs } from './backoff.ts';
 import { Orchestrator } from './orchestrator.ts';
 import { createDelegatedTasks } from './workflow.ts';
@@ -14,7 +14,7 @@ afterAll(() => prisma.$disconnect());
 const logger = createLogger({ name: 'test', level: 'silent' });
 
 function orchestrator(transport = new FakeTransport(), overrides: Partial<ConstructorParameters<typeof Orchestrator>[0]> = {}) {
-  return new Orchestrator({ prisma, transport, logger, queue: uniqueQueue(), workerId: 'w1', ...overrides });
+  return new Orchestrator({ prisma, transport, artifactStore: testArtifactStore(), logger, queue: uniqueQueue(), workerId: 'w1', ...overrides });
 }
 
 const replies =
@@ -61,45 +61,53 @@ describe('job queue', () => {
   it('renews a held lease and reports a lost one', async () => {
     const { orch } = await setup();
     const [job] = await orch.claim(1);
-    expect(await orch.heartbeat(job!)).toBe(true);
-    expect(await orch.heartbeat({ ...job!, leaseToken: '00000000-0000-4000-8000-000000000000' })).toBe(false);
+    expect(await orch.heartbeat(job!)).toBe('held');
+    expect(await orch.heartbeat({ ...job!, leaseToken: '00000000-0000-4000-8000-000000000000' })).toBe('lost');
   });
 });
 
 describe('project kickoff workflow', () => {
-  it('runs CEO then BA and completes the project (fake transport)', async () => {
-    const transport = new FakeTransport();
+  it('runs CEO, BA, PM and Eng Lead in dependency order and completes the project (fake transport, AC-4)', async () => {
+    const transport = new FakeTransport({ respond: planningOnly() });
     const { orch, project, task, organizationId } = await setup({}, orchestrator(transport));
     await orch.drain();
 
     expect(await prisma.project.findUniqueOrThrow({ where: { id: project.id } })).toMatchObject({ status: 'completed' });
-    const tasks = await prisma.task.findMany({ where: { projectId: project.id }, orderBy: { id: 'asc' } });
-    expect(tasks.map((t) => [t.assigneeRole, t.status, t.blockedReason])).toEqual([
-      ['CEO', 'succeeded', null],
+    const delegated = await prisma.task.findMany({ where: { projectId: project.id, parentTaskId: task.id }, orderBy: { id: 'asc' } });
+    expect(delegated.map((t) => [t.assigneeRole, t.status, t.blockedReason])).toEqual([
+      ['ENGINEERING_LEAD', 'succeeded', null],
+      ['PRODUCT_MANAGER', 'succeeded', null],
       ['BUSINESS_ANALYST', 'succeeded', null],
-      ['PRODUCT_MANAGER', 'blocked', 'role_not_runnable_until_phase_3'],
+      ['SECURITY', 'blocked', 'role_not_runnable_until_phase_5'],
     ]);
-    const [, baTask, pmTask] = tasks;
-    expect(baTask).toMatchObject({ parentTaskId: task.id, delegationKey: 'requirements', createdByAgentId: tasks[0]!.assigneeAgentId });
+    const [elTask, pmTask, baTask] = delegated;
+    expect(baTask).toMatchObject({ parentTaskId: task.id, delegationKey: 'requirements' });
     expect(baTask!.output).toMatchObject({ functionalRequirements: expect.any(Array) });
-    expect(await prisma.taskDependency.findMany({ where: { taskId: pmTask!.id } })).toEqual([
-      expect.objectContaining({ dependsOnTaskId: baTask!.id }),
+    // Precedence edges (AC-2): PM → BA, EL → BA and PM, although the CEO listed them in reverse with no dependencies.
+    const deps = async (id: string) => (await prisma.taskDependency.findMany({ where: { taskId: id } })).map((d) => d.dependsOnTaskId).sort();
+    expect(await deps(pmTask!.id)).toEqual([baTask!.id]);
+    expect(await deps(elTask!.id)).toEqual([baTask!.id, pmTask!.id].sort());
+    // Runs happened in precedence order.
+    expect(transport.requests.map((r) => r.outputSchemaId)).toEqual([
+      'ceo.delegation',
+      'business_analyst.requirements',
+      'product_manager.backlog',
+      'engineering_lead.technical_plan',
     ]);
+    // No new row uses the Phase 2 reason.
+    expect(await prisma.task.count({ where: { projectId: project.id, blockedReason: 'role_not_runnable_until_phase_3' } })).toBe(0);
 
     const runs = await prisma.agentRun.findMany({ where: { projectId: project.id } });
-    expect(runs.map((r) => r.status)).toEqual(['succeeded', 'succeeded']);
+    expect(runs.map((r) => r.status)).toEqual(['succeeded', 'succeeded', 'succeeded', 'succeeded']);
     expect(runs.every((r) => r.idempotencyKey === `task:${r.taskId}` && r.transport === 'fake')).toBe(true);
-    expect(await prisma.costRecord.count({ where: { projectId: project.id } })).toBe(2);
-    expect(await prisma.job.findMany({ where: { queue: orch.queue }, select: { status: true } })).toEqual([
-      { status: 'done' },
-      { status: 'done' },
-    ]);
+    expect(await prisma.costRecord.count({ where: { projectId: project.id } })).toBe(4);
+    expect((await prisma.job.findMany({ where: { queue: orch.queue }, select: { status: true } })).every((j) => j.status === 'done')).toBe(true);
     // The BA prompt carries the brief and the CEO plan as data.
     expect(transport.requests[1]?.prompt).toContain('Build a small todo app.');
 
     const events = await prisma.agentEvent.findMany({ where: { organizationId } });
     expect(new Set(events.map((e) => e.type))).toEqual(
-      new Set(['run.started', 'model.call', 'model.result', 'output.validated', 'run.finished']),
+      new Set(['run.started', 'model.call', 'model.result', 'output.validated', 'run.finished', 'artifact.created']),
     );
     for (const event of events) {
       expect(event.traceId).toMatch(/^[0-9a-f]{32}$/);
@@ -117,23 +125,34 @@ describe('project kickoff workflow', () => {
   it('blocks BA work without an eligible BA and fails the project', async () => {
     const { orch, project } = await setup({ ba: null });
     await orch.drain();
-    const tasks = await prisma.task.findMany({ where: { projectId: project.id }, orderBy: { id: 'asc' } });
-    expect(tasks[1]).toMatchObject({ status: 'blocked', blockedReason: 'no_eligible_agent' });
+    const role = (assigneeRole: 'BUSINESS_ANALYST' | 'PRODUCT_MANAGER') => prisma.task.findFirstOrThrow({ where: { projectId: project.id, assigneeRole } });
+    expect(await role('BUSINESS_ANALYST')).toMatchObject({ status: 'blocked', blockedReason: 'no_eligible_agent' });
+    expect(await role('PRODUCT_MANAGER')).toMatchObject({ status: 'blocked', blockedReason: 'dependency_not_satisfiable' });
+    expect((await prisma.project.findUniqueOrThrow({ where: { id: project.id } })).status).toBe('failed');
+  });
+
+  it('blocks PM work without an eligible PM and fails the project, keeping the requirements (A-18)', async () => {
+    const { orch, project } = await setup({ pm: null });
+    await orch.drain();
+    expect(await prisma.task.findFirstOrThrow({ where: { projectId: project.id, assigneeRole: 'PRODUCT_MANAGER' } })).toMatchObject({
+      status: 'blocked',
+      blockedReason: 'no_eligible_agent',
+    });
+    expect(await prisma.artifact.count({ where: { projectId: project.id, kind: 'requirements' } })).toBe(1);
     expect((await prisma.project.findUniqueOrThrow({ where: { id: project.id } })).status).toBe('failed');
   });
 
   it('blocks a task whose dependency can never succeed', async () => {
-    const output = {
-      summary: 'Backlog first.',
-      delegations: [
-        { key: 'backlog', role: 'PRODUCT_MANAGER', title: 'B', objective: 'o', acceptanceCriteria: ['c'], dependsOn: [] },
-        { key: 'req', role: 'BUSINESS_ANALYST', title: 'R', objective: 'o', acceptanceCriteria: ['c'], dependsOn: ['backlog'] },
-      ],
-    };
-    const { orch, project } = await setup({}, orchestrator(new FakeTransport({ respond: replies({ kind: 'output', output }) })));
+    const transport = new FakeTransport({
+      respond: (req) => (req.outputSchemaId === 'business_analyst.requirements' ? { kind: 'invalid' } : { kind: 'fixture' }),
+    });
+    const { orch, project } = await setup({}, orchestrator(transport));
     await orch.drain();
-    const ba = await prisma.task.findFirstOrThrow({ where: { projectId: project.id, assigneeRole: 'BUSINESS_ANALYST' } });
-    expect(ba).toMatchObject({ status: 'blocked', blockedReason: 'dependency_not_satisfiable' });
+    const byRole = (assigneeRole: 'BUSINESS_ANALYST' | 'PRODUCT_MANAGER' | 'ENGINEERING_LEAD') =>
+      prisma.task.findFirstOrThrow({ where: { projectId: project.id, assigneeRole } });
+    expect((await byRole('BUSINESS_ANALYST')).status).toBe('failed');
+    expect(await byRole('PRODUCT_MANAGER')).toMatchObject({ status: 'blocked', blockedReason: 'dependency_not_satisfiable' });
+    expect(await byRole('ENGINEERING_LEAD')).toMatchObject({ status: 'blocked', blockedReason: 'dependency_not_satisfiable' });
     expect((await prisma.project.findUniqueOrThrow({ where: { id: project.id } })).status).toBe('failed');
   });
 
@@ -367,7 +386,7 @@ describe('heartbeat', () => {
   it('stops the run at once when the lease is lost', async () => {
     const { orch, task } = await setup({}, orchestrator(new FakeTransport({ delayMs: 5_000 }), { heartbeatMs: 20 }));
     const [job] = await orch.claim(1);
-    orch.heartbeat = async () => false;
+    orch.heartbeat = async () => 'lost';
     const started = Date.now();
     await orch.process(job!);
     expect(Date.now() - started).toBeLessThan(2_000);
@@ -445,7 +464,7 @@ describe('budget enforcement', () => {
   it('checks the budget on a run cancelled by shutdown after a paid call, instead of requeueing it', async () => {
     // Call 1 returns invalid output using 1,550 tokens; the corrective call hangs until the worker shuts down.
     const transport = new FakeTransport({ respond: replies({ kind: 'invalid' }, { kind: 'timeout' }) });
-    const { orch, task, ceo, job } = await setup({ ceo: { maxTokensPerRun: 100 } }, orchestrator(transport));
+    const { orch, task, ceo, job } = await setup({ ceo: { maxTokensPerRun: 1000 } }, orchestrator(transport));
     const [claimed] = await orch.claim(1);
     const controller = new AbortController();
     setTimeout(() => controller.abort(), 200);
@@ -477,7 +496,7 @@ describe('budget enforcement', () => {
   });
 
   it('ends a run over its token limit as budget_exceeded, keeps the cost, rejects the output, suspends the agent', async () => {
-    const { orch, task, ceo } = await setup({ ceo: { maxTokensPerRun: 100 } });
+    const { orch, task, ceo } = await setup({ ceo: { maxTokensPerRun: 1000 } });
     const [job] = await orch.claim(1);
     await orch.process(job!);
     const run = await prisma.agentRun.findFirstOrThrow({ where: { taskId: task.id } });

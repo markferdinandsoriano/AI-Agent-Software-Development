@@ -5,6 +5,8 @@ import { type ActionState, nestedErrorsFor, valueFor } from '@/lib/actions/state
 const BUDGET_HINT =
   'Enforced on every run. When a run takes an agent over a limit, its output is not used and the agent is suspended until an owner or admin re-enables it. Daily limits reset at 00:00 UTC.';
 
+const ITEM_LABELS: Record<string, string> = { capabilities: 'Capability', skills: 'Skill' };
+
 export function AgentConfigFields({
   state,
   errorPrefix,
@@ -18,7 +20,7 @@ export function AgentConfigFields({
   const errors = (field: string) => {
     const messages = nestedErrorsFor(state, `${errorPrefix}${field}`).map(({ path, message }) => {
       const item = /\.(\d+)$/.exec(path)?.[1];
-      return item === undefined ? message : `Capability ${Number(item) + 1}: ${message}`;
+      return item === undefined ? message : `${ITEM_LABELS[field] ?? 'Item'} ${Number(item) + 1}: ${message}`;
     });
     return messages.length > 0 ? messages : undefined;
   };
@@ -46,6 +48,14 @@ export function AgentConfigFields({
         hint="One per line, for example: requirements analysis"
         defaultValue={valueFor(state, 'capabilities', defaults?.capabilities.join('\n') ?? '')}
         errors={errors('capabilities')}
+      />
+      <TextareaField
+        name="skills"
+        label="Skills"
+        rows={2}
+        hint="One link per line, for example https://github.com/anthropics/skills/tree/main/skills/pdf"
+        defaultValue={valueFor(state, 'skills', defaults?.skills.join('\n') ?? '')}
+        errors={errors('skills')}
       />
       <fieldset className="grid gap-4 rounded-md border border-border p-4 sm:grid-cols-2">
         <legend className="px-1 text-sm font-medium">Execution limits</legend>

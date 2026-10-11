@@ -12,7 +12,9 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@aico/artifact-store": "workspace:*",
     "@aico/database": "workspace:*",
+    "@aico/orchestration": "workspace:*",
     "@aico/shared": "workspace:*",
     "@fastify/cookie": "11.1.2",
     "@fastify/cors": "11.3.0",
@@ -24,10 +26,16 @@
     "fastify": "5.12.5",
     "fastify-type-provider-zod": "7.0.0",
     "pg": "8.23.1",
+    "pino": "10.4.0",
     "zod": "4.6.5"
   },
   "devDependencies": {
+    "@aico/agent-runtime": "workspace:*",
     "@aico/config": "workspace:*",
+    "@aico/execution-sandbox": "workspace:*",
+    "@aico/git-provider": "workspace:*",
+    "@aico/observability": "workspace:*",
+    "@aico/test-support": "workspace:*",
     "@types/node": "24.19.1",
     "tsup": "8.5.1",
     "tsx": "4.23.15",

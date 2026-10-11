@@ -1,5 +1,5 @@
 import { Prisma } from '@aico/database';
-import type { AgentSuspendedReason } from '@aico/shared';
+import { type AgentSuspendedReason, BUDGET_NEAR_RATIO, type BudgetState } from '@aico/shared';
 
 /** Budget arithmetic uses Prisma.Decimal throughout; JS numbers never hold money here. */
 type Decimal = Prisma.Decimal;
@@ -32,14 +32,31 @@ export function effectiveDailyLimit(agentLimitUsd: Decimal | null, defaultDailyL
 }
 
 /**
+ * The organization's daily cap is reached (at or over): no further model call may start (REQ-16), and it blocks the
+ * run without suspending the agent (it is not at fault).
+ */
+export function orgLimitReached(orgSpentTodayUsd: Decimal, orgDailyLimitUsd: Decimal | null): boolean {
+  return orgDailyLimitUsd !== null && orgSpentTodayUsd.greaterThanOrEqualTo(orgDailyLimitUsd);
+}
+
+/** Spend against a limit: `near` from BUDGET_NEAR_RATIO (A-19), `over` at or above it, `ok` without a limit. */
+export function budgetState(spentUsd: Decimal, limitUsd: Decimal | null): Exclude<BudgetState, 'suspended'> {
+  if (limitUsd === null) return 'ok';
+  if (spentUsd.greaterThanOrEqualTo(limitUsd)) return 'over';
+  return spentUsd.greaterThanOrEqualTo(limitUsd.times(BUDGET_NEAR_RATIO)) ? 'near' : 'ok';
+}
+
+/**
  * The transport-level cap (`--max-budget-usd`): the remaining daily budget when the agent has a limit; otherwise the
- * default per-run cap (A-6), further bounded by what the worker default daily limit leaves.
+ * default per-run cap (A-6), further bounded by what the worker default daily limit leaves, and in every case by
+ * what the organization's daily limit leaves (REQ-18).
  */
 export function runBudgetUsd(input: {
   spentTodayUsd: Decimal;
   dailyLimitUsd: Decimal | null;
   defaultRunBudgetUsd: string;
   defaultDailyLimitUsd?: string | null;
+  orgRemainingUsd?: Decimal | null;
 }): string {
   let budget: Decimal;
   if (input.dailyLimitUsd !== null) {
@@ -50,5 +67,6 @@ export function runBudgetUsd(input: {
       budget = Prisma.Decimal.min(budget, new Prisma.Decimal(input.defaultDailyLimitUsd).minus(input.spentTodayUsd));
     }
   }
+  if (input.orgRemainingUsd != null) budget = Prisma.Decimal.min(budget, input.orgRemainingUsd);
   return Prisma.Decimal.max(budget, 0).toFixed(6);
 }

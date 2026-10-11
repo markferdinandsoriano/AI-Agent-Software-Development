@@ -14,7 +14,8 @@
     "db:start": "pnpm --filter @aico/database db:start",
     "db:migrate": "pnpm --filter @aico/database db:migrate",
     "db:generate": "pnpm --filter @aico/database generate",
-    "db:seed": "pnpm --filter @aico/api db:seed"
+    "db:seed": "pnpm --filter @aico/api db:seed",
+    "artifacts:gc": "pnpm --filter @aico/worker artifacts:gc"
   },
   "devDependencies": {
     "@eslint/js": "9.39.5",

@@ -2,13 +2,11 @@ import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { NotYetActive } from '@/components/states/not-yet-active';
 import { PageHeader } from '@/components/states/page-header';
-import { findUpcomingSection, UPCOMING_SECTIONS } from '@/lib/navigation';
+import { findUpcomingSection } from '@/lib/navigation';
 
-export const dynamicParams = false;
-
-export function generateStaticParams() {
-  return UPCOMING_SECTIONS.map((section) => ({ section: section.slug }));
-}
+// Rendered per request: an unknown slug calls notFound() and gets the app's own not-found page inside the shell
+// (Phase 4 ux §2: no upcoming section is left today, so this route serves nothing else).
+export const dynamic = 'force-dynamic';
 
 type Props = { params: Promise<{ section: string }> };
 

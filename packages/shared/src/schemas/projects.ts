@@ -1,14 +1,23 @@
 import { z } from 'zod';
 import { AGENT_ROLES } from '../agents.ts';
 import {
+  CHECK_STEPS,
+  GUARDRAIL_REASON_CODES,
   MODEL_TRANSPORTS,
+  RUN_FAILURE_DETAILS,
+  PROJECT_PAUSED_REASONS,
   PROJECT_STATUSES,
+  REPOSITORY_PROVIDERS,
+  REPOSITORY_STATUSES,
   RUN_FAILURE_CATEGORIES,
   RUN_STATUSES,
   TASK_BLOCKED_REASONS,
   TASK_STATUSES,
 } from '../orchestration.ts';
-import { AGENT_OUTPUT_SCHEMA_IDS } from './agent-outputs.ts';
+import { AGENT_OUTPUT_SCHEMA_IDS, ESTIMATES } from './agent-outputs.ts';
+import { artifactRefSchema } from './artifact-ref.ts';
+import { approvalKindSchema, pendingApprovalSchema } from './approvals.ts';
+import { taskPullRequestRefSchema, taskPullRequestSchema } from './repositories.ts';
 import {
   hasNoNullCharacters,
   isoDateTimeSchema,
@@ -75,12 +84,30 @@ export const projectTaskSchema = z.object({
   status: z.enum(TASK_STATUSES),
   blockedReason: z.enum(TASK_BLOCKED_REASONS).nullable(),
   /**
-   * Which output schema `output` follows; parse it with `AGENT_OUTPUT_SCHEMAS[outputSchemaId].schema`.
-   * Null for roles that are not runnable yet (their tasks are blocked and never produce output).
+   * Which output schema the task's output follows. Null for roles that are not runnable yet (their tasks are
+   * blocked and never produce output).
    */
   outputSchemaId: z.enum(AGENT_OUTPUT_SCHEMA_IDS).nullable(),
-  /** The validated structured result, present only when the task succeeded. */
-  output: z.unknown().nullable(),
+  /**
+   * True when the task succeeded with an accepted output. The output itself is not embedded (Phase 2B); fetch it
+   * on demand from GET /projects/:id/tasks/:taskId/output.
+   */
+  hasOutput: z.boolean(),
+  /** Artifacts this task produced, oldest version first (Phase 3 planning tasks). */
+  artifacts: z.array(artifactRefSchema),
+  /** Engineering tasks: the requirement and story ids it fulfils ("Traces to"; not a run trace id). Empty otherwise. */
+  traceIds: z.array(z.string()),
+  /** Engineering tasks: relative size proposed by the Eng Lead. */
+  estimate: z.enum(ESTIMATES).nullable(),
+  /**
+   * Coding tasks (FRONTEND, BACKEND; Phase 4): the latest pull request (branch, checks, merge state); null before one
+   * is opened and for every other task.
+   */
+  latestPullRequest: taskPullRequestSchema.nullable(),
+  /** Earlier pull requests of the task (closed attempts), newest first. */
+  earlierPullRequests: z.array(taskPullRequestRefSchema),
+  /** For `awaiting_approval` tasks: which approval they wait for. Null otherwise. */
+  approvalKind: approvalKindSchema.nullable(),
   attempts: z.number().int().nonnegative(),
   maxAttempts: z.number().int().positive(),
   createdAt: isoDateTimeSchema,
@@ -88,6 +115,28 @@ export const projectTaskSchema = z.object({
   finishedAt: isoDateTimeSchema.nullable(),
 });
 export type ProjectTask = z.infer<typeof projectTaskSchema>;
+
+/**
+ * For runs failed with `storage_error`: `input_integrity` (an input document was missing or failed its integrity
+ * check; not retryable, no model call) or `write_failed` (the produced document could not be saved; retryable).
+ * Null for every other run.
+ */
+export const STORAGE_FAILURES = ['input_integrity', 'write_failed'] as const;
+export const storageFailureSchema = z.enum(STORAGE_FAILURES).nullable();
+export type StorageFailure = z.infer<typeof storageFailureSchema>;
+
+/** Phase 4 fields of a run (null or empty for runs that are not engineering runs). */
+export const engineeringRunFieldsSchema = z.object({
+  /** Why an engineering run failed, more precisely than `failureCategory` (Phase 4 UX §9). */
+  failureDetail: z.enum(RUN_FAILURE_DETAILS).nullable(),
+  /** Diff guardrail reasons of the final rejection (`failureDetail` guardrail_rejected). Paths are agent-chosen text. */
+  guardrailReasons: z.array(z.object({ code: z.enum(GUARDRAIL_REASON_CODES), path: z.string().optional() })),
+  /** The whole-run deadline the run was given. */
+  runTimeoutSeconds: z.number().int().positive().nullable(),
+  /** The check step whose failure ended the run (`checks_failed`, `check_infrastructure`); null otherwise. */
+  failedStep: z.enum(CHECK_STEPS).nullable(),
+});
+export type EngineeringRunFields = z.infer<typeof engineeringRunFieldsSchema>;
 
 export const projectRunSchema = z.object({
   id: z.uuid(),
@@ -110,9 +159,12 @@ export const projectRunSchema = z.object({
   failureCategory: z.enum(RUN_FAILURE_CATEGORIES).nullable(),
   /** User-safe; never contains model CLI stderr. */
   failureMessage: z.string().nullable(),
+  storageFailure: storageFailureSchema,
   retryable: z.boolean().nullable(),
+  /** True when a model call was stopped mid-flight (cancel or shutdown): its cost is unknown and not included (A-3). */
+  costUnknown: z.boolean(),
   createdAt: isoDateTimeSchema,
-});
+}).extend(engineeringRunFieldsSchema.shape);
 export type ProjectRun = z.infer<typeof projectRunSchema>;
 
 export const projectTotalsSchema = z.object({
@@ -129,6 +181,23 @@ export const projectDetailSchema = projectSummarySchema.extend({
   brief: z.string(),
   createdBy: z.object({ id: z.uuid(), name: z.string() }),
   completedAt: isoDateTimeSchema.nullable(),
+  /** When the project was paused (null once resumed). */
+  pausedAt: isoDateTimeSchema.nullable(),
+  /** Who paused it; null when not paused or when the orchestrator paused it (pausedReason org_budget_exceeded). */
+  pausedBy: z.object({ id: z.uuid(), name: z.string() }).nullable(),
+  pausedReason: z.enum(PROJECT_PAUSED_REASONS).nullable(),
+  cancelledAt: isoDateTimeSchema.nullable(),
+  cancelledBy: z.object({ id: z.uuid(), name: z.string() }).nullable(),
+  /** The pending approval for this project (project plan or technical plan), if any (link to /approvals). */
+  pendingApprovalId: z.uuid().nullable(),
+  /** The pending approval with its payload (project plan or technical plan), if any. */
+  pendingApproval: pendingApprovalSchema.nullable(),
+  /** The project's repository id (Phase 4), once the first coding run created it. */
+  repositoryId: z.uuid().nullable(),
+  /** The project's repository (Phase 4), once the first coding run created it. */
+  repository: z
+    .object({ id: z.uuid(), name: z.string(), provider: z.enum(REPOSITORY_PROVIDERS), status: z.enum(REPOSITORY_STATUSES) })
+    .nullable(),
   /** Root task first, then children in creation order. */
   tasks: z.array(projectTaskSchema),
   /** Oldest first. */
@@ -136,3 +205,14 @@ export const projectDetailSchema = projectSummarySchema.extend({
   totals: projectTotalsSchema,
 });
 export type ProjectDetail = z.infer<typeof projectDetailSchema>;
+
+export const projectTaskParamsSchema = z.object({ id: z.uuid(), taskId: z.uuid() });
+
+/** GET /projects/:id/tasks/:taskId/output — the accepted output; 404 when the task has none. */
+export const taskOutputResponseSchema = z.object({
+  taskId: z.uuid(),
+  /** Parse `output` with `parseAgentOutput(outputSchemaId, output)` (requirements may be v1 or v2). */
+  outputSchemaId: z.enum(AGENT_OUTPUT_SCHEMA_IDS),
+  output: z.unknown(),
+});
+export type TaskOutputResponse = z.infer<typeof taskOutputResponseSchema>;

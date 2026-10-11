@@ -1,11 +1,15 @@
 import { expect, type Page, test } from '@playwright/test';
 import {
+  approveTechnicalPlan,
+  ENGINEERING_CHAIN_COST,
   expectAccessible,
   invitationLink,
+  liveRegion,
   mainNav,
   PASSWORD,
   registerAgent,
-  registerCeoAndAnalyst,
+  registerEngineeringTeam,
+  registerPlanningTeam,
   signUp,
   submitProject,
   uniqueEmail,
@@ -18,8 +22,8 @@ async function useDarkTheme(page: Page) {
   await expect(page.locator('html')).toHaveClass(/dark/);
 }
 
-test('owner submits a brief and watches the CEO and Business Analyst complete it (fake transport)', async ({ page }) => {
-  test.setTimeout(120_000);
+test('owner submits a brief, approves the CEO’s plan and watches the planning team complete it (fake transport)', async ({ page }) => {
+  test.setTimeout(240_000);
   await signUp(page, { name: 'Olive Owner', email: uniqueEmail('owner'), company: 'Projects Co' });
 
   await mainNav(page).getByRole('link', { name: 'Projects', exact: true }).click();
@@ -40,7 +44,8 @@ test('owner submits a brief and watches the CEO and Business Analyst complete it
   await expect(alert.getByRole('link', { name: 'Register agent' })).toHaveAttribute('href', '/organization/agents/new');
   await expect(page.getByLabel(/^Brief/)).toHaveValue('A brief with nobody to take it.');
 
-  await registerCeoAndAnalyst(page);
+  await registerPlanningTeam(page);
+  await registerEngineeringTeam(page);
 
   await page.goto('/projects/new');
   await expect(page.getByText('Chief Executive (CEO) will receive this brief. Daily cost limit: $1.00.')).toBeVisible();
@@ -48,21 +53,50 @@ test('owner submits a brief and watches the CEO and Business Analyst complete it
   await submitProject(page, { name: 'Spring launch', brief: 'Plan a spring launch for our booking app.\nKeep it small.' });
 
   await expect(page.getByText('Project created. The CEO agent will pick it up shortly.')).toBeVisible();
-  await expect(page.getByText(/^Updates automatically every 3 seconds\. Last checked \d\d:\d\d:\d\d UTC\.$/)).toBeVisible();
+  await expect(page.getByText('Updates appear here as they happen.')).toBeVisible();
   await expect(page.getByRole('region', { name: 'Project brief' })).toHaveText('Plan a spring launch for our booking app.\nKeep it small.');
   await expectAccessible(page);
 
+  // Plan approval is on by default: the CEO's delegations wait for a decision (REQ-10).
+  const banner = page.getByRole('note').filter({ hasText: 'Plan waiting for approval' });
+  await expect(banner).toBeVisible({ timeout: 30_000 });
+  await expect(banner).toContainText('The CEO’s plan delegates 3 tasks. They don’t run until an owner or admin approves the plan.');
+  await expect(page.getByRole('article', { name: 'Specify requirements' })).toContainText('Waiting for the plan to be approved.');
+  await expect(mainNav(page).getByRole('link', { name: 'Approvals, 1 pending' })).toBeVisible();
+  await expectAccessible(page);
+  await banner.getByRole('link', { name: 'Review the plan' }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Approvals' })).toBeVisible();
+  const card = page.getByRole('article', { name: 'Plan for “Spring launch”' });
+  await expect(card.getByRole('region', { name: 'CEO’s summary for Spring launch' })).toBeVisible();
+  await expect(card).toContainText('3 tasks will run when the plan is approved.');
+  await expectAccessible(page);
+  await card.getByRole('button', { name: 'Approve plan for “Spring launch”' }).click();
+  await expect(page.getByRole('heading', { name: 'Waiting for a decision' })).toBeFocused();
+  await expect(page.getByText('No plans are waiting for a decision.', { exact: false })).toBeVisible();
+  await expect(page.getByRole('article', { name: /Spring launch/ })).toContainText('Approved by Olive Owner');
+  await expect(mainNav(page).getByRole('link', { name: 'Approvals', exact: true })).toBeVisible();
+
+  await page.getByRole('link', { name: 'Spring launch' }).first().click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Spring launch' })).toBeVisible();
+  await approveTechnicalPlan(page, 'Spring launch');
   await waitForProjectToFinish(page);
-  const live = page.locator('[role="status"][aria-live="polite"][aria-atomic="true"]');
+  const live = liveRegion(page);
   await expect(live).toContainText('Project completed.');
-  await expect(page.getByRole('note').filter({ hasText: 'Completed. 1 delegated task is waiting for roles that run in Phase 3' })).toBeVisible();
+  const outcome = page.getByRole('note').filter({
+    hasText: 'Completed. 2 pull requests merged into main. 3 tasks are waiting for roles that run in Phase 5; they’re listed below as blocked.',
+  });
+  await expect(outcome.getByRole('link', { name: 'Open the repository' })).toBeVisible();
+  await expect(outcome).toBeVisible();
+  await expect(outcome.getByRole('link', { name: 'View this project’s artifacts' })).toBeVisible();
 
   const totals = page.getByRole('region', { name: 'Cost and usage' });
-  await expect(totals).toContainText('$0.013200');
+  await expect(totals).toContainText(ENGINEERING_CHAIN_COST);
   await expect(totals).toContainText('Test transport');
 
   const ceoTask = page.getByRole('article', { name: 'Spring launch' });
   await expect(ceoTask).toContainText('Succeeded');
+  // Outputs load on demand (REQ-21).
+  await ceoTask.getByRole('button', { name: 'Output' }).click();
   await expect(ceoTask.getByRole('heading', { level: 4, name: 'Plan' })).toBeVisible();
   await expect(ceoTask).toContainText('Cost $0.004200');
   await ceoTask.getByText('Runs (1)').click();
@@ -71,19 +105,23 @@ test('owner submits a brief and watches the CEO and Business Analyst complete it
   const baTask = page.getByRole('article', { name: 'Specify requirements' });
   await expect(baTask).toContainText('Succeeded');
   await expect(baTask).toContainText('Cost $0.009000');
+  await baTask.getByRole('button', { name: 'Output' }).click();
   await expect(baTask.getByRole('heading', { level: 4, name: 'Summary' })).toBeVisible();
   await baTask.getByText('Functional requirements (2)').click();
   await expect(baTask).toContainText('The system stores each submitted brief.');
 
-  const pmTask = page.getByRole('article', { name: 'Plan the backlog' });
-  await expect(pmTask).toContainText('Blocked');
-  await expect(pmTask.getByRole('note')).toContainText('Product Manager agents don’t run yet.');
+  const auditTask = page.getByRole('article', { name: 'Audit the release' });
+  await expect(auditTask).toContainText('Blocked');
+  await expect(auditTask.getByRole('note')).toContainText('Security Engineer agents don’t run yet.');
+  await expect(auditTask.getByRole('note')).toContainText('Security Engineer tasks start in Phase 5.');
 
   // The dependency link moves focus to the task it names.
+  const pmTask = page.getByRole('article', { name: 'Plan the backlog' });
+  await expect(pmTask).toContainText('Succeeded');
   await pmTask.getByRole('link', { name: '“Specify requirements”' }).click();
   await expect(baTask).toBeFocused();
 
-  // Polling has stopped: no further refreshes of a finished project.
+  // Live updates, not polling: an idle project page makes no refresh requests while the stream is healthy.
   let refreshes = 0;
   page.on('request', (request) => {
     if (request.headers().rsc === '1' && new URL(request.url()).pathname.startsWith('/projects/')) refreshes += 1;
@@ -98,7 +136,7 @@ test('owner submits a brief and watches the CEO and Business Analyst complete it
   await page.goto('/projects');
   const row = page.getByRole('row', { name: /Spring launch/ });
   await expect(row).toContainText('Completed');
-  await expect(row).toContainText('$0.013200');
+  await expect(row).toContainText(ENGINEERING_CHAIN_COST);
   await expectAccessible(page);
   await page.goto('/projects/new');
   await expectAccessible(page);

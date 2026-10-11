@@ -41,6 +41,30 @@ function changedFields(metadata: Record<string, unknown>): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
 }
 
+function record(metadata: Record<string, unknown>, key: string): Record<string, unknown> {
+  const value = metadata[key];
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+const limitText = (value: unknown) => (typeof value === 'string' ? `$${value}` : 'no limit');
+
+/** "…: daily cost limit $10.00 → $20.00, turned plan approval off" from viewer-visible before and after values. */
+function settingsChanges(metadata: Record<string, unknown>): string {
+  const fields = changedFields(metadata);
+  const from = record(metadata, 'from');
+  const to = record(metadata, 'to');
+  const parts: string[] = [];
+  if (fields.includes('dailyCostLimitUsd') && 'dailyCostLimitUsd' in to) {
+    parts.push(`daily cost limit ${limitText(from.dailyCostLimitUsd)} → ${limitText(to.dailyCostLimitUsd)}`);
+  }
+  if (fields.includes('requirePlanApproval') && typeof to.requirePlanApproval === 'boolean') {
+    parts.push(`turned plan approval ${to.requirePlanApproval ? 'on' : 'off'}`);
+  }
+  return parts.length > 0 ? `: ${parts.join(', ')}` : '';
+}
+
+const projectTarget = (name: string | undefined) => (name ? `project “${name}”` : 'a project');
+
 export function describeAuditEntry(entry: AuditLogEntry): string {
   const actor = entry.actor?.name ?? 'System';
   const m = entry.metadata;
@@ -76,6 +100,32 @@ export function describeAuditEntry(entry: AuditLogEntry): string {
       return `${actor} suspended agent${quoted(text(m, 'name'))}: ${suspensionReason(text(m, 'reason'))}`;
     case AUDIT_ACTIONS.PROJECT_CREATED:
       return `${actor} created project${quoted(text(m, 'name'))}`;
+    case AUDIT_ACTIONS.PROJECT_PAUSED:
+      if (!entry.actor && text(m, 'reason') === 'org_daily_limit') {
+        return `System paused ${projectTarget(text(m, 'name'))}: organization daily cost limit reached`;
+      }
+      return `${actor} paused ${projectTarget(text(m, 'name'))}`;
+    case AUDIT_ACTIONS.PROJECT_RESUMED:
+      return `${actor} resumed ${projectTarget(text(m, 'name'))}`;
+    case AUDIT_ACTIONS.PROJECT_CANCELLED:
+      return `${actor} cancelled ${projectTarget(text(m, 'name'))}`;
+    case AUDIT_ACTIONS.TASK_RETRIED: {
+      const title = text(m, 'taskTitle');
+      const project = text(m, 'projectName');
+      if (!title) return `${actor} retried a task`;
+      return project ? `${actor} retried task “${title}” in project “${project}”` : `${actor} retried task “${title}”`;
+    }
+    case AUDIT_ACTIONS.APPROVAL_APPROVED: {
+      const project = text(m, 'projectName');
+      return project ? `${actor} approved the plan for “${project}”` : `${actor} approved a plan`;
+    }
+    case AUDIT_ACTIONS.APPROVAL_REJECTED: {
+      // The rejection reason is never shown here (it is not on the viewer allowlist either).
+      const project = text(m, 'projectName');
+      return project ? `${actor} rejected the plan for “${project}”` : `${actor} rejected a plan`;
+    }
+    case AUDIT_ACTIONS.ORGANIZATION_SETTINGS_UPDATED:
+      return `${actor} changed the organization’s limits${settingsChanges(m)}`;
     case AUDIT_ACTIONS.INVITATION_CREATED:
       return `${actor} invited ${text(m, 'email') ?? 'someone'} as ${roleLabel(text(m, 'role'))}`;
     case AUDIT_ACTIONS.INVITATION_REVOKED:

@@ -1,0 +1,16 @@
+{
+  "name": "@aico/test-support",
+  "private": true,
+  "type": "module",
+  "exports": { "./temp-root": "./src/temp-root.ts", "./no-concurrent-pg-queries": "./src/no-concurrent-pg-queries.ts" },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "eslint .",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@aico/config": "workspace:*",
+    "@types/node": "24.19.1",
+    "vitest": "5.0.3"
+  }
+}

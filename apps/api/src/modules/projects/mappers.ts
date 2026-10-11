@@ -1,5 +1,20 @@
 import { Prisma } from '@aico/database';
-import type { ProjectAgentRef, ProjectDetail, ProjectRun, ProjectSummary, ProjectTask } from '@aico/shared';
+import {
+  type ApprovalKind,
+  type EngineeringRunFields,
+  type GuardrailReasonCode,
+  GUARDRAIL_REASON_CODES,
+  type PendingApproval,
+  type ProjectAgentRef,
+  type ProjectDetail,
+  type ProjectRun,
+  type ProjectSummary,
+  type ProjectTask,
+  type RunFailureDetail,
+  type StorageFailure,
+  type TaskPullRequest,
+  type TaskPullRequestRef,
+} from '@aico/shared';
 
 export const ZERO_USD = '0.000000';
 
@@ -8,7 +23,7 @@ export function formatUsd(value: Prisma.Decimal | null | undefined): string {
   return (value ?? new Prisma.Decimal(0)).toFixed(6);
 }
 
-const agentRefSelect = {
+export const agentRefSelect = {
   id: true,
   name: true,
   role: true,
@@ -18,18 +33,56 @@ const agentRefSelect = {
 } as const;
 type AgentRefRow = Prisma.AgentGetPayload<{ select: typeof agentRefSelect }>;
 
-export const projectInclude = { createdBy: { select: { id: true, name: true } } } as const;
+const userRef = { select: { id: true, name: true } } as const;
+export const projectInclude = { createdBy: userRef, pausedBy: userRef, cancelledBy: userRef } as const;
+/** Outputs are never loaded for the detail (REQ-21): they are served by GET /projects/:id/tasks/:taskId/output. */
+export const taskOmit = { output: true, artifactInputIds: true } as const;
 export const taskInclude = {
   assignee: { select: agentRefSelect },
   dependencies: { select: { dependsOnTaskId: true }, orderBy: { dependsOnTaskId: 'asc' } },
+  artifacts: { select: { id: true, kind: true, version: true, title: true }, orderBy: { version: 'asc' } },
 } as const;
+
+/** Which storage failure a `storage_error` run had: an unreadable input is final, a failed write is retried. */
+export function storageFailureOf(row: { failureCategory: string | null; retryable: boolean | null }): StorageFailure {
+  if (row.failureCategory !== 'storage_error') return null;
+  return row.retryable ? 'write_failed' : 'input_integrity';
+}
 export const runInclude = {
   agent: { select: agentRefSelect },
   agentConfigVersion: { select: { version: true } },
 } as const;
 
+/** Phase 4 run fields (UX §9): the failure detail, the final guardrail reasons (codes and paths only) and the deadline. */
+export function engineeringRunFields(row: {
+  failureDetail: string | null;
+  guardrailReasons: Prisma.JsonValue;
+  runTimeoutSeconds: number | null;
+  failedStep: EngineeringRunFields['failedStep'];
+}): EngineeringRunFields {
+  const reasons = Array.isArray(row.guardrailReasons) ? row.guardrailReasons : [];
+  return {
+    failureDetail: row.failureDetail as RunFailureDetail | null,
+    guardrailReasons: reasons.flatMap((reason) => {
+      if (typeof reason !== 'object' || reason === null || Array.isArray(reason)) return [];
+      const code = (reason as { code?: unknown }).code;
+      const path = (reason as { path?: unknown }).path;
+      if (typeof code !== 'string' || !(GUARDRAIL_REASON_CODES as readonly string[]).includes(code)) return [];
+      return [{ code: code as GuardrailReasonCode, ...(typeof path === 'string' ? { path: path.slice(0, 500) } : {}) }];
+    }),
+    runTimeoutSeconds: row.runTimeoutSeconds,
+    failedStep: row.failedStep,
+  };
+}
+
+/** Engineering state of each task (Phase 4): its pull requests and the approval it waits for. */
+export interface TaskEngineering {
+  pullRequests: Map<string, { latest: TaskPullRequest; earlier: TaskPullRequestRef[] }>;
+  approvalKinds: Map<string, ApprovalKind>;
+}
+
 type ProjectRow = Prisma.ProjectGetPayload<{ include: typeof projectInclude }>;
-type TaskRow = Prisma.TaskGetPayload<{ include: typeof taskInclude }>;
+type TaskRow = Prisma.TaskGetPayload<{ include: typeof taskInclude; omit: typeof taskOmit }>;
 type RunRow = Prisma.AgentRunGetPayload<{ include: typeof runInclude }>;
 
 export interface RunUsage {
@@ -48,7 +101,7 @@ export const EMPTY_USAGE: RunUsage = {
   costUsd: new Prisma.Decimal(0),
 };
 
-function toAgentRef(row: AgentRefRow): ProjectAgentRef {
+export function toAgentRef(row: AgentRefRow): ProjectAgentRef {
   return {
     id: row.id,
     name: row.name,
@@ -59,7 +112,10 @@ function toAgentRef(row: AgentRefRow): ProjectAgentRef {
   };
 }
 
-export function toProjectSummary(row: ProjectRow | Omit<ProjectRow, 'createdBy'>, totalCostUsd: string): ProjectSummary {
+export function toProjectSummary(
+  row: Pick<ProjectRow, 'id' | 'name' | 'status' | 'createdAt' | 'updatedAt'>,
+  totalCostUsd: string,
+): ProjectSummary {
   return {
     id: row.id,
     name: row.name,
@@ -70,7 +126,8 @@ export function toProjectSummary(row: ProjectRow | Omit<ProjectRow, 'createdBy'>
   };
 }
 
-function toTask(row: TaskRow): ProjectTask {
+function toTask(row: TaskRow, engineering: TaskEngineering): ProjectTask {
+  const prs = engineering.pullRequests.get(row.id);
   return {
     id: row.id,
     parentTaskId: row.parentTaskId,
@@ -85,8 +142,14 @@ function toTask(row: TaskRow): ProjectTask {
     status: row.status,
     blockedReason: row.blockedReason,
     outputSchemaId: row.outputSchemaId as ProjectTask['outputSchemaId'],
-    // Only an accepted (validated) result is ever exposed.
-    output: row.status === 'succeeded' ? (row.output ?? null) : null,
+    // A succeeded task always carries its accepted (validated) output; nothing else ever exposes one.
+    hasOutput: row.status === 'succeeded' && row.outputSchemaId !== null,
+    artifacts: row.artifacts,
+    traceIds: row.traceIds,
+    estimate: row.estimate as ProjectTask['estimate'],
+    latestPullRequest: prs?.latest ?? null,
+    earlierPullRequests: prs?.earlier ?? [],
+    approvalKind: row.status === 'awaiting_approval' ? (engineering.approvalKinds.get(row.id) ?? null) : null,
     attempts: row.attempts,
     maxAttempts: row.maxAttempts,
     createdAt: row.createdAt.toISOString(),
@@ -115,8 +178,11 @@ function toRun(row: RunRow, usage: RunUsage): ProjectRun {
     costUsd: formatUsd(usage.costUsd),
     failureCategory: row.failureCategory,
     failureMessage: row.failureMessage,
+    storageFailure: storageFailureOf(row),
     retryable: row.retryable,
+    costUnknown: row.costUnknown,
     createdAt: row.createdAt.toISOString(),
+    ...engineeringRunFields(row),
   };
 }
 
@@ -132,6 +198,9 @@ export function toProjectDetail(
   tasks: TaskRow[],
   runs: RunRow[],
   usageByRun: Map<string, RunUsage>,
+  pendingApproval: PendingApproval | null,
+  engineering: TaskEngineering,
+  repository: ProjectDetail['repository'],
 ): ProjectDetail {
   const totals = { ...EMPTY_USAGE };
   const mappedRuns = runs.map((run) => {
@@ -149,7 +218,16 @@ export function toProjectDetail(
     brief: project.brief,
     createdBy: project.createdBy,
     completedAt: project.completedAt?.toISOString() ?? null,
-    tasks: orderTasks(tasks).map(toTask),
+    pausedAt: project.pausedAt?.toISOString() ?? null,
+    pausedBy: project.pausedBy,
+    pausedReason: project.pausedReason,
+    cancelledAt: project.cancelledAt?.toISOString() ?? null,
+    cancelledBy: project.cancelledBy,
+    pendingApprovalId: pendingApproval?.id ?? null,
+    pendingApproval,
+    repositoryId: repository?.id ?? null,
+    repository,
+    tasks: orderTasks(tasks).map((task) => toTask(task, engineering)),
     runs: mappedRuns,
     totals: {
       runCount: runs.length,
