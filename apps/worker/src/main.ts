@@ -3,9 +3,11 @@ import { hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createPrismaClient } from '@aico/database';
 import { createLogger } from '@aico/observability';
-import { DeploymentLane, HealthMonitor, Orchestrator, reconcileEnvironments } from '@aico/orchestration';
+import { parseCredentialKey } from '@aico/git-provider';
+import { DeploymentLane, HealthMonitor, Orchestrator, reconcileEnvironments, RepositoryLane } from '@aico/orchestration';
 import { prepareDelivery } from './delivery.ts';
 import { engineeringDirectories, prepareEngineering, sandboxCapacityWarning, startLeftoverSweep, sweepContainers, sweepWorkspaces } from './engineering.ts';
+import { assertWorkerCredentialKey } from './git-registry.ts';
 import { defaultOrganizationRunCap, type WorkerEnv, loadWorkerEnv, maxEnvironmentsPerOrganization, workerPoolSize } from './env.ts';
 import { type HealthServer, startHealthServer } from './health.ts';
 import { createWorkerArtifactStore } from './store.ts';
@@ -35,16 +37,26 @@ try {
 
 const logger = createLogger({ name: 'worker', level: env.LOG_LEVEL });
 
-// Phase 4 (REQ-13): git provider, sandbox (podman present, image pinned by digest) and directories, or refuse to start.
-let engineering: Awaited<ReturnType<typeof prepareEngineering>>;
+const prisma = createPrismaClient(env.DATABASE_URL, { poolSize: workerPoolSize(env) });
+
+// ADR 0018 (REQ-9): in production, no start without the credentials key while organizations have GitHub connections.
 try {
-  engineering = await prepareEngineering(env);
+  await assertWorkerCredentialKey(env, parseCredentialKey(env.GIT_CREDENTIALS_KEY, env.GIT_CREDENTIALS_KEY_VERSION), () => prisma.gitHubConnection.count());
 } catch (error) {
-  process.stderr.write(`Engineering runs unavailable: ${error instanceof Error ? error.message : String(error)}\n`);
+  process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+  await prisma.$disconnect().catch(() => undefined);
   process.exit(1);
 }
 
-const prisma = createPrismaClient(env.DATABASE_URL, { poolSize: workerPoolSize(env) });
+// Phase 4 (REQ-13): git providers, sandbox (podman present, image pinned by digest) and directories, or refuse to start.
+let engineering: Awaited<ReturnType<typeof prepareEngineering>>;
+try {
+  engineering = await prepareEngineering(env, { prisma, logger });
+} catch (error) {
+  process.stderr.write(`Engineering runs unavailable: ${error instanceof Error ? error.message : String(error)}\n`);
+  await prisma.$disconnect().catch(() => undefined);
+  process.exit(1);
+}
 
 // Phase 6 (REQ-34, REQ-39): the deployment runner, the platform scripts and the environments directory.
 let delivery: Awaited<ReturnType<typeof prepareDelivery>>;
@@ -91,6 +103,15 @@ const lane = new DeploymentLane({
   maxRunningEnvironments: env.WORKER_MAX_RUNNING_ENVIRONMENTS,
   maxEnvironmentsPerOrganization: maxEnvironmentsPerOrganization(env),
 });
+// ADR 0018 (C-3): the repository lane (link and retarget jobs), its own queue, claim and reaper.
+const repositoryLane = new RepositoryLane({
+  prisma,
+  gitProviders: engineering.registry,
+  logger,
+  queue: env.WORKER_REPOSITORY_QUEUE,
+  workerId,
+  pollIntervalMs: env.WORKER_POLL_INTERVAL_MS,
+});
 const monitor = new HealthMonitor({ prisma, operations: delivery.operations, logger, intervalMs: env.WORKER_ENV_HEALTH_INTERVAL_MS, store: artifactStore });
 let health: HealthServer | undefined;
 let leftoverSweep: ReturnType<typeof startLeftoverSweep> | undefined;
@@ -107,7 +128,7 @@ async function shutdown(signal: string): Promise<void> {
     await leftoverSweep?.stop();
     await monitor.stop();
     // An operation in flight finishes (REQ-85): the lane stops claiming and waits for it.
-    await Promise.all([worker.stop(), lane.stop()]);
+    await Promise.all([worker.stop(), lane.stop(), repositoryLane.stop()]);
     if (env.WORKER_SANDBOX_DRIVER === 'podman') await sweepContainers(prisma, engineering.instanceId).catch(() => undefined);
     await health?.close();
   } catch (error) {
@@ -132,6 +153,7 @@ try {
   if (env.WORKER_DEPLOY_DRIVER === 'podman') await reconcileEnvironments({ prisma, operations: delivery.operations, logger, deployQueue: env.WORKER_DEPLOY_QUEUE });
   worker.start();
   lane.start();
+  repositoryLane.start();
   monitor.start();
   // While running (QA-1): leftovers of runs reaped after their worker stopped, every 10 minutes.
   leftoverSweep = startLeftoverSweep({
@@ -155,7 +177,11 @@ try {
       healthPort: health?.port ?? null,
       sandbox: env.WORKER_SANDBOX_DRIVER,
       sandboxImage: engineering.sandboxImage,
-      gitProvider: env.WORKER_GIT_PROVIDER,
+      // ADR 0018 (C-24): providers are per organization; the env GitHub configuration is a deprecated fallback.
+      gitProvider: 'per-organization',
+      githubEnvFallback: env.WORKER_GIT_PROVIDER === 'github',
+      credentialsKey: env.GIT_CREDENTIALS_KEY !== undefined,
+      repositoryQueue: env.WORKER_REPOSITORY_QUEUE,
       deployDriver: env.WORKER_DEPLOY_DRIVER,
       deployQueue: env.WORKER_DEPLOY_QUEUE,
       deployConcurrency: env.WORKER_DEPLOY_CONCURRENCY,

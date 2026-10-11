@@ -3,8 +3,17 @@ import { z } from 'zod';
 import { ARTIFACT_STORE_DRIVERS } from '@aico/artifact-store';
 import { parseFakeScenarios } from '@aico/agent-runtime';
 import { parsePortRange, PLATFORM_PORTS, portRangeProblem } from '@aico/execution-sandbox';
-import { DEFAULT_DEPLOY_CONCURRENCY } from '@aico/orchestration';
-import { DEFAULT_DAILY_LIMIT_USD, DEFAULT_RUN_BUDGET_USD, defaultEnvironmentsPerOrganization, DEPLOYMENTS_QUEUE, MODEL_TRANSPORTS, ORCHESTRATION_QUEUE } from '@aico/shared';
+import { isCredentialKeyText, resolveGitHubApiUrl } from '@aico/git-provider';
+import { DEFAULT_DEPLOY_CONCURRENCY, DEFAULT_REPOSITORY_CONCURRENCY } from '@aico/orchestration';
+import {
+  DEFAULT_DAILY_LIMIT_USD,
+  DEFAULT_RUN_BUDGET_USD,
+  defaultEnvironmentsPerOrganization,
+  DEPLOYMENTS_QUEUE,
+  MODEL_TRANSPORTS,
+  ORCHESTRATION_QUEUE,
+  REPOSITORIES_QUEUE,
+} from '@aico/shared';
 
 const int = (min: number, max: number) => z.coerce.number().int().min(min).max(max);
 const queueName = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/, 'Lowercase letters, digits, - and _ (at most 64)');
@@ -82,8 +91,23 @@ export const workerEnvSchema = z
     WORKER_NPM_CACHE_DIR: absolutePath.optional(),
     /** Simulated duration of each fake sandbox step (e2e). */
     WORKER_FAKE_SANDBOX_DELAY_MS: int(0, 600_000).default(0),
-    /** `local` (bare repositories on this host; default) or `github` (needs GITHUB_TOKEN and GITHUB_OWNER). */
+    /**
+     * ADR 0018: providers are per organization (its GitHub connection, else this setting, else local). `github` here is
+     * the deprecated process-wide fallback for organizations without a connection (needs GITHUB_TOKEN and GITHUB_OWNER).
+     */
     WORKER_GIT_PROVIDER: z.enum(['local', 'github']).default('local'),
+    /** ADR 0018: base64 of 32 bytes; decrypts organizations' GitHub tokens. Must match the API's. Required in production when a connection exists. */
+    GIT_CREDENTIALS_KEY: z
+      .string()
+      .trim()
+      .refine((value) => isCredentialKeyText(value), 'Expected base64 of exactly 32 bytes')
+      .optional(),
+    /** The key's version stored with each encrypted token (rotation). Must match the API's. */
+    GIT_CREDENTIALS_KEY_VERSION: int(1, 1_000_000).default(1),
+    /** Test-only: a fake GitHub REST server for connection-based providers (refused unless NODE_ENV=test). */
+    GITHUB_API_URL: z.string().optional(),
+    /** ADR 0018 (C-3): the repository lane's queue (link and retarget jobs). Must match the API's; tests use a private one. */
+    WORKER_REPOSITORY_QUEUE: queueName.default(REPOSITORIES_QUEUE),
     /** Fine-grained token for the github provider: read by the worker only, never logged, never given to agents. */
     GITHUB_TOKEN: z.string().min(1).optional(),
     /** User or organization that owns the project repositories (github provider). */
@@ -185,6 +209,13 @@ export const workerEnvSchema = z
       if (!env.GITHUB_TOKEN) ctx.addIssue({ code: 'custom', path: ['GITHUB_TOKEN'], message: 'Required when WORKER_GIT_PROVIDER=github' });
       if (!env.GITHUB_OWNER) ctx.addIssue({ code: 'custom', path: ['GITHUB_OWNER'], message: 'Required when WORKER_GIT_PROVIDER=github' });
     }
+    if (env.GITHUB_API_URL !== undefined && env.GITHUB_API_URL !== '') {
+      try {
+        resolveGitHubApiUrl(env);
+      } catch (error) {
+        ctx.addIssue({ code: 'custom', path: ['GITHUB_API_URL'], message: error instanceof Error ? error.message : 'invalid' });
+      }
+    }
     if (env.WORKER_FAKE_SCENARIOS !== '') {
       if (env.WORKER_MODEL_TRANSPORT !== 'fake' || env.NODE_ENV === 'production') {
         ctx.addIssue({ code: 'custom', path: ['WORKER_FAKE_SCENARIOS'], message: 'is a test knob of the fake transport and is refused otherwise and in production' });
@@ -263,7 +294,8 @@ export function envPortRange(env: Pick<WorkerEnv, 'WORKER_ENV_PORT_RANGE'>): { f
  * reapers, heartbeats and the health monitor (Phase 6: concurrency + deploy concurrency + 4).
  */
 export function workerPoolSize(env: Pick<WorkerEnv, 'WORKER_CONCURRENCY'> & Partial<Pick<WorkerEnv, 'WORKER_DEPLOY_CONCURRENCY'>>): number {
-  return env.WORKER_CONCURRENCY + (env.WORKER_DEPLOY_CONCURRENCY ?? DEFAULT_DEPLOY_CONCURRENCY) + 4;
+  // ADR 0018: plus the repository lane's operations.
+  return env.WORKER_CONCURRENCY + (env.WORKER_DEPLOY_CONCURRENCY ?? DEFAULT_DEPLOY_CONCURRENCY) + DEFAULT_REPOSITORY_CONCURRENCY + 4;
 }
 
 /**

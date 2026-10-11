@@ -8,7 +8,7 @@ import { LocalGitProvider } from '@aico/git-provider';
 import { createPrismaClient } from '@aico/database';
 import { TEST_DATABASE_URL } from '@aico/database/testing';
 import { createLogger } from '@aico/observability';
-import { cancelProject, Orchestrator } from '@aico/orchestration';
+import { cancelProject, Orchestrator, StaticGitProviderResolver } from '@aico/orchestration';
 import { createAgent, createCompany, createProject, testArtifactStore, uniqueQueue } from '@aico/orchestration/testing';
 import { startHealthServer } from './health.ts';
 import { Worker } from './worker.ts';
@@ -45,7 +45,7 @@ describe('worker end to end (fake transport)', () => {
       logger,
       queue: uniqueQueue('worker'),
       workerId: 'test-worker',
-      engineering: { gitProvider: new LocalGitProvider({ reposDir: path.join(scratch, 'repos') }), sandbox: new FakeSandboxRunner(), workspaceRoot, mergePollMs: 20 },
+      engineering: { gitProviders: new StaticGitProviderResolver(new LocalGitProvider({ reposDir: path.join(scratch, 'repos') })), sandbox: new FakeSandboxRunner(), workspaceRoot, mergePollMs: 20 },
     });
     const w = new Worker({ orchestrator, concurrency: 2, pollIntervalMs: 50, logger });
     const company = await createCompany(prisma);

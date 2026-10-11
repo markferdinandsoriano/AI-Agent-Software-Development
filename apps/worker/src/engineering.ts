@@ -16,9 +16,10 @@ import {
   type SandboxRunner,
   sweepManagedContainers,
 } from '@aico/execution-sandbox';
-import { type GitProvider, GitHubGitProvider, LocalGitProvider, removeWorkspace } from '@aico/git-provider';
+import { type GitProvider, GitHubGitProvider, LocalGitProvider, parseCredentialKey, removeWorkspace, resolveGitHubApiUrl } from '@aico/git-provider';
 import type { EngineeringOptions } from '@aico/orchestration';
 import type { WorkerEnv } from './env.ts';
+import { WorkerGitProviderRegistry } from './git-registry.ts';
 
 /** The repository root (src/ in development, dist/ when bundled: both two levels below apps/worker). */
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
@@ -39,6 +40,7 @@ export function engineeringDirectories(env: Pick<WorkerEnv, 'WORKER_GIT_REPOS_DI
   };
 }
 
+/** The deprecated process-wide provider (WORKER_GIT_PROVIDER): the env GitHub fallback, else local. */
 export function createGitProvider(env: WorkerEnv, dirs: { reposDir: string; templateDir: string }): GitProvider {
   if (env.WORKER_GIT_PROVIDER === 'github') {
     // Env validation guarantees both; the token stays in the provider's private field.
@@ -75,17 +77,43 @@ export function sandboxCapacityWarning(
   );
 }
 
+/** ADR 0018: the per-organization provider registry (connections, the deprecated env fallback, local). */
+export function createGitProviderRegistry(
+  env: WorkerEnv,
+  input: { prisma: PrismaClient; logger: { warn: (data: Record<string, unknown>, message: string) => void }; fetch?: ConstructorParameters<typeof WorkerGitProviderRegistry>[0]['fetch'] },
+): WorkerGitProviderRegistry {
+  const dirs = engineeringDirectories(env);
+  return new WorkerGitProviderRegistry({
+    prisma: input.prisma,
+    credentialKey: parseCredentialKey(env.GIT_CREDENTIALS_KEY, env.GIT_CREDENTIALS_KEY_VERSION),
+    reposDir: dirs.reposDir,
+    templateDir: dirs.templateDir,
+    apiUrl: resolveGitHubApiUrl(env),
+    testMode: env.NODE_ENV === 'test',
+    fakeGitHub: env.NODE_ENV === 'test' && Boolean(env.GITHUB_API_URL),
+    privateRepositories: !env.WORKER_GITHUB_PUBLIC_REPOSITORIES,
+    envGitHub: env.WORKER_GIT_PROVIDER === 'github' && env.GITHUB_TOKEN && env.GITHUB_OWNER ? { token: env.GITHUB_TOKEN, owner: env.GITHUB_OWNER } : null,
+    logger: input.logger,
+    ...(input.fetch ? { fetch: input.fetch } : {}),
+  });
+}
+
 /**
- * Worker start (REQ-13): the git provider, the sandbox (podman checked, its image pinned by digest) and the
+ * Worker start (REQ-13): the git providers, the sandbox (podman checked, its image pinned by digest) and the
  * directories. Throws with a clear message when anything is unavailable, so the worker never starts half-configured.
  */
-export async function prepareEngineering(env: WorkerEnv): Promise<{ options: EngineeringOptions; sandboxImage: string | null; instanceId: string }> {
+export async function prepareEngineering(
+  env: WorkerEnv,
+  input: { prisma: PrismaClient; logger: { warn: (data: Record<string, unknown>, message: string) => void } },
+): Promise<{ options: EngineeringOptions; sandboxImage: string | null; instanceId: string; registry: WorkerGitProviderRegistry }> {
   const dirs = engineeringDirectories(env);
   if (!existsSync(path.join(dirs.templateDir, 'package-lock.json'))) {
     throw new Error(`The project template is missing (${dirs.templateDir}).`);
   }
   await mkdir(dirs.workspaceRoot, { recursive: true, mode: 0o700 });
-  if (env.WORKER_GIT_PROVIDER === 'local') await mkdir(dirs.reposDir, { recursive: true, mode: 0o700 });
+  // C-24: any organization without a connection uses the local provider, whatever WORKER_GIT_PROVIDER says.
+  await mkdir(dirs.reposDir, { recursive: true, mode: 0o700 });
+  const registry = createGitProviderRegistry(env, input);
   let sandbox: SandboxRunner;
   let sandboxImage: string | null = null;
   const instanceId = workerInstanceId(env);
@@ -106,9 +134,10 @@ export async function prepareEngineering(env: WorkerEnv): Promise<{ options: Eng
   return {
     sandboxImage,
     instanceId,
+    registry,
     options: {
       maxWorkspaceBytes: env.WORKER_SANDBOX_MAX_WORKSPACE_BYTES,
-      gitProvider: createGitProvider(env, dirs),
+      gitProviders: registry,
       sandbox: limitSandboxConcurrency(sandbox, env.WORKER_SANDBOX_CONCURRENCY),
       workspaceRoot: dirs.workspaceRoot,
       stepTimeoutMs: env.WORKER_SANDBOX_STEP_TIMEOUT_SECONDS * 1000,

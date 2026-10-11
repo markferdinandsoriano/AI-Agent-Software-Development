@@ -1,0 +1,195 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
+import { createPrismaClient } from '@aico/database';
+import { TEST_DATABASE_URL } from '@aico/database/testing';
+import { encryptSecret, GitHubGitProvider, LocalGitProvider, TEST_CREDENTIAL_KEY, tokenLast4 } from '@aico/git-provider';
+import { FakeGitHub } from '@aico/git-provider/testing';
+import { GitProviderResolutionError } from '@aico/orchestration';
+import { createCompany } from '@aico/orchestration/testing';
+import { loadWorkerEnv } from './env.ts';
+import { assertWorkerCredentialKey, WorkerGitProviderRegistry } from './git-registry.ts';
+
+/** ADR 0018 worker provider registry (REQ-25, REQ-26, REQ-37, AC-30–AC-32, AC-43) against the real test database. */
+
+const prisma = createPrismaClient(TEST_DATABASE_URL);
+const scratch = mkdtempSync(path.join(tmpdir(), 'aico-registry-'));
+afterAll(async () => {
+  await prisma.$disconnect();
+  rmSync(scratch, { recursive: true, force: true });
+});
+
+const TOKEN = 'github_pat_REGISTRY_TOKEN_NEVER_LOGGED_0123456789';
+const NEW_TOKEN = 'github_pat_REGISTRY_REPLACED_TOKEN_9876543210';
+
+function registry(github: FakeGitHub, extra: Partial<ConstructorParameters<typeof WorkerGitProviderRegistry>[0]> = {}) {
+  const warnings: string[] = [];
+  const instance = new WorkerGitProviderRegistry({
+    prisma,
+    credentialKey: TEST_CREDENTIAL_KEY,
+    reposDir: path.join(scratch, 'repos'),
+    templateDir: path.join(scratch, 'template'),
+    apiUrl: 'http://fake-github.test',
+    testMode: true,
+    fakeGitHub: true,
+    privateRepositories: true,
+    envGitHub: null,
+    logger: { warn: (_data, message) => warnings.push(message) },
+    fetch: github.fetch,
+    ...extra,
+  });
+  return { instance, warnings };
+}
+
+async function connect(organizationId: string, userId: string, token = TOKEN, ownerLogin = 'Octo') {
+  const secret = encryptSecret(token, TEST_CREDENTIAL_KEY, organizationId);
+  const data = {
+    ownerLogin,
+    ownerType: 'Organization' as const,
+    tokenCiphertext: secret.ciphertext,
+    tokenIv: secret.iv,
+    tokenTag: secret.tag,
+    keyVersion: secret.keyVersion,
+    tokenLast4: tokenLast4(token),
+    status: 'active' as const,
+    statusDetail: null,
+    verifiedAt: new Date(),
+    connectedById: userId,
+  };
+  return prisma.gitHubConnection.upsert({ where: { organizationId }, create: { organizationId, ...data }, update: data });
+}
+
+const company = () => createCompany(prisma);
+const repo = (organizationId: string, githubOwner: string | null) => ({ organizationId, provider: 'github' as const, githubOwner });
+
+describe('WorkerGitProviderRegistry (REQ-25)', () => {
+  it('builds a GitHub provider from the connection with the decrypted token, for its owner only (C-17)', async () => {
+    const c = await company();
+    await connect(c.organizationId, c.userId);
+    const github = new FakeGitHub().token('octo', TOKEN);
+    github.repository('Octo', 'app', { id: 42 });
+    const { instance } = registry(github);
+    const provider = await instance.forRepository(repo(c.organizationId, 'octo'));
+    expect(provider).toBeInstanceOf(GitHubGitProvider);
+    expect(provider.owner).toBe('Octo');
+    expect(await provider.resolveRepository({ githubRepositoryId: '42' })).toMatchObject({ name: 'app', owner: 'Octo' });
+    expect(github.calls.at(-1)?.authorization).toBe(`Bearer ${TOKEN}`);
+    expect(JSON.stringify(provider)).not.toContain(TOKEN);
+    // New repositories of a connected organization go under the connection's owner.
+    expect(await instance.forNewRepository(c.organizationId)).toBe(provider);
+    // Another owner (an env-created repository) is not served by this connection.
+    await expect(instance.forRepository(repo(c.organizationId, 'someone-else'))).rejects.toMatchObject({ detail: 'github_not_connected' });
+    expect(await instance.forRepository({ organizationId: c.organizationId, provider: 'local', githubOwner: null })).toBeInstanceOf(LocalGitProvider);
+  });
+
+  it('without a connection: github repositories fail github_not_connected (not retried), new ones are local; the env fallback warns once', async () => {
+    const c = await company();
+    const github = new FakeGitHub();
+    const plain = registry(github).instance;
+    const error = await plain.forRepository(repo(c.organizationId, 'octo')).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(GitProviderResolutionError);
+    expect(error).toMatchObject({ detail: 'github_not_connected' });
+    expect(await plain.forNewRepository(c.organizationId)).toBeInstanceOf(LocalGitProvider);
+    const withEnv = registry(github, { envGitHub: { token: 'github_pat_ENV_TOKEN_0123456789012345', owner: 'env-owner' } });
+    const env = await withEnv.instance.forRepository(repo(c.organizationId, 'ENV-OWNER'));
+    expect(env.owner).toBe('env-owner');
+    expect(await withEnv.instance.forNewRepository(c.organizationId)).toBe(env);
+    expect(withEnv.warnings.filter((w) => w.includes('deprecated'))).toHaveLength(1);
+    await expect(withEnv.instance.forRepository(repo(c.organizationId, 'other'))).rejects.toMatchObject({ detail: 'github_not_connected' });
+  });
+
+  it('caches per organization until the connection changes (AC-31)', async () => {
+    const c = await company();
+    await connect(c.organizationId, c.userId);
+    const github = new FakeGitHub().token('octo', TOKEN).token('octo', NEW_TOKEN);
+    github.repository('Octo', 'app', { id: 43 });
+    const { instance } = registry(github);
+    const first = await instance.forRepository(repo(c.organizationId, 'Octo'));
+    expect(await instance.forRepository(repo(c.organizationId, 'Octo'))).toBe(first);
+    await connect(c.organizationId, c.userId, NEW_TOKEN);
+    const second = await instance.forRepository(repo(c.organizationId, 'Octo'));
+    expect(second).not.toBe(first);
+    await second.resolveRepository({ githubRepositoryId: '43' });
+    expect(github.calls.at(-1)?.authorization).toBe(`Bearer ${NEW_TOKEN}`);
+    expect(instance.cachedOrganizations).toBeGreaterThanOrEqual(1);
+  });
+
+  it('never uses an invalid connection (zero GitHub calls); a tampered row becomes invalid/key_unavailable (AC-32, REQ-9)', async () => {
+    const c = await company();
+    const row = await connect(c.organizationId, c.userId);
+    const github = new FakeGitHub().token('octo', TOKEN);
+    await prisma.gitHubConnection.update({ where: { id: row.id }, data: { status: 'invalid', statusDetail: 'token_rejected' } });
+    await expect(registry(github).instance.forRepository(repo(c.organizationId, 'octo'))).rejects.toMatchObject({ detail: 'github_connection_invalid', statusDetail: 'token_rejected' });
+    expect(github.calls).toHaveLength(0);
+    // Tampered ciphertext (or another key version): invalid, key_unavailable, never a crash.
+    const tampered = new Uint8Array(row.tokenCiphertext);
+    tampered[0] = (tampered[0] ?? 0) ^ 0xff;
+    await prisma.gitHubConnection.update({ where: { id: row.id }, data: { status: 'active', statusDetail: null, tokenCiphertext: tampered } });
+    await expect(registry(github).instance.forRepository(repo(c.organizationId, 'octo'))).rejects.toMatchObject({ detail: 'github_connection_invalid', statusDetail: 'key_unavailable' });
+    expect(await prisma.gitHubConnection.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({ status: 'invalid', statusDetail: 'key_unavailable' });
+  });
+
+  it('a 401 marks the connection invalid/token_rejected (AC-32)', async () => {
+    const c = await company();
+    const row = await connect(c.organizationId, c.userId);
+    const github = new FakeGitHub().token('octo', TOKEN);
+    github.repository('Octo', 'app', { id: 44 });
+    const { instance } = registry(github);
+    const provider = await instance.forRepository(repo(c.organizationId, 'octo'));
+    github.revoke(TOKEN);
+    await expect(provider.resolveRepository({ githubRepositoryId: '44' })).rejects.toMatchObject({ reason: 'token_rejected' });
+    expect(await prisma.gitHubConnection.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({ status: 'invalid', statusDetail: 'token_rejected' });
+    await expect(instance.forRepository(repo(c.organizationId, 'octo'))).rejects.toMatchObject({ detail: 'github_connection_invalid' });
+  });
+
+  it('a 401 from a provider built from a replaced token never invalidates the new token (compare-and-set, edge case 5)', async () => {
+    const c = await company();
+    const row = await connect(c.organizationId, c.userId);
+    const github = new FakeGitHub().token('octo', TOKEN).token('octo', NEW_TOKEN);
+    github.repository('Octo', 'app', { id: 46 });
+    const { instance } = registry(github);
+    const old = await instance.forRepository(repo(c.organizationId, 'octo'));
+    await connect(c.organizationId, c.userId, NEW_TOKEN);
+    github.revoke(TOKEN);
+    await expect(old.resolveRepository({ githubRepositoryId: '46' })).rejects.toMatchObject({ reason: 'token_rejected' });
+    expect(await prisma.gitHubConnection.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({ status: 'active', statusDetail: null });
+    const fresh = await instance.forRepository(repo(c.organizationId, 'octo'));
+    expect(await fresh.resolveRepository({ githubRepositoryId: '46' })).toMatchObject({ name: 'app' });
+  });
+
+  it('a 403 naming a permission marks it invalid with the permission', async () => {
+    const c = await company();
+    const row = await connect(c.organizationId, c.userId);
+    const github = new FakeGitHub().token('octo', TOKEN);
+    github.repository('Octo', 'app', { id: 45 });
+    github.forbidden.set('/protection', 'administration');
+    const provider = await registry(github).instance.forRepository(repo(c.organizationId, 'octo'));
+    await expect(provider.protectBranch({ name: 'app', branch: 'aico/x' })).rejects.toMatchObject({ failure: 'branch_protection_unavailable' });
+    expect(await prisma.gitHubConnection.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({ status: 'invalid', statusDetail: 'permission_missing:administration' });
+  });
+
+  it('under NODE_ENV=test a connection needs a fake GitHub and never gets git transport (C-33, AC-43)', async () => {
+    const c = await company();
+    await connect(c.organizationId, c.userId);
+    const github = new FakeGitHub().token('octo', TOKEN);
+    await expect(registry(github, { fakeGitHub: false }).instance.forRepository(repo(c.organizationId, 'octo'))).rejects.toThrow(/GITHUB_API_URL/);
+    const provider = await registry(github).instance.forRepository(repo(c.organizationId, 'octo'));
+    expect(() => provider.remoteUrl('app')).toThrow(/Git transport is disabled/);
+    expect(() => provider.gitAuthEnv()).toThrow(/Git transport is disabled/);
+  });
+});
+
+describe('worker credentials configuration (REQ-9, REQ-10, AC-12, AC-13)', () => {
+  const base = { DATABASE_URL: 'postgresql://localhost/x' };
+  it('validates the key, honours GITHUB_API_URL under test only, and refuses production without a key while connections exist', async () => {
+    expect(loadWorkerEnv({ ...base, NODE_ENV: 'test' })).toMatchObject({ GIT_CREDENTIALS_KEY_VERSION: 1, WORKER_REPOSITORY_QUEUE: 'repositories' });
+    expect(() => loadWorkerEnv({ ...base, GIT_CREDENTIALS_KEY: 'not-base64-32' })).toThrow(/GIT_CREDENTIALS_KEY/);
+    expect(() => loadWorkerEnv({ ...base, NODE_ENV: 'production', GITHUB_API_URL: 'http://fake', WORKER_MODEL_TRANSPORT: 'claude-cli' })).toThrow(/GITHUB_API_URL/);
+    expect(loadWorkerEnv({ ...base, NODE_ENV: 'test', GITHUB_API_URL: 'http://127.0.0.1:9999' }).GITHUB_API_URL).toBe('http://127.0.0.1:9999');
+    await expect(assertWorkerCredentialKey({ NODE_ENV: 'production' }, null, async () => 1)).rejects.toThrow(/GIT_CREDENTIALS_KEY/);
+    await expect(assertWorkerCredentialKey({ NODE_ENV: 'production' }, null, async () => 0)).resolves.toBeUndefined();
+    await expect(assertWorkerCredentialKey({ NODE_ENV: 'production' }, TEST_CREDENTIAL_KEY, async () => 1)).resolves.toBeUndefined();
+    await expect(assertWorkerCredentialKey({ NODE_ENV: 'development' }, null, async () => 1)).resolves.toBeUndefined();
+  });
+});
