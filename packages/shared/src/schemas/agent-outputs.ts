@@ -1000,7 +1000,7 @@ export function findOutputAcceptanceIssues(schemaId: AgentOutputSchemaId, output
     case 'engineer.remediation': {
       const sent = context.remediationDefectIds;
       if (!sent) return ['(root): The defects this output must address were not supplied, so it cannot be checked.'];
-      return exactlyOnceIssues('addressed', (output as EngineerRemediationOutput).addressed.map((a) => a.defectId), sent, 'defect');
+      return exactlyOnceIssues('addressed', (output as EngineerRemediationOutput).addressed.map((a) => a.defectId), sent, 'defect', 'defects');
     }
     case 'qa.test_plan': {
       if (!context.referenceIds || !context.taskKeys) return [MISSING_REFERENCE_CONTEXT];
@@ -1060,14 +1060,18 @@ function releaseReviewReferenceIssues(
     const cases = new Set(ctx.testCaseIds);
     const seen = new Set<string>();
     qa.criteria.forEach((criterion, i) => {
-      if (!known.has(criterion.traceId)) issues.push(`criteria.${i}.traceId: Unknown id "${criterion.traceId}" (not among the requirement and story ids sent to you).`);
+      if (!known.has(criterion.traceId)) {
+        issues.push(`criteria.${i}.traceId: Unknown id "${criterion.traceId}" (not among the requirement and story ids sent to you; ${validIdsHint(ctx.traceIds)}).`);
+      }
       else if (seen.has(criterion.traceId)) issues.push(`criteria.${i}.traceId: "${criterion.traceId}" is listed more than once.`);
       seen.add(criterion.traceId);
       if (criterion.status === 'not_testable' && criterion.notes.trim() === '') issues.push(`criteria.${i}.notes: Explain why "${criterion.traceId}" is not testable.`);
       criterion.evidence.forEach((evidence, j) => {
         const where = `criteria.${i}.evidence.${j}.ref`;
-        if (evidence.kind === 'smoke_test' && !smoke.has(evidence.ref)) issues.push(`${where}: Unknown smoke test "${evidence.ref}" (not among the parsed smoke results).`);
-        if (evidence.kind === 'test_case' && !cases.has(evidence.ref)) issues.push(`${where}: Unknown test case "${evidence.ref}" (not in the test plan).`);
+        if (evidence.kind === 'smoke_test' && !smoke.has(evidence.ref)) {
+          issues.push(`${where}: Unknown smoke test "${evidence.ref}" (not among the parsed smoke results; ${validIdsHint(ctx.smokeTests)}).`);
+        }
+        if (evidence.kind === 'test_case' && !cases.has(evidence.ref)) issues.push(`${where}: Unknown test case "${evidence.ref}" (not in the test plan; ${validIdsHint(ctx.testCaseIds)}).`);
         if (evidence.kind === 'unit_test' && !(ctx.trackedFiles.has(evidence.ref) && isTestPath(evidence.ref))) {
           issues.push(`${where}: "${evidence.ref}" is not a tracked test file of the release commit.`);
         }
@@ -1076,17 +1080,28 @@ function releaseReviewReferenceIssues(
     });
     for (const id of ctx.mustIds) if (!seen.has(id)) issues.push(`criteria: The must id "${id}" is missing; list every must requirement and story exactly once.`);
   }
-  issues.push(...exactlyOnceIssues('previousDefects', output.previousDefects.map((d) => d.defectId), ctx.openDefectIds, 'defect'));
+  issues.push(...exactlyOnceIssues('previousDefects', output.previousDefects.map((d) => d.defectId), ctx.openDefectIds, 'defect', 'defects'));
   return issues;
 }
 
+/** How many valid ids an "Unknown … id" issue lists before it elides the rest, so a large set cannot blow up the correction prompt. */
+const VALID_IDS_HINT_LIMIT = 20;
+
+/** The valid ids an "Unknown … id" issue names, so a correction can pick one instead of guessing again (REQ-39 stays fail-closed). */
+function validIdsHint(valid: readonly string[]): string {
+  const ids = [...new Set(valid)];
+  if (ids.length === 0) return 'none were sent to you';
+  const shown = ids.slice(0, VALID_IDS_HINT_LIMIT).map((id) => JSON.stringify(id));
+  return `use one of: ${shown.join(', ')}${ids.length > VALID_IDS_HINT_LIMIT ? `, … (${ids.length - VALID_IDS_HINT_LIMIT} more)` : ''}`;
+}
+
 /** Issues when `listed` does not name every id of `expected` exactly once, or names another one. */
-function exactlyOnceIssues(path: string, listed: readonly string[], expected: readonly string[], noun: string): string[] {
+function exactlyOnceIssues(path: string, listed: readonly string[], expected: readonly string[], noun: string, pluralNoun: string): string[] {
   const issues: string[] = [];
   const wanted = new Set(expected);
   const seen = new Set<string>();
   for (const id of listed) {
-    if (!wanted.has(id)) issues.push(`${path}: Unknown ${noun} id "${id}" (not among the ${noun}s sent to you).`);
+    if (!wanted.has(id)) issues.push(`${path}: Unknown ${noun} id "${id}" (not among the ${pluralNoun} sent to you; ${validIdsHint(expected)}).`);
     else if (seen.has(id)) issues.push(`${path}: The ${noun} "${id}" is listed more than once.`);
     seen.add(id);
   }
@@ -1115,17 +1130,17 @@ function reviewReferenceIssues(schemaId: 'security.review' | 'qa.review', output
     const qa = output as QaReviewOutput;
     qa.findings.forEach((finding, i) => checkLocation(`findings.${i}`, finding.path, finding.line));
     const expected = Array.from({ length: ctx.criteriaCount }, (_, i) => String(i + 1));
-    issues.push(...exactlyOnceIssues('criteria', qa.criteria.map((c) => String(c.index)), expected, 'acceptance criterion'));
+    issues.push(...exactlyOnceIssues('criteria', qa.criteria.map((c) => String(c.index)), expected, 'acceptance criterion', 'acceptance criteria'));
     const cases = new Set(ctx.testCaseIds);
     qa.criteria.forEach((criterion, i) => {
       if (criterion.status === 'not_testable' && criterion.notes.trim() === '') issues.push(`criteria.${i}.notes: Explain why the criterion is not testable.`);
-      for (const id of criterion.testCaseIds) if (!cases.has(id)) issues.push(`criteria.${i}.testCaseIds: Unknown test case "${id}" (not among this task's test cases).`);
+      for (const id of criterion.testCaseIds) if (!cases.has(id)) issues.push(`criteria.${i}.testCaseIds: Unknown test case "${id}" (not among this task's test cases; ${validIdsHint(ctx.testCaseIds)}).`);
       criterion.tests.forEach((test, j) => {
         if (!ctx.trackedFiles.has(test.path)) issues.push(`criteria.${i}.tests.${j}.path: "${test.path}" is not a tracked file of the reviewed commit.`);
       });
     });
   }
-  issues.push(...exactlyOnceIssues('previousDefects', output.previousDefects.map((d) => d.defectId), ctx.openDefectIds, 'defect'));
+  issues.push(...exactlyOnceIssues('previousDefects', output.previousDefects.map((d) => d.defectId), ctx.openDefectIds, 'defect', 'defects'));
   if (ctx.openDefectIdentities && ctx.openDefectIdentities.size > 0) {
     // CR-1: what this review reports, by identity (its findings, and QA's not_covered criteria as missing-test findings).
     const reported = new Map<string, string>();

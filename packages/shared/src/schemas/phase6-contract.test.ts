@@ -242,6 +242,9 @@ describe('release review outputs (REQ-53, REQ-54, AC-28)', () => {
     expect(issues.join('\n')).toMatch(/Unknown id "FR-9"/);
     expect(issues.join('\n')).toMatch(/Unknown smoke test "nope"/);
     expect(issues.join('\n')).toMatch(/Unknown test case "TC-9"/);
+    expect(issues).toContain('criteria.2.traceId: Unknown id "FR-9" (not among the requirement and story ids sent to you; use one of: "FR-1", "ST-1", "NFR-1").');
+    expect(issues).toContain('criteria.2.evidence.0.ref: Unknown smoke test "nope" (not among the parsed smoke results; use one of: "health > answers").');
+    expect(issues).toContain('criteria.2.evidence.1.ref: Unknown test case "TC-9" (not in the test plan; use one of: "TC-1").');
     expect(issues.join('\n')).toMatch(/not a tracked test file/);
     expect(issues.join('\n')).toMatch(/"gone.ts" is not a tracked file/);
     expect(issues.join('\n')).toMatch(/must id "ST-1" is missing/);
