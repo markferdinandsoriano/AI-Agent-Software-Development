@@ -153,7 +153,7 @@ test('cancelling during a slow run stops it within seconds and nothing else runs
   await expect(page.getByRole('article')).toHaveCount(1);
 });
 
-test('the Task Board, Activity and Budget pages update live without polling', async ({ page, context }) => {
+test('the Task Board, Activity and Usage pages update live without polling', async ({ page, context }) => {
   test.setTimeout(150_000);
   await ownerWithAgents(page, 'Live Co', false);
 
@@ -207,12 +207,13 @@ test('the Task Board, Activity and Budget pages update live without polling', as
   }
   await switchTheme(page, 'Light');
 
-  await mainNav(page).getByRole('link', { name: 'Budget and Usage' }).click();
-  await expect(page.getByRole('heading', { level: 1, name: 'Budget and Usage' })).toBeVisible();
+  await mainNav(page).getByRole('link', { name: 'Usage' }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Usage' })).toBeVisible();
   const totals = page.getByRole('region', { name: 'Totals' });
   await expect(totals).toContainText(CHAIN_COST);
-  await expect(page.getByRole('table', { name: /^Spend by project/ })).toContainText('Board live');
-  await expect(page.getByRole('table', { name: /^Spend by project/ }).getByRole('row').last()).toContainText(CHAIN_COST);
+  await expect(page.getByRole('table', { name: /^Usage by project/ })).toContainText('Board live');
+  await expect(page.getByRole('table', { name: /^Usage by project/ }).getByRole('row').last()).toContainText(CHAIN_COST);
+  await expect(page.getByRole('table', { name: /^Usage by provider and model/ })).toContainText('Claude, all models');
   await page.getByRole('link', { name: 'Last 30 days' }).click();
   await expect(page.getByRole('link', { name: 'Last 30 days' })).toHaveAttribute('aria-current', 'page');
   await expect(totals).toContainText(CHAIN_COST);
@@ -231,41 +232,45 @@ test('the Task Board, Activity and Budget pages update live without polling', as
   }
 });
 
-test('the owner sets an organization limit; spend at or over it stops new runs', async ({ page }) => {
+// Phase 7 (ADR 0018, REQ-12, REQ-39): this replaces the Phase 2B flow in which an organization dollar limit stopped
+// new runs. Dollar limits are gone: spend never stops a run, /budget is a permanent redirect to /usage, and plan
+// approval lives in Settings → Plans.
+test('no dollar limit stops a run; /budget redirects to /usage and plan approval lives in Settings', async ({ page }) => {
   test.setTimeout(120_000);
   await ownerWithAgents(page, 'Limit Co', false);
   await submitProject(page, { name: 'First spend', brief: 'Spend a little.' });
   await waitForProjectToFinish(page);
 
-  await page.goto('/budget');
-  const amount = page.getByLabel('Organization daily cost limit (USD)');
-  await amount.fill('0.01');
-  await expect(page.getByText(/^Today’s spend \(\$0\.038200\) is already at or above this amount\./)).toBeVisible();
-  await page.getByRole('button', { name: 'Save' }).click();
-  await expect(page.getByText('Limits saved.')).toBeVisible();
-  await expect(page.getByText('Limit reached', { exact: true })).toBeVisible();
-  await expect(page.getByRole('note').filter({ hasText: 'No new run starts anywhere in the organization until 00:00 UTC.' })).toBeVisible();
+  const response = await page.request.get('/budget?range=30d', { maxRedirects: 0 });
+  expect(response.status()).toBe(308);
+  expect(response.headers().location).toMatch(/\/usage\?range=30d$/);
+  await page.goto('/budget?range=30d');
+  await expect(page).toHaveURL(/\/usage\?range=30d$/);
+  await expect(page.getByRole('heading', { level: 1, name: 'Usage' })).toBeVisible();
+  await expect(mainNav(page).getByRole('link', { name: 'Usage' })).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByRole('link', { name: 'Last 30 days' })).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByText(/daily cost limit|remaining budget/i)).toHaveCount(0);
+  await expect(page.getByRole('textbox', { name: /limit/i })).toHaveCount(0);
+
+  // A second project runs on: nothing compares today's API-equivalent cost with any limit.
+  await submitProject(page, { name: 'Second spend', brief: 'Spend a little more.' });
+  await waitForProjectToFinish(page);
+  await expect(page.getByRole('article', { name: 'Second spend' })).toContainText('Succeeded');
   await expectAccessible(page);
 
-  // The worker blocks the task within a poll or two of the submit, often before the project page has mounted. A slow
-  // CPU during the submit makes that the rule: the page must still show the block (live-event replay, R2), not stay
-  // "Queued" because the update arrived between its server render and its subscription.
-  await page.goto('/projects/new');
-  await page.getByLabel(/^Name/).fill('Blocked by limit');
-  await page.getByLabel(/^Brief/).fill('This one is over the limit.');
-  const cdp = await page.context().newCDPSession(page);
-  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 20 });
-  await page.getByRole('button', { name: 'Submit brief' }).click();
-  await expect(page.getByRole('heading', { level: 1, name: 'Blocked by limit' })).toBeVisible({ timeout: 30_000 });
-  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
-  await cdp.detach();
-  const root = page.getByRole('article', { name: 'Blocked by limit' });
-  await expect(root).toContainText('The organization reached its daily cost limit before this task could run, so no model call was made.', {
-    timeout: 20_000,
-  });
-  await expect(root.getByRole('button', { name: 'Retry “Blocked by limit”' })).toBeVisible();
-  await expectAccessible(page);
+  // Approvals links to the new home of plan approval.
+  await page.goto('/approvals');
+  await page.getByRole('link', { name: 'Change in Settings' }).click();
+  await expect(page).toHaveURL(/\/settings\/plans#plan-approval-heading$/);
+  await expect(page.getByRole('heading', { level: 2, name: 'Plan approval' })).toBeFocused();
+  await expect(page.getByRole('switch', { name: 'Require approval before delegated tasks run' })).toHaveAttribute('aria-checked', 'false');
+  await expect(page.getByText('Delegated tasks will start as soon as they’re planned, and each one uses your AI subscriptions.')).toBeVisible();
+  for (const theme of ['Light', 'Dark'] as const) {
+    await switchTheme(page, theme);
+    await expectAccessible(page);
+  }
+  await switchTheme(page, 'Light');
 
   await page.goto('/settings/audit-log');
-  await expect(page.getByText('Olive Owner changed the organization’s limits: daily cost limit no limit → $0.01', { exact: false })).toBeVisible();
+  await expect(page.getByText('Olive Owner changed the organization’s settings: turned plan approval off', { exact: false }).first()).toBeVisible();
 });

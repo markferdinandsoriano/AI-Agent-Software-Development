@@ -279,6 +279,8 @@ export function failureExplanation(
   if (run.status === 'budget_exceeded') return 'Stopped by a run limit: the agent’s tokens per run, or a daily cost limit before those were removed. The output was not used.';
   if (run.status !== 'failed' && run.status !== 'timed_out') return null;
   const category = run.failureCategory;
+  // Phase 7 ux §1.5 (REQ-29): the API's own sentence names the missing CLI; it is the whole explanation.
+  if (category === 'model_error' && run.failureMessage && /\bCLI was not found on the worker host\b/.test(run.failureMessage)) return `Why it failed: ${run.failureMessage}`;
   const release = releaseFailureText({ ...context?.release, failureDetail: run.failureDetail, step: context?.release?.step ?? run.failedStep ?? null, manage: context?.manage ?? false });
   if (release) return `Why it failed: ${release}${run.failureMessage ? ` Details: ${run.failureMessage}` : ''}`;
   const storage = category === 'storage_error' && run.storageFailure && Object.hasOwn(STORAGE_FAILURE_TEXT, run.storageFailure) ? STORAGE_FAILURE_TEXT[run.storageFailure] : undefined;

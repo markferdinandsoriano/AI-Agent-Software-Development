@@ -49,7 +49,8 @@ describe('describeAuditEntry', () => {
       'Ada changed the quality policy: dependency audit off, block at critical, fix rounds 2 → 0',
     ],
     [A.ORGANIZATION_QUALITY_POLICY_UPDATED, {}, 'Ada changed the quality policy'],
-    [A.ORGANIZATION_SETTINGS_UPDATED, {}, 'Ada changed the organization’s limits'],
+    [A.ORGANIZATION_SETTINGS_UPDATED, {}, 'Ada changed the organization’s settings'],
+    [A.ORGANIZATION_SETTINGS_UPDATED, { changedFields: ['requirePlanApproval'], to: { requirePlanApproval: false } }, 'Ada changed the organization’s settings: turned plan approval off'],
     [
       A.ORGANIZATION_SETTINGS_UPDATED,
       {

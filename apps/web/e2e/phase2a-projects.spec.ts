@@ -55,7 +55,8 @@ test('owner submits a brief, approves the CEO’s plan and watches the planning 
   await setQualityPolicy(page, REVIEWS_OFF);
 
   await page.goto('/projects/new');
-  await expect(page.getByText('Chief Executive (CEO) will receive this brief. Daily cost limit: $1.00.')).toBeVisible();
+  await expect(page.getByText('Chief Executive (CEO) will receive this brief.', { exact: true })).toBeVisible();
+  await expect(page.getByText('Submitting starts real model runs on your AI subscriptions. Each run’s tokens are recorded on the Usage page.')).toBeVisible();
   await expectAccessible(page);
   await submitProject(page, { name: 'Spring launch', brief: 'Plan a spring launch for our booking app.\nKeep it small.' });
 
@@ -95,7 +96,9 @@ test('owner submits a brief, approves the CEO’s plan and watches the planning 
   await expect(outcome).toBeVisible();
   await expect(outcome.getByRole('link', { name: 'View this project’s artifacts' })).toBeVisible();
 
-  const totals = page.getByRole('region', { name: 'Cost and usage' });
+  // Phase 7 ux §8.26: usage first; the cost is the secondary API-equivalent figure.
+  const totals = page.getByRole('region', { name: 'Usage' });
+  await expect(totals.getByText('API-equivalent cost')).toBeVisible();
   await expect(totals).toContainText(ENGINEERING_CHAIN_COST);
   await expect(totals).toContainText('Test transport');
 
@@ -104,13 +107,13 @@ test('owner submits a brief, approves the CEO’s plan and watches the planning 
   // Outputs load on demand (REQ-21).
   await ceoTask.getByRole('button', { name: 'Output' }).click();
   await expect(ceoTask.getByRole('heading', { level: 4, name: 'Plan' })).toBeVisible();
-  await expect(ceoTask).toContainText('Cost $0.004200');
+  await expect(ceoTask).toContainText('API-equivalent $0.004200');
   await ceoTask.getByText('Runs (1)').click();
   await expect(ceoTask.getByRole('table')).toContainText('1,200 in / 350 out');
 
   const baTask = page.getByRole('article', { name: 'Specify requirements' });
   await expect(baTask).toContainText('Succeeded');
-  await expect(baTask).toContainText('Cost $0.009000');
+  await expect(baTask).toContainText('API-equivalent $0.009000');
   await baTask.getByRole('button', { name: 'Output' }).click();
   await expect(baTask.getByRole('heading', { level: 4, name: 'Summary' })).toBeVisible();
   await baTask.getByText('Functional requirements (2)').click();

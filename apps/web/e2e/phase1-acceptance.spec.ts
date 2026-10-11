@@ -29,12 +29,17 @@ test('owner signs up, creates a department, registers an agent, edits it, and ev
   await page.getByLabel('System instructions').fill('Interpret owner requests and delegate discovery.');
   await page.getByLabel('Capabilities').fill('planning\ndelegation');
   await page.getByLabel('Skills').fill('https://github.com/anthropics/skills/tree/main/skills/pdf');
-  await page.getByLabel('Daily cost limit (USD)').fill('25');
+  // Phase 7: no dollar limit; the token limit is a plain field and the provider follows from the model.
+  await expect(page.getByLabel(/Daily cost limit/)).toHaveCount(0);
+  await expect(page.getByLabel('Max tokens per run')).toBeVisible();
+  await expect(page.getByLabel('Model')).toHaveAccessibleDescription('Runs through the Claude CLI on this computer and uses its Claude subscription.');
   await expectAccessible(page);
   await page.getByRole('button', { name: 'Register agent' }).click();
 
   await expect(page.getByRole('heading', { level: 1, name: 'Chief Executive' })).toBeVisible();
   await expect(page.getByText('Current configuration · version 1')).toBeVisible();
+  await expect(page.getByRole('definition').filter({ hasText: /^Claude$/ })).toBeVisible();
+  await expect(page.getByText('The token limit is checked after every model call.')).toBeVisible();
   const skillLink = page.getByRole('link', { name: 'https://github.com/anthropics/skills/tree/main/skills/pdf' });
   await expect(skillLink).toHaveAttribute('target', '_blank');
   await expect(skillLink).toHaveAttribute('rel', 'noopener noreferrer nofollow');

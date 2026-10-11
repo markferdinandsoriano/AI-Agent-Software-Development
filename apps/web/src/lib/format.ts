@@ -163,7 +163,8 @@ export function describeAuditEntry(entry: AuditLogEntry): string {
     case AUDIT_ACTIONS.ORGANIZATION_QUALITY_POLICY_UPDATED:
       return `${actor} changed the quality policy${qualityPolicyChanges(m)}`;
     case AUDIT_ACTIONS.ORGANIZATION_SETTINGS_UPDATED:
-      return `${actor} changed the organization’s limits${settingsChanges(m)}`;
+      // History that changed the removed daily cost limit keeps its wording; a plan-approval change is a setting, not a limit.
+      return `${actor} changed the organization’s ${changedFields(m).includes('dailyCostLimitUsd') ? 'limits' : 'settings'}${settingsChanges(m)}`;
     case AUDIT_ACTIONS.RELEASE_CREATED_MANUALLY:
       return `${actor} created a release for ${projectTarget(text(m, 'projectName'))}`;
     case AUDIT_ACTIONS.DEPLOYMENT_REQUESTED: {

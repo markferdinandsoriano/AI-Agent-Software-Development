@@ -91,6 +91,11 @@ describe('failureExplanation', () => {
     );
     expect(failureExplanation({ status: 'failed', failureCategory: null, failureMessage: null })).toBe('Why it failed: The run failed.');
   });
+  it('gives the missing-CLI message as the whole explanation (Phase 7 ux §1.5)', () => {
+    expect(failureExplanation({ status: 'failed', failureCategory: 'model_error', failureMessage: 'The Codex CLI was not found on the worker host.' })).toBe(
+      'Why it failed: The Codex CLI was not found on the worker host.',
+    );
+  });
   it('explains a deferred run as waiting, never as a failure (Phase 7 ux §7.3)', () => {
     const now = new Date('2026-10-11T13:00:00.000Z');
     const deferred = (deferral: { provider: 'anthropic' | 'openai'; window: 'five_hour' | 'seven_day' | null; resetsAt: string | null } | null) =>
