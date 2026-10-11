@@ -10,8 +10,9 @@ import { AdapterShapeError, type BoardAdapter, type ExternalBoardInput, type Ext
  * `next_cursor`/`has_more`); items come from `clickup_filter_tasks` (100 per page, `page`/`has_more`/`next_page`, no
  * description); descriptions from `clickup_get_task` with `include: ["description"]` (`markdown_description`).
  *
- * The argument names (`cursor`, `list_ids`, `page`, `order_by`, `include_closed`, `task_id`, `include`) are those of
- * the server's tool schemas as recorded; a vendor change fails the fixture tests rather than corrupting a snapshot.
+ * The argument names (`cursor`, `list_ids`, `page`, `order_by`, `include_closed`, `task_id`, `include`) were checked
+ * against the hosted server's published tool input schemas on 2026-10-11; the fixture tests pin the response shapes,
+ * so a vendor change fails a test rather than corrupting a snapshot.
  */
 
 const MAX_HIERARCHY_PAGES = 20;
