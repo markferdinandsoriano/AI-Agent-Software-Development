@@ -41,6 +41,44 @@ describe('apps/api dependency rule (docs/architecture/overview.md)', () => {
     expect(messages.filter((m) => m.includes('Only apps/worker runs'))).toHaveLength(2);
   });
 
+  it('rejects the MCP client: only the worker talks to MCP servers (ADR 0019, REQ-37, C-16)', async () => {
+    const messages = await restrictedImports(
+      [
+        "import { openMcpSession } from '@aico/mcp-client';",
+        "import { startFakeMcpServer } from '@aico/mcp-client/testing';",
+        'export const used = [openMcpSession, startFakeMcpServer];',
+        '',
+      ].join('\n'),
+    );
+    expect(messages).toHaveLength(2);
+    expect(messages.every((m) => m.includes('Only apps/worker talks to MCP servers'))).toBe(true);
+  });
+
+  it('declares no MCP client or HTTP client dependency: the API makes no outbound call for integrations (AC-44)', async () => {
+    const pkg = JSON.parse(await import('node:fs').then((fs) => fs.readFileSync(path.join(apiDir, 'package.json'), 'utf8'))) as {
+      dependencies: Record<string, string>;
+      devDependencies: Record<string, string>;
+    };
+    const names = [...Object.keys(pkg.dependencies), ...Object.keys(pkg.devDependencies)];
+    expect(names).not.toContain('@aico/mcp-client');
+    expect(names).not.toContain('@modelcontextprotocol/sdk');
+    expect(names).not.toContain('undici');
+    expect(names).toContain('@aico/credentials');
+  });
+
+  it('keeps the integrations module free of network APIs (no fetch, http or sockets)', async () => {
+    const fs = await import('node:fs');
+    const dir = path.join(apiDir, 'src/modules/integrations');
+    const sources = fs
+      .readdirSync(dir)
+      .filter((name) => name.endsWith('.ts') && !name.endsWith('.test.ts'))
+      .map((name) => fs.readFileSync(path.join(dir, name), 'utf8'));
+    expect(sources.length).toBeGreaterThan(0);
+    for (const source of sources) {
+      expect(source).not.toMatch(/\bfetch\(|node:(https?|net|tls|dns|http2)|from 'undici'/);
+    }
+  });
+
   it('allows @aico/orchestration/control', async () => {
     expect(await restrictedImports("import { retryTask } from '@aico/orchestration/control';\nexport const used = retryTask;\n")).toEqual([]);
   });

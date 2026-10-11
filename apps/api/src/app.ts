@@ -33,6 +33,7 @@ import { deploymentRoutes } from './modules/deployments/routes.ts';
 import { environmentRoutes } from './modules/environments/routes.ts';
 import { releaseReviewRoutes } from './modules/release-reviews/routes.ts';
 import { releaseRoutes } from './modules/releases/routes.ts';
+import { externalBoardRoutes, importRoutes, mcpConnectionRoutes } from './modules/integrations/routes.ts';
 import type { EventHub } from './modules/events/hub.ts';
 import { registerAuth } from './plugins/auth.ts';
 import { registerCsrfProtection } from './plugins/csrf.ts';
@@ -79,6 +80,10 @@ const routes: { plugin: FastifyPluginAsyncZod; prefix: string }[] = [
   { plugin: releaseReviewRoutes, prefix: '/release-reviews' },
   { plugin: environmentRoutes, prefix: '/environments' },
   { plugin: deploymentRoutes, prefix: '/deployments' },
+  // ADR 0019: MCP connections and task board import.
+  { plugin: mcpConnectionRoutes, prefix: '/mcp-connections' },
+  { plugin: externalBoardRoutes, prefix: '/external-boards' },
+  { plugin: importRoutes, prefix: '/imports' },
 ];
 
 /** Fastify's types reject a bare hop count, so express it as the equivalent trust function. */

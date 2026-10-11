@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { TEST_CREDENTIAL_KEY, testCredentialEnv } from '@aico/credentials/testing';
+import { INTEGRATIONS_QUEUE } from '@aico/shared';
 import { loadEnv } from './env.ts';
 
 const minimal = {
@@ -50,6 +52,7 @@ describe('loadEnv WEB_ORIGIN', () => {
         ...minimal,
         NODE_ENV: 'production',
         WEB_ORIGIN: 'https://app.example.com',
+        ...testCredentialEnv(),
       }).NODE_ENV,
     ).toBe('production');
   });
@@ -76,5 +79,46 @@ describe('loadEnv malformed WEB_ORIGIN', () => {
     expect(() => loadEnv({ ...minimal, WEB_ORIGIN: origin })).toThrow(
       /Invalid environment configuration[\s\S]*WEB_ORIGIN/,
     );
+  });
+});
+
+describe('loadEnv integrations (ADR 0019, REQ-41, C-14)', () => {
+  const production = { ...minimal, NODE_ENV: 'production', WEB_ORIGIN: 'https://app.example.com' };
+
+  it('runs without a credential key outside production and uses the default integrations queue', () => {
+    const env = loadEnv(minimal);
+    expect(env.integrationCredentialKeys).toBeNull();
+    expect(env.WORKER_INTEGRATIONS_QUEUE).toBe(INTEGRATIONS_QUEUE);
+    expect(loadEnv({ ...minimal, INTEGRATION_CREDENTIALS_KEY: '' }).integrationCredentialKeys).toBeNull();
+  });
+
+  it('loads the key and its version, and keeps older keys for rotation', () => {
+    const other = Buffer.alloc(32, 7).toString('base64');
+    const env = loadEnv({ ...minimal, INTEGRATION_CREDENTIALS_KEY: other, INTEGRATION_CREDENTIALS_KEY_VERSION: '2', INTEGRATION_CREDENTIALS_KEY_V1: TEST_CREDENTIAL_KEY });
+    expect(env.integrationCredentialKeys?.current.version).toBe(2);
+    expect([...(env.integrationCredentialKeys?.byVersion.keys() ?? [])].sort()).toEqual([1, 2]);
+  });
+
+  it('refuses to start in production without the key, naming the variable', () => {
+    expect(() => loadEnv(production)).toThrow(/INTEGRATION_CREDENTIALS_KEY is required in production/);
+    expect(loadEnv({ ...production, ...testCredentialEnv() }).integrationCredentialKeys).not.toBeNull();
+  });
+
+  it('rejects an invalid key without echoing its value', () => {
+    const bad = 'not-a-valid-key-value-123';
+    let message = '';
+    try {
+      loadEnv({ ...minimal, INTEGRATION_CREDENTIALS_KEY: bad });
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toMatch(/Invalid environment configuration[\s\S]*INTEGRATION_CREDENTIALS_KEY/);
+    expect(message).not.toContain(bad);
+    expect(() => loadEnv({ ...minimal, ...testCredentialEnv(), INTEGRATION_CREDENTIALS_KEY_VERSION: 'x' })).toThrow(/INTEGRATION_CREDENTIALS_KEY_VERSION/);
+  });
+
+  it('validates the integrations queue name', () => {
+    expect(loadEnv({ ...minimal, WORKER_INTEGRATIONS_QUEUE: 'integrations-e2e' }).WORKER_INTEGRATIONS_QUEUE).toBe('integrations-e2e');
+    expect(() => loadEnv({ ...minimal, WORKER_INTEGRATIONS_QUEUE: 'Bad Queue' })).toThrow(/WORKER_INTEGRATIONS_QUEUE/);
   });
 });

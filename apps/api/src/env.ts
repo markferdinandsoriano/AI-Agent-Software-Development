@@ -1,7 +1,8 @@
 import path from 'node:path';
 import { z } from 'zod';
 import { ARTIFACT_STORE_DRIVERS } from '@aico/artifact-store';
-import { DEFAULT_DAILY_LIMIT_USD, defaultEnvironmentsPerOrganization, DEPLOYMENTS_QUEUE } from '@aico/shared';
+import { type CredentialKeys, CredentialKeyError, INTEGRATION_CREDENTIALS_KEY_PREFIX, loadOptionalCredentialKeys } from '@aico/credentials';
+import { DEFAULT_DAILY_LIMIT_USD, defaultEnvironmentsPerOrganization, DEPLOYMENTS_QUEUE, INTEGRATIONS_QUEUE } from '@aico/shared';
 
 /** Mirrors what Fastify's `trustProxy` accepts: boolean, hop count, or a list of addresses/CIDRs/keywords. */
 const trustProxySchema = z.string().transform((raw, ctx): boolean | number | string[] => {
@@ -61,6 +62,11 @@ export const envSchema = z
       .string()
       .regex(/^[a-z0-9][a-z0-9_-]{0,63}$/, 'Lowercase letters, digits, - and _ (at most 64)')
       .default(DEPLOYMENTS_QUEUE),
+    /** ADR 0019: the integrations queue the API enqueues MCP and board jobs on. Must match the worker's WORKER_INTEGRATIONS_QUEUE. */
+    WORKER_INTEGRATIONS_QUEUE: z
+      .string()
+      .regex(/^[a-z0-9][a-z0-9_-]{0,63}$/, 'Lowercase letters, digits, - and _ (at most 64)')
+      .default(INTEGRATIONS_QUEUE),
     /** Phase 6 (REQ-86): environments desired running on the host. Must match the worker's value. */
     WORKER_MAX_RUNNING_ENVIRONMENTS: z.coerce.number().int().min(1).max(50).default(6),
     /**
@@ -100,7 +106,13 @@ export const envSchema = z
     }
   });
 
-export type Env = z.output<typeof envSchema>;
+/**
+ * ADR 0019 (REQ-41, C-14): the keys sealing MCP credentials, from INTEGRATION_CREDENTIALS_KEY,
+ * INTEGRATION_CREDENTIALS_KEY_VERSION and INTEGRATION_CREDENTIALS_KEY_V<n> (read by @aico/credentials, so the schema
+ * above never holds them). Required in production; elsewhere null when unset, and the routes that seal a secret answer
+ * 503 `credential_key_missing`.
+ */
+export type Env = z.output<typeof envSchema> & { integrationCredentialKeys: CredentialKeys | null };
 
 /** S6-3: the per-organization environment limit in force (WORKER_MAX_ENVIRONMENTS_PER_ORG, or its default). */
 export function maxEnvironmentsPerOrganization(env: Pick<Env, 'WORKER_MAX_RUNNING_ENVIRONMENTS' | 'WORKER_MAX_ENVIRONMENTS_PER_ORG'>): number {
@@ -112,5 +124,18 @@ export function loadEnv(source: Record<string, string | undefined> = process.env
   if (!result.success) {
     throw new Error(`Invalid environment configuration:\n${z.prettifyError(result.error)}`);
   }
-  return result.data;
+  let integrationCredentialKeys: CredentialKeys | null;
+  try {
+    integrationCredentialKeys = loadOptionalCredentialKeys(source, INTEGRATION_CREDENTIALS_KEY_PREFIX);
+  } catch (error) {
+    // The message names the variable, never its value.
+    if (error instanceof CredentialKeyError) throw new Error(`Invalid environment configuration:\n✖ ${error.message}`);
+    throw error;
+  }
+  if (integrationCredentialKeys === null && result.data.NODE_ENV === 'production') {
+    throw new Error(
+      `Invalid environment configuration:\n✖ ${INTEGRATION_CREDENTIALS_KEY_PREFIX} is required in production (32 bytes, base64; generate one with: openssl rand -base64 32)`,
+    );
+  }
+  return { ...result.data, integrationCredentialKeys };
 }
