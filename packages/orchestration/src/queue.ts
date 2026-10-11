@@ -297,9 +297,6 @@ export async function renewJobLease(prisma: PrismaClient, job: { id: string; lea
   return count === 1;
 }
 
-/** @deprecated Renamed renewJobLease (CR-7). */
-export const renewDeployLease = renewJobLease;
-
 /**
  * Extends a held lease and reads the task's project status in the same round trip, so the heartbeat can stop a run
  * whose project is being cancelled (REQ-6). `held: false` means the lease is gone (expired and reclaimed, or
