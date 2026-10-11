@@ -70,13 +70,16 @@ describe('live updates on a page', () => {
   it('refreshes after a matching event and not for another project', async () => {
     render(<Page snap={running()} />);
     await act(async () => latest().onopen?.());
+    // The first open refreshes once: events between the server render and the open were missed.
+    await act(async () => vi.advanceTimersByTimeAsync(300));
+    expect(refresh).toHaveBeenCalledTimes(1);
     const base = { v: 1, organizationId: '0190a000-0000-7000-8000-000000000001', type: 'task.status', at: '2026-10-10T09:00:00.000Z' };
     await act(async () => latest().emit('task.status', { ...base, projectId: '0190a000-0000-7000-8000-0000000000ff' }));
     await act(async () => vi.advanceTimersByTimeAsync(1000));
-    expect(refresh).not.toHaveBeenCalled();
+    expect(refresh).toHaveBeenCalledTimes(1);
     await act(async () => latest().emit('task.status', { ...base, projectId: PROJECT }));
     await act(async () => vi.advanceTimersByTimeAsync(300));
-    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(refresh).toHaveBeenCalledTimes(2);
   });
 
   it('shows the exact fallback copy and announces it once, then announces the restore once', async () => {

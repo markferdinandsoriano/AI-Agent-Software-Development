@@ -50,9 +50,10 @@ interface Options {
 /**
  * One EventSource per tab (REQ-30, ADR 0008). Events carry ids and statuses only, so a matching event just asks the
  * page to re-render from the server: 300 ms trailing debounce with a 2 s maximum wait. Hidden tabs are marked dirty
- * and refresh once on return. After 3 consecutive failures without an open, live pages poll every 10 s and the
- * stream is retried every 60 s (A-20). A page that subscribes shortly after a matching event arrived refreshes once
- * (REPLAY_MS), so an update between its server render and its mount is not lost.
+ * and refresh once on return. A live page also refreshes once when the stream first opens, since this tab received
+ * nothing between the page's server render and that open. After 3 consecutive failures without an open, live pages
+ * poll every 10 s and the stream is retried every 60 s (A-20). A page that subscribes shortly after a matching event
+ * arrived refreshes once (REPLAY_MS), so an update between its server render and its mount is not lost.
  */
 export class LiveEventsController {
   private source: EventSourceLike | null = null;
@@ -173,7 +174,9 @@ export class LiveEventsController {
     if (this.reopenTimer) clearTimeout(this.reopenTimer);
     this.reopenTimer = null;
     this.setSnapshot({ ...this.snapshot, state: 'live' });
-    if (reconnect) this.requestRefresh();
+    // The first open also refreshes a live page: events between its server render and this open were never received.
+    // The nav badge alone (no polling subscriber) skips it, so plain page views cost no extra render.
+    if (reconnect || [...this.subscribers].some((subscriber) => subscriber.poll)) this.requestRefresh();
   }
 
   private handleError(source: EventSourceLike): void {
