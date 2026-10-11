@@ -86,7 +86,7 @@ import { suspendAgent, writeEvents } from './workflow.ts';
 
 /** Worker configuration of engineering (coding) runs: Phase 4 (ADRs 0010, 0011) and Phase 5 (ADRs 0012, 0013). */
 export interface EngineeringOptions {
-  /** ADR 0019 (REQ-25): the git provider of each repository (per organization and GitHub owner), never one per process. */
+  /** ADR 0020 (REQ-25): the git provider of each repository (per organization and GitHub owner), never one per process. */
   gitProviders: GitProviderResolver;
   sandbox: SandboxRunner;
   /** Absolute root of run checkouts (`ws/<runId>`), their git dirs (`git/<runId>`) and review exports (`rv/<runId>`). */
@@ -131,11 +131,11 @@ export interface CodingOutcome {
   pullRequestId: string | null;
   merged: { sha: string; number: number; branch: string; diffStats: DiffStat[]; alreadyMerged: boolean } | null;
   failureDetail: RunFailureDetail | null;
-  /** ADR 0019 (C-18): `branch_exists` under `provider_refused`. */
+  /** ADR 0020 (C-18): `branch_exists` under `provider_refused`. */
   failureReason: RunFailureReason | null;
-  /** ADR 0019: the token permission GitHub named under `github_permission_missing`. */
+  /** ADR 0020: the token permission GitHub named under `github_permission_missing`. */
   failurePermission: GitHubPermission | null;
-  /** ADR 0019: the compatibility rule under `link_incompatible`; the connection's status detail under `github_connection_invalid`. */
+  /** ADR 0020: the compatibility rule under `link_incompatible`; the connection's status detail under `github_connection_invalid`. */
   failureIncompatibleReason: IncompatibleReason | null;
   failureStatusDetail: string | null;
   guardrailReasons: GuardrailReason[];
@@ -197,7 +197,7 @@ const LOG_TAIL_BYTES = 8 * 1024;
 const TX_OPTIONS = { timeout: 15_000, maxWait: 10_000 } as const;
 
 /**
- * A provider failure as the run's failure (ADR 0019, C-16, C-21): a rejected token is `github_connection_invalid`, a
+ * A provider failure as the run's failure (ADR 0020, C-16, C-21): a rejected token is `github_connection_invalid`, a
  * missing permission `github_permission_missing` (with the permission), a missing target branch `target_branch_missing`,
  * an existing task branch `provider_refused`/`branch_exists`. None of these is retried automatically.
  */
@@ -225,7 +225,7 @@ export function providerFatal(error: unknown, fallback: string): Fatal {
   return new Fatal({ category: 'tool_error', message: fallback, retryable: true }, 'provider_unavailable');
 }
 
-/** A repository row with the provider resolved for it (ADR 0019). */
+/** A repository row with the provider resolved for it (ADR 0020). */
 type RunRepository = Repository & { git: GitProvider };
 
 const STEP_WORDS: Record<CheckStep, string> = {
@@ -375,7 +375,7 @@ export class EngineeringPipeline {
           runId: input.runId,
           remoteUrl: provider.remoteUrl(repository.name),
           protocol: provider.protocol,
-          // ADR 0019 (REQ-27): agents start from, and merge into, the target branch.
+          // ADR 0020 (REQ-27): agents start from, and merge into, the target branch.
           baseBranch: repository.targetBranch,
           authEnv: provider.gitAuthEnv(),
           signal,
@@ -1158,7 +1158,7 @@ export class EngineeringPipeline {
     const diffStats = Array.isArray(pr.diffStats) ? (pr.diffStats as unknown as DiffStat[]) : [];
     return deriveGate({
       policy: policy.success ? policy.data : { v: 1, lint: true, audit: true, securityReview: true, qaReview: true, blockSeverity: 'high', maxRemediationRounds: 0 },
-      // ADR 0019 (REQ-31): a linked repository's lint follows its scripts, a created one's its template version.
+      // ADR 0020 (REQ-31): a linked repository's lint follows its scripts, a created one's its template version.
       templateVersion: pr.repository.origin === 'linked' ? null : pr.repository.templateVersion,
       checkCapabilities: capabilitiesOf(pr.repository.checkCapabilities),
       headSha: pr.headSha,
@@ -1235,7 +1235,7 @@ export class EngineeringPipeline {
   // Repository provisioning (A-8): lazily, once, serialized by the repository row (unique projectId) and its lease.
 
   /**
-   * The repository and its provider (ADR 0019). A project without one gets a `created` repository from the provider for
+   * The repository and its provider (ADR 0020). A project without one gets a `created` repository from the provider for
    * new repositories of its organization (its connection's owner recorded, C-17). A `linked` one is never provisioned
    * from the template (C-8): it must be `ready` (startRun defers runs while it is being checked or retargeted); a failed
    * link fails the run with its detail. A ready GitHub repository recorded by id is resolved again, so a rename on GitHub
@@ -1501,7 +1501,7 @@ export class EngineeringPipeline {
           attempt: input.attempt,
           number,
           branch: pr.branch,
-          // ADR 0019 (C-27): the branch it targets, kept as history when the target changes later.
+          // ADR 0020 (C-27): the branch it targets, kept as history when the target changes later.
           baseBranch: repository.targetBranch,
           title: pr.title.slice(0, 500),
           headSha: pr.head,

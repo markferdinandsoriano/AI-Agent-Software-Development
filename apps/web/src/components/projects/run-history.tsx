@@ -25,7 +25,7 @@ export function RunHistory({
   task: ProjectTask;
   runs: readonly ProjectRun[];
   manage?: boolean;
-  /** ADR 0019: failures name the target branch and GitHub owner, and link the next step (GitHub ux §1.7). */
+  /** ADR 0020: failures name the target branch and GitHub owner, and link the next step (GitHub ux §1.7). */
   repository?: ProjectDetail['repository'];
 }) {
   const ordered = [...runs].sort((a, b) => a.attempt - b.attempt || a.createdAt.localeCompare(b.createdAt));

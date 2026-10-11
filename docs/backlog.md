@@ -116,7 +116,7 @@ Spec: [`docs/superpowers/specs/2026-10-11-phase6-autonomous-delivery-design.md`]
 6. Release report (JSON, Markdown on request, Viewer redaction), never sent to GitHub; fair job claims with per-project and per-organization caps and a separate `deployments` lane; Releases and Environments pages, release approval card, Release and Scheduling settings. UX spec next (`2026-10-11-phase6-ux.md`).
 
 ## GitHub repository connection follow-ups
-Spec: [`docs/superpowers/specs/2026-10-11-github-repository-connection-design.md`](superpowers/specs/2026-10-11-github-repository-connection-design.md), ADR 0019.
+Spec: [`docs/superpowers/specs/2026-10-11-github-repository-connection-design.md`](superpowers/specs/2026-10-11-github-repository-connection-design.md), ADR 0020.
 - Remove the deprecated env GitHub configuration (`WORKER_GIT_PROVIDER=github`, `GITHUB_TOKEN`, `GITHUB_OWNER`) once deployments use Settings → Integrations.
 - GitHub App installation (short-lived installation tokens, webhooks) behind the same connection row and `GitProvider` interface; GitHub Enterprise Server.
 - Releases and environments for linked repositories (today release and deployment depend on the project template's runtime).

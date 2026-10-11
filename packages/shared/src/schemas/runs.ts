@@ -112,7 +112,7 @@ export const RUN_EVENT_PREVIEW_FIELDS = [
   'number',
   'mergedSha',
   'alreadyMerged',
-  // ADR 0019: the target branch of workspace.prepared, merge.finished and merge.conflict (absent in older events).
+  // ADR 0020: the target branch of workspace.prepared, merge.finished and merge.conflict (absent in older events).
   'baseBranch',
   // model.result of a coding call: how many tool uses the CLI refused (outside the workspace) and which tools.
   'permissionDenials',

@@ -61,7 +61,7 @@ export const projectRoutes: FastifyPluginAsyncZod = async (app) => {
     reply.status(201).send(await createRelease(prisma, requireOrg(request, 'ADMIN'), request.params.id, request.ip)),
   );
 
-  // ADR 0019 (REQ-14, REQ-20): link an existing GitHub repository before the first coding run; remove a failed link.
+  // ADR 0020 (REQ-14, REQ-20): link an existing GitHub repository before the first coding run; remove a failed link.
   app.post(
     '/:id/repository/link',
     { schema: { params: idParamsSchema, body: linkRepositoryBodySchema, response: { 201: repositorySummarySchema } } },

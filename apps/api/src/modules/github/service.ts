@@ -30,7 +30,7 @@ import type { OrgContext } from '../../plugins/auth.ts';
 import { codingOrReleaseTaskWhere, LINKABLE_PROJECT_STATUSES } from './eligibility.ts';
 
 /**
- * The organization's GitHub connection (ADR 0019): one per organization, the fine-grained token encrypted at rest
+ * The organization's GitHub connection (ADR 0020): one per organization, the fine-grained token encrypted at rest
  * (AES-256-GCM, AAD = organizationId) and never returned. GitHub is called outside every transaction (REQ-58); writes
  * run under the organization lock with the actor's role re-read, and audit in the same transaction.
  */

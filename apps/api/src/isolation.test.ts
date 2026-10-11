@@ -549,7 +549,7 @@ describe('Phase 6 isolation, role and read sweeps (REQ-112)', () => {
   });
 });
 
-describe('GitHub connection isolation, role and read sweeps (ADR 0019, TS-9, AC-2, AC-19, AC-26)', () => {
+describe('GitHub connection isolation, role and read sweeps (ADR 0020, TS-9, AC-2, AC-19, AC-26)', () => {
   it('returns 404 for another organization’s repositories and projects before any GitHub call, 403 for viewer writes, and lets viewers read', async () => {
     const fake = new FakeGitHub();
     const gh = await githubApp(fake);

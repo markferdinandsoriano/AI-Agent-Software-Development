@@ -26,7 +26,7 @@ export type FetchLike = (url: string, init: { method: string; headers: Record<st
 
 export interface GitHubProviderOptions {
   /**
-   * Fine-grained token: the organization's connection (decrypted by the worker, ADR 0019) or the deprecated GITHUB_TOKEN.
+   * Fine-grained token: the organization's connection (decrypted by the worker, ADR 0020) or the deprecated GITHUB_TOKEN.
    * Never logged or stored.
    */
   token: string;
@@ -83,7 +83,7 @@ export function githubRepositoryName(projectName: string, projectId: string): st
 }
 
 /**
- * The `github` driver (ADR 0011, ADR 0019): one owner per instance (the organization's connection, or the deprecated
+ * The `github` driver (ADR 0011, ADR 0020): one owner per instance (the organization's connection, or the deprecated
  * env configuration), repositories created from the template (`main` protected) or linked by an admin (their target
  * branch protected), commit statuses published by the orchestrator and merges through the REST API. Protection is
  * fail-closed (A-13) and never replaces rules the platform did not set (C-23).
@@ -381,7 +381,7 @@ export class GitHubGitProvider implements GitProvider {
   }
 
   /**
-   * ADR 0019 (REQ-18, C-11): resolves the repository by id (it must still be under this owner), reads the target head,
+   * ADR 0020 (REQ-18, C-11): resolves the repository by id (it must still be under this owner), reads the target head,
    * checks npm compatibility at that head from the root tree (lockfiles by existence, so a large package-lock.json is
    * fine) and `package.json` (at most 1 MB), protects the target branch and returns it with its capabilities.
    */

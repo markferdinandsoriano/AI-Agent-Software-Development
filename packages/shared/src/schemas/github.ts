@@ -7,7 +7,7 @@ import {
 import { isoDateTimeSchema } from './common.ts';
 
 /**
- * GitHub connection, linked repositories, GitHub branches and target branches (ADR 0019). The token travels in the
+ * GitHub connection, linked repositories, GitHub branches and target branches (ADR 0020). The token travels in the
  * PUT body only and is never returned; `tokenLast4` and `tokenExpiresAt` are null for Viewers. Owner logins,
  * repository and branch names are data: render them as text only. GitHub links open with rel="noopener noreferrer".
  */

@@ -77,7 +77,7 @@ export function sandboxCapacityWarning(
   );
 }
 
-/** ADR 0019: the per-organization provider registry (connections, the deprecated env fallback, local). */
+/** ADR 0020: the per-organization provider registry (connections, the deprecated env fallback, local). */
 export function createGitProviderRegistry(
   env: WorkerEnv,
   input: { prisma: PrismaClient; logger: { warn: (data: Record<string, unknown>, message: string) => void }; fetch?: ConstructorParameters<typeof WorkerGitProviderRegistry>[0]['fetch'] },

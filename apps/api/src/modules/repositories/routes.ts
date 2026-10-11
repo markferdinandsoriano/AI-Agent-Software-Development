@@ -20,7 +20,7 @@ import { createRepositoryBranch, listRepositoryBranches, retryLink, setTargetBra
 import { getCheckRunLog, getPullRequest, getRepository, listRepositories } from './service.ts';
 
 /**
- * Repositories (Phase 4): read-only for every member. Agent text, paths and logs are data, never markup. ADR 0019 adds
+ * Repositories (Phase 4): read-only for every member. Agent text, paths and logs are data, never markup. ADR 0020 adds
  * GitHub branches (read for every member, GitHub-proxied and limited per organization), branch creation, the target
  * branch and the link retry (ADMIN).
  */

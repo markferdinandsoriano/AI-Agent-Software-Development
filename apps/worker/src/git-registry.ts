@@ -13,7 +13,7 @@ import { type GitProviderResolver, GitProviderResolutionError } from '@aico/orch
 import type { RepositoryProvider } from '@aico/shared';
 
 /**
- * The worker's git providers per organization and GitHub owner (ADR 0019, REQ-25, REQ-26, C-17, C-33):
+ * The worker's git providers per organization and GitHub owner (ADR 0020, REQ-25, REQ-26, C-17, C-33):
  * - a `local` repository gets the local provider;
  * - a `github` repository gets a provider built from its organization's connection when the connection's owner is the
  *   repository's `githubOwner` (case-insensitive), else the deprecated env configuration when `GITHUB_OWNER` matches

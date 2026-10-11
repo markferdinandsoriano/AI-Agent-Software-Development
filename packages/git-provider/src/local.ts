@@ -114,7 +114,7 @@ export class LocalGitProvider implements GitProvider {
     return SHA_PATTERN.test(sha) ? sha : null;
   }
 
-  /** ADR 0019 (C-9): linking is GitHub-only. */
+  /** ADR 0020 (C-9): linking is GitHub-only. */
   async linkRepository(): Promise<LinkedRepositoryInfo> {
     throw new GitProviderError('provider_refused', 'Only GitHub repositories can be linked.', false);
   }

@@ -10,7 +10,7 @@ export class Fatal extends Error {
     readonly failedStep: CheckStep | null = null,
     readonly block: 'agent_unavailable' | 'org_budget_exceeded' | null = null,
     /**
-     * ADR 0019: `branch_exists` under provider_refused; the permission under github_permission_missing; the compatibility
+     * ADR 0020: `branch_exists` under provider_refused; the permission under github_permission_missing; the compatibility
      * rule under link_incompatible; the connection's status detail under github_connection_invalid.
      */
     readonly extra: {

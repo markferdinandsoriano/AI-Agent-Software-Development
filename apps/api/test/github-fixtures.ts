@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { authed, createAgentViaApi, createTestApp, signUp, startProject, testPrisma, type TestSession } from './helpers.ts';
 import { type FakeGitHub, testToken } from './github.ts';
 
-/** An app whose GitHub is `fake` (ADR 0019 tests). */
+/** An app whose GitHub is `fake` (ADR 0020 tests). */
 export function githubApp(fake: FakeGitHub, overrides: Record<string, string> = {}, options: { logStream?: NodeJS.WritableStream } = {}): Promise<FastifyInstance> {
   return createTestApp(overrides, { github: { fetch: fake.fetch }, ...(options.logStream ? { logStream: options.logStream as never } : {}) });
 }

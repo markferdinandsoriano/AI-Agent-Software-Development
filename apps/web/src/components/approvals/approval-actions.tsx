@@ -214,7 +214,7 @@ export function QualityGateActions({
   projectId: string;
   pullRequestId: string;
   pullRequestNumber: number;
-  /** ADR 0019: the branch the change merges into (GitHub ux §13 #17–18). */
+  /** ADR 0020: the branch the change merges into (GitHub ux §13 #17–18). */
   targetBranch?: string | null;
   taskTitle: string;
   defectCount: number;

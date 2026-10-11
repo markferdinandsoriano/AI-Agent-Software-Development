@@ -112,7 +112,7 @@ export async function pullRequestGates(db: Db, organizationId: string, prs: read
     const diffStats = parseDiffStats(pr.diffStats);
     const derived = deriveGate({
       policy: policy.data,
-      // ADR 0019 (REQ-31): a linked repository's lint follows its scripts; a created one's its template version.
+      // ADR 0020 (REQ-31): a linked repository's lint follows its scripts; a created one's its template version.
       ...gateRepository(template.get(pr.repositoryId)),
       headSha: pr.headSha,
       reviewedHeadSha: pr.reviewedHeadSha,
@@ -140,7 +140,7 @@ export async function pullRequestGates(db: Db, organizationId: string, prs: read
   return result;
 }
 
-/** The repository facts deriveGate needs (ADR 0019): template version (null for linked) and detected capabilities. */
+/** The repository facts deriveGate needs (ADR 0020): template version (null for linked) and detected capabilities. */
 function gateRepository(row: { origin: 'created' | 'linked'; templateVersion: number | null; checkCapabilities: Prisma.JsonValue } | undefined): {
   templateVersion: number | null;
   checkCapabilities: { lint: boolean } | null;

@@ -1,4 +1,4 @@
-# ADR 0019: Per-organization GitHub connection, linked repositories and target branches
+# ADR 0020: Per-organization GitHub connection, linked repositories and target branches
 
 - **Status:** Accepted (2026-10-11)
 - **Amends:** ADR 0011 ("the API reads repository state from the database only"; GitHub configured by `GITHUB_TOKEN` and `GITHUB_OWNER`)

@@ -139,7 +139,7 @@ export function describeRunEvent(event: { type: string; payload: Record<string, 
     }
     case 'merge.finished': {
       const merged = sha7(p.mergedSha);
-      // ADR 0019: the event names its base branch; older events don't (GitHub ux §13 #42–44).
+      // ADR 0020: the event names its base branch; older events don't (GitHub ux §13 #42–44).
       const base = str(p.baseBranch) ?? 'the target branch';
       if (p.alreadyMerged === true) return merged ? `Already merged into ${base} as ${merged}; recorded.` : `Already merged into ${base}; recorded.`;
       return merged ? `Merged into ${base} as ${merged}.` : `Merged into ${base}.`;

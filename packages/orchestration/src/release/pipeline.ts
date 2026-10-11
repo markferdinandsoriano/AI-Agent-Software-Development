@@ -103,7 +103,7 @@ export type ReleaseOutcome =
       detail: RunFailureDetail | null;
       status: 'failed' | 'timed_out' | 'cancelled';
       block: 'agent_unavailable' | 'org_budget_exceeded' | null;
-      /** ADR 0019: `branch_exists` under provider_refused, the permission under github_permission_missing. */
+      /** ADR 0020: `branch_exists` under provider_refused, the permission under github_permission_missing. */
       reason?: RunFailureReason | null;
       permission?: GitHubPermission | null;
       statusDetail?: string | null;
@@ -155,7 +155,7 @@ export class ReleasePipeline {
     });
   }
 
-  /** The provider of the project's repository (ADR 0019, REQ-25): per organization and GitHub owner. */
+  /** The provider of the project's repository (ADR 0020, REQ-25): per organization and GitHub owner. */
   private async providerOf(projectId: string): Promise<GitProvider> {
     const repository = await this.prisma.repository.findUniqueOrThrow({ where: { projectId }, select: { organizationId: true, provider: true, githubOwner: true } });
     return this.engineering.gitProviders.forRepository(repository);

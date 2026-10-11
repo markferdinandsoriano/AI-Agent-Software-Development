@@ -31,7 +31,7 @@ export interface EngineeringContext {
   projectStatus: string;
   /** The pending approval's id: the technical-plan card is on this page (`#approval-{id}`). */
   pendingApprovalId: string | null;
-  /** ADR 0019: the project's repository, so copy names its target branch (GitHub ux §13 #20, §1.7). */
+  /** ADR 0020: the project's repository, so copy names its target branch (GitHub ux §13 #20, §1.7). */
   repository?: ProjectDetail['repository'];
 }
 

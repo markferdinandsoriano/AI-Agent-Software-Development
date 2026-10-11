@@ -1,5 +1,5 @@
 /**
- * GitHub REST client for interactive calls (ADR 0019): verify a token, list repositories and branches, read a branch's
+ * GitHub REST client for interactive calls (ADR 0020): verify a token, list repositories and branches, read a branch's
  * protection, create a branch. The API uses it; every pipeline write stays in the worker's GitHubGitProvider.
  *
  * - The base URL is fixed to https://api.github.com; `resolveGitHubApiUrl` honours GITHUB_API_URL under NODE_ENV=test

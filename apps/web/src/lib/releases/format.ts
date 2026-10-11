@@ -252,7 +252,7 @@ export interface ReleaseFailureInput {
   finalTag?: string | null;
   reviewer?: 'Security' | 'QA' | null;
   manage?: boolean;
-  /** ADR 0019: the branch releases are cut from; "the target branch" when unknown (GitHub ux §13 #10–12). */
+  /** ADR 0020: the branch releases are cut from; "the target branch" when unknown (GitHub ux §13 #10–12). */
   targetBranch?: string | null;
 }
 

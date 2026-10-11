@@ -28,7 +28,7 @@ import { type GitProviderResolver, GitProviderResolutionError } from './git-prov
 import { Orchestrator, REPOSITORY_UPDATING_DEFER_MS } from './orchestrator.ts';
 
 /**
- * ADR 0019 coding runs on a linked GitHub repository (REQ-25–REQ-35, AC-30, AC-33–AC-40, Review Focus 2 and 4). The
+ * ADR 0020 coding runs on a linked GitHub repository (REQ-25–REQ-35, AC-30, AC-33–AC-40, Review Focus 2 and 4). The
  * provider is a GitHub-kind fake over a local bare repository (git transport to a file remote; GitHub REST calls
  * recorded); the resolver reads the organization's real GitHubConnection row like the worker's registry.
  */

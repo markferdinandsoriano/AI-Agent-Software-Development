@@ -46,7 +46,7 @@ export interface AppDependencies {
   artifactStore: ArtifactReader;
   /** Live updates (ADR 0008). Without it, GET /events/stream answers 503. */
   events?: EventHub;
-  /** ADR 0019: GitHub access options (tests inject a fake GitHub at the fetch layer). */
+  /** ADR 0020: GitHub access options (tests inject a fake GitHub at the fetch layer). */
   github?: GitHubAccessOptions;
 }
 
@@ -83,7 +83,7 @@ const routes: { plugin: FastifyPluginAsyncZod; prefix: string }[] = [
   { plugin: releaseReviewRoutes, prefix: '/release-reviews' },
   { plugin: environmentRoutes, prefix: '/environments' },
   { plugin: deploymentRoutes, prefix: '/deployments' },
-  // ADR 0019.
+  // ADR 0020.
   { plugin: githubRoutes, prefix: '/github' },
 ];
 
@@ -103,7 +103,7 @@ export async function buildApp(deps: AppDependencies, options: { logStream?: Wri
     logger: {
       level: deps.env.LOG_LEVEL,
       redact: {
-        // ADR 0019 (REQ-8): a GitHub token is never logged, whatever logs a body or a connection row.
+        // ADR 0020 (REQ-8): a GitHub token is never logged, whatever logs a body or a connection row.
         paths: ['req.headers.cookie', 'req.headers.authorization', 'res.headers["set-cookie"]', 'req.body.token', 'body.token', '*.token', '*.tokenCiphertext'],
         censor: '[redacted]',
       },

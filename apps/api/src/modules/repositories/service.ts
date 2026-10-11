@@ -137,7 +137,7 @@ const prListSelect = {
   gatePolicy: true,
   reviewedHeadSha: true,
   baseBranch: true,
-  // F4: a pull request without a recorded base branch (opened before ADR 0019) is read as the repository's target.
+  // F4: a pull request without a recorded base branch (opened before ADR 0020) is read as the repository's target.
   repository: { select: { targetBranch: true } },
   task: { select: { id: true, title: true, assigneeRole: true, status: true, delegationKey: true } },
 } as const;

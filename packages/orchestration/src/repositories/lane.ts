@@ -10,7 +10,7 @@ import { type GitProviderResolver, GitProviderResolutionError } from '../git-pro
 import { applyRepositoryJobFailure, type ClaimedRepositoryJob, claimRepositoryJobs, expiredLeaseJobIds, finishJob, lockJob, renewJobLease, requeueJob } from '../queue.ts';
 
 /**
- * ADR 0019 repository lane (C-3, REQ-18, REQ-24, REQ-36): `repository` jobs (`link`, `retarget`) on their own queue,
+ * ADR 0020 repository lane (C-3, REQ-18, REQ-24, REQ-36): `repository` jobs (`link`, `retarget`) on their own queue,
  * claimed by their own poll loop with their own claim, lease renewal and reaper (modelled on the deployments lane), so
  * the orchestrator's reaper never sees them. At most REPOSITORY_JOB_MAX_ATTEMPTS attempts; the last failed or reaped
  * attempt applies the failure to the repository. Status changes fire the existing `repository.status` NOTIFY.
@@ -59,7 +59,7 @@ const REPOSITORY_FAILURE_DETAILS = new Set<string>([
   'link_incompatible',
 ]);
 
-/** A provider or resolution failure as a repository failure (ADR 0019, C-16). */
+/** A provider or resolution failure as a repository failure (ADR 0020, C-16). */
 export function repositoryFailureOf(error: unknown): LinkFailure {
   if (error instanceof GitProviderResolutionError) return { detail: error.detail, incompatibleReason: null, retryable: false, message: error.message };
   if (error instanceof GitProviderError) {

@@ -46,7 +46,7 @@ export const AUDIT_ACTIONS = {
   ORGANIZATION_RELEASE_POLICY_UPDATED: 'organization.release_policy_updated',
   /** Phase 6: a run cap changed (metadata `from`, `to`). */
   ORGANIZATION_SCHEDULING_UPDATED: 'organization.scheduling_updated',
-  /** ADR 0019: GitHub connection (metadata `ownerLogin`, `ownerType`, `tokenLast4`; hidden from viewers). Never the token. */
+  /** ADR 0020: GitHub connection (metadata `ownerLogin`, `ownerType`, `tokenLast4`; hidden from viewers). Never the token. */
   GITHUB_CONNECTED: 'github.connected',
   GITHUB_RECONNECTED: 'github.reconnected',
   /** Metadata `result` (active | invalid), `statusDetail`. */

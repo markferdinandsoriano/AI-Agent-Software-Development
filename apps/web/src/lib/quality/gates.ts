@@ -152,7 +152,7 @@ const SKIP_TEXT: Record<string, string> = {
   template_v1: 'This repository was created from project template version 1, which has no linter. Projects created now use version 2.',
   docs_only: 'Only documentation changed, so no review was needed.',
   no_change: 'The agent made no change, so nothing was checked.',
-  // ADR 0019: a linked repository whose package.json has no lint script.
+  // ADR 0020: a linked repository whose package.json has no lint script.
   script_missing: 'This repository has no lint script in its package.json, so lint was skipped.',
 };
 

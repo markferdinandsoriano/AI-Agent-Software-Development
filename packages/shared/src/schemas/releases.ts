@@ -222,7 +222,7 @@ export const releaseDetailSchema = releaseSummarySchema.extend({
     name: z.string(),
     provider: z.enum(REPOSITORY_PROVIDERS),
     externalUrl: z.url({ protocol: /^https$/ }).nullable(),
-    /** ADR 0019: the branch releases are cut from. */
+    /** ADR 0020: the branch releases are cut from. */
     targetBranch: z.string(),
   }),
   baseReleaseId: z.uuid().nullable(),

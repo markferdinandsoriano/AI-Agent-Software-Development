@@ -96,7 +96,7 @@ describe('TaskBoard', () => {
     expect(within(screen.getByRole('article', { name: 'Web' })).getAllByRole('link')).toHaveLength(1);
   });
 
-  it('names the pull request’s base branch in the merge words (ADR 0019)', () => {
+  it('names the pull request’s base branch in the merge words (ADR 0020)', () => {
     const rebasing = card({ title: 'Shop web', assigneeRole: 'FRONTEND', latestPullRequest: { id: uuid(), number: 7, mergeState: 'rebasing', baseBranch: 'aico/shop' } });
     render(<TaskBoard columns={{ ...empty, running: [rebasing] }} counts={{ ...zero, running: 1 }} initialColumn="running" />);
     expect(screen.getByRole('article', { name: 'Shop web' })).toHaveTextContent('PR #7: Updating with aico/shop');

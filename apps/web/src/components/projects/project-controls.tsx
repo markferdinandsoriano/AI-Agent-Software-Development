@@ -43,7 +43,7 @@ interface CancelFacts {
   releaseInFlight?: boolean;
   /** Phase 6: the tag whose production decision is waiting, if one is. */
   productionDecisionTag?: string | null;
-  /** ADR 0019: the repository's target branch ("merged into {b} stay there", GitHub ux §13 #24). */
+  /** ADR 0020: the repository's target branch ("merged into {b} stay there", GitHub ux §13 #24). */
   targetBranch?: string | null;
 }
 

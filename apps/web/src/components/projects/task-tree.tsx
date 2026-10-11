@@ -33,7 +33,7 @@ interface TreeContext {
   runs: readonly ProjectRun[];
   /** Phase 6: the live freeze, next window and capacity for the release block's phase sentences. */
   phase: PhaseContext;
-  /** ADR 0019: the project's repository (target branch, GitHub owner) for failure and merge copy. */
+  /** ADR 0020: the project's repository (target branch, GitHub owner) for failure and merge copy. */
   repository: ProjectDetail['repository'];
 }
 

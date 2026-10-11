@@ -2,7 +2,7 @@ import { type Browser, type BrowserContext, expect, type Page, test } from '@pla
 import { FAKE_GITHUB_OWNER, FAKE_GITHUB_TOKEN } from './fake-github';
 import { expectAccessible, invitationLink, PASSWORD, registerPlanningTeam, scrollsSideways, signUp, submitProject, switchTheme, uniqueEmail } from './helpers';
 
-// ADR 0019 end to end against the local fake GitHub (e2e/fake-github.ts; playwright.config.ts points the API and the
+// ADR 0020 end to end against the local fake GitHub (e2e/fake-github.ts; playwright.config.ts points the API and the
 // worker at it): an owner connects GitHub in Settings → Integrations (a rejected token first, the field emptied), links
 // the fake's npm repository to a project waiting for plan approval with the proposed aico/<slug> branch, watches the
 // link check finish live, creates feature/x from the target branch and sets it as the agents' base, and sees the target

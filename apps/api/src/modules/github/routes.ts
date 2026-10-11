@@ -21,7 +21,7 @@ import {
 } from './service.ts';
 
 /**
- * GitHub connection (ADR 0019). Reads of the connection are for every member (token metadata for Owners and Admins
+ * GitHub connection (ADR 0020). Reads of the connection are for every member (token metadata for Owners and Admins
  * only); everything else needs ADMIN. GitHub-proxied reads share a per-organization limit (REQ-60).
  */
 export const githubRoutes: FastifyPluginAsyncZod = async (app) => {

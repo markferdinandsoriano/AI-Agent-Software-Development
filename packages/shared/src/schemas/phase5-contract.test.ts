@@ -160,7 +160,7 @@ describe('deriveGate (REQ-28, AC-22)', () => {
     expect(v2.mergeReady).toBe(false);
   });
 
-  it('ADR 0019: a linked repository (no template version) lints only when it has a lint script', () => {
+  it('ADR 0020: a linked repository (no template version) lints only when it has a lint script', () => {
     const noScript = deriveGate(input({ templateVersion: null, checkCapabilities: { lint: false }, checkRuns: all().filter((c) => c.step !== 'lint') }));
     expect(status(noScript, 'lint')).toMatchObject({ required: false, status: 'skipped', skipReason: 'script_missing' });
     expect(noScript.mergeReady).toBe(true);

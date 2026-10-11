@@ -1,4 +1,4 @@
--- GitHub connection enum values and types (ADR 0019). Separate migration: a value added by ALTER TYPE ... ADD VALUE is
+-- GitHub connection enum values and types (ADR 0020). Separate migration: a value added by ALTER TYPE ... ADD VALUE is
 -- usable only after the transaction that adds it commits, so nothing here uses them (pattern of Phases 3–6).
 
 -- CreateEnum

@@ -44,7 +44,7 @@ export function TechnicalPlanCard({
   readiness = null,
 }: {
   approvalId: string;
-  /** ADR 0019: the project page passes the repository, so the steps name its target branch and a linked check shows. */
+  /** ADR 0020: the project page passes the repository, so the steps name its target branch and a linked check shows. */
   project: { id: string; name: string; status: ProjectStatus; repository?: { id: string; status: string; origin: string; targetBranch: string } | null };
   createdAt: string | null;
   payload: TechnicalPlanPayload;

@@ -43,15 +43,15 @@ export const ERROR_CODES = [
   'SEPARATION_OF_DUTIES',
   /** Phase 6 (409): separation of duties needs at least two members at the approver role or above. */
   'NOT_ENOUGH_APPROVERS',
-  /** ADR 0019 (409): no GitHub connection covers this organization (or this repository's GitHub owner). */
+  /** ADR 0020 (409): no GitHub connection covers this organization (or this repository's GitHub owner). */
   'GITHUB_NOT_CONNECTED',
-  /** ADR 0019 (409): the organization's GitHub connection is invalid (`details.statusDetail`). */
+  /** ADR 0020 (409): the organization's GitHub connection is invalid (`details.statusDetail`). */
   'GITHUB_CONNECTION_INVALID',
-  /** ADR 0019 (400, PUT /github/connection only): GitHub rejected the token. */
+  /** ADR 0020 (400, PUT /github/connection only): GitHub rejected the token. */
   'GITHUB_TOKEN_REJECTED',
-  /** ADR 0019 (400 on PUT /github/connection, 409 elsewhere): the token lacks `details.permission`. */
+  /** ADR 0020 (400 on PUT /github/connection, 409 elsewhere): the token lacks `details.permission`. */
   'GITHUB_PERMISSION_MISSING',
-  /** ADR 0019 (400): the GitHub owner is unknown or not the token's user (`details.reason`). */
+  /** ADR 0020 (400): the GitHub owner is unknown or not the token's user (`details.reason`). */
   'GITHUB_OWNER_INVALID',
   'SERVICE_UNAVAILABLE',
   'INTERNAL',

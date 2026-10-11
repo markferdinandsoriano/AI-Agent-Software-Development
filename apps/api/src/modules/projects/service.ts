@@ -114,7 +114,7 @@ async function loadDetail(db: Prisma.TransactionClient, ctx: OrgContext, id: str
   }
   const qualityGateApprovals = new Map(gateApprovals.map((a) => [a.subjectId, a.id]));
   const releases = await latestTaskReleases(db, ctx.organizationId, tasks.filter((t) => t.kind === 'release').map((t) => t.id));
-  // ADR 0019 (REQ-39): linkable while open, without a repository and before any coding or release run (C-5).
+  // ADR 0020 (REQ-39): linkable while open, without a repository and before any coding or release run (C-5).
   const codingStarted = runs.some((run) => {
     const task = byId.get(run.taskId);
     return task !== undefined && isCodingOrReleaseTask(task);
