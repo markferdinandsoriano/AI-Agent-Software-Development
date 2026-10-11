@@ -138,6 +138,7 @@ describe('usage contract (REQ-36, REQ-37)', () => {
       byDepartment: [],
       byProvider: [{ provider: 'openai', ...totals }],
       byModel: [{ provider: 'openai', model: 'gpt-5.6-terra', ...totals }],
+      transports: ['codex-cli', 'fake'],
       limits: { ignored: true },
     });
     expect(parsed).not.toHaveProperty('limits');

@@ -258,6 +258,7 @@ describe('usage and organization settings', () => {
       byDepartment: [{ departmentId: id, name: 'Executive Office', ...totals }],
       byProvider: [{ provider: 'anthropic', ...totals }],
       byModel: [{ provider: 'anthropic', model: 'claude-haiku-5-5', ...totals }],
+      transports: ['fake'],
     });
     expect(usage.byModel[0]?.provider).toBe('anthropic');
     expect(usage.byAgent[0]?.archived).toBe(false);

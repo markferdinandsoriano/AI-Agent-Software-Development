@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { AGENT_ROLES, MODEL_PROVIDERS } from '../agents.ts';
+import { MODEL_TRANSPORTS } from '../orchestration.ts';
 import { USAGE_WINDOW_SOURCES, USAGE_WINDOWS } from '../usage-windows.ts';
 import { isoDateTimeSchema } from './common.ts';
 import { usdCostSchema } from './projects.ts';
@@ -51,6 +52,8 @@ export const usageResponseSchema = z.object({
   byProvider: z.array(usageTotalsSchema.extend({ provider: z.enum(MODEL_PROVIDERS) })),
   /** One row per (provider, model). */
   byModel: z.array(usageTotalsSchema.extend({ provider: z.enum(MODEL_PROVIDERS), model: z.string() })),
+  /** The transports of the runs started in the range, sorted (`fake` marks test-transport usage: show its badge). */
+  transports: z.array(z.enum(MODEL_TRANSPORTS)),
 });
 export type UsageResponse = z.infer<typeof usageResponseSchema>;
 
