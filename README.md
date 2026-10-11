@@ -6,7 +6,7 @@ A platform where a human company owner runs a software development company staff
 
 **Phases 1–6.** The owner submits a project brief and an AI company plans it (CEO, Business Analyst, Product Manager, Engineering Lead), builds it (UI/UX, frontend and backend agents editing a real repository, with every change built and tested in rootless Podman and merged through pull requests), gates it on quality (secret scan, lint, dependency audit, Security and QA reviews, defects and bounded fix rounds), and delivers it (a versioned release, staging verification, and production on local hardened Podman environments, with approval policies, rollback and a release report). The owner watches and controls everything from the dashboard: projects, tasks, agent activity, approvals, budget, repositories, defects, releases and environments.
 
-Verified on 2026-10-09: unit and integration tests pass (database 7, shared 41, api 158, ui 6, web 210) and 9 end-to-end tests pass (7 desktop, 2 mobile), including axe accessibility scans.
+Verified on 2026-10-11: unit and integration tests pass (api 282, orchestration 251, shared 211, git-provider 127, agent-runtime 71, execution-sandbox 61 including real-Podman tests, database 56, worker 47, artifact-store 19, observability 8, ui 6, test-support 5, web 890) and 29 end-to-end tests pass (desktop and mobile), including axe accessibility scans in both themes.
 
 See [`docs/backlog.md`](docs/backlog.md) for what comes next and [`docs/architecture/overview.md`](docs/architecture/overview.md) for the target architecture.
 
