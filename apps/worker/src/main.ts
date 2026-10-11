@@ -59,7 +59,7 @@ const workerId = `${hostname()}:${process.pid}`;
 for (const message of deprecatedConfigWarnings(process.env)) logger.warn(message);
 // REQ-29: the CLI versions (stored with every window observation) and a warning per missing or unverified CLI.
 const cliVersions = env.WORKER_MODEL_TRANSPORT === 'cli' ? await detectCliVersions(env) : { claude: null, codex: null };
-if (env.WORKER_MODEL_TRANSPORT === 'cli') for (const message of cliVersionWarnings(cliVersions)) logger.warn(cliVersions, message);
+if (env.WORKER_MODEL_TRANSPORT === 'cli') for (const message of cliVersionWarnings(cliVersions, env.WORKER_CODEX_ALLOW_UNVERIFIED_VERSION)) logger.warn(cliVersions, message);
 const transport = createTransports(env, { onWindows: windowRecorder(prisma, logger), versions: cliVersions, logger });
 const orchestrator = new Orchestrator({
   prisma,

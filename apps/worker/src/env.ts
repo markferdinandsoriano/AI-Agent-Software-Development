@@ -1,3 +1,4 @@
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 import { ARTIFACT_STORE_DRIVERS } from '@aico/artifact-store';
@@ -5,6 +6,7 @@ import { parseFakeScenarios, parseFakeUsage } from '@aico/agent-runtime';
 import { parsePortRange, PLATFORM_PORTS, portRangeProblem } from '@aico/execution-sandbox';
 import { DEFAULT_DEPLOY_CONCURRENCY } from '@aico/orchestration';
 import { defaultEnvironmentsPerOrganization, DEPLOYMENTS_QUEUE, ORCHESTRATION_QUEUE } from '@aico/shared';
+import { engineeringDirectories } from './engineering.ts';
 
 /**
  * Phase 7 (REQ-17): `cli` runs each agent through its provider's CLI (`claude` for Claude models, `codex` for Codex
@@ -62,6 +64,14 @@ export const workerEnvSchema = z
      * be outside every workspace and outside /tmp. Default: `codex-io` next to the workspaces directory.
      */
     WORKER_CODEX_IO_DIR: absolutePath.optional(),
+    /**
+     * S1: Codex calls are refused while the detected `codex --version` is not the verified one (an unverified CLI may
+     * emit tool or window events the transport does not recognize). `true` accepts that risk; default `false`.
+     */
+    WORKER_CODEX_ALLOW_UNVERIFIED_VERSION: z
+      .enum(['true', 'false'], 'Expected true or false')
+      .default('false')
+      .transform((value) => value === 'true'),
     /**
      * Test-only (REQ-30): the fake transport's usage windows per provider, `provider:mode[:resetSeconds]`, comma
      * separated; modes `normal`, `exhausted`, `rate_limited`, `rate_limited_once` (e.g. `openai:rate_limited_once:900`).
@@ -188,6 +198,11 @@ export const workerEnvSchema = z
     WORKER_DEPLOY_DRIVER: env.WORKER_DEPLOY_DRIVER ?? (env.NODE_ENV === 'test' ? 'fake' : 'podman'),
   }))
   .superRefine((env, ctx) => {
+    // S4: checked when set explicitly, and for the default whenever Codex calls can run (the cli transport).
+    if (env.WORKER_CODEX_IO_DIR !== undefined || env.WORKER_MODEL_TRANSPORT === 'cli') {
+      const problem = codexIoDirProblem(codexIoDir(env), engineeringDirectories(env).workspaceRoot);
+      if (problem) ctx.addIssue({ code: 'custom', path: ['WORKER_CODEX_IO_DIR'], message: problem });
+    }
     if (env.WORKER_MODEL_TRANSPORT === 'anthropic-api') {
       ctx.addIssue({
         code: 'custom',
@@ -266,6 +281,31 @@ export const workerEnvSchema = z
   });
 
 export type WorkerEnv = z.output<typeof workerEnvSchema>;
+
+/** The `codex-io` directory next to the workspaces (outside every workspace, outside the OS temp directory; REQ-19). */
+export function codexIoDir(env: Pick<WorkerEnv, 'WORKER_CODEX_IO_DIR' | 'WORKER_GIT_REPOS_DIR' | 'WORKER_WORKSPACE_DIR' | 'WORKER_NPM_CACHE_DIR'>): string {
+  return env.WORKER_CODEX_IO_DIR ?? path.join(path.dirname(engineeringDirectories(env).workspaceRoot), 'codex-io');
+}
+
+function within(child: string, parent: string): boolean {
+  const relative = path.relative(path.resolve(parent), path.resolve(child));
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+}
+
+/**
+ * S4 (REQ-19): the Codex I/O directory holds each call's schema, last message, model catalog and TMPDIR. Inside (or
+ * containing) the workspace root, a coding run's agent or sandbox could read or plant those files; inside the OS temp
+ * directory (or /tmp), any local user could. Null when the directory is acceptable.
+ */
+export function codexIoDirProblem(ioDir: string, workspaceRoot: string, tempDirs: readonly string[] = [tmpdir(), '/tmp']): string | null {
+  if (within(ioDir, workspaceRoot) || within(workspaceRoot, ioDir)) {
+    return `must be outside the workspace directory (${workspaceRoot}) and must not contain it`;
+  }
+  for (const temp of tempDirs) {
+    if (within(ioDir, temp)) return `must be outside the temporary directory (${temp})`;
+  }
+  return null;
+}
 
 export function loadWorkerEnv(source: Record<string, string | undefined> = process.env): WorkerEnv {
   const result = workerEnvSchema.safeParse(source);

@@ -178,6 +178,17 @@ describe('buildCodexArgs (P1, REQ-18, REQ-25, REQ-26)', () => {
     expect(tomlString('x\uD800y')).toBe('"x�y"');
   });
 
+  it('escapes every control character, U+007F and the C1 range included (S6)', () => {
+    expect(tomlString('a\u007Fb')).toBe('"a\\u007Fb"');
+    for (let code = 0; code <= 0x9f; code++) {
+      if (code > 0x1f && code < 0x7f) continue;
+      const encoded = tomlString(`x${String.fromCharCode(code)}y`);
+      // No raw control character in the encoded value, and it decodes back to the input (TOML and JSON share these escapes).
+      expect([...encoded].some((c) => c.charCodeAt(0) <= 0x1f || (c.charCodeAt(0) >= 0x7f && c.charCodeAt(0) <= 0x9f))).toBe(false);
+      expect(JSON.parse(encoded)).toBe(`x${String.fromCharCode(code)}y`);
+    }
+  });
+
   it('strips the multi-agent mode and the skills, apps and plugins usage instructions from the catalog', () => {
     const sanitized = sanitizeCodexCatalog({ models: [{ slug: 'gpt-5.6-terra', multi_agent_version: 'v2', multi_agent_reasoning_effort: 'xhigh', include_skills_usage_instructions: true, base_instructions: 'b' }] });
     expect(sanitized.models[0]).toEqual({
@@ -297,6 +308,70 @@ describe('Codex JSONL parsing (REQ-21, REQ-33, AC-24, AC-44)', () => {
     applyCodexEvent(JSON.stringify({ type: 'error', message: "You've hit your usage limit for gpt-6-astra. Switch to another model now", reset_after_seconds: 600 }), perModel, now, null);
     expect(perModel.rateLimit).toMatchObject({ limitType: 'gpt-6-astra', window: null });
     expect(perModel.rateLimit?.resetsAt?.getTime()).toBe(now.getTime() + 600_000);
+  });
+});
+
+describe('Codex tool-use refusal (S1)', () => {
+  const now = new Date();
+  const item = (event: string, type: unknown) => JSON.stringify({ type: event, item: { id: 'item_9', type } });
+
+  it('accepts the model message, reasoning and the CLI error notice', () => {
+    const state = newCodexCallState();
+    for (const type of ['agent_message', 'reasoning', 'error']) for (const event of ['item.started', 'item.updated', 'item.completed']) applyCodexEvent(item(event, type), state, now, null);
+    expect(state.policyViolation).toBeNull();
+  });
+
+  it.each(['command_execution', 'mcp_tool_call', 'file_change', 'web_search', 'todo_list', 'collab_tool_call', 'something_new'])('refuses a %s item', (type) => {
+    const state = newCodexCallState();
+    applyCodexEvent(item('item.started', type), state, now, null);
+    expect(state.policyViolation).toMatch(new RegExp(`tool use \\(item type ${type}\\)`));
+  });
+
+  it('refuses an item without a type, and keeps the first violation', () => {
+    const state = newCodexCallState();
+    applyCodexEvent(JSON.stringify({ type: 'item.completed', item: { id: 'x' } }), state, now, null);
+    applyCodexEvent(item('item.started', 'command_execution'), state, now, null);
+    expect(state.policyViolation).toMatch(/an item without a type/);
+  });
+
+  it('stops the call at the first tool item, kills the group and fails non-retryable policy_violation', async () => {
+    const lines = [
+      JSON.stringify({ type: 'thread.started', thread_id: 't' }),
+      JSON.stringify({ type: 'turn.started' }),
+      item('item.started', 'command_execution'),
+      JSON.stringify({ type: 'item.completed', item: { id: 'item_1', type: 'agent_message', text: answer } }),
+    ].join('\n');
+    const { cliPath, dir, home } = fakeCodex('lines-then-hang', `${lines}\n`, answer);
+    const started = Date.now();
+    const error = (await new CodexCliTransport({ cliPath, killGraceMs: 200, envSource: { PATH: process.env.PATH, CODEX_HOME: home } })
+      .generate(request({ timeoutMs: 20_000 }))
+      .catch((caught: unknown) => caught)) as TransportError;
+    expect(error).toMatchObject({ category: 'policy_violation', retryable: false, message: expect.stringMatching(/tried to use a tool/) });
+    expect(error.detail).toMatch(/item type command_execution/);
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(existsSync(path.join(dir, 'sigterm.txt'))).toBe(true);
+  });
+});
+
+describe('Codex CLI version gate (S1)', () => {
+  it('refuses an unverified or undetected version without spawning anything when a version is required', async () => {
+    for (const cliVersion of ['0.155.0', null]) {
+      const { cliPath, dir, home } = fakeCodex('ok', fixture('codex-cli-synthetic-planning.jsonl'), answer);
+      await expect(
+        new CodexCliTransport({ cliPath, cliVersion, requireCliVersion: '0.154.0', envSource: { PATH: process.env.PATH, CODEX_HOME: home } }).generate(request()),
+      ).rejects.toMatchObject({ category: 'policy_violation', retryable: false, message: expect.stringMatching(/WORKER_CODEX_ALLOW_UNVERIFIED_VERSION/) });
+      expect(existsSync(path.join(dir, 'record.json'))).toBe(false);
+      expect(existsSync(path.join(dir, 'catalog-env.json'))).toBe(false);
+    }
+  });
+
+  it('runs the verified version, and any version when none is required', async () => {
+    for (const options of [{ cliVersion: '0.154.0', requireCliVersion: '0.154.0' }, { cliVersion: '0.155.0', requireCliVersion: null }]) {
+      const { cliPath, home } = fakeCodex('ok', fixture('codex-cli-synthetic-planning.jsonl'), answer);
+      await expect(new CodexCliTransport({ cliPath, ...options, envSource: { PATH: process.env.PATH, CODEX_HOME: home } }).generate(request())).resolves.toMatchObject({
+        output: { summary: 'Plan', delegations: [] },
+      });
+    }
   });
 });
 

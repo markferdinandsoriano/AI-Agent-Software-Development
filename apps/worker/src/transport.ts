@@ -1,5 +1,4 @@
 import { execFile } from 'node:child_process';
-import path from 'node:path';
 import { promisify } from 'node:util';
 import {
   ClaudeCliTransport,
@@ -17,8 +16,7 @@ import type { PrismaClient } from '@aico/database';
 import type { Logger } from '@aico/observability';
 import { recordWindowObservations } from '@aico/orchestration';
 import { VERIFIED_CLI_VERSIONS } from '@aico/shared';
-import { engineeringDirectories } from './engineering.ts';
-import type { WorkerEnv } from './env.ts';
+import { codexIoDir, type WorkerEnv } from './env.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -36,11 +34,6 @@ export function windowRecorder(prisma: PrismaClient, logger: Logger): WindowSink
       })
       .catch((error: unknown) => logger.warn({ err: error instanceof Error ? error.message : String(error) }, 'Could not store a usage window observation'));
   };
-}
-
-/** The `codex-io` directory next to the workspaces (outside every workspace, outside /tmp; REQ-19). */
-export function codexIoDir(env: WorkerEnv): string {
-  return env.WORKER_CODEX_IO_DIR ?? path.join(path.dirname(engineeringDirectories(env).workspaceRoot), 'codex-io');
 }
 
 export interface CliVersions {
@@ -62,15 +55,21 @@ export async function detectCliVersions(env: Pick<WorkerEnv, 'CLAUDE_CLI_PATH' |
   return { claude, codex };
 }
 
-/** REQ-29: a warning per CLI that is missing or differs from the version the parsers were verified against. */
-export function cliVersionWarnings(versions: CliVersions): string[] {
+/**
+ * REQ-29: a warning per CLI that is missing or differs from the version the parsers were verified against. S1: an
+ * unverified Codex CLI is refused unless `allowUnverifiedCodex` (WORKER_CODEX_ALLOW_UNVERIFIED_VERSION), and the warning
+ * says so; Claude stays a warning only.
+ */
+export function cliVersionWarnings(versions: CliVersions, allowUnverifiedCodex = false): string[] {
   const warnings: string[] = [];
   for (const [name, label, found, verified] of [
     ['claude', 'Claude', versions.claude, VERIFIED_CLI_VERSIONS.claude],
     ['codex', 'Codex', versions.codex, VERIFIED_CLI_VERSIONS.codex],
   ] as const) {
     if (found === null) warnings.push(`The ${label} CLI (${name}) was not found on the worker host: runs of agents on ${label} models will fail.`);
-    else if (found !== verified) warnings.push(`The ${label} CLI is ${found}; usage windows were verified with ${verified}. Check that windows still appear on the Usage page.`);
+    else if (found !== verified && name === 'codex' && !allowUnverifiedCodex) {
+      warnings.push(`The Codex CLI is ${found}; only ${verified} is verified, so runs of agents on Codex models are refused. Install ${verified}, or set WORKER_CODEX_ALLOW_UNVERIFIED_VERSION=true to allow it.`);
+    } else if (found !== verified) warnings.push(`The ${label} CLI is ${found}; usage windows were verified with ${verified}. Check that windows still appear on the Usage page.`);
   }
   return warnings;
 }
@@ -88,6 +87,8 @@ export function createTransports(env: WorkerEnv, deps: { onWindows?: WindowSink;
         cliPath: env.CODEX_CLI_PATH,
         ioRoot: codexIoDir(env),
         cliVersion: deps.versions?.codex ?? null,
+        // S1: an unverified Codex CLI is refused unless the worker explicitly allows it.
+        requireCliVersion: env.WORKER_CODEX_ALLOW_UNVERIFIED_VERSION ? null : VERIFIED_CLI_VERSIONS.codex,
         ...(deps.onWindows ? { onWindows: deps.onWindows } : {}),
         ...(onWarning ? { onWarning } : {}),
       });

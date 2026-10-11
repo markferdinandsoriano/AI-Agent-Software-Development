@@ -84,7 +84,10 @@ export const CODEX_FORBIDDEN_FLAGS = [
 /** A TOML basic string for `-c key=value` (Codex parses the value as TOML; a raw string could parse as a number). */
 export function tomlString(value: string): string {
   // Lone surrogates have no TOML escape: replace them (U+FFFD) so the value still parses as one string.
-  return JSON.stringify(value.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD'));
+  const json = JSON.stringify(value.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD'));
+  // JSON escapes U+0000–U+001F; TOML also forbids a raw U+007F, and the C1 controls (U+0080–U+009F) are escaped too so
+  // no control character ever reaches argv raw (S6).
+  return json.replace(/[\u007F-\u009F]/g, (c) => `\\u${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`);
 }
 
 export interface CodexArgsInput {
@@ -203,6 +206,12 @@ export interface CodexCliTransportOptions {
   onWindows?: WindowSink;
   cliVersion?: string | null;
   onWarning?: TransportWarn;
+  /**
+   * S1: when set, every call is refused (nothing spawned) unless `cliVersion` equals it. The worker passes the verified
+   * Codex version unless `WORKER_CODEX_ALLOW_UNVERIFIED_VERSION=true`: an unverified CLI may emit events (tool items,
+   * window reports) this transport does not recognize.
+   */
+  requireCliVersion?: string | null;
 }
 
 /** REQ-57: a model_error while the provider's last utilization was this high keeps a redacted diagnostic tail. */
@@ -212,11 +221,12 @@ export class CodexCliTransport implements ModelTransport {
   readonly name = 'codex-cli' as const;
   lastStdoutBytes = 0;
   private catalog: Promise<string> | null = null;
-  private readonly options: Required<Omit<CodexCliTransportOptions, 'envSource' | 'onWindows' | 'cliVersion' | 'onWarning'>> & {
+  private readonly options: Required<Omit<CodexCliTransportOptions, 'envSource' | 'onWindows' | 'cliVersion' | 'onWarning' | 'requireCliVersion'>> & {
     envSource: Record<string, string | undefined>;
     onWindows: WindowSink | undefined;
     cliVersion: string | null;
     onWarning: TransportWarn | undefined;
+    requireCliVersion: string | null;
   };
 
   constructor(options: CodexCliTransportOptions) {
@@ -231,6 +241,7 @@ export class CodexCliTransport implements ModelTransport {
       onWindows: options.onWindows,
       cliVersion: options.cliVersion ?? null,
       onWarning: options.onWarning,
+      requireCliVersion: options.requireCliVersion ?? null,
     };
   }
 
@@ -245,6 +256,7 @@ export class CodexCliTransport implements ModelTransport {
           : 'Codex agents can’t edit code yet on this computer: the sandbox isn’t verified. No model call was made.',
       );
     }
+    this.refuseUnverifiedVersion();
     await this.refuseHostInstructions();
     const cwd = await mkdtemp(path.join(this.options.tmpRoot, 'aico-codex-run-'));
     await mkdir(this.options.ioRoot, { recursive: true, mode: 0o700 });
@@ -274,7 +286,8 @@ export class CodexCliTransport implements ModelTransport {
         notFoundMessage: 'The Codex CLI was not found on the worker host.',
         onLine: (line) => {
           applyCodexEvent(line, state, new Date(), this.options.cliVersion);
-          return undefined;
+          // S1: tool use ends the call at once (the process group is killed).
+          return state.policyViolation ? 'stop' : undefined;
         },
       });
       // REQ-33/REQ-35: the call's last window report is stored whatever happens next (also on failure or abort).
@@ -286,6 +299,17 @@ export class CodexCliTransport implements ModelTransport {
       await rm(io, { recursive: true, force: true });
       await rm(cwd, { recursive: true, force: true });
     }
+  }
+
+  /** S1: an unverified Codex CLI is refused unless the worker explicitly allows it. */
+  private refuseUnverifiedVersion(): void {
+    const required = this.options.requireCliVersion;
+    if (required === null || this.options.cliVersion === required) return;
+    throw new TransportError(
+      'policy_violation',
+      `The Codex CLI on the worker host is ${this.options.cliVersion ?? 'of an unknown version'}; only ${required} is verified, so Codex calls are refused. Install ${required}, or set WORKER_CODEX_ALLOW_UNVERIFIED_VERSION=true on the worker to accept the risk. No model call was made.`,
+      { retryable: false },
+    );
   }
 
   /**
@@ -335,6 +359,13 @@ export class CodexCliTransport implements ModelTransport {
 
   private finish(run: CliRunResult, state: CodexCallState, answer: string | null, request: GenerateRequest): GenerateResult {
     const accounting = state.usage ? { usage: state.usage, costUsd: null } : {};
+    if (state.policyViolation) {
+      throw new TransportError('policy_violation', 'Codex tried to use a tool, which this call does not allow; the call was stopped and its answer discarded.', {
+        ...accounting,
+        detail: state.policyViolation,
+        retryable: false,
+      });
+    }
     if (state.rateLimit) throw this.rateLimited(state.rateLimit, state, accounting);
     if (run.stopReason === 'timeout') throw new TransportError('timeout', 'The model call timed out.', { detail: run.stderr });
     if (run.stopReason === 'aborted') throw new TransportError('aborted', 'The run was stopped during the model call.', { detail: run.stderr });

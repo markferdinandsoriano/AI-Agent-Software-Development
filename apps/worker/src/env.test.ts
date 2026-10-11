@@ -1,9 +1,10 @@
 import { execFile } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
-import { deprecatedConfigWarnings, loadWorkerEnv, workerPoolSize } from './env.ts';
+import { codexIoDir, codexIoDirProblem, deprecatedConfigWarnings, loadWorkerEnv, workerPoolSize } from './env.ts';
 import { cliVersionWarnings, createTransports, transportWarning } from './transport.ts';
 
 const base = { DATABASE_URL: 'postgresql://localhost/x' };
@@ -106,6 +107,49 @@ describe('createTransports (REQ-16)', () => {
     expect(fake.forProvider('openai')).toBe(fake.forProvider('anthropic'));
   });
 
+  it('refuses an unverified Codex CLI unless WORKER_CODEX_ALLOW_UNVERIFIED_VERSION=true (S1)', async () => {
+    const strict = loadWorkerEnv({ ...base, NODE_ENV: 'development' });
+    expect(strict.WORKER_CODEX_ALLOW_UNVERIFIED_VERSION).toBe(false);
+    const refused = createTransports(strict, { versions: { claude: '2.1.296', codex: '0.155.0' } }).forProvider('openai');
+    const request = {
+      model: 'gpt-5.6-terra',
+      system: 's',
+      prompt: 'p',
+      outputJsonSchema: {},
+      outputSchemaId: 'ceo.delegation' as const,
+      provider: 'openai' as const,
+      timeoutMs: 1000,
+      signal: new AbortController().signal,
+    };
+    await expect(refused.generate(request)).rejects.toMatchObject({ category: 'policy_violation', retryable: false, message: expect.stringMatching(/0\.155\.0.*only 0\.154\.0 is verified/) });
+    const allowed = loadWorkerEnv({ ...base, NODE_ENV: 'development', WORKER_CODEX_ALLOW_UNVERIFIED_VERSION: 'true' });
+    expect(allowed.WORKER_CODEX_ALLOW_UNVERIFIED_VERSION).toBe(true);
+    expect(() => loadWorkerEnv({ ...base, WORKER_CODEX_ALLOW_UNVERIFIED_VERSION: 'yes' })).toThrow(/WORKER_CODEX_ALLOW_UNVERIFIED_VERSION/);
+  });
+});
+
+describe('WORKER_CODEX_IO_DIR (S4)', () => {
+  it('refuses a directory inside, equal to or containing the workspace root', () => {
+    for (const dir of ['/srv/aico/work', '/srv/aico/work/codex-io', '/srv/aico']) {
+      expect(() => loadWorkerEnv({ ...base, NODE_ENV: 'test', WORKER_WORKSPACE_DIR: '/srv/aico/work', WORKER_CODEX_IO_DIR: dir })).toThrow(/outside the workspace directory[\s\S]*WORKER_CODEX_IO_DIR/);
+    }
+  });
+
+  it('refuses a directory inside the OS temp directory or /tmp', () => {
+    expect(codexIoDirProblem('/var/tmp-x/io', '/srv/work', ['/var/tmp-x'])).toMatch(/outside the temporary directory \(\/var\/tmp-x\)/);
+    expect(() => loadWorkerEnv({ ...base, NODE_ENV: 'test', WORKER_WORKSPACE_DIR: '/srv/aico/work', WORKER_CODEX_IO_DIR: path.join(tmpdir(), 'codex-io') })).toThrow(/outside the temporary directory/);
+    expect(() => loadWorkerEnv({ ...base, NODE_ENV: 'test', WORKER_WORKSPACE_DIR: '/srv/aico/work', WORKER_CODEX_IO_DIR: '/tmp/codex-io' })).toThrow(/outside the temporary directory/);
+  });
+
+  it('accepts a sibling of the workspace root, and checks the default only for the cli transport', () => {
+    expect(loadWorkerEnv({ ...base, NODE_ENV: 'test', WORKER_WORKSPACE_DIR: '/srv/aico/work', WORKER_CODEX_IO_DIR: '/srv/aico/codex-io' }).WORKER_CODEX_IO_DIR).toBe('/srv/aico/codex-io');
+    expect(codexIoDirProblem('/srv/aico/work-io', '/srv/aico/work', [])).toBeNull();
+    const cli = loadWorkerEnv({ ...base, NODE_ENV: 'development', WORKER_WORKSPACE_DIR: '/srv/aico/work' });
+    expect(codexIoDir(cli)).toBe('/srv/aico/codex-io');
+    expect(() => loadWorkerEnv({ ...base, NODE_ENV: 'development', WORKER_WORKSPACE_DIR: '/tmp/aico/work' })).toThrow(/temporary directory[\s\S]*WORKER_CODEX_IO_DIR/);
+    // The fake transport never runs Codex: a test workspace under /tmp stays allowed.
+    expect(() => loadWorkerEnv({ ...base, NODE_ENV: 'test', WORKER_WORKSPACE_DIR: '/tmp/aico/work' })).not.toThrow();
+  });
 });
 
 describe('worker entry point', () => {
@@ -141,7 +185,11 @@ describe('transportWarning', () => {
     expect(cliVersionWarnings({ claude: '2.1.296', codex: '0.154.0' })).toEqual([]);
     const warnings = cliVersionWarnings({ claude: null, codex: '0.155.0' });
     expect(warnings[0]).toMatch(/Claude CLI \(claude\) was not found/);
-    expect(warnings[1]).toMatch(/Codex CLI is 0.155.0/);
+    expect(warnings[1]).toMatch(/Codex CLI is 0.155.0; only 0.154.0 is verified, so runs of agents on Codex models are refused/);
+    expect(cliVersionWarnings({ claude: '2.1.300', codex: '0.155.0' }, true)).toEqual([
+      expect.stringMatching(/Claude CLI is 2.1.300; usage windows were verified/),
+      expect.stringMatching(/Codex CLI is 0.155.0; usage windows were verified/),
+    ]);
   });
 
   it('says nothing for the fake transport', () => {

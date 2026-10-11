@@ -13,6 +13,9 @@ import { windowValuesUsable } from './claude-stream.ts';
  *   `window_minutes` (300 → five_hour, 10080 → seven_day), never by position; other durations are ignored (REQ-33).
  * - `turn.completed`: `usage = { input_tokens, cached_input_tokens, output_tokens }`.
  * - `turn.failed` (`error.message`) and `error` (`message`): failures, and the usage-limit signal.
+ * - `item.started` / `item.updated` / `item.completed` with `item.type`: only the item types in CODEX_ALLOWED_ITEM_TYPES
+ *   are accepted; any other item (a command, an MCP tool call, a file change, a web search, a plan update, or a type
+ *   this parser does not know) is tool use, which a planning call must never do (S1): the call is stopped and refused.
  */
 const tokenUsageSchema = z.object({
   input_tokens: z.number().int().nonnegative(),
@@ -46,6 +49,14 @@ export const CODEX_USAGE_LIMIT_CODES = [
 ] as const;
 const USAGE_LIMIT_TEXT = /you['’]ve hit your usage limit(?: for ([^.\s]{1,40}))?/i;
 
+/**
+ * The only thread items a planning call may produce (S1, allowlist): the model's message and its reasoning, and the
+ * CLI's own non-fatal `error` notice. Everything else (`command_execution`, `mcp_tool_call`, `file_change`,
+ * `web_search`, `todo_list`, or any unknown type) is treated as tool use.
+ */
+export const CODEX_ALLOWED_ITEM_TYPES: ReadonlySet<string> = new Set(['agent_message', 'reasoning', 'error']);
+const ITEM_EVENT_TYPES = new Set(['item.started', 'item.updated', 'item.completed']);
+
 export interface CodexCallState {
   usage: Usage | null;
   /** The last token_count's rate_limits, as observations (REQ-33: only the last report of a call is stored). */
@@ -56,10 +67,12 @@ export interface CodexCallState {
   rateLimit: RateLimitInfo | null;
   invalidReport: string | null;
   sawTokenCount: boolean;
+  /** Set when the stream showed tool use (S1): the call is stopped and fails as a non-retryable policy violation. */
+  policyViolation: string | null;
 }
 
 export function newCodexCallState(): CodexCallState {
-  return { usage: null, windows: [], lastPercent: [], errorMessage: null, rateLimit: null, invalidReport: null, sawTokenCount: false };
+  return { usage: null, windows: [], lastPercent: [], errorMessage: null, rateLimit: null, invalidReport: null, sawTokenCount: false, policyViolation: null };
 }
 
 function asObject(value: unknown): Record<string, unknown> | null {
@@ -113,6 +126,14 @@ export function applyCodexEvent(line: string, state: CodexCallState, now: Date, 
   }
   const event = asObject(parsed);
   if (!event) return [];
+  if (typeof event.type === 'string' && ITEM_EVENT_TYPES.has(event.type)) {
+    const item = asObject(event.item);
+    const itemType = typeof item?.type === 'string' ? item.type : null;
+    if (itemType === null || !CODEX_ALLOWED_ITEM_TYPES.has(itemType)) {
+      state.policyViolation ??= `Codex attempted tool use (${itemType === null ? 'an item without a type' : `item type ${itemType.slice(0, 60)}`}) in a call that allows none.`;
+    }
+    return [];
+  }
   if (event.type === 'turn.completed') {
     const usage = tokenUsageSchema.safeParse(event.usage);
     if (usage.success) state.usage = mapUsage(usage.data);
