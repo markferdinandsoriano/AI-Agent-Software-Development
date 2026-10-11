@@ -222,15 +222,18 @@ interface WindowRow {
  * (host-scoped rows, ADR 0018). Two queries (REQ-53). Only the stored fields are returned: no account data (REQ-56).
  */
 export async function getSubscriptions(prisma: PrismaClient, ctx: OrgContext): Promise<UsageSubscriptionsResponse> {
-  const [used, windows] = await Promise.all([
-    prisma.$queryRaw<{ provider: ModelProvider; now: Date }[]>`
-      SELECT DISTINCT v.provider::text AS provider, now() AS now
-      FROM "Agent" a JOIN "AgentConfigVersion" v ON v.id = a."currentConfigVersionId"
-      WHERE a."organizationId" = ${ctx.organizationId}::uuid AND a."archivedAt" IS NULL`,
+  // CR-8: `now` is always the database clock (one row even when no agent is registered), never the API's.
+  const [[head], windows] = await Promise.all([
+    prisma.$queryRaw<{ providers: ModelProvider[]; now: Date }[]>`
+      SELECT now() AS now, ARRAY(
+        SELECT DISTINCT v.provider::text
+        FROM "Agent" a JOIN "AgentConfigVersion" v ON v.id = a."currentConfigVersionId"
+        WHERE a."organizationId" = ${ctx.organizationId}::uuid AND a."archivedAt" IS NULL) AS providers`,
     prisma.providerUsageWindow.findMany(),
   ]);
-  const now = used[0]?.now ?? new Date();
-  const providers = MODEL_PROVIDERS.filter((p) => used.some((u) => u.provider === p));
+  if (!head) throw new Error('No database clock');
+  const now = head.now;
+  const providers = MODEL_PROVIDERS.filter((p) => head.providers.includes(p));
   const cards = providers.map((provider): SubscriptionCard => {
     const rows = (windows as WindowRow[]).filter((w) => w.provider === provider);
     if (rows.length === 0) return { provider, windows: null, status: null, observedAt: null, exhaustedUntil: null, cliVersion: null };

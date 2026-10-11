@@ -211,7 +211,14 @@ describe('GET /usage/subscriptions (REQ-36, AC-27, AC-44)', () => {
 
     // An organization without agents sees no card.
     const empty = await signUp(app);
-    expect(usageSubscriptionsResponseSchema.parse((await get(empty.cookie)).json()).providers).toEqual([]);
+    const dbNow = async () => (await testPrisma.$queryRaw<{ now: Date }[]>`SELECT clock_timestamp() AS now`)[0]!.now.getTime();
+    const before = await dbNow();
+    const emptyView = usageSubscriptionsResponseSchema.parse((await get(empty.cookie)).json());
+    const after = await dbNow();
+    expect(emptyView.providers).toEqual([]);
+    // CR-8: `now` is the database clock even with no provider in use.
+    expect(new Date(emptyView.now).getTime()).toBeGreaterThanOrEqual(before);
+    expect(new Date(emptyView.now).getTime()).toBeLessThanOrEqual(after);
   });
 
   it('shows no data, a populated window, a stale one and an exhausted provider; the host’s rows for every organization', async () => {

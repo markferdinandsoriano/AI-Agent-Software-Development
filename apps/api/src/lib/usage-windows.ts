@@ -12,10 +12,13 @@ export async function loadExhaustion(db: PrismaClient | Prisma.TransactionClient
     SELECT provider::text AS provider, "window", utilization::text AS utilization, "resetsAt", limited, now() AS now
     FROM "ProviderUsageWindow" WHERE "resetsAt" > now() AND (utilization >= 1 OR limited)`;
   const map = new Map<ModelProvider, { window: UsageWindow; resetsAt: Date }>();
+  // CR-8: every row carries the database clock; with no row nothing is exhausted (no other clock is ever used).
+  const now = rows[0]?.now;
+  if (!now) return map;
   for (const provider of new Set(rows.map((r) => r.provider))) {
     const found = providerExhaustion(
       rows.filter((r) => r.provider === provider).map((r) => ({ window: r.window, utilization: Number(r.utilization), resetsAt: r.resetsAt, limited: r.limited })),
-      rows[0]?.now ?? new Date(),
+      now,
     );
     if (found) map.set(provider, found);
   }
