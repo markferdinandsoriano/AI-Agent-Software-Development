@@ -95,7 +95,7 @@ describe('quality policy (REQ-8)', () => {
     const { lint: _lint, ...partial } = DEFAULT_QUALITY_POLICY;
     expect(updateOrganizationSettingsBodySchema.safeParse({ qualityPolicy: partial }).success).toBe(false);
     expect(updateOrganizationSettingsBodySchema.parse({ qualityPolicy: { ...DEFAULT_QUALITY_POLICY, lint: false } }).qualityPolicy?.lint).toBe(false);
-    expect(organizationSettingsSchema.parse({ dailyCostLimitUsd: null, requirePlanApproval: true, qualityPolicy: DEFAULT_QUALITY_POLICY, releasePolicy: DEFAULT_RELEASE_POLICY, maxConcurrentRunsPerProject: 2, maxConcurrentRuns: null }).qualityPolicy.blockSeverity).toBe('high');
+    expect(organizationSettingsSchema.parse({ requirePlanApproval: true, qualityPolicy: DEFAULT_QUALITY_POLICY, releasePolicy: DEFAULT_RELEASE_POLICY, maxConcurrentRunsPerProject: 2, maxConcurrentRuns: null }).qualityPolicy.blockSeverity).toBe('high');
   });
 });
 

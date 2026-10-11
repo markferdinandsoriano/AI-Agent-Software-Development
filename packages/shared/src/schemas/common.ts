@@ -17,8 +17,11 @@ export const ERROR_CODES = [
   'TOO_MANY_ACTIVE_PROJECTS',
   'TASK_NOT_RETRYABLE',
   'AGENT_UNAVAILABLE',
-  'AGENT_BUDGET_EXCEEDED',
-  'ORG_BUDGET_EXCEEDED',
+  /**
+   * Phase 7 (422): the agent's role cannot run on the chosen model's provider (Codex for FRONTEND, BACKEND, SECURITY;
+   * `details: { provider, role }`). See PROVIDER_UNSUPPORTED_ROLES.
+   */
+  'PROVIDER_ROLE_UNSUPPORTED',
   'PROJECT_CANCELLED',
   'APPROVAL_ALREADY_DECIDED',
   /** 409: a blocking defect is decided only through its pull request's quality-gate approval (REQ-59). */

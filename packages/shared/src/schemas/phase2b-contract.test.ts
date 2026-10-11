@@ -35,12 +35,12 @@ const now = '2026-10-10T00:00:00.000Z';
 const agent = { id, name: 'BA', role: 'BUSINESS_ANALYST', archived: false, enabled: true, suspended: false };
 
 describe('Phase 2B vocabulary', () => {
-  it('adds the control, approval and budget error codes', () => {
+  it('adds the control and approval error codes (Phase 7 removed the budget ones)', () => {
+    expect(ERROR_CODES).not.toContain('AGENT_BUDGET_EXCEEDED');
+    expect(ERROR_CODES).not.toContain('ORG_BUDGET_EXCEEDED');
     for (const code of [
       'TASK_NOT_RETRYABLE',
       'AGENT_UNAVAILABLE',
-      'AGENT_BUDGET_EXCEEDED',
-      'ORG_BUDGET_EXCEEDED',
       'PROJECT_CANCELLED',
       'APPROVAL_ALREADY_DECIDED',
       'SERVICE_UNAVAILABLE',
@@ -117,6 +117,7 @@ describe('Task Board and task output', () => {
       approvalKind: 'project_plan',
       kind: 'work',
       release: null,
+      waitingFor: null,
     };
     const page = taskListResponseSchema.parse({
       items: [task],
@@ -145,6 +146,7 @@ describe('Agent Activity', () => {
       attempt: 1,
       maxAttempts: 3,
       status: 'cancelled',
+      provider: 'anthropic',
       model: 'claude-haiku-5-5',
       transport: 'fake',
       startedAt: now,
@@ -154,10 +156,12 @@ describe('Agent Activity', () => {
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
       costUsd: '0.004200',
+      costPartial: false,
       failureCategory: 'cancelled_by_owner',
       failureMessage: 'Cancelled by the owner.',
       storageFailure: null,
       costUnknown: true,
+      deferral: null,
       failureDetail: null,
       guardrailReasons: [],
       runTimeoutSeconds: null,
@@ -243,7 +247,7 @@ describe('usage and organization settings', () => {
   });
 
   it('parses a usage response', () => {
-    const totals = { costUsd: '0.013200', inputTokens: 3000, outputTokens: 1250, cacheReadTokens: 0, cacheWriteTokens: 0, runCount: 2 };
+    const totals = { apiEquivalentCostUsd: '0.013200', costPartial: false, inputTokens: 3000, outputTokens: 1250, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 4250, runCount: 2 };
     const usage = usageResponseSchema.parse({
       range: '30d',
       from: now,
@@ -252,29 +256,20 @@ describe('usage and organization settings', () => {
       byProject: [{ projectId: id, name: 'P', ...totals }],
       byAgent: [{ agentId: id, name: 'CEO', role: 'CEO', archived: false, ...totals }],
       byDepartment: [{ departmentId: id, name: 'Executive Office', ...totals }],
-      byModel: [{ model: 'claude-haiku-5-5', ...totals }],
-      limits: {
-        organizationDailyLimitUsd: '10.00',
-        organizationSpentTodayUsd: '0.013200',
-        organizationState: 'ok',
-        requirePlanApproval: true,
-        agents: [
-          { agentId: id, name: 'CEO', role: 'CEO', limitUsd: '5.00', limitSource: 'worker_default', spentTodayUsd: '4.100000', state: 'near' },
-        ],
-      },
+      byProvider: [{ provider: 'anthropic', ...totals }],
+      byModel: [{ provider: 'anthropic', model: 'claude-haiku-5-5', ...totals }],
     });
-    expect(usage.limits.agents[0]?.state).toBe('near');
+    expect(usage.byModel[0]?.provider).toBe('anthropic');
     expect(usage.byAgent[0]?.archived).toBe(false);
   });
 
   it('validates the settings patch', () => {
-    expect(updateOrganizationSettingsBodySchema.parse({ dailyCostLimitUsd: '12.50' })).toEqual({ dailyCostLimitUsd: '12.50' });
-    expect(updateOrganizationSettingsBodySchema.parse({ dailyCostLimitUsd: null })).toEqual({ dailyCostLimitUsd: null });
     expect(updateOrganizationSettingsBodySchema.parse({ requirePlanApproval: false })).toEqual({ requirePlanApproval: false });
-    for (const bad of [{}, { dailyCostLimitUsd: '1.234' }, { dailyCostLimitUsd: '-1' }, { dailyCostLimitUsd: 5 }, { dailyCostLimitUsd: '123456789' }]) {
+    // Phase 7: the dollar limit is gone; the strict body refuses it.
+    for (const bad of [{}, { dailyCostLimitUsd: '12.50' }, { dailyCostLimitUsd: null }, { requirePlanApproval: true, dailyCostLimitUsd: '5' }]) {
       expect(updateOrganizationSettingsBodySchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
     }
-    expect(organizationSettingsSchema.parse({ dailyCostLimitUsd: null, requirePlanApproval: true, qualityPolicy: DEFAULT_QUALITY_POLICY, releasePolicy: DEFAULT_RELEASE_POLICY, maxConcurrentRunsPerProject: 2, maxConcurrentRuns: null }).requirePlanApproval).toBe(true);
+    expect(organizationSettingsSchema.parse({ requirePlanApproval: true, qualityPolicy: DEFAULT_QUALITY_POLICY, releasePolicy: DEFAULT_RELEASE_POLICY, maxConcurrentRunsPerProject: 2, maxConcurrentRuns: null }).requirePlanApproval).toBe(true);
   });
 });
 
@@ -287,7 +282,6 @@ describe('live events', () => {
       'run.cost',
       'approval.status',
       'agent.status',
-      'budget.org_limit',
       'artifact.created',
       'repository.status',
       'pull_request.status',

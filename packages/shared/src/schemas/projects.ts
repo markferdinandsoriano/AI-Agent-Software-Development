@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AGENT_ROLES } from '../agents.ts';
+import { AGENT_ROLES, MODEL_PROVIDERS } from '../agents.ts';
 import {
   CHECK_STEPS,
   GUARDRAIL_REASON_CODES,
@@ -25,6 +25,7 @@ import { AGENT_OUTPUT_SCHEMA_IDS, ESTIMATES } from './agent-outputs.ts';
 import { artifactRefSchema } from './artifact-ref.ts';
 import { approvalKindSchema, pendingApprovalSchema } from './approvals.ts';
 import { taskPullRequestRefSchema, taskPullRequestSchema } from './repositories.ts';
+import { runDeferralSchema, waitingForSchema } from './waiting.ts';
 import {
   hasNoNullCharacters,
   isoDateTimeSchema,
@@ -54,7 +55,14 @@ export const projectSummarySchema = z.object({
   id: z.uuid(),
   name: z.string(),
   status: z.enum(PROJECT_STATUSES),
-  totalCostUsd: usdCostSchema,
+  /**
+   * API-equivalent cost of every call of the project (Phase 7: never a limit): the sum of the calls that reported one,
+   * null when none did (Codex reports none). `totalCostPartial`: some calls reported a cost and others didn't.
+   */
+  totalCostUsd: usdCostSchema.nullable(),
+  totalCostPartial: z.boolean(),
+  /** Phase 7 (UX Q-2): input + output + cache read + cache write tokens of every call of the project. */
+  totalTokens: z.number().int().nonnegative(),
   createdAt: isoDateTimeSchema,
   updatedAt: isoDateTimeSchema,
 });
@@ -69,7 +77,7 @@ export const projectAgentRefSchema = z.object({
   role: z.enum(AGENT_ROLES),
   archived: z.boolean(),
   enabled: z.boolean(),
-  /** True while budget enforcement has the agent suspended (see the agent's suspendedReason). */
+  /** True while the agent is suspended (a run went over its tokens-per-run limit; see the agent's suspendedReason). */
   suspended: z.boolean(),
 });
 export type ProjectAgentRef = z.infer<typeof projectAgentRefSchema>;
@@ -88,6 +96,8 @@ export const taskReleaseSchema = z.object({
   verdict: z.enum(RELEASE_VERDICTS).nullable(),
   fixRound: z.number().int().nonnegative(),
   environments: z.array(z.object({ id: z.uuid(), name: z.enum(ENVIRONMENT_NAMES), status: z.enum(ENVIRONMENT_STATUSES) })),
+  /** Phase 7 (REQ-47): set while `phase` is `waiting_for_usage_window` and a reviewer's provider is still exhausted. */
+  waitingFor: waitingForSchema.nullable(),
 });
 export type TaskRelease = z.infer<typeof taskReleaseSchema>;
 
@@ -138,6 +148,12 @@ export const projectTaskSchema = z.object({
   approvalKind: approvalKindSchema.nullable(),
   /** Phase 6: the release task's latest candidate; null otherwise. */
   release: taskReleaseSchema.nullable(),
+  /**
+   * Phase 7 (REQ-51): set while the task is `queued` and its assignee's current provider is exhausted (derived at read
+   * time; null after the reset, for release tasks and for every other status). Shown to every member.
+   */
+  waitingFor: waitingForSchema.nullable(),
+  /** Attempts spent (Phase 7: a deferred run spends none). */
   attempts: z.number().int().nonnegative(),
   maxAttempts: z.number().int().positive(),
   createdAt: isoDateTimeSchema,
@@ -187,6 +203,8 @@ export const projectRunSchema = z.object({
   agent: projectAgentRefSchema,
   agentConfigVersionId: z.uuid(),
   configVersion: z.number().int().positive(),
+  /** Phase 7: the provider of the configuration the run used (`anthropic` for runs before Phase 7). */
+  provider: z.enum(MODEL_PROVIDERS),
   model: z.string(),
   /** How the model was reached; `fake` marks test-transport runs whose costs are not real. */
   transport: z.enum(MODEL_TRANSPORTS),
@@ -198,12 +216,19 @@ export const projectRunSchema = z.object({
   outputTokens: z.number().int().nonnegative(),
   cacheReadTokens: z.number().int().nonnegative(),
   cacheWriteTokens: z.number().int().nonnegative(),
-  costUsd: usdCostSchema,
+  /**
+   * API-equivalent cost of the run's completed calls: null when no call reported one (no call, or Codex);
+   * `costPartial` when some did and others didn't.
+   */
+  costUsd: usdCostSchema.nullable(),
+  costPartial: z.boolean(),
   failureCategory: z.enum(RUN_FAILURE_CATEGORIES).nullable(),
   /** User-safe; never contains model CLI stderr. */
   failureMessage: z.string().nullable(),
   storageFailure: storageFailureSchema,
   retryable: z.boolean().nullable(),
+  /** Phase 7: set on `deferred` runs (what the run waits for); null otherwise. */
+  deferral: runDeferralSchema.nullable(),
   /** True when a model call was stopped mid-flight (cancel or shutdown): its cost is unknown and not included (A-3). */
   costUnknown: z.boolean(),
   createdAt: isoDateTimeSchema,
@@ -220,7 +245,9 @@ export const projectTotalsSchema = z.object({
   outputTokens: z.number().int().nonnegative(),
   cacheReadTokens: z.number().int().nonnegative(),
   cacheWriteTokens: z.number().int().nonnegative(),
-  costUsd: usdCostSchema,
+  /** API-equivalent cost (see projectSummarySchema.totalCostUsd); null when no call reported one. */
+  costUsd: usdCostSchema.nullable(),
+  costPartial: z.boolean(),
 });
 export type ProjectTotals = z.infer<typeof projectTotalsSchema>;
 
@@ -230,7 +257,7 @@ export const projectDetailSchema = projectSummarySchema.extend({
   completedAt: isoDateTimeSchema.nullable(),
   /** When the project was paused (null once resumed). */
   pausedAt: isoDateTimeSchema.nullable(),
-  /** Who paused it; null when not paused or when the orchestrator paused it (pausedReason org_budget_exceeded). */
+  /** Who paused it; null when not paused or when the orchestrator paused it (legacy pausedReason org_budget_exceeded). */
   pausedBy: z.object({ id: z.uuid(), name: z.string() }).nullable(),
   pausedReason: z.enum(PROJECT_PAUSED_REASONS).nullable(),
   cancelledAt: isoDateTimeSchema.nullable(),
