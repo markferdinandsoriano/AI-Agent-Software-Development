@@ -298,6 +298,8 @@ describe('live events', () => {
       'environment.status',
       'deployment.status',
       'release_review.created',
+      'mcp_connection.status',
+      'external_board.status',
     ]);
     const event = liveEventSchema.parse({ v: 1, organizationId: id, type: 'task.status', projectId: id, taskId: id, status: 'running', at: now });
     expect(event.type).toBe('task.status');

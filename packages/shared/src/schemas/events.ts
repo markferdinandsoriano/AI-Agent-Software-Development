@@ -34,6 +34,10 @@ export const LIVE_EVENT_TYPES = [
   'deployment.status',
   /** Phase 6: a release review row was recorded (status is its verdict). */
   'release_review.created',
+  /** ADR 0019: an MCP connection was added, removed or changed status, provider or sign-in link (status: the connection's). */
+  'mcp_connection.status',
+  /** ADR 0019: an external board was discovered or its sync status changed (status: its syncStatus). Refetch boards or items. */
+  'external_board.status',
 ] as const;
 export type LiveEventType = (typeof LIVE_EVENT_TYPES)[number];
 
@@ -85,6 +89,10 @@ export const liveEventSchema = z.object({
   environmentId: z.uuid().optional(),
   /** Phase 6: `deployment.status`. */
   deploymentId: z.uuid().optional(),
+  /** ADR 0019: `mcp_connection.status`, `external_board.status`. */
+  connectionId: z.uuid().optional(),
+  /** ADR 0019: `external_board.status`. */
+  boardId: z.uuid().optional(),
   /**
    * The new status (project, task, run, approval, repository, pull request, check run, defect, review verdict) or agent state (enabled,
    * disabled, suspended, archived).

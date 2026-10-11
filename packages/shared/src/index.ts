@@ -1,6 +1,7 @@
 export * from './agents.ts';
 export * from './departments.ts';
 export * from './diff.ts';
+export * from './integrations.ts';
 export * from './limits.ts';
 export * from './orchestration.ts';
 export * from './release.ts';
