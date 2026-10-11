@@ -87,6 +87,7 @@ describe('GET /releases, /releases/:id and the report (REQ-94, REQ-102, REQ-103)
     expect(md.headers['content-disposition']).toBe('attachment; filename="todo-app-v0.1.0-rc1-report-1.md"');
     expect(md.body).toMatch(/^# Release report: Todo app v0\.1\.0/);
     expect(md.body).not.toContain('earlier commits');
+    expect(md.body).toContain('- Release: 0.1.0 candidate 1 (v0.1.0-rc.1)');
     // A cut that read only the newest commits says how many earlier ones it left out (in the detail and the report).
     expect(renderReleaseReportMarkdown({ ...report, changelog: { ...report.changelog, omittedEarlierCommits: 12 } }, { hideReasons: true })).toContain('And 12 earlier commits, not read (a release reads the newest 2000).');
     await testPrisma.release.update({ where: { id: release.id }, data: { changelog: { ...detail.changelog, omittedEarlierCommits: 12 } } });

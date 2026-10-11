@@ -8,6 +8,8 @@ import { escapeMarkdownText } from '../artifacts/markdown.ts';
  */
 
 const e = (value: string | number | null | undefined): string => (value === null || value === undefined ? '-' : escapeMarkdownText(String(value)));
+/** A release version is platform-made semver; mid-line it can't open a list, so it is written without the `1\.` escape. */
+const version = (value: string): string => (/^\d+\.\d+\.\d+$/.test(value) ? value : e(value));
 
 /** The fixed marker written in place of a reason a Viewer may not see: platform text, so it is not escaped. */
 const HIDDEN = Symbol('hidden');
@@ -27,7 +29,7 @@ export function renderReleaseReportMarkdown(report: ReleaseReport, options: { hi
     '',
     `- Report version: ${e(report.reportVersion)} (${e(report.stage)})`,
     `- Generated: ${e(report.generatedAt)}`,
-    `- Release: ${e(h.version)} candidate ${e(h.candidate)} (${e(h.tag)})`,
+    `- Release: ${version(h.version)} candidate ${e(h.candidate)} (${e(h.tag)})`,
     `- Status: ${e(h.status)}; verdict: ${e(h.verdict)}`,
     `- Commit: ${e(h.commitSha)}`,
     `- Created: ${e(h.createdAt)}; released: ${e(h.releasedAt)}`,
