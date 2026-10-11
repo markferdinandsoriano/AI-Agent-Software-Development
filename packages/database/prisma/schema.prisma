@@ -552,7 +552,7 @@ model Task {
   blockedReason      TaskBlockedReason?
   outputSchemaId     String?
   output             Json?
-  /// Runs started for this task (each AgentRun has a unique attempt number); never refunded.
+  /// Attempts spent: runs started for this task, less deferred runs (Phase 7: a usage-window deferral is refunded).
   attempts           Int                @default(0)
   /// Stored for display. Retries are governed by Job.maxAttempts (same value).
   maxAttempts        Int                @default(3)
@@ -664,8 +664,9 @@ model AgentRun {
   releaseReviews         ReleaseReview[]     @relation("ReleaseReviewRun")
   releaseReviewsAsParent ReleaseReview[]     @relation("ReleaseReviewParentRun")
 
-  /// One top-level run per attempt; review runs share their coding run's (taskId, attempt) (ADR 0013).
-  @@unique([taskId, attempt], where: raw("(\"parentRunId\" IS NULL)"), map: "AgentRun_taskId_attempt_key")
+  /// One top-level run per attempt; review runs share their coding run's (taskId, attempt) (ADR 0013). Phase 7: a
+  /// deferred run spends no attempt, so the run that follows it reuses its number.
+  @@unique([taskId, attempt], where: raw("((\"parentRunId\" IS NULL) AND (status <> 'deferred'::\"AgentRunStatus\"))"), map: "AgentRun_taskId_attempt_key")
   @@unique([parentRunId, purpose, round])
   @@index([projectId])
   @@index([organizationId, id])

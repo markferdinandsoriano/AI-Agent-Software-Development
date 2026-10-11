@@ -120,6 +120,15 @@ describe('Phase 6 schema (AC-1)', () => {
     await expect(prisma.release.delete({ where: { id: r2.id } })).rejects.toThrow();
   });
 
+  it('Phase 7: keeps the provider a release waits for only while it waits for a usage window (REQ-47)', async () => {
+    const g = await graph();
+    const r = await g.release();
+    const waiting = await prisma.release.update({ where: { id: r.id }, data: { phase: 'waiting_for_usage_window', waitingProvider: 'anthropic' } });
+    expect(waiting.waitingProvider).toBe('anthropic');
+    const moved = await prisma.release.update({ where: { id: r.id }, data: { phase: 'reviewing' } });
+    expect(moved.waitingProvider).toBeNull();
+  });
+
   it('requires exactly one subject on check runs and the release trigger for releases', async () => {
     const g = await graph();
     const release = await g.release();

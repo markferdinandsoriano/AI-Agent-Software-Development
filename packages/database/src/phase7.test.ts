@@ -97,6 +97,16 @@ describe('Phase 7 columns and constraints', () => {
     await expect(prisma.agentRun.create({ data: g.runData('running', { transport: 'gemini-cli' }) })).rejects.toThrow(/AgentRun_transport_check/);
   });
 
+  it('lets the run after a deferred run reuse its attempt number, but never two live runs (Q-3)', async () => {
+    const g = await graph();
+    const base = { ...g.runData('running'), attempt: 1 };
+    const first = await prisma.agentRun.create({ data: base });
+    await expect(prisma.agentRun.create({ data: base })).rejects.toThrow();
+    await prisma.agentRun.update({ where: { id: first.id }, data: { status: 'deferred', failureCategory: 'provider_rate_limited' } });
+    const next = await prisma.agentRun.create({ data: base });
+    expect(next.attempt).toBe(1);
+  });
+
   it('keeps one host-scoped window row per (provider, window) with bounded values (REQ-31)', async () => {
     const base = { utilization: '0.4200', resetsAt: new Date(Date.now() + 3_600_000), source: 'event', observedAt: new Date() };
     const provider = 'anthropic' as const;

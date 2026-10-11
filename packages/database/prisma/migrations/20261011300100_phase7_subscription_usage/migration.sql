@@ -156,3 +156,21 @@ ALTER TABLE "Release" ADD CONSTRAINT "Release_values_check" CHECK (
     'production_deploy_failed', 'deploy_infrastructure', 'release_image_missing'))
   AND ("baseReleaseId" IS NULL OR "baseReleaseId" <> "id")
   AND ("waitingProvider" IS NULL OR "phase" = 'waiting_for_usage_window'));
+
+-- Q-3 (master decision): a deferred run spends no attempt, so the next run of the task reuses its attempt number.
+DROP INDEX "AgentRun_taskId_attempt_key";
+CREATE UNIQUE INDEX "AgentRun_taskId_attempt_key" ON "AgentRun"("taskId", "attempt") WHERE (("parentRunId" IS NULL) AND (status <> 'deferred'::"AgentRunStatus"));
+
+-- REQ-47: the provider a release waits for is meaningful only in `waiting_for_usage_window`; any other phase clears it,
+-- whichever code moves the release on.
+CREATE OR REPLACE FUNCTION aico_release_waiting_provider() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.phase IS DISTINCT FROM 'waiting_for_usage_window' THEN
+    NEW."waitingProvider" := NULL;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER release_waiting_provider BEFORE INSERT OR UPDATE ON "Release"
+  FOR EACH ROW EXECUTE FUNCTION aico_release_waiting_provider();
