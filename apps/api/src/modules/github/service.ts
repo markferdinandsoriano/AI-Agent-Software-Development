@@ -147,7 +147,16 @@ export async function connect(prisma: PrismaClient, access: GitHubAccess, ctx: O
  * token sets `invalid` with its detail and still answers 200; a GitHub outage or rate limit changes nothing. Written only
  * when the connection did not change meanwhile (409 otherwise).
  */
-export async function verifyConnection(prisma: PrismaClient, access: GitHubAccess, ctx: OrgContext, ip: string | null): Promise<GitHubConnection> {
+/** GitHub calls of one verification: the token's user, the owner, one repository, four permission probes (C-22). */
+export const VERIFY_GITHUB_CALLS = 7;
+
+export async function verifyConnection(
+  prisma: PrismaClient,
+  access: GitHubAccess,
+  ctx: OrgContext,
+  ip: string | null,
+  charge: ProxyCharge = NO_CHARGE,
+): Promise<GitHubConnection> {
   const loaded = await loadConnectionToken(prisma, access, ctx.organizationId);
   if (!loaded) throw notFound('GitHub connection');
   if (!access.credentialKey) throw credentialsKeyMissing();
@@ -161,6 +170,8 @@ export async function verifyConnection(prisma: PrismaClient, access: GitHubAcces
     detail = 'key_unavailable';
   } else {
     let result: GitHubVerification;
+    // S6: every GitHub call of the verification counts against the proxy limit (the request itself paid for one).
+    await charge(VERIFY_GITHUB_CALLS - 1);
     try {
       result = await access.client(loaded.token).verify(connection.ownerLogin);
     } catch (error) {

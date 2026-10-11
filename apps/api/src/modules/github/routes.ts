@@ -37,7 +37,7 @@ export const githubRoutes: FastifyPluginAsyncZod = async (app) => {
 
   // S6: a verify spends GitHub calls like a proxied read: the same per-organization limit.
   app.post('/connection/verify', { schema: { response: { 200: githubConnectionSchema } }, preHandler: githubLimit('proxy', 'ADMIN') }, async (request) =>
-    verifyConnection(prisma, app.github, requireOrg(request, 'ADMIN'), request.ip),
+    verifyConnection(prisma, app.github, requireOrg(request, 'ADMIN'), request.ip, proxyCharge(app, request)),
   );
 
   app.delete('/connection', async (request, reply) => {

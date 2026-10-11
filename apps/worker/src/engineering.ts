@@ -19,7 +19,7 @@ import {
 import { type GitProvider, GitHubGitProvider, LocalGitProvider, parseCredentialKey, removeWorkspace, resolveGitHubApiUrl } from '@aico/git-provider';
 import type { EngineeringOptions } from '@aico/orchestration';
 import type { WorkerEnv } from './env.ts';
-import { WorkerGitProviderRegistry } from './git-registry.ts';
+import { LANE_REQUEST_TIMEOUT_MS, PIPELINE_REQUEST_TIMEOUT_MS, WorkerGitProviderRegistry } from './git-registry.ts';
 
 /** The repository root (src/ in development, dist/ when bundled: both two levels below apps/worker). */
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
@@ -81,6 +81,8 @@ export function sandboxCapacityWarning(
 export function createGitProviderRegistry(
   env: WorkerEnv,
   input: { prisma: PrismaClient; logger: { warn: (data: Record<string, unknown>, message: string) => void }; fetch?: ConstructorParameters<typeof WorkerGitProviderRegistry>[0]['fetch'] },
+  /** `pipeline`: runs (30 s per GitHub request; merges can be slow). `lane`: link and retarget jobs (10 s, F3). */
+  purpose: 'pipeline' | 'lane' = 'pipeline',
 ): WorkerGitProviderRegistry {
   const dirs = engineeringDirectories(env);
   return new WorkerGitProviderRegistry({
@@ -88,8 +90,7 @@ export function createGitProviderRegistry(
     credentialKey: parseCredentialKey(env.GIT_CREDENTIALS_KEY, env.GIT_CREDENTIALS_KEY_VERSION),
     previousKey:
       env.GIT_CREDENTIALS_KEY_PREVIOUS && env.GIT_CREDENTIALS_KEY_PREVIOUS_VERSION ? parseCredentialKey(env.GIT_CREDENTIALS_KEY_PREVIOUS, env.GIT_CREDENTIALS_KEY_PREVIOUS_VERSION) : null,
-    // F3: one GitHub request of a run or a repository job waits at most 10 s.
-    requestTimeoutMs: 10_000,
+    requestTimeoutMs: purpose === 'lane' ? LANE_REQUEST_TIMEOUT_MS : PIPELINE_REQUEST_TIMEOUT_MS,
     reposDir: dirs.reposDir,
     templateDir: dirs.templateDir,
     apiUrl: resolveGitHubApiUrl(env),

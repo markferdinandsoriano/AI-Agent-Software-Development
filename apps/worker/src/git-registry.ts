@@ -33,7 +33,10 @@ export interface WorkerGitProviderRegistryOptions {
   credentialKey: CredentialKey | null;
   /** S6: GIT_CREDENTIALS_KEY_PREVIOUS during a rotation: decrypt-only (the API re-encrypts on verify; the worker never writes). */
   previousKey?: CredentialKey | null;
-  /** F3: deadline of one GitHub request made by these providers (the lane and runs). Default 10 s. */
+  /**
+   * Deadline of one GitHub request made by these providers. Default 30 s (pipeline: pull requests, statuses, merges,
+   * tags, releases; GitHub's merge API can be slow). The repository lane's registry uses LANE_REQUEST_TIMEOUT_MS (F3).
+   */
   requestTimeoutMs?: number;
   reposDir: string;
   templateDir: string;
@@ -64,6 +67,11 @@ type ConnectionRow = {
   tokenTag: Uint8Array;
   keyVersion: number;
 };
+
+/** Deadline of one GitHub request of a run's pipeline (pull requests, statuses, merges, tags, releases). */
+export const PIPELINE_REQUEST_TIMEOUT_MS = 30_000;
+/** F3: deadline of one GitHub request of a repository job (link, retarget). */
+export const LANE_REQUEST_TIMEOUT_MS = 10_000;
 
 const sameOwner = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
@@ -127,7 +135,7 @@ export class WorkerGitProviderRegistry implements GitProviderResolver {
       owner: env.owner,
       templateDir: this.options.templateDir,
       privateRepositories: this.options.privateRepositories,
-      requestTimeoutMs: this.options.requestTimeoutMs ?? 10_000,
+      requestTimeoutMs: this.options.requestTimeoutMs ?? PIPELINE_REQUEST_TIMEOUT_MS,
       ...(this.options.fetch ? { fetch: this.options.fetch } : {}),
     });
     return this.envProvider;
@@ -164,7 +172,7 @@ export class WorkerGitProviderRegistry implements GitProviderResolver {
       templateDir: this.options.templateDir,
       privateRepositories: this.options.privateRepositories,
       gitTransport: !this.options.testMode,
-      requestTimeoutMs: this.options.requestTimeoutMs ?? 10_000,
+      requestTimeoutMs: this.options.requestTimeoutMs ?? PIPELINE_REQUEST_TIMEOUT_MS,
       onTokenRejected: () => this.markInvalid(connection, 'token_rejected'),
       onPermissionMissing: (permission: GitHubPermission) => this.markInvalid(connection, `permission_missing:${permission}`),
       ...(this.options.fetch ? { fetch: this.options.fetch } : {}),

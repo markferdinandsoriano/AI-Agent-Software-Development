@@ -122,9 +122,11 @@ describe('POST /projects/:id/repository/link (REQ-14, AC-17–AC-21)', () => {
     expect(errorOf(lost.body).details).toEqual({ reason: 'repository_already_linked' });
     expect(await testPrisma.repository.count({ where: { organizationId: s.owner.organizationId } })).toBe(1);
     expect(await testPrisma.job.count({ where: { organizationId: s.owner.organizationId, kind: 'repository' } })).toBe(1);
-    // A later attempt is refused before any GitHub call.
+    // A later attempt for the project that lost (either may win the race) is refused before any GitHub call.
+    const winner = await testPrisma.repository.findFirstOrThrow({ where: { organizationId: s.owner.organizationId }, select: { projectId: true } });
+    const loser = winner.projectId === s.project.id ? p5.id : s.project.id;
     const calls = fake.calls.length;
-    const again = await link(s.owner, p5.id, body);
+    const again = await link(s.owner, loser, body);
     expect(errorOf(again.body).details).toEqual({ reason: 'repository_already_linked' });
     expect(fake.calls.length).toBe(calls);
   });

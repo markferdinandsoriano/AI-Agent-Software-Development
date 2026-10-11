@@ -6,7 +6,7 @@ import { createLogger } from '@aico/observability';
 import { parseCredentialKey } from '@aico/git-provider';
 import { DeploymentLane, HealthMonitor, Orchestrator, reconcileEnvironments, RepositoryLane } from '@aico/orchestration';
 import { prepareDelivery } from './delivery.ts';
-import { engineeringDirectories, prepareEngineering, sandboxCapacityWarning, startLeftoverSweep, sweepContainers, sweepWorkspaces } from './engineering.ts';
+import { createGitProviderRegistry, engineeringDirectories, prepareEngineering, sandboxCapacityWarning, startLeftoverSweep, sweepContainers, sweepWorkspaces } from './engineering.ts';
 import { assertWorkerCredentialKey } from './git-registry.ts';
 import { defaultOrganizationRunCap, type WorkerEnv, loadWorkerEnv, maxEnvironmentsPerOrganization, workerPoolSize } from './env.ts';
 import { type HealthServer, startHealthServer } from './health.ts';
@@ -106,7 +106,8 @@ const lane = new DeploymentLane({
 // ADR 0018 (C-3): the repository lane (link and retarget jobs), its own queue, claim and reaper.
 const repositoryLane = new RepositoryLane({
   prisma,
-  gitProviders: engineering.registry,
+  // F3: the lane's providers give each GitHub request 10 s; the pipeline's (engineering.registry) 30 s.
+  gitProviders: createGitProviderRegistry(env, { prisma, logger }, 'lane'),
   logger,
   queue: env.WORKER_REPOSITORY_QUEUE,
   workerId,

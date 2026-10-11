@@ -97,7 +97,8 @@ export class GitHubGitProvider implements GitProvider {
   private readonly gitHost: string;
   private readonly fetch: FetchLike;
   private readonly templateDir: string;
-  private readonly requestTimeoutMs: number;
+  /** Deadline of one REST request (diagnostics and tests). */
+  readonly requestTimeoutMs: number;
   /** A true private field: the token never appears when the provider is logged or serialized. */
   readonly #token: string;
   private readonly options: Omit<GitHubProviderOptions, 'token'>;

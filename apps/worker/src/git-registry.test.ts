@@ -9,6 +9,7 @@ import { FakeGitHub, TEST_CREDENTIAL_KEY, TEST_CREDENTIAL_KEY_BASE64 } from '@ai
 import { GitProviderResolutionError } from '@aico/orchestration';
 import { createCompany } from '@aico/orchestration/testing';
 import { loadWorkerEnv } from './env.ts';
+import { createGitProviderRegistry } from './engineering.ts';
 import { assertWorkerCredentialKey, WorkerGitProviderRegistry } from './git-registry.ts';
 
 /** ADR 0018 worker provider registry (REQ-25, REQ-26, REQ-37, AC-30–AC-32, AC-43) against the real test database. */
@@ -103,6 +104,18 @@ describe('WorkerGitProviderRegistry (REQ-25)', () => {
     const started = Date.now();
     await expect(provider.resolveRepository({ githubRepositoryId: '1' })).rejects.toMatchObject({ failure: 'provider_unavailable' });
     expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
+  it('gives pipeline providers 30 s per GitHub request and lane providers 10 s', async () => {
+    const c = await company();
+    await connect(c.organizationId, c.userId);
+    const env = loadWorkerEnv({ DATABASE_URL: 'postgresql://localhost/x', NODE_ENV: 'test', GITHUB_API_URL: 'http://fake-github.test', GIT_CREDENTIALS_KEY: TEST_CREDENTIAL_KEY_BASE64 });
+    const github = new FakeGitHub().token('octo', TOKEN);
+    const pipeline = await createGitProviderRegistry(env, { prisma, logger: { warn: () => undefined }, fetch: github.fetch }).forRepository(repo(c.organizationId, 'octo'));
+    const lane = await createGitProviderRegistry(env, { prisma, logger: { warn: () => undefined }, fetch: github.fetch }, 'lane').forRepository(repo(c.organizationId, 'octo'));
+    expect((pipeline as GitHubGitProvider).requestTimeoutMs).toBe(30_000);
+    expect((lane as GitHubGitProvider).requestTimeoutMs).toBe(10_000);
+    expect((await registry(github, { envGitHub: { token: 'github_pat_ENV_TOKEN_0123456789012345', owner: 'env-owner' } }).instance.forRepository(repo(c.organizationId, 'env-owner'))) as GitHubGitProvider).toMatchObject({ requestTimeoutMs: 30_000 });
   });
 
   it('decrypts a token still under the previous key during a rotation, without rewriting it (S6)', async () => {

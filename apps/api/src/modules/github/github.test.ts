@@ -247,15 +247,19 @@ describe('POST /github/connection/verify and DELETE /github/connection (REQ-6, R
     }
   });
 
-  it('limits verify like a proxied GitHub read: 120 a minute per organization (S6)', async () => {
+  it('charges every GitHub call of a verify against the 120 proxied reads a minute (S6)', async () => {
     const { owner } = await connectedOrganization(app, fake, 'verify-limit');
-    const results: number[] = [];
-    for (let i = 0; i < 121; i++) results.push((await post(app, owner, '/github/connection/verify')).statusCode);
-    expect(results.slice(0, 120).every((status) => status === 200)).toBe(true);
+    const before = fake.calls.length;
+    expect((await post(app, owner, '/github/connection/verify')).statusCode).toBe(200);
+    // The token's user, the owner, one repository and four permission probes.
+    expect(fake.calls.length - before).toBeLessThanOrEqual(7);
+    // 7 units each: 17 verifies spend 119; the 18th is refused before it calls GitHub.
+    for (let i = 1; i < 17; i++) expect((await post(app, owner, '/github/connection/verify')).statusCode).toBe(200);
+    const calls = fake.calls.length;
     const refused = await post(app, owner, '/github/connection/verify');
     expect(refused.statusCode).toBe(429);
     expect(errorOf(refused.body).details).toMatchObject({ reason: 'github_proxy_limit' });
-    expect(results[120]).toBe(429);
+    expect(fake.calls.length).toBe(calls);
   });
 
   it('disconnects: the row and its ciphertext go, repositories stay (AC-10)', async () => {
