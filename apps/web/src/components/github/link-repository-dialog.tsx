@@ -160,6 +160,7 @@ export function LinkRepositoryDialog({
     if (!quiet) setProjects({ status: 'loading' });
     const result = await readJson('/api/github/linkable-projects', linkableProjectListResponseSchema);
     setProjects(result.ok ? { status: 'ready', data: result.data.items } : { status: 'error', error: result.error });
+    if (!result.ok && !quiet) announceFailure('projects', result.error);
     return result.ok;
   }
 
@@ -167,7 +168,17 @@ export function LinkRepositoryDialog({
     if (!quiet) setRepositories({ status: 'loading' });
     const result = await readJson('/api/github/repositories', githubRepositoryListResponseSchema);
     setRepositories(result.ok ? { status: 'ready', data: { items: result.data.items, nextCursor: result.data.nextCursor, pages: 1 } } : { status: 'error', error: result.error });
+    if (!result.ok && !quiet) announceFailure('repositories', result.error);
     return result.ok;
+  }
+
+  /**
+   * The failure note beside a list is static (role="note"), so a first load that fails is said in the dialog's status
+   * region: "Couldn’t load {what}: {why} Try again."
+   */
+  function announceFailure(what: string, error: ApiError) {
+    const why = githubReadErrorText(error, ownerLogin);
+    setMessage(`Couldn’t load ${what}: ${why}${/try again\.$/i.test(why) ? '' : ' Try again.'}`);
   }
 
   /** "Try again" (§4.3): on success focus the loaded field; on failure keep focus on the button and say so. */
@@ -216,7 +227,10 @@ export function LinkRepositoryDialog({
     setLoadingMoreBranches(false);
     if (!result.ok) {
       if (cursor) setMessage(githubReadErrorText(result.error, ownerLogin));
-      else setBranches((all) => ({ ...all, [item.id]: { status: 'error', error: result.error } }));
+      else {
+        setBranches((all) => ({ ...all, [item.id]: { status: 'error', error: result.error } }));
+        if (!quiet) announceFailure('branches', result.error);
+      }
       return false;
     }
     const items = cursor && previous ? [...previous.items, ...result.data.items.filter((b) => !previous.items.some((p) => p.name === b.name))] : result.data.items;
@@ -241,7 +255,11 @@ export function LinkRepositoryDialog({
     const needsProjects = !fixedProject && (projects.status === 'idle' || projects.status === 'error');
     const needsRepositories = repositories.status === 'idle' || repositories.status === 'error';
     // The dialog's one persistent status region says what is loading (never a region mounted already filled, §12).
-    if (needsProjects || needsRepositories) setMessage(needsProjects ? 'Loading projects and repositories from GitHub…' : 'Loading repositories from GitHub…');
+    // One tick after the dialog mounts, so its status region exists empty first and the message is announced.
+    if (needsProjects || needsRepositories) {
+      const loading = needsProjects ? 'Loading projects and repositories from GitHub…' : 'Loading repositories from GitHub…';
+      setTimeout(() => setMessage((current) => current || loading), 0);
+    }
     if (needsProjects) void loadProjects();
     if (needsRepositories) void loadRepositories();
   }

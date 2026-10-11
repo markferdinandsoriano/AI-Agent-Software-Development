@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GitHubRepositoryBranch, GitHubRepositoryItem } from '@aico/shared';
@@ -224,7 +224,7 @@ describe('Link repository dialog (GitHub ux §4)', () => {
     await user.click(screen.getByRole('button', { name: 'Link repository…' }));
     const dialog = screen.getByRole('dialog', { name: 'Link a GitHub repository' });
     expect(dialog).toHaveFocus();
-    expect(within(dialog).getAllByRole('status').map((region) => region.textContent)).toContain('Loading projects and repositories from GitHub…');
+    await waitFor(() => expect(within(dialog).getAllByRole('status').map((region) => region.textContent)).toContain('Loading projects and repositories from GitHub…'));
     release();
     await waitFor(() => expect(within(dialog).getByLabelText(/^Project/)).toHaveFocus());
   });
@@ -301,4 +301,44 @@ describe('Link repository dialog (GitHub ux §4)', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(within(dialog).getByLabelText('Filter loaded repositories')).toHaveFocus());
   });
+
+  it('mounts its status region empty and writes the loading message a tick later (a11y N2)', async () => {
+    stubRoutes({});
+    render(<LinkRepositoryDialog ownerLogin="acme" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Link repository…' }));
+    const dialog = screen.getByRole('dialog', { name: 'Link a GitHub repository' });
+    expect(within(dialog).getAllByRole('status').every((region) => region.textContent === '')).toBe(true);
+    await waitFor(() => expect(within(dialog).getAllByRole('status').map((region) => region.textContent)).toContain('Loading projects and repositories from GitHub…'));
+  });
+
+  it('says a first load that failed in the status region, beside the static note (a11y N1)', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) =>
+        url === '/api/github/linkable-projects'
+          ? json({ items: [{ id: PROJECT, name: 'Todo', slug: 'todo', status: 'active' }] })
+          : json({ error: { code: 'SERVICE_UNAVAILABLE', message: 'x', details: { reason: 'github_unavailable' } } }, 503),
+      ),
+    );
+    const user = userEvent.setup();
+    render(<LinkRepositoryDialog ownerLogin="acme" />);
+    await user.click(screen.getByRole('button', { name: 'Link repository…' }));
+    const dialog = screen.getByRole('dialog');
+    await waitFor(() => expect(within(dialog).getAllByRole('status').map((region) => region.textContent)).toContain('Couldn’t load repositories: GitHub didn’t respond. Try again.'));
+    expect(within(dialog).getByRole('note')).toHaveTextContent('GitHub didn’t respond. Try again.');
+  });
+
+  it('says a branch list that failed to load (a11y N1)', async () => {
+    const fetchMock = stubRoutes({});
+    const routes = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string) =>
+      url.includes('/branches') ? json({ error: { code: 'API_TIMEOUT', message: 'x' } }, 504) : routes(url),
+    );
+    const user = userEvent.setup();
+    const dialog = await open(user);
+    await user.click(within(dialog).getByRole('radio', { name: 'Use an existing branch' }));
+    await user.click(within(dialog).getByRole('radio', { name: 'acme/shop' }));
+    await waitFor(() => expect(within(dialog).getAllByRole('status').map((region) => region.textContent)).toContain('Couldn’t load branches: GitHub didn’t answer in time. Nothing changed. Try again.'));
+  });
 });
+

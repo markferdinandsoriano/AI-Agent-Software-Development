@@ -1,12 +1,12 @@
 'use client';
 
-import { useActionState, useId, useState } from 'react';
+import { useActionState, useEffect, useId, useState } from 'react';
 import { APPROVAL_REASON_MAX_LENGTH } from '@aico/shared';
 import { ActionForm } from '@/components/forms/action-form';
 import { TextareaField } from '@/components/forms/field';
 import { SubmitButton } from '@/components/forms/submit-button';
 import { resolveDefectAction } from '@/lib/actions/defects';
-import { type ActionState, errorsFor, idleState } from '@/lib/actions/state';
+import { errorsFor, idleState } from '@/lib/actions/state';
 import { focusWhenReady } from '@/lib/focus';
 
 export const RESOLUTION_HEADING_ID = 'resolution-heading';
@@ -27,13 +27,15 @@ export function ResolutionForm({ defectId, projectId, pullRequestId, title }: { 
   const id = useId();
   const [choice, setChoice] = useState('');
   const [reason, setReason] = useState('');
-  const [state, formAction, pending] = useActionState(async (previous: ActionState, formData: FormData) => {
-    const result = await resolveDefectAction(previous, formData);
-    if (result.status === 'success') focusWhenReady(RESOLUTION_HEADING_ID);
+  const [state, formAction, pending] = useActionState(resolveDefectAction, idleState);
+  // Focus follows the committed result, not the action's promise: ActionForm remounts the fields for each state, so a
+  // timer started when the action resolved could focus a radio about to be replaced. This parent effect runs after
+  // ActionForm's own focus effect in the same commit, so it decides last.
+  useEffect(() => {
+    if (state.status === 'success') focusWhenReady(RESOLUTION_HEADING_ID);
     // A radio can't carry aria-invalid; the group does, so focus the first choice ourselves (first invalid field).
-    else if (result.status === 'error' && result.fieldErrors.status) focusWhenReady(() => document.querySelector<HTMLElement>(`[data-decision="${id}"] input[type="radio"]`));
-    return result;
-  }, idleState);
+    else if (state.status === 'error' && state.fieldErrors.status) document.querySelector<HTMLElement>(`[data-decision="${id}"] input[type="radio"]`)?.focus();
+  }, [state, id]);
   const statusErrors = errorsFor(state, 'status');
   const length = reason.trim().length;
   const tooLong = length > APPROVAL_REASON_MAX_LENGTH;
