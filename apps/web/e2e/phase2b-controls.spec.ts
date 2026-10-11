@@ -157,11 +157,16 @@ test('the Task Board, Activity and Budget pages update live without polling', as
   test.setTimeout(150_000);
   await ownerWithAgents(page, 'Live Co', false);
 
+  // A live page refreshes once when the stream first opens (events before the open were missed); wait for that one.
+  const isBoardRefresh = (request: { url(): string; headers(): Record<string, string> }) =>
+    request.headers().rsc === '1' && !request.headers()['next-router-prefetch'] && new URL(request.url()).pathname === '/tasks';
+  const firstOpenRefresh = page.waitForRequest(isBoardRefresh, { timeout: 30_000 });
   await page.goto('/tasks');
   await expect(page.getByRole('heading', { level: 1, name: 'Task Board' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'No tasks yet' })).toBeVisible();
   await expect(page.getByText('Updates appear here as they happen.')).toBeVisible();
-  // Idle and healthy: no refresh requests at all.
+  await firstOpenRefresh;
+  // Then idle and healthy: no refresh requests at all.
   const refreshes = countRefreshes(page);
   await page.waitForTimeout(4_000);
   expect(refreshes()).toBe(0);
