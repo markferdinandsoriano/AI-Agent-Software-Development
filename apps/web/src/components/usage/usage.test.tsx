@@ -178,7 +178,7 @@ describe('BreakdownTable (Phase 7 ux §3.7)', () => {
     const table = screen.getByRole('table', { name: 'Usage by project, today (UTC)' });
     expect(within(table).getAllByRole('rowheader').map((cell) => cell.firstChild?.textContent)).toEqual(['Gamma', 'Alpha', 'Beta', 'Total']);
     expect(within(table).getAllByRole('columnheader').map((cell) => cell.textContent)).toEqual([
-      'project',
+      'Project',
       'RunsRuns started',
       'Tokens',
       'Input tokens',
@@ -224,6 +224,9 @@ describe('BreakdownTable (Phase 7 ux §3.7)', () => {
       />,
     );
     expect(container.querySelectorAll('tbody')).toHaveLength(2);
+    // Sentence case, as the spec words it (QA-3): never CSS capitalize's "Provider And Model".
+    expect(screen.getAllByRole('columnheader')[0]).toHaveTextContent(/^Provider and model$/);
+    expect(screen.getAllByRole('columnheader')[0]).not.toHaveClass('capitalize');
     expect(screen.getAllByRole('rowheader').map((cell) => cell.firstChild?.textContent)).toEqual([
       'OpenAI Codex, all models',
       'GPT-5.6-Terra',

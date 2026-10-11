@@ -146,7 +146,8 @@ export function BreakdownTable({
         </caption>
         <TableHeader>
           <TableRow>
-            <TableHead className="capitalize">{noun}</TableHead>
+            {/* Sentence case like the other headers ("Provider and model", not CSS capitalize's "Provider And Model"). */}
+            <TableHead>{noun.charAt(0).toUpperCase() + noun.slice(1)}</TableHead>
             <TableHead className="text-right">
               <span className={NARROW}>Runs</span>
               <span className="hidden sm:inline">Runs started</span>
