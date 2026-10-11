@@ -237,6 +237,9 @@ test('Defects lists what the reviews found, filters it and explains each defect'
   await expect(table.getByRole('row')).toHaveCount(2);
   await expect(owner.getByLabel('Status', { exact: true })).toBeFocused();
   await expect(liveRegion(owner)).toContainText('1 defect.');
+  // The filter navigates on the client: let it settle (URL and document title) before axe reads the page.
+  await expect(owner).toHaveURL(/\/defects\?status=accepted$/);
+  await expect(owner).toHaveTitle(/Defects/);
   await accessibleInBothThemes(owner);
   await reflows(owner, 'Defects');
 
