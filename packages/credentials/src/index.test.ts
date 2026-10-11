@@ -20,7 +20,7 @@ const keyB64 = () => randomBytes(32).toString('base64');
 const keys = loadCredentialKeys({ INTEGRATION_CREDENTIALS_KEY: keyB64() }, PREFIX);
 const ORG = '0190f5d4-0000-7000-8000-000000000001';
 const CONN = '0190f5d4-0000-7000-8000-000000000002';
-const aad = mcpConnectionAad(ORG, CONN);
+const aad = mcpConnectionAad(ORG, CONN, 'secret');
 
 function errorText(run: () => unknown): string {
   try {
@@ -52,8 +52,17 @@ describe('encryptSecret / decryptSecret', () => {
   it("refuses another organization's or connection's AAD", () => {
     const sealed = encryptSecret(keys, aad, 'x');
     const OTHER = '0190f5d4-0000-7000-8000-000000000003';
-    expect(() => decryptSecret(keys, mcpConnectionAad(OTHER, CONN), sealed)).toThrow(CredentialDecryptError);
-    expect(() => decryptSecret(keys, mcpConnectionAad(ORG, OTHER), sealed)).toThrow(CredentialDecryptError);
+    expect(() => decryptSecret(keys, mcpConnectionAad(OTHER, CONN, 'secret'), sealed)).toThrow(CredentialDecryptError);
+    expect(() => decryptSecret(keys, mcpConnectionAad(ORG, OTHER, 'secret'), sealed)).toThrow(CredentialDecryptError);
+  });
+
+  it("refuses a value sealed for another column group of the same connection (S7: pending or oauthCode moved into secret)", () => {
+    const pending = encryptSecret(keys, mcpConnectionAad(ORG, CONN, 'pending'), '{"state":"s"}');
+    const code = encryptSecret(keys, mcpConnectionAad(ORG, CONN, 'oauthCode'), 'code');
+    expect(() => decryptSecret(keys, mcpConnectionAad(ORG, CONN, 'secret'), pending)).toThrow(CredentialDecryptError);
+    expect(() => decryptSecret(keys, mcpConnectionAad(ORG, CONN, 'secret'), code)).toThrow(CredentialDecryptError);
+    expect(() => decryptSecret(keys, mcpConnectionAad(ORG, CONN, 'pending'), code)).toThrow(CredentialDecryptError);
+    expect(decryptSecret(keys, mcpConnectionAad(ORG, CONN, 'pending'), pending)).toBe('{"state":"s"}');
   });
 
   it('refuses the same ids under a different purpose prefix (domain separation, A-12)', () => {
@@ -179,7 +188,10 @@ describe('loadOptionalCredentialKeys', () => {
 describe('credentialAad', () => {
   it('binds a purpose prefix and the ids (REQ-35)', () => {
     expect(MCP_CONNECTION_CREDENTIAL_PURPOSE).toBe('mcp_connection');
-    expect(mcpConnectionAad(ORG, CONN)).toBe(`mcp_connection:${ORG}:${CONN}`);
+    expect(mcpConnectionAad(ORG, CONN, 'secret')).toBe(`mcp_connection:${ORG}:${CONN}:secret`);
+    expect(mcpConnectionAad(ORG, CONN, 'pending')).toBe(`mcp_connection:${ORG}:${CONN}:pending`);
+    expect(mcpConnectionAad(ORG, CONN, 'oauthCode')).toBe(`mcp_connection:${ORG}:${CONN}:oauthCode`);
+    expect(() => mcpConnectionAad(ORG, CONN, 'other' as never)).toThrow(/column/);
     expect(credentialAad('git_connection', ORG)).toBe(`git_connection:${ORG}`);
   });
 
@@ -192,10 +204,11 @@ describe('credentialAad', () => {
 });
 
 describe('secretLast4', () => {
-  it('shows the last four characters only of secrets of at least eight characters', () => {
-    expect(secretLast4('pk_123456789')).toBe('6789');
-    expect(secretLast4('abcdefgh')).toBe('efgh');
-    expect(secretLast4('abcdefg')).toBeNull();
+  it('shows the last four characters only of secrets of at least 16 characters (S4)', () => {
+    expect(secretLast4('pk_1234567890abcdef')).toBe('cdef');
+    expect(secretLast4('abcdefghijklmnop')).toBe('mnop');
+    expect(secretLast4('abcdefghijklmno')).toBeNull();
+    expect(secretLast4('pk_123456789')).toBeNull();
     expect(secretLast4('')).toBeNull();
   });
 });

@@ -23,6 +23,13 @@ const LABELS_MAX = 20;
 const ASSIGNEE_MAX = 200;
 /** Pages of one item sync at most (a server whose cursor never ends cannot hold the job). */
 const MAX_ITEM_PAGES = 50;
+/** Items removed at the source are kept as tombstones this long (an import or a picker may still name them). */
+export const TOMBSTONE_RETENTION_MS = 30 * 24 * 60 * 60_000;
+/**
+ * Tombstones purged by one sync at most: the purge runs in the sync's write transaction, so it is bounded (a board that
+ * lost thousands of items at once is cleaned over successive syncs, about 1,000 rows each, well inside ITEM_TX_OPTIONS).
+ */
+export const TOMBSTONE_PURGE_MAX = 1_000;
 /** Item writes of a full board: one statement, but up to 1,000 rows. */
 const ITEM_TX_OPTIONS = { timeout: 30_000, maxWait: 10_000 } as const;
 
@@ -57,7 +64,7 @@ export async function runBoardSync(ctx: IntegrationsContext, run: JobRun): Promi
 /** REQ-17: at most 50 boards, upserted by (connection, externalId); boards no longer returned are deleted (A-10). */
 async function discoverBoards(ctx: IntegrationsContext, run: JobRun, conn: McpConnection, adapter: BoardAdapter): Promise<JobResult> {
   const limit = INTEGRATION_LIMITS.boardsPerConnection;
-  const listed = await withConnectionSession(ctx, conn, (session) => adapter.listBoards(session, limit));
+  const listed = await withConnectionSession(ctx, conn, (session) => adapter.listBoards(session, limit), { signal: run.signal });
   assertLive(run);
   const seen = new Map<string, { name: string; path: string | null; url: string | null }>();
   let skipped = listed.skipped;
@@ -162,7 +169,7 @@ async function syncItems(ctx: IntegrationsContext, run: JobRun, conn: McpConnect
     }
     // A server still paging after MAX_ITEM_PAGES: what was read is kept, nothing is marked removed.
     capped = true;
-  });
+  }, { signal: run.signal });
   assertLive(run);
 
   const now = new Date();
@@ -183,6 +190,13 @@ async function syncItems(ctx: IntegrationsContext, run: JobRun, conn: McpConnect
         UPDATE "ExternalItem" SET "removedAt" = ${now}
         WHERE "boardId" = ${board.id}::uuid AND "removedAt" IS NULL AND "syncedAt" < ${now}`;
     }
+    // F2: tombstones older than 30 days go (bounded by TOMBSTONE_PURGE_MAX). An import that named one keeps its own
+    // snapshot: ProjectImportItem.externalItemId is set to null (ON DELETE SET NULL).
+    const purged = await tx.$executeRaw`
+      DELETE FROM "ExternalItem" WHERE id IN (
+        SELECT id FROM "ExternalItem"
+        WHERE "boardId" = ${board.id}::uuid AND "removedAt" < ${new Date(now.getTime() - TOMBSTONE_RETENTION_MS)}
+        LIMIT ${TOMBSTONE_PURGE_MAX})`;
     const itemCount = await tx.externalItem.count({ where: { boardId: board.id, removedAt: null } });
     const details = [skipped > 0 ? `${skipped} ${skipped === 1 ? 'entry' : 'entries'} skipped` : null, capped ? `Showing the ${cap.toLocaleString('en-US')} most recently updated` : null].filter(
       (part): part is string => part !== null,
@@ -191,7 +205,7 @@ async function syncItems(ctx: IntegrationsContext, run: JobRun, conn: McpConnect
       where: { id: board.id },
       data: { itemCount, syncStatus: details.length > 0 ? 'partial' : 'ok', syncDetail: details.length > 0 ? details.join('; ') : null, lastSyncedAt: now },
     });
-    return { outcome: details.length > 0 ? 'partial' : 'ok', counts: { items: items.length, removed, skipped, itemCount } };
+    return { outcome: details.length > 0 ? 'partial' : 'ok', counts: { items: items.length, removed, purged, skipped, itemCount } };
   }, ITEM_TX_OPTIONS);
 }
 
@@ -269,7 +283,7 @@ export async function runItemDetails(ctx: IntegrationsContext, run: JobRun): Pro
     return { outcome: 'from_list', counts: { items: pending.length } };
   }
   const getItemDetails = adapter.getItemDetails.bind(adapter);
-  const details = await withConnectionSession(ctx, conn, (session) => getItemDetails(session, pending.map((item) => item.externalId)));
+  const details = await withConnectionSession(ctx, conn, (session) => getItemDetails(session, pending.map((item) => item.externalId)), { signal: run.signal });
   assertLive(run);
   const now = new Date();
   return ctx.prisma.$transaction(async (tx) => {

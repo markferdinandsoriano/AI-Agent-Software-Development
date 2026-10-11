@@ -88,6 +88,23 @@ describe('board_sync of one board (REQ-18)', () => {
     expect(await prisma.externalItem.findFirstOrThrow({ where: { boardId: board.id, externalId: 't2' } })).toMatchObject({ removedAt: null, title: 'Task 2 again' });
   });
 
+  it('F2: purges tombstones removed over 30 days ago, keeps younger ones and live items', async () => {
+    const data = workspace(4);
+    const { sync, board } = await connected(data);
+    await sync();
+    data.tasks.L1 = data.tasks.L1!.filter((task) => task.id !== 't3' && task.id !== 't4');
+    await sync();
+    await prisma.externalItem.updateMany({ where: { boardId: board.id, externalId: 't3' }, data: { removedAt: new Date(Date.now() - 31 * DAY) } });
+    await prisma.externalItem.updateMany({ where: { boardId: board.id, externalId: 't4' }, data: { removedAt: new Date(Date.now() - 29 * DAY) } });
+    expect(await sync()).toMatchObject({ syncStatus: 'ok', itemCount: 2 });
+    const left = await prisma.externalItem.findMany({ where: { boardId: board.id }, orderBy: { externalId: 'asc' }, select: { externalId: true, removedAt: true } });
+    expect(left.map((item) => [item.externalId, item.removedAt !== null])).toEqual([
+      ['t1', false],
+      ['t2', false],
+      ['t4', true],
+    ]);
+  });
+
   it('stops at 1,000 items: partial, and nothing is marked removed (AC-24)', async () => {
     const data = workspace(3);
     const { sync, board } = await connected(data);

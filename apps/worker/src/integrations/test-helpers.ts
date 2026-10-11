@@ -81,7 +81,7 @@ export async function createBearerConnection(
       secretLast4: input.token.slice(-4),
     },
   });
-  await prisma.mcpConnection.update({ where: { id: conn.id }, data: sealedColumns('secret', seal(keys, conn, JSON.stringify({ bearer: input.token }))) });
+  await prisma.mcpConnection.update({ where: { id: conn.id }, data: sealedColumns('secret', seal(keys, conn, 'secret', JSON.stringify({ bearer: input.token }))) });
   const { jobId } = await enqueue(prisma, ctx, org.organizationId, { kind: 'mcp_sync_tools', connectionId: conn.id });
   return { ...conn, jobId };
 }
@@ -109,7 +109,7 @@ export async function createOAuthConnection(
     },
   });
   const pending = JSON.stringify(input.clientSecret ? { state, clientSecret: input.clientSecret } : { state });
-  await prisma.mcpConnection.update({ where: { id: conn.id }, data: sealedColumns('pending', seal(keys, conn, pending)) });
+  await prisma.mcpConnection.update({ where: { id: conn.id }, data: sealedColumns('pending', seal(keys, conn, 'pending', pending)) });
   const { jobId } = await enqueue(prisma, ctx, org.organizationId, { kind: 'mcp_oauth_discover', connectionId: conn.id });
   return { ...conn, state, jobId };
 }
@@ -118,7 +118,7 @@ export async function createOAuthConnection(
 export async function simulateCallback(prisma: PrismaClient, ctx: IntegrationsContext, conn: { id: string; organizationId: string }, code: string) {
   await prisma.mcpConnection.update({
     where: { id: conn.id },
-    data: { ...sealedColumns('oauthCode', seal(keys, conn, code)), oauthStateHash: null, oauthStateExpiresAt: null, authorizeUrl: null },
+    data: { ...sealedColumns('oauthCode', seal(keys, conn, 'oauthCode', code)), oauthStateHash: null, oauthStateExpiresAt: null, authorizeUrl: null },
   });
   return enqueue(prisma, ctx, conn.organizationId, { kind: 'mcp_oauth_exchange', connectionId: conn.id });
 }

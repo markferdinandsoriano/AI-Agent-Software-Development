@@ -1311,7 +1311,8 @@ model Deployment {
 }
 
 /// ADR 0019: a remote MCP server an organization connected (Streamable HTTP or legacy SSE). Secrets are AES-256-GCM
-/// sealed by `@aico/credentials` with AAD `mcp_connection:<organizationId>:<id>`; each sealed value is four columns
+/// sealed by `@aico/credentials` with AAD `mcp_connection:<organizationId>:<id>:<group>` (group `secret`, `pending` or
+/// `oauthCode`); each sealed value is four columns
 /// (ciphertext, iv, tag, key version), all set or all null (CHECK). Only the worker contacts the server.
 model McpConnection {
   id                      String                      @id @default(uuid(7)) @db.Uuid
@@ -1459,6 +1460,8 @@ model ExternalItem {
 
   @@unique([boardId, externalId])
   /// REQ-19: the picker's keyset order (externalUpdatedAt DESC NULLS LAST, id DESC) within a board.
+  // F5: in practice this index serves the (boardId, removedAt) filter; it is DESC (NULLS FIRST), so it does not deliver
+  // the NULLS LAST order, which a board's ≤ 1,000 live rows sort in memory.
   @@index([boardId, removedAt, externalUpdatedAt(sort: Desc), id(sort: Desc)])
   @@index([organizationId])
 }

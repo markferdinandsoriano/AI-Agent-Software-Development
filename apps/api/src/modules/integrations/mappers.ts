@@ -124,7 +124,8 @@ export function toConnectionDto(row: ConnectionRow, ctx: Pick<OrgContext, 'role'
     toolsTruncated: row.toolsTruncated,
     boardCount: row._count.boards,
     hasSecret: row.secretKeyVersion !== null,
-    secretLast4: row.authType === 'bearer' ? row.secretLast4 : null,
+    // S4: a hint about the stored token is for Owner/Admin only (who can replace it); Viewers see that one exists.
+    secretLast4: row.authType === 'bearer' && isManager(ctx) ? row.secretLast4 : null,
     serverName: row.serverName,
     serverVersion: row.serverVersion,
     lastCheckedAt: row.lastCheckedAt?.toISOString() ?? null,

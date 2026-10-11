@@ -122,9 +122,18 @@ export function credentialAad(purpose: string, ...parts: string[]): string {
   return [purpose, ...parts].join(':');
 }
 
-/** AAD of an MCP connection's secrets: `mcp_connection:<organizationId>:<connectionId>` (REQ-35). */
-export function mcpConnectionAad(organizationId: string, connectionId: string): string {
-  return credentialAad(MCP_CONNECTION_CREDENTIAL_PURPOSE, organizationId, connectionId);
+/** The sealed column groups of an MCP connection: the stored secret, a pending sign-in, an authorization code. */
+export const MCP_CONNECTION_SEALED_COLUMNS = ['secret', 'pending', 'oauthCode'] as const;
+export type McpConnectionSealedColumn = (typeof MCP_CONNECTION_SEALED_COLUMNS)[number];
+
+/**
+ * AAD of an MCP connection's secrets: `mcp_connection:<organizationId>:<connectionId>:<column>` (REQ-35). The column
+ * part binds each value to its column group too, so a sealed `pending` or `oauthCode` value copied into `secret` (or
+ * the other way round) never opens.
+ */
+export function mcpConnectionAad(organizationId: string, connectionId: string, column: McpConnectionSealedColumn): string {
+  if (!(MCP_CONNECTION_SEALED_COLUMNS as readonly string[]).includes(column)) throw new Error('Unknown MCP connection sealed column');
+  return credentialAad(MCP_CONNECTION_CREDENTIAL_PURPOSE, organizationId, connectionId, column);
 }
 
 export function encryptSecret(keys: CredentialKeys, aad: string, plaintext: string): SealedSecret {
@@ -150,7 +159,10 @@ export function decryptSecret(keys: CredentialKeys, aad: string, sealed: SealedS
   }
 }
 
-/** The last four characters shown to admins (`secretLast4`), only for secrets of at least eight characters. */
+/** Secrets shorter than this show no last four characters: four of a short token is too large a share of it. */
+export const SECRET_LAST4_MIN_LENGTH = 16;
+
+/** The last four characters shown to admins (`secretLast4`), only for secrets of at least 16 characters. */
 export function secretLast4(secret: string): string | null {
-  return secret.length >= 8 ? secret.slice(-4) : null;
+  return secret.length >= SECRET_LAST4_MIN_LENGTH ? secret.slice(-4) : null;
 }

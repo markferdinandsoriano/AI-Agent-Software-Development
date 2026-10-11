@@ -103,7 +103,7 @@ export async function openSealed(organizationId: string, connectionId: string, p
   const row = (await testPrisma.mcpConnection.findUniqueOrThrow({ where: { id: connectionId } })) as unknown as Record<string, unknown>;
   const ciphertext = row[`${prefix}Ciphertext`] as Uint8Array | null;
   if (!ciphertext) return null;
-  return decryptSecret(testCredentialKeys(), mcpConnectionAad(organizationId, connectionId), {
+  return decryptSecret(testCredentialKeys(), mcpConnectionAad(organizationId, connectionId, prefix), {
     ciphertext: Buffer.from(ciphertext),
     iv: Buffer.from(row[`${prefix}Iv`] as Uint8Array),
     tag: Buffer.from(row[`${prefix}Tag`] as Uint8Array),

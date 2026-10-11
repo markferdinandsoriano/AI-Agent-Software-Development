@@ -26,7 +26,7 @@ import { boardSelect, connectionDetailSelect, connectionSelect, hostOf, toConnec
  * row: lock(s) → checks → write → enqueue → audit. Lock order: organization, then connection (as the queue does).
  * The API seals secrets and never contacts the server: the worker's integrations lane does (REQ-37).
  *
- * Sealed JSON shapes the worker reads (AAD `mcp_connection:<organizationId>:<connectionId>`):
+ * Sealed JSON shapes the worker reads (AAD `mcp_connection:<organizationId>:<connectionId>:<column group>`):
  * - `secret*`: `{ bearer }` for a bearer connection (the worker writes `{accessToken, …}` for OAuth);
  * - `pending*`: `{ state, clientSecret? }` while sign-in is pending (discovery adds the PKCE verifier);
  * - `oauthCode*`: the callback's authorization code, as a plain string.
@@ -44,7 +44,7 @@ const sealedColumns = (prefix: 'secret' | 'pending' | 'oauthCode', sealed: Seale
 /** A new sign-in: 32 random bytes of state (base64url), stored only as sha256 and sealed in `pending*` (REQ-5). */
 function newSignIn(keys: CredentialKeys, ctx: OrgContext, connectionId: string, clientSecret: string | undefined) {
   const state = randomBytes(32).toString('base64url');
-  const pending = encryptSecret(keys, mcpConnectionAad(ctx.organizationId, connectionId), JSON.stringify(clientSecret ? { state, clientSecret } : { state }));
+  const pending = encryptSecret(keys, mcpConnectionAad(ctx.organizationId, connectionId, 'pending'), JSON.stringify(clientSecret ? { state, clientSecret } : { state }));
   return {
     oauthStateHash: sha256Hex(state),
     oauthStateExpiresAt: new Date(Date.now() + INTEGRATION_LIMITS.oauthStateTtlMs),
@@ -118,7 +118,7 @@ export async function createConnection(
     });
     // The AAD binds the secret to this row's id, so it is sealed once the id exists.
     if (body.authType === 'bearer') {
-      const sealed = encryptSecret(keys, mcpConnectionAad(ctx.organizationId, id), JSON.stringify({ bearer: body.token }));
+      const sealed = encryptSecret(keys, mcpConnectionAad(ctx.organizationId, id, 'secret'), JSON.stringify({ bearer: body.token }));
       await tx.mcpConnection.update({ where: { id }, data: { ...sealedColumns('secret', sealed), secretLast4: secretLast4(body.token) } });
       await enqueue(tx, context, ctx.organizationId, { kind: 'mcp_sync_tools', connectionId: id });
     } else {
@@ -187,7 +187,7 @@ export async function updateConnection(
     if (body.token !== undefined) {
       if (row.authType !== 'bearer') throw refusal(400, 'not_bearer', 'This server signs in with OAuth: use Sign in again instead of a token.');
       const keys = requireKeys(context);
-      const sealed = encryptSecret(keys, mcpConnectionAad(ctx.organizationId, id), JSON.stringify({ bearer: body.token }));
+      const sealed = encryptSecret(keys, mcpConnectionAad(ctx.organizationId, id, 'secret'), JSON.stringify({ bearer: body.token }));
       Object.assign(data, sealedColumns('secret', sealed), { secretLast4: secretLast4(body.token) });
       hasSecret = true;
       credentialChanged = true;
@@ -277,7 +277,7 @@ function pendingClientSecret(keys: CredentialKeys, organizationId: string, row: 
   if (!row.pendingCiphertext || !row.pendingIv || !row.pendingTag || row.pendingKeyVersion === null) return undefined;
   try {
     const opened = JSON.parse(
-      decryptSecret(keys, mcpConnectionAad(organizationId, row.id), {
+      decryptSecret(keys, mcpConnectionAad(organizationId, row.id, 'pending'), {
         ciphertext: Buffer.from(row.pendingCiphertext),
         iv: Buffer.from(row.pendingIv),
         tag: Buffer.from(row.pendingTag),
@@ -391,7 +391,7 @@ export async function completeOauthCallback(
       return 'denied';
     }
     const keys = requireKeys(context);
-    const sealed = encryptSecret(keys, mcpConnectionAad(ctx.organizationId, id), body.code ?? '');
+    const sealed = encryptSecret(keys, mcpConnectionAad(ctx.organizationId, id, 'oauthCode'), body.code ?? '');
     await tx.mcpConnection.update({
       where: { id },
       data: { ...sealedColumns('oauthCode', sealed), oauthStateHash: null, oauthStateExpiresAt: null, authorizeUrl: null },

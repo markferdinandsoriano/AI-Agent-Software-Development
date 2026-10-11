@@ -6,6 +6,7 @@ import {
   enqueueIntegrationJob,
   expiredLeaseJobIds,
   finishJob,
+  INTEGRATION_TIMEOUT_MAX_ATTEMPTS,
   type IntegrationJob,
   type IntegrationJobKind,
   lockJob,
@@ -22,7 +23,9 @@ import { failConnection, runOAuthDiscover, runOAuthExchange, runSyncTools } from
  * The integrations lane (ADR 0019, REQ-42): its own queue and claim loop, so MCP and OAuth traffic never takes a run
  * slot or delays a deployment. Each job has a deadline (120 s) shorter than its lease (180 s), and the lease is renewed
  * while it runs; expired leases of the queue are reaped (C-10). `auth`, `blocked_address` and `protocol` failures (and
- * an unreadable credential or a refused refresh) are dead at once; others retry with backoff up to the job's attempts.
+ * an unreadable credential or a refused refresh) are dead at once; `timeout` gets two attempts (S1); others retry with
+ * backoff up to the job's attempts. The claim is fair across tenants: one leased job per organization, sign-in steps
+ * first (S1, claimIntegrationJobs).
  * A job whose connection changed its credential meanwhile discards its result and queues itself again (A-11).
  * Hourly, connected connections not checked for 24 h get a tool sync (REQ-16).
  */
@@ -194,7 +197,9 @@ export class IntegrationsLane {
       }
       const failure = classifyFailure(error);
       const lastError = `${claimed.job.kind}: ${failure.code}`;
-      if (failure.retryable && claimed.attempts < claimed.maxAttempts) {
+      // S1: a server that does not answer gets two attempts, not three (each one holds a slot for the whole deadline).
+      const maxAttempts = failure.code === 'timeout' ? Math.min(claimed.maxAttempts, INTEGRATION_TIMEOUT_MAX_ATTEMPTS) : claimed.maxAttempts;
+      if (failure.retryable && claimed.attempts < maxAttempts) {
         const held = await this.settle(claimed, (tx) => requeueJob(tx, claimed.id, { delayMs: backoffMs(claimed.attempts), lastError }));
         log('retry', { code: failure.code, attempt: claimed.attempts });
         return held ? 'retry' : 'lost';

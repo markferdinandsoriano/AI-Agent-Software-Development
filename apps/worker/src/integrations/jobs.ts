@@ -34,7 +34,8 @@ export async function lockForWrite(tx: Tx, run: JobRun, revision: number): Promi
   return row;
 }
 
-const oauthFetch = (ctx: IntegrationsContext) => createOAuthFetch({ allowLoopback: ctx.allowLoopback, ...(ctx.lookup ? { lookup: ctx.lookup } : {}) });
+/** OAuth traffic of one job: the job's deadline aborts a request in flight (F4). */
+const oauthFetch = (ctx: IntegrationsContext, run: JobRun) => createOAuthFetch({ allowLoopback: ctx.allowLoopback, ...(ctx.lookup ? { lookup: ctx.lookup } : {}), signal: run.signal });
 
 // ---------------------------------------------------------------------------------------------------------------------
 // mcp_sync_tools
@@ -50,7 +51,7 @@ export async function runSyncTools(ctx: IntegrationsContext, run: JobRun): Promi
   if (conn.status === 'disabled') return { outcome: 'disabled' };
   if (conn.status === 'pending_auth' || conn.secretCiphertext === null) return { outcome: 'no_credential' };
 
-  const { serverInfo, list } = await withConnectionSession(ctx, conn, async (session) => ({ serverInfo: session.serverInfo, list: await session.listTools() }));
+  const { serverInfo, list } = await withConnectionSession(ctx, conn, async (session) => ({ serverInfo: session.serverInfo, list: await session.listTools() }), { signal: run.signal });
   assertLive(run);
   const now = new Date();
   return ctx.prisma.$transaction(async (tx) => {
@@ -114,7 +115,7 @@ export async function runOAuthDiscover(ctx: IntegrationsContext, run: JobRun): P
   const stored = openConnectionSecret(ctx.keys, conn);
   const clientSecret = pending.clientSecret ?? (stored?.kind === 'oauth' ? stored.secret.clientSecret : null) ?? null;
 
-  const f = oauthFetch(ctx);
+  const f = oauthFetch(ctx, run);
   const meta = await discoverOAuth(conn.url, f, { allowLoopback: ctx.allowLoopback });
   const client = conn.oauthClientId ? { clientId: conn.oauthClientId, clientSecret } : await registerClient(meta, ctx.redirectUri, f);
   const pkce = createPkce();
@@ -124,7 +125,7 @@ export async function runOAuthDiscover(ctx: IntegrationsContext, run: JobRun): P
     const row = await lockForWrite(tx, run, conn.credentialRevision);
     if (!row) return { outcome: 'gone' };
     if (row.status !== 'pending_auth' || row.oauthStateHash !== conn.oauthStateHash) return { outcome: 'not_pending' };
-    const sealedPending = seal(ctx.keys, row, JSON.stringify({ state: pending.state, verifier: pkce.verifier, ...(client.clientSecret ? { clientSecret: client.clientSecret } : {}) }));
+    const sealedPending = seal(ctx.keys, row, 'pending', JSON.stringify({ state: pending.state, verifier: pkce.verifier, ...(client.clientSecret ? { clientSecret: client.clientSecret } : {}) }));
     await tx.mcpConnection.update({
       where: { id: row.id },
       data: { oauthMetadata: { ...meta }, oauthClientId: client.clientId, authorizeUrl, ...sealedColumns('pending', sealedPending) },
@@ -152,7 +153,7 @@ export async function runOAuthExchange(ctx: IntegrationsContext, run: JobRun): P
   const pending = pendingSchema.parse(JSON.parse(pendingText));
   if (!pending.verifier) return { outcome: 'not_pending' };
 
-  const tokens = await exchangeCode(meta.data, { clientId: conn.oauthClientId, clientSecret: pending.clientSecret ?? null, code, verifier: pending.verifier, redirectUri: ctx.redirectUri }, oauthFetch(ctx));
+  const tokens = await exchangeCode(meta.data, { clientId: conn.oauthClientId, clientSecret: pending.clientSecret ?? null, code, verifier: pending.verifier, redirectUri: ctx.redirectUri }, oauthFetch(ctx, run));
   assertLive(run);
   return ctx.prisma.$transaction(async (tx) => {
     const row = await lockForWrite(tx, run, conn.credentialRevision);
@@ -162,7 +163,7 @@ export async function runOAuthExchange(ctx: IntegrationsContext, run: JobRun): P
     await tx.mcpConnection.update({
       where: { id: row.id },
       data: {
-        ...sealedColumns('secret', seal(ctx.keys, row, JSON.stringify(secret))),
+        ...sealedColumns('secret', seal(ctx.keys, row, 'secret', JSON.stringify(secret))),
         secretLast4: null,
         ...sealedColumns('pending', null),
         ...sealedColumns('oauthCode', null),

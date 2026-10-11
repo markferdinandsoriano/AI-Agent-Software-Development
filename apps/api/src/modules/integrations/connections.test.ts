@@ -103,6 +103,14 @@ describe('MCP connections: create and read (REQ-3, REQ-36, AC-3)', () => {
     await expectNoSecrets(owner.organizationId, list.body, response.body);
   });
 
+  it('stores no last four characters for a token shorter than 16 characters (S4)', async () => {
+    const owner = await signUp(app);
+    const created = await addBearerConnection(app, owner, { token: 'short_tok_123' });
+    const detail = mcpConnectionDetailSchema.parse((await inject(owner, 'GET', `${base}/${created.id}`)).json());
+    expect(detail).toMatchObject({ hasSecret: true, secretLast4: null });
+    expect((await testPrisma.mcpConnection.findUniqueOrThrow({ where: { id: created.id } })).secretLast4).toBeNull();
+  });
+
   it('never selects a sealed column on a read path', () => {
     for (const select of [connectionSelect, connectionDetailSelect]) {
       for (const column of SECRET_COLUMNS) expect(Object.keys(select)).not.toContain(column);
@@ -115,9 +123,11 @@ describe('MCP connections: create and read (REQ-3, REQ-36, AC-3)', () => {
     const created = await addBearerConnection(app, admin, { url: 'https://mcp.example.com/tenant/acme-42/mcp' });
     const viewer = await createMemberSession(app, owner.organizationId, 'VIEWER');
     const list = mcpConnectionListResponseSchema.parse((await inject(viewer, 'GET', base)).json());
-    expect(list.items[0]).toMatchObject({ id: created.id, url: null, host: 'mcp.example.com', hasSecret: true });
+    // S4: the last four characters of the token are an Owner/Admin hint; a Viewer only learns that one exists.
+    expect(list.items[0]).toMatchObject({ id: created.id, url: null, host: 'mcp.example.com', hasSecret: true, secretLast4: null });
     const detail = mcpConnectionDetailSchema.parse((await inject(viewer, 'GET', `${base}/${created.id}`)).json());
-    expect(detail).toMatchObject({ url: null, host: 'mcp.example.com', createdBy: null, oauthClientId: null, oauthStartedBy: null });
+    expect(detail).toMatchObject({ url: null, host: 'mcp.example.com', createdBy: null, oauthClientId: null, oauthStartedBy: null, secretLast4: null });
+    expect(mcpConnectionDetailSchema.parse((await inject(admin, 'GET', `${base}/${created.id}`)).json()).secretLast4).toBe(TEST_TOKEN.slice(-4));
     // The audit log shows viewers the action, not the host (a URL may identify a tenant).
     const entries = auditLogListResponseSchema.parse((await inject(viewer, 'GET', '/api/v1/audit-logs')).json()).items;
     const createdEntry = entries.find((entry) => entry.action === 'mcp_connection.created')!;
