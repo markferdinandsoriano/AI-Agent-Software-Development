@@ -1,6 +1,6 @@
 # Agent Execution Contract
 
-**Status:** Accepted, implemented in Phase 2A and extended in Phase 2B (2026-10-10: owner controls, plan approval, organization limit, live events), Phase 3 (2026-10-10: planning roles, artifacts in handoffs, cross-reference validation) and Phase 4 (2026-10-10: engineering roles, coding runs, pull requests and merges). Types live in `packages/agent-runtime/src/types.ts`; the orchestrator that enforces the invariants is `packages/orchestration/src/orchestrator.ts`. Decisions: ADRs 0005, 0006 and 0007.
+**Status:** Accepted, implemented in Phase 2A and extended in Phase 2B (2026-10-10: owner controls, plan approval, organization limit, live events), Phase 3 (2026-10-10: planning roles, artifacts in handoffs, cross-reference validation) and Phase 4 (2026-10-10: engineering roles, coding runs, pull requests and merges), and revised for Phase 7 (2026-10-11, ADR 0018: dollar budgets removed, subscription usage windows and deferral, the planning-only Codex transport). Types live in `packages/agent-runtime/src/types.ts`; the orchestrator that enforces the invariants is `packages/orchestration/src/orchestrator.ts`. Decisions: ADRs 0005, 0006, 0007 and 0018.
 
 Agents never coordinate by free-form chat alone. Every unit of delegated work is a **handoff** with typed inputs and outputs, executed as an **agent run** owned by the orchestrator.
 
@@ -25,9 +25,9 @@ interface TaskHandoff {
   expectedOutput: { schemaId: string; schemaVersion: number }; // 'ceo.delegation' v1 | 'business_analyst.requirements' v2
                                   // | 'product_manager.backlog' v1 | 'engineering_lead.technical_plan' v1
   acceptanceCriteria: string[];   // checked by verification, not by the producing agent
-  limits: { maxIterations: number; timeoutSeconds: number; maxTokens: number | null; maxCostUsd: string };
-                                  // maxIterations 2 (one call + one corrective call); maxTokens null = no per-run token limit;
-                                  // maxCostUsd = remaining daily budget, or WORKER_DEFAULT_RUN_BUDGET_USD without a limit
+  limits: { maxIterations: number; timeoutSeconds: number; maxTokens: number | null };
+                                  // maxIterations 2 (one call + one corrective call); maxTokens null = no per-run token limit.
+                                  // Phase 7: no spend cap (dollar limits removed, ADR 0018)
   idempotencyKey: string;         // stable across retries of the same logical step: "task:<taskId>"
 }
 
@@ -42,12 +42,13 @@ interface ArtifactRef {
 interface AgentRunResult {
   runId: string;
   handoffId: string;
-  status: 'succeeded' | 'failed' | 'needs_input' | 'cancelled' | 'timed_out' | 'budget_exceeded';
+  status: 'succeeded' | 'failed' | 'needs_input' | 'cancelled' | 'timed_out' | 'budget_exceeded' | 'deferred';
+                                  // 'deferred' (Phase 7): the provider's usage window ran out; see "Usage windows and deferral"
   output?: unknown;               // validated against expectedOutput before acceptance
   producedArtifacts: ArtifactRef[];
   proposedTasks?: ProposedTask[]; // proposals only; the orchestrator decides whether to create them
                                   // (Phase 2A: the CEO's `delegations` output plays this role)
-  failure?: { category: 'model_error' | 'tool_error' | 'validation_error' | 'policy_violation' | 'timeout' | 'storage_error'; message: string; retryable: boolean };
+  failure?: { category: 'model_error' | 'tool_error' | 'validation_error' | 'policy_violation' | 'timeout' | 'storage_error' | 'provider_rate_limited'; message: string; retryable: boolean };
   usage: UsageRecord[];
 }
 
@@ -59,15 +60,16 @@ interface ProposedTask {
 }
 
 interface UsageRecord {
-  provider: 'anthropic';
+  provider: 'anthropic' | 'openai';   // Phase 7: the agent configuration's provider (claude-cli or codex-cli)
   model: string;
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
-  costUsd: string;                // six-decimal string; never reported by the agent. Phase 2A: reported by the
-                                  // transport (costSource 'transport_reported': the claude CLI's total_cost_usd).
-                                  // 'price_table' is reserved for the anthropic-api transport.
+  costUsd: string | null;         // six-decimal string; never reported by the agent. Reported by the transport
+                                  // (costSource 'transport_reported': the claude CLI's total_cost_usd), shown as
+                                  // "API-equivalent cost" and never enforced (Phase 7). null when the transport reports
+                                  // none (Codex), never 0. 'price_table' is reserved for the anthropic-api transport.
   recordedAt: string;
 }
 ```
@@ -76,7 +78,7 @@ interface UsageRecord {
 
 1. The orchestrator is the only writer of task status and ownership. An agent run can only return a result.
 2. A result is accepted only after its `output` validates against the declared schema and required verification passes. A task is never completed because an agent says it is finished.
-3. Budgets are checked before each model call (projected) and after it (actual). Exceeding a limit ends the run with `budget_exceeded` and suspends the agent, depending on policy.
+3. The per-run token limit (`maxTokensPerRun`) is checked before the first model call (estimated prompt) and after each call (actual tokens). Exceeding it ends the run with `budget_exceeded` and suspends the agent. There are no dollar limits (Phase 7, ADR 0018); an exhausted subscription usage window defers the run, never fails it.
 4. Retries reuse the same `idempotencyKey`. External side effects (GitHub, deployments) are keyed by it and are safe to repeat.
 5. Every model call, tool call and state transition emits an event with `organizationId`, `runId` and a trace id.
 6. A run records the `agentConfigVersionId` it used, so historical runs can be reproduced and audited.
@@ -84,8 +86,9 @@ interface UsageRecord {
 ## Run lifecycle
 
 ```text
-queued → running → (succeeded | failed | needs_input | cancelled | timed_out | budget_exceeded)
+queued → running → (succeeded | failed | needs_input | cancelled | timed_out | budget_exceeded | deferred)
 failed (retryable, attempts < max) → queued
+deferred → (task queued again, attempt refunded; the job runs at the window's reset plus jitter)   (Phase 7)
 needs_input → (run ends; a quality_gate approval decides; accept starts a new resume run of the task, reject fails it)   (Phase 5)
 running → cancelled (owner cancel: aborted at the next heartbeat; failureCategory cancelled_by_owner)
 ```
@@ -94,8 +97,8 @@ running → cancelled (owner cancel: aborted at the next heartbeat; failureCateg
 
 1. Only `packages/orchestration` writes task, run and job status; every task change goes through a state-machine check and a conditional update. The API writes only the initial queued root task and its job when a project is created.
 2. `runAgentTask` validates every output with the role's Zod schema (including the delegation graph: unique keys, known dependencies, no cycles, no CEO role) and a 64 KB size cap. An invalid output gets one corrective call inside the same run; if it is still invalid the run fails with `validation_error` and is not retried.
-3. Before the call: today's (UTC) spend at or over the daily limit ends the run `budget_exceeded` with no model call. Agents without their own `dailyCostLimitUsd` get the worker default (`WORKER_DEFAULT_DAILY_LIMIT_USD`, 5.00). After it: tokens over `maxTokensPerRun` or spend over the daily limit end the run `budget_exceeded`, the output is not accepted, and the agent is suspended (`enabled=false`, `suspendedReason`, audited `agent.suspended` with a system actor). The post-call check also runs when a paid run was cancelled by a worker shutdown or completed after losing its lease (then only the agent is suspended; the task belongs to the newer attempt). The CLI also receives `--max-budget-usd` as a second cap.
-   `maxTokensPerRun` is a post-call check only: the CLI has no output-token cap flag, so the run that crosses the limit is paid for, ends `budget_exceeded` and suspends the agent.
+3. Phase 7 (ADR 0018) removed every dollar limit: no daily spend check, no `dailyCostLimitUsd`, no `WORKER_DEFAULT_DAILY_LIMIT_USD`, no `--max-budget-usd`. What remains is `maxTokensPerRun`. Before the first call, a prompt estimated over it ends the run `budget_exceeded` with no model call (see "Artifacts in handoffs"). After each call, tokens over it (input, output and cache) end the run `budget_exceeded`, the output is not accepted, and the agent is suspended (`enabled=false`, `suspendedReason = max_tokens_per_run`, audited `agent.suspended` with a system actor). The post-call check also runs when a run was cancelled by a worker shutdown or completed after losing its lease (then only the agent is suspended; the task belongs to the newer attempt).
+   `maxTokensPerRun` is a post-call check only: the CLIs have no output-token cap flag, so the run that crosses the limit completes, ends `budget_exceeded` and suspends the agent.
 4. All attempts share `task:<taskId>` (also the Job's unique key). A completion without the lease, or for a task already terminal, records cost and events only.
 5. Events `run.started`, `model.call`, `model.result`, `output.validated`, `output.rejected`, `budget.blocked` and `run.finished` carry `organizationId`, `runId` and a W3C trace id; payloads are capped at 16 KB and prompt/output text is truncated with a sha256 of the full text.
 6. Each AgentRun records the configuration version current at its start.
@@ -112,17 +115,21 @@ Run statuses used in Phase 2A: `running → succeeded | failed | timed_out | bud
 - Task: adds `awaiting_approval` (`→ pending | cancelled`), `failed → queued` and `blocked → queued` (retry), `blocked(dependency_not_satisfiable) → pending` (its dependency was retried). A task cancelled by a plan rejection records `blockedReason = plan_rejected`, which counts as complete for the project.
 - Run: `cancelled` with `failureCategory = cancelled_by_owner` when the project was cancelled; `costUnknown = true` when a call was stopped mid-flight.
 
-**Pause and cancel.** The worker reads the project status at claim and at every heartbeat (`WORKER_HEARTBEAT_MS`). At claim, a paused project's job is put back 30 s later with its attempt refunded (no run row); a cancelling or cancelled project's task is cancelled and its job done. A heartbeat that finds the project cancelling aborts the run; the transport kills the CLI. `completeRun` decides from the project status under its lock, not from why the run stopped: for a cancelling project the run ends `cancelled_by_owner`, the result is not accepted even if valid, the job is done, the agent's post-call budget check still runs, and the project becomes `cancelled` once nothing runs. A worker shutdown with an active or paused project keeps the 2A requeue. The reaper finishes a cancel when the worker died.
+**Pause and cancel.** The worker reads the project status at claim and at every heartbeat (`WORKER_HEARTBEAT_MS`). At claim, a paused project's job is put back 30 s later with its attempt refunded (no run row); a cancelling or cancelled project's task is cancelled and its job done. A heartbeat that finds the project cancelling aborts the run; the transport kills the CLI. `completeRun` decides from the project status under its lock, not from why the run stopped: for a cancelling project the run ends `cancelled_by_owner`, the result is not accepted even if valid, the job is done, the agent's post-call token check still runs, and the project becomes `cancelled` once nothing runs. A worker shutdown with an active or paused project keeps the 2A requeue. The reaper finishes a cancel when the worker died.
 
-**Cost of an aborted call.** Every completed call's cost is recorded. The call killed mid-flight reports no usage; its `model.result` event has `error.category = 'aborted'` and `costUnknown: true`, no cost record is invented, and the run's `costUnknown` is set. `--max-budget-usd` bounds it.
+**Cost of an aborted call.** Every completed call's cost is recorded. The call killed mid-flight reports no usage; its `model.result` event has `error.category = 'aborted'` and `costUnknown: true`, no cost record is invented, and the run's `costUnknown` is set. The run timeout bounds it (there is no spend cap since Phase 7).
 
 **Plan approval.** With `Organization.requirePlanApproval` (default true), a valid CEO delegation that has at least one runnable task creates its runnable tasks `awaiting_approval` and one pending `Approval(kind = project_plan, subjectType = project)` whose payload snapshots the summary and every delegation (`runnable` marks the ones that will run). Approve → those tasks become `pending` and dependency-free ones are enqueued. Reject (reason 1–1000 characters) → they become `cancelled/plan_rejected`. Cancelling the project cancels a pending approval. At most one pending approval per subject (partial unique index).
 
-**Retry.** `retryTask` accepts `failed` and `blocked` with `budget_exceeded`, `org_budget_exceeded` or `agent_unavailable`, when the agent is usable and under its limit and the organization under its limit. It resets the task's existing job row (same `task:<taskId>` key, invariant 4; `attempts = 0`), grants `TASK_MAX_ATTEMPTS` more attempts, reopens transitive dependents and a finished project.
+**Retry.** `retryTask` accepts `failed` and `blocked` with `budget_exceeded`, `org_budget_exceeded` (legacy, Phase 2B–6) or `agent_unavailable`, when the agent is usable (enabled, not suspended, not archived). There is no spend check (Phase 7). It resets the task's existing job row (same `task:<taskId>` key, invariant 4; `attempts = 0`), grants `TASK_MAX_ATTEMPTS` more attempts, reopens transitive dependents and a finished project.
 
-**Organization daily limit.** `Organization.dailyCostLimitUsd` (null = none). Before a call: today's organization spend at or over it ends the run `budget_exceeded` without a call, the task `blocked/org_budget_exceeded`, the agent not suspended (`budget.blocked` with `scope: 'organization'`). The transport cap is the minimum of the agent's remaining budget and the organization's. After a paid run commits, a separate transaction (organization lock, then projects in id order) pauses every active project with `pausedReason = org_budget_exceeded` (audited `project.paused`, system actor) and notifies `budget.org_limit`; the crossing run's output is kept.
+**Organization daily limit (removed in Phase 7).** `Organization.dailyCostLimitUsd`, the organization pre-call check, the `blocked/org_budget_exceeded` task state and the automatic project pause are gone (ADR 0018). Projects an older version paused with `pausedReason = org_budget_exceeded` stay paused until an owner or admin resumes them; tasks blocked with it retry like any other. `budget.org_limit` is no longer sent.
 
-**Live events (ADR 0008).** Database triggers notify `aico_events` on every committed change of `Project.status`, `Task.status`, `AgentRun.status`, `Approval.status`, a `CostRecord` insert (`run.cost`) and an agent's enabled/suspended/archived state (`agent.status`); `budget.org_limit` is sent explicitly. Payload: `{ v: 1, organizationId, type, projectId?, taskId?, runId?, approvalId?, agentId?, status?, at }` — ids and statuses only. A rolled-back transaction notifies nothing.
+**Usage windows and deferral (Phase 7, ADR 0018).** Each `claude-cli` and `codex-cli` call parses its provider's window report (Claude `rate_limit_event`, Codex `token_count` rate limits) and upserts one host-scoped `ProviderUsageWindow` row per (provider, window). A provider is exhausted while a window's reset is in the future and its utilization is at or above 100% or the provider refused calls. Then: (1) the fair claim skips jobs of non-release tasks whose assignee's current provider is exhausted (they stay queued, attempts untouched); (2) a job leased before the provider ran out is put back at start with no run row and its attempt refunded; (3) a call that fails with the provider's rate-limit signal raises `TransportError('rate_limited')`, the run ends `deferred` with `failureCategory = provider_rate_limited` (`deferralWindow`, `deferralResetsAt`, a `run.deferred` event), the task goes back to `queued` with its attempt refunded, and the job is requeued at the reset (or now + 15 min without one) plus 5–65 s of jitter, attempt refunded. A release reviewer's deferral moves the release to `waiting_for_usage_window` (with `waitingProvider`) and requeues the release run the same way. Every signal deferral increments the job's `deferrals`; a completed model call resets it. At `USAGE_DEFERRAL.maxConsecutiveDeferrals` (10) the next signal deferral fails the run as a retryable `model_error` instead (a misclassified signal cannot loop forever), for coding and planning runs and release reviews alike.
+
+**Codex transport (Phase 7, ADR 0018 amendment).** Agents whose configuration's provider is `openai` run through `codex exec --json` (`codex-cli`), with the same prompt contract, output validation, single correction, timeouts, process-group cancellation and failure categories as `claude-cli`. Until Codex's confinement is proven, Codex runs **plan only**: `--sandbox read-only` with the shell and exec tools disabled, `--ephemeral`, `--ignore-user-config`, `--ignore-rules`, no host skills, plugins or project docs, and no API-key variables in its environment. Review and coding runs on Codex are refused before any model call (`policy_violation`, `provider_unsupported_for_purpose`, not retryable). Any tool item in the stream (a command, MCP tool call, file change, web search, plan update or unknown item) stops the call and fails the run `policy_violation`, not retryable; so does a Codex CLI version other than the verified one unless `WORKER_CODEX_ALLOW_UNVERIFIED_VERSION=true`. Codex reports no cost: its cost records have `costUsd = null`.
+
+**Live events (ADR 0008).** Database triggers notify `aico_events` on every committed change of `Project.status`, `Task.status`, `AgentRun.status`, `Approval.status`, a `CostRecord` insert (`run.cost`) and an agent's enabled/suspended/archived state (`agent.status`); `budget.org_limit` was sent explicitly until Phase 7 removed the organization limit. Payload: `{ v: 1, organizationId, type, projectId?, taskId?, runId?, approvalId?, agentId?, status?, at }` — ids and statuses only. A rolled-back transaction notifies nothing.
 
 ## Phase 3: planning roles and artifacts
 
