@@ -153,6 +153,20 @@ describe('external items (REQ-19, AC-26)', () => {
     expect((await inject(owner, 'GET', `/api/v1/external-boards/${board.id}/items?ids=nope`)).statusCode).toBe(400);
   });
 
+  it('F3: clips descriptions to 300 characters in the list (truncated then true); the stored text stays whole', async () => {
+    const owner = await signUp(app);
+    const { board } = await connectedBoard(owner);
+    const long = `${'é'.repeat(299)}😀${'x'.repeat(19_000)}`;
+    const [clipped, exact, short] = await seedItems(owner.organizationId, board.id, [{ description: long }, { description: 'y'.repeat(300) }, { description: 'short' }]);
+    const response = await inject(owner, 'GET', `/api/v1/external-boards/${board.id}/items?ids=${clipped},${exact},${short}`);
+    expect(response.body.length).toBeLessThan(5_000);
+    const byId = new Map(externalItemListResponseSchema.parse(response.json()).items.map((item): [string, ExternalItem] => [item.id, item]));
+    expect(byId.get(clipped!)).toMatchObject({ description: `${'é'.repeat(299)}😀`, descriptionTruncated: true });
+    expect(byId.get(exact!)).toMatchObject({ description: 'y'.repeat(300), descriptionTruncated: false });
+    expect(byId.get(short!)).toMatchObject({ description: 'short', descriptionTruncated: false });
+    expect((await testPrisma.externalItem.findUniqueOrThrow({ where: { id: clipped! } })).description).toBe(long);
+  });
+
   it('never queues anything from a read, and hides other organizations’ boards (C-29, AC-25)', async () => {
     const owner = await signUp(app);
     const { connection, board } = await connectedBoard(owner);

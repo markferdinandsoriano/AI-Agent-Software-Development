@@ -161,6 +161,7 @@ const likePattern = (q: string) => `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
  * GET /external-boards/:id/items (REQ-19): 50 per page in (externalUpdatedAt DESC NULLS LAST, id DESC) order, keyset
  * paginated; `q` matches title or key case-insensitively; `status` exact; removed items only with `includeRemoved`;
  * `ids` restricts to those items (the Select step's re-check). `statuses`: the board's distinct live statuses.
+ * Descriptions are clipped to 300 characters (`descriptionTruncated` then true); preview and import read the full text.
  */
 export async function listItems(prisma: PrismaClient, ctx: OrgContext, boardId: string, query: ExternalItemsQuery): Promise<ExternalItemListResponse> {
   const board = await prisma.externalBoard.findFirst({ where: { id: boardId, organizationId: ctx.organizationId }, select: { id: true } });
@@ -182,8 +183,13 @@ export async function listItems(prisma: PrismaClient, ctx: OrgContext, boardId: 
     );
   }
   const limit = INTEGRATION_LIMITS.itemsPageSize;
+  // F3: the picker shows a line of each description; a page of 50 full descriptions (≤ 20,000 characters each) is not
+  // sent. left() counts characters, so a surrogate pair is never split.
+  const listMax = INTEGRATION_LIMITS.itemDescriptionListMax;
   const rows = await prisma.$queryRaw<ItemRow[]>`
-    SELECT id, key, title, description, "descriptionTruncated", "detailsFetchedAt", "detailsFailed", status, url, labels, assignee,
+    SELECT id, key, title, left(description, ${listMax}) AS description,
+           ("descriptionTruncated" OR char_length(description) > ${listMax}) AS "descriptionTruncated",
+           "detailsFetchedAt", "detailsFailed", status, url, labels, assignee,
            "externalUpdatedAt", "removedAt"
     FROM "ExternalItem"
     WHERE ${Prisma.join(conditions, ' AND ')}

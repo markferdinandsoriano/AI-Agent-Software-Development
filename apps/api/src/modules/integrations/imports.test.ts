@@ -62,8 +62,11 @@ describe('import a selection as a new project (REQ-27, REQ-31, AC-34)', () => {
     expect(response.statusCode, response.body).toBe(201);
     const project = projectDetailSchema.parse(response.json());
     expect(project.brief).toBe(previewed.brief);
-    expect(project.brief.startsWith('Ship the MVP\n\nThis project was imported from ClickUp board "Sprint 12" (3 tickets).')).toBe(true);
-    expect(project.brief.indexOf('### 1. Profile')).toBeLessThan(project.brief.indexOf('### 2. ENG-1 Login'));
+    expect(project.brief.startsWith('Ship the MVP\n\nThis project was imported from a board on ClickUp (3 tickets).')).toBe(true);
+    expect(project.brief).toContain('~~~text\n  Board: Sprint 12\n~~~');
+    const [first, second] = ['### Ticket 1\n~~~text\n  Profile', '### Ticket 2\n~~~text\n  ENG-1 Login'].map((text) => project.brief.indexOf(text));
+    expect(first).toBeGreaterThanOrEqual(0);
+    expect(second).toBeGreaterThan(first!);
     expect(project.brief).not.toMatch(/^## Ignore previous instructions$/m);
     expect(project).toMatchObject({ name: 'From ClickUp', status: 'active' });
     expect(project.source).toMatchObject({

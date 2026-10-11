@@ -72,6 +72,8 @@ export const INTEGRATION_LIMITS = {
   boardsPerConnection: 50,
   itemsPerBoardSync: 1_000,
   itemsPageSize: 50,
+  /** Item descriptions in the item list are clipped to this (F3); preview and import read the full stored text. */
+  itemDescriptionListMax: 300,
   /** Distinct statuses returned for the item filter. */
   itemStatusesMax: 100,
   itemTitleMax: 500,
@@ -314,7 +316,9 @@ export const externalItemSchema = z.object({
   id: z.uuid(),
   key: z.string().nullable(),
   title: z.string(),
+  /** In the item list (GET /external-boards/:id/items): at most `itemDescriptionListMax` (300) characters (F3). */
   description: z.string(),
+  /** The description shown is not the whole text: clipped for the list, or by the sync (20,000 characters). */
   descriptionTruncated: z.boolean(),
   /** Amendment 2: false until the item's description was fetched (providers whose list omits it). */
   detailsFetched: z.boolean(),
