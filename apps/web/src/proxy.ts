@@ -4,6 +4,8 @@ import { sessionCookieName } from './lib/cookie-name';
 const PUBLIC_PREFIXES = ['/login', '/signup', '/invite'];
 /** "Download Markdown" is a navigation, not a fetch: without a session it goes to sign in and back to the artifact. */
 const MARKDOWN_DOWNLOAD = /^\/api\/artifacts\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/markdown$/i;
+/** Release report downloads (Phase 6) are navigations too: back to the release page after signing in. */
+const REPORT_DOWNLOAD = /^\/api\/releases\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/report$/i;
 
 /** Fast redirect for visitors without a session cookie. The API remains the authority on session validity. */
 export function proxy(request: NextRequest) {
@@ -14,6 +16,12 @@ export function proxy(request: NextRequest) {
   if (download) {
     const loginUrl = new URL('/login', request.url);
     loginUrl.searchParams.set('next', `/artifacts/${download[1]}`);
+    return NextResponse.redirect(loginUrl);
+  }
+  const report = REPORT_DOWNLOAD.exec(pathname);
+  if (report) {
+    const loginUrl = new URL('/login', request.url);
+    loginUrl.searchParams.set('next', `/releases/${report[1]}`);
     return NextResponse.redirect(loginUrl);
   }
   // Route handlers (the live-events stream) answer JSON: an EventSource or fetch can't follow a login redirect.

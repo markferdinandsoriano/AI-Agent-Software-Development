@@ -1,3 +1,5 @@
+import { deploymentActionWord, deploymentStatusWord, environmentWord } from '../environments/format';
+import { formatImageSize } from '../releases/format';
 import { artifactRefLabel } from '../artifacts/format';
 import { formatTokens, formatUsd, runStatusBadge } from '../projects/format';
 import { formatStepDuration, shortSha, stepLabel } from '../repositories/format';
@@ -188,6 +190,54 @@ export function describeRunEvent(event: { type: string; payload: Record<string, 
       const n = num(p.defectCount);
       return n === null ? 'Waiting for an owner or admin decision.' : `Waiting for an owner or admin decision: ${plural(n, 'blocking defect', 'blocking defects')}.`;
     }
+    // Phase 6 release runs (§13.2).
+    case 'release.cut': {
+      const tag = str(p.tag);
+      if (!tag) return 'Cut a release candidate.';
+      const commit = sha7(p.commitSha);
+      const entries = num(p.entryCount);
+      return `Cut ${tag}${commit ? ` at commit ${commit}` : ''}${entries === null ? '' : ` (${plural(entries, 'changelog entry', 'changelog entries')})`}.`;
+    }
+    case 'release.checks_finished': {
+      const step = str(p.step);
+      return p.status === 'passed' ? 'Release checks passed.' : step ? `Release checks failed at ${stepLabel(step)}.` : 'Release checks failed.';
+    }
+    case 'release.packaged': {
+      const size = num(p.sizeBytes);
+      return size === null ? 'Release image built.' : `Release image built (${formatImageSize(size)}).`;
+    }
+    case 'deployment.started': {
+      const action = str(p.action);
+      const environment = str(p.environment);
+      return action && environment ? `${deploymentActionWord(action)} on ${environment} started.` : 'Deployment started.';
+    }
+    case 'deployment.switched': {
+      const environment = str(p.environment);
+      const tag = str(p.tag);
+      return environment ? `${environmentWord(environment)} switched${tag ? ` to ${tag}` : ''}.` : 'Traffic switched.';
+    }
+    case 'deployment.finished': {
+      const action = str(p.action);
+      const environment = str(p.environment);
+      const status = str(p.status);
+      if (!action || !environment) return 'Deployment finished.';
+      return `${deploymentActionWord(action)} on ${environment}${status ? `: ${deploymentStatusWord(status)}` : ''}.`;
+    }
+    case 'release.verified':
+      return p.verdict === 'passed' ? 'Verified: passed.' : p.verdict === 'risk' ? 'Verified: open findings.' : 'Verified.';
+    case 'release.fix_round': {
+      const round = num(p.fixRound);
+      const tasks = num(p.taskCount);
+      const defects = num(p.defectCount);
+      const head = `Fix round${round === null ? '' : ` ${round}`}`;
+      return tasks === null || defects === null ? `${head} started.` : `${head}: ${plural(tasks, 'fix task', 'fix tasks')} for ${plural(defects, 'defect', 'defects')}.`;
+    }
+    case 'release.released': {
+      const tag = str(p.tag);
+      return tag ? `Released ${tag}.` : 'Released.';
+    }
+    case 'release.skipped':
+      return 'No release: releases were turned off when this run started.';
     case 'run.finished': {
       const status = str(p.status);
       return status ? `Run finished: ${runStatusBadge(status).label.toLowerCase()}.` : 'Run finished.';

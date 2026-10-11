@@ -20,6 +20,8 @@ const base = (overrides: Partial<Defect> = {}): Defect => ({
   task: { id: uuid(), title: 'Build the briefs API', key: 'api', role: 'BACKEND' },
   pullRequest: { id: prId, number: 7, status: 'open' },
   reviewId: uuid(),
+  release: null,
+  releaseReviewId: null,
   source: 'security_review',
   severity: 'medium',
   category: 'logging',
@@ -114,6 +116,8 @@ describe('Defect detail (Phase 5 ux §6.4–6.5)', () => {
       recommendation: '',
       review: null,
       reviewId: null,
+      release: null,
+      releaseReviewId: null,
       run: { id: uuid(), purpose: 'task' },
     });
     render(

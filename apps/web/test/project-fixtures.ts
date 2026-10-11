@@ -10,6 +10,7 @@ export const ba: ProjectAgentRef = { id: uuid(), name: 'Bea Analyst', role: 'BUS
 export function task(overrides: Partial<ProjectTask> = {}): ProjectTask {
   return {
     id: uuid(),
+    kind: 'work',
     parentTaskId: null,
     title: 'Launch plan',
     objective: 'Build a launch plan.',
@@ -30,6 +31,7 @@ export function task(overrides: Partial<ProjectTask> = {}): ProjectTask {
     latestPullRequest: null,
     earlierPullRequests: [],
     approvalKind: null,
+    release: null,
     attempts: 0,
     maxAttempts: 3,
     createdAt: at,
@@ -97,6 +99,7 @@ export function project(overrides: Partial<ProjectDetail> = {}): ProjectDetail {
     pendingApproval: null,
     repositoryId: null,
     repository: null,
+    releaseTaskId: null,
     tasks: [],
     runs: [],
     totals: { runCount: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: '0.000000' },

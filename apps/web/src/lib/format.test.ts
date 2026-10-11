@@ -32,6 +32,14 @@ describe('describeAuditEntry', () => {
     [A.DEFECT_RESOLVED, { status: 'accepted', severity: 'medium', decisionReason: 'fine' }, 'Ada accepted a medium-severity defect'],
     [A.DEFECT_RESOLVED, { status: 'wont_fix', severity: 'low' }, 'Ada marked a low-severity defect won’t fix'],
     [A.DEFECT_RESOLVED, {}, 'Ada resolved a defect'],
+    [A.APPROVAL_APPROVED, { kind: 'production_release', projectName: 'Beacon' }, 'Ada approved a production release of “Beacon”'],
+    [A.APPROVAL_REJECTED, { kind: 'production_release', projectName: 'Beacon' }, 'Ada rejected a production release of “Beacon”'],
+    [A.RELEASE_CREATED_MANUALLY, { projectName: 'Beacon' }, 'Ada created a release for project “Beacon”'],
+    [A.DEPLOYMENT_REQUESTED, { action: 'rollback', environment: 'production', decisionReason: 'secret' }, 'Ada requested roll back on production'],
+    [A.DEPLOYMENT_CANCELLED, { action: 'deploy', environment: 'production' }, 'Ada cancelled a deploy request on production'],
+    [A.ENVIRONMENT_PORT_CHANGED, { from: 20001, to: 20002 }, 'Ada moved an environment from port 20001 to 20002'],
+    [A.ORGANIZATION_RELEASE_POLICY_UPDATED, { from: { enabled: true }, to: { enabled: false } }, 'Ada changed the release policy'],
+    [A.ORGANIZATION_SCHEDULING_UPDATED, { from: { maxConcurrentRunsPerProject: 2 }, to: { maxConcurrentRunsPerProject: 3 } }, 'Ada changed scheduling'],
     [
       A.ORGANIZATION_QUALITY_POLICY_UPDATED,
       {

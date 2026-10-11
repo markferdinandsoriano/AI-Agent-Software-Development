@@ -23,6 +23,9 @@ function reviewHref(defect: DefectDetail): string | null {
 export function StatusSentence({ defect }: { defect: DefectDetail }) {
   switch (defect.status) {
     case 'open':
+      if (defect.blocking && defect.release) {
+        return <>Open and blocking: release {defect.release.tag} can’t go to production without a decision while this is open.</>;
+      }
       if (defect.blocking) {
         return <>Open and blocking: {defect.pullRequest ? `pull request #${defect.pullRequest.number}` : 'its pull request'} can’t merge while this is open.</>;
       }
@@ -81,7 +84,31 @@ export function StatusSentence({ defect }: { defect: DefectDetail }) {
   }
 }
 
+const RUN_WORDS: Record<string, string> = {
+  task: 'The coding run',
+  security_review: 'The Security review run',
+  qa_review: 'The QA review run',
+  release_security_review: 'The Security release review run',
+  release_qa_verification: 'The QA release verification run',
+};
+
 function FoundBy({ defect }: { defect: DefectDetail }) {
+  if (defect.release) {
+    const releaseHref = `/releases/${defect.release.id}`;
+    if (defect.source === 'smoke') {
+      return (
+        <Link href={`${releaseHref}#verification-heading`} className={LINK}>
+          The smoke tests on staging for {defect.release.tag}
+        </Link>
+      );
+    }
+    const kind = defect.source === 'release_qa_verification' ? 'QA release verification' : 'security release review';
+    return (
+      <Link href={defect.releaseReviewId ? `${releaseHref}#review-${defect.releaseReviewId}` : releaseHref} className={LINK}>
+        The {kind} of {defect.release.tag}
+      </Link>
+    );
+  }
   if (defect.source === 'secrets') {
     const word = defect.secretRuleId ? knownSecretRuleWord(defect.secretRuleId) : null;
     return (
@@ -125,7 +152,14 @@ export function DefectAbout({ defect }: { defect: DefectDetail }) {
         <span className="text-muted-foreground"> · {AGENT_ROLE_LABELS[defect.task.role]}</span>
       </>,
     ],
-    [
+    defect.release
+      ? [
+          'Release',
+          <Link key="r" href={`/releases/${defect.release.id}`} className={`${LINK} font-mono text-xs`}>
+            {defect.release.tag}
+          </Link>,
+        ]
+      : [
       'Pull request',
       defect.pullRequest ? (
         <>
@@ -137,9 +171,9 @@ export function DefectAbout({ defect }: { defect: DefectDetail }) {
       ) : (
         <>Repository-wide: every pull request of {defect.repository.name} shares this advisory.</>
       ),
-    ],
+        ],
     ['Found by', <FoundBy key="f" defect={defect} />],
-    ['Run', defect.run.purpose === 'task' ? 'The coding run' : `The ${defect.run.purpose === 'security_review' ? 'Security' : 'QA'} review run`],
+    ['Run', RUN_WORDS[defect.run.purpose] ?? 'The run'],
     [
       'Category',
       <span key="c" className="flex flex-wrap items-baseline gap-x-2">
@@ -252,6 +286,20 @@ export function DefectResolution({ defect, manage }: { defect: DefectDetail; man
       <ResolutionForm defectId={defect.id} projectId={defect.project.id} pullRequestId={defect.pullRequest?.id ?? null} title={defect.title} />
     ) : (
       <p className="text-sm">An owner or admin can accept this defect or mark it won’t fix.</p>
+    );
+  } else if (defect.status === 'open' && defect.release) {
+    body = (
+      <p className="max-w-prose text-sm">
+        This defect blocks the release, so it’s decided with the production approval, not here.
+        {defect.pendingApprovalId ? (
+          <>
+            {' '}
+            <Link href={`/approvals#approval-${defect.pendingApprovalId}`} className={LINK}>
+              {manage ? 'Go to the decision' : 'View the decision'}
+            </Link>
+          </>
+        ) : null}
+      </p>
     );
   } else if (defect.status === 'open' && defect.pendingApprovalId) {
     body = (

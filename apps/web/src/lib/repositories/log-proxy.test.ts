@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CLIENT_HEADER_NAME, CLIENT_HEADER_VALUE } from '@aico/shared';
-import { checkLogHref, MAX_LOG_BYTES, proxyCheckLog } from './log-proxy';
+import { checkLogHref, MAX_LOG_BYTES, proxyCheckLog, releaseCheckLogHref } from './log-proxy';
 
 const id = '0190a000-0000-7000-8000-0000000000aa';
 const pr = '0190a000-0000-7000-8000-0000000000bb';
@@ -24,11 +24,12 @@ const okHeaders = {
 };
 const ok = () => upstream(200, log, { ...okHeaders, 'set-cookie': 'leak=1' });
 
-const run = (fetchImpl: typeof fetch, input: { req?: Request; checkRunId?: string; pullRequestId?: string | null } = {}) =>
+const run = (fetchImpl: typeof fetch, input: { req?: Request; checkRunId?: string; pullRequestId?: string | null; releaseId?: string | null } = {}) =>
   proxyCheckLog({
     request: input.req ?? request(),
     id: input.checkRunId ?? id,
     pullRequestId: input.pullRequestId === undefined ? pr : input.pullRequestId,
+    releaseId: input.releaseId ?? null,
     apiUrl: 'http://127.0.0.1:4100',
     cookieName: 'aico_session',
     fetchImpl,
@@ -108,5 +109,28 @@ describe('proxyCheckLog', () => {
     const noPr = await run(upstream(500, null), { pullRequestId: null });
     expect(noPr.headers.get('location')).toBe('/repositories?notice=log-download-failed');
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('relays a release check log and returns to the release page when it fails (REQ-109: no pull request needed)', async () => {
+    const release = '0190a000-0000-7000-8000-0000000000cc';
+    const releaseHeaders = { ...okHeaders, 'content-disposition': 'attachment; filename="release-0.1.0-rc2-smoke-0190a000.log"' };
+    const response = await run(upstream(200, log, releaseHeaders), { pullRequestId: null, releaseId: release });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-disposition')).toBe('attachment; filename="release-0.1.0-rc2-smoke-0190a000.log"');
+    const pkg = await run(upstream(200, log, { ...okHeaders, 'content-disposition': 'attachment; filename="release-12.34.56-rc12-package-0190a000.log"' }), {
+      pullRequestId: null,
+      releaseId: release,
+    });
+    expect(pkg.status).toBe(200);
+    const failed = await run(upstream(500, null), { pullRequestId: null, releaseId: release });
+    expect(failed.headers.get('location')).toBe(`/releases/${release}?notice=log-download-failed`);
+    const missing = await run(upstream(404, null), { pullRequestId: null, releaseId: release });
+    expect(missing.headers.get('location')).toBe(`/releases/${release}`);
+    const bad = await run(upstream(200, log, { ...okHeaders, 'content-disposition': 'attachment; filename="release-0.1-rc2-smoke-0190a000.log"' }), {
+      pullRequestId: null,
+      releaseId: release,
+    });
+    expect(bad.headers.get('location')).toBe(`/releases/${release}?notice=log-download-failed`);
+    expect(releaseCheckLogHref(id, release)).toBe(`/api/check-runs/${id}/log?release=${release}`);
   });
 });

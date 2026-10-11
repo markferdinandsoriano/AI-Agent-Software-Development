@@ -52,6 +52,8 @@ const STEP_LABELS: Record<CheckStep, string> = {
   test: 'Test',
   audit: 'Dependency audit',
   secrets: 'Secret scan',
+  package: 'Image',
+  smoke: 'Smoke tests',
 };
 export const stepLabel = (step: string): string => lookup(STEP_LABELS, step) ?? step;
 

@@ -1,4 +1,4 @@
-import { CHECK_STEPS, type CheckRun, type CheckStep, PHASE4_CHECK_STEPS } from '@aico/shared';
+import { type CheckRun, type CheckStep, PHASE4_CHECK_STEPS, PULL_REQUEST_CHECK_STEPS } from '@aico/shared';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableRowHeader } from '@aico/ui';
 import { checkExplanation, checkGroupQualifier, checkStatusBadge, type CheckGroup, formatBytes, formatStepDuration, groupChecksByHead, notRunLine, runningLine, shortSha, stepLabel } from '@/lib/repositories/format';
 import { checkLogHref } from '@/lib/repositories/log-proxy';
@@ -172,7 +172,7 @@ export function CheckHistorySection({
                 newest={index === 0}
                 prStatus={prStatus}
                 running={false}
-                steps={CHECK_STEPS}
+                steps={PULL_REQUEST_CHECK_STEPS}
                 round={roundsByHead.get(group.headSha)}
               />
             ))}

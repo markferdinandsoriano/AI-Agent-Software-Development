@@ -1,4 +1,5 @@
 import { isCodingRole, LATER_PHASE_BLOCKED_REASONS, type AgentRole, type ProjectStatus, type RunFailureCategory, type RunStatus, type TaskStatus } from '@aico/shared';
+import { releaseFailureText, type ReleaseFailureInput } from '../releases/format';
 import { formatLimit, stepLabel } from '../repositories/format';
 import { type GuardrailReasonInput, guardrailReasonText } from '../runs/engineering';
 
@@ -116,6 +117,8 @@ export interface FailureContext {
   attempts?: number;
   maxAttempts?: number;
   manage?: boolean;
+  /** Phase 6: facts of a release run's release (commit, previous production tag, decision), for its failure text. */
+  release?: Omit<ReleaseFailureInput, 'failureDetail' | 'manage'>;
 }
 
 /** "The task runs again automatically (attempt n of max)." / "No attempts are left. …"; empty when not the latest run. */
@@ -230,6 +233,8 @@ export function failureExplanation(
   if (run.status === 'budget_exceeded') return 'Stopped by a budget limit. The output was not used.';
   if (run.status !== 'failed' && run.status !== 'timed_out') return null;
   const category = run.failureCategory;
+  const release = releaseFailureText({ ...context?.release, failureDetail: run.failureDetail, step: context?.release?.step ?? run.failedStep ?? null, manage: context?.manage ?? false });
+  if (release) return `Why it failed: ${release}${run.failureMessage ? ` Details: ${run.failureMessage}` : ''}`;
   const storage = category === 'storage_error' && run.storageFailure && Object.hasOwn(STORAGE_FAILURE_TEXT, run.storageFailure) ? STORAGE_FAILURE_TEXT[run.storageFailure] : undefined;
   const text =
     engineeringFailureText(run, context) ??
@@ -262,6 +267,16 @@ export interface OutcomeNote {
   repositoryLink?: boolean;
   /** Phase 5: links to the project's accepted and open defects. */
   defectLinks?: { accepted: boolean; open: boolean };
+  /** Phase 6: "Open {finalTag}" → the release page. */
+  releaseLink?: { releaseId: string; finalTag: string };
+}
+
+/** Phase 6 (§11.4): the project's release outcome, when it has a release task. */
+export interface ReleaseOutcome {
+  releaseId: string | null;
+  finalTag: string | null;
+  /** The release task failed for this reason (a release failure detail), if it did. */
+  failureShort: string | null;
 }
 
 /** Phase 5 rows recorded before security and QA agents could run: retryable now (§9.4, REQ-17). */
@@ -291,8 +306,28 @@ interface OutcomeTask {
 }
 
 /** The static note shown once a project is completed or failed; null otherwise (the status banner covers the rest). */
-export function outcomeNote(status: string, tasks: readonly OutcomeTask[], manage: boolean, defects?: { accepted: number; open: number }): OutcomeNote | null {
+export function outcomeNote(
+  status: string,
+  tasks: readonly OutcomeTask[],
+  manage: boolean,
+  defects?: { accepted: number; open: number },
+  release?: ReleaseOutcome,
+): OutcomeNote | null {
   const artifactsLink = tasks.some((t) => (t.artifacts?.length ?? 0) > 0);
+  if (status === 'completed' && release?.finalTag && release.releaseId) {
+    const defectLinks = defects && (defects.accepted > 0 || defects.open > 0) ? { defectLinks: { accepted: defects.accepted > 0, open: defects.open > 0 } } : {};
+    return {
+      tone: 'info',
+      text: `Completed: ${release.finalTag} is in production.${defectSentences(defects)}`,
+      artifactsLink,
+      repositoryLink: true,
+      releaseLink: { releaseId: release.releaseId, finalTag: release.finalTag },
+      ...defectLinks,
+    };
+  }
+  if (status === 'failed' && release?.failureShort) {
+    return { tone: 'destructive', text: `The release failed: ${release.failureShort}. An owner or admin can retry the release task.`, artifactsLink };
+  }
   if (status === 'completed') {
     const defectText = defectSentences(defects);
     const defectLinks = defects && (defects.accepted > 0 || defects.open > 0) ? { defectLinks: { accepted: defects.accepted > 0, open: defects.open > 0 } } : {};

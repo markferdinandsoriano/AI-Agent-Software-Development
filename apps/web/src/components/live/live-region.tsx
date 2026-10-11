@@ -19,6 +19,16 @@ import {
   describeBudgetChanges,
   describeHandoffChanges,
 } from '@/lib/live/announcements';
+import {
+  describeEnvironmentChanges,
+  describeEnvironmentListChanges,
+  describeReleaseChanges,
+  describeReleaseListChanges,
+  type EnvironmentSnapshot,
+  type EnvironmentsSnapshot,
+  type ReleaseSnapshot,
+  type ReleasesSnapshot,
+} from '@/lib/live/delivery-announcements';
 import { describeStatusChanges, type StatusSnapshot } from '@/lib/projects/announce';
 import {
   describePullRequestChanges,
@@ -59,6 +69,10 @@ export type LiveRegionProps = Reset &
     | { scope: 'pullRequest'; pullRequestId: string; taskIds: readonly string[]; projectId?: string; snapshot: PullRequestSnapshot | null }
     | { scope: 'defects'; filters: { projectId?: string | undefined; pullRequestId?: string | undefined; taskId?: string | undefined }; snapshot: DefectsSnapshot | null }
     | { scope: 'defect'; defectId: string; projectId: string | undefined; snapshot: DefectSnapshot | null }
+    | { scope: 'releases'; projectId: string | undefined; snapshot: ReleasesSnapshot | null }
+    | { scope: 'release'; releaseId: string; projectId: string | undefined; snapshot: ReleaseSnapshot | null }
+    | { scope: 'environments'; projectId: string | undefined; snapshot: EnvironmentsSnapshot | null }
+    | { scope: 'environment'; environmentId: string; projectId: string | undefined; snapshot: EnvironmentSnapshot | null }
   );
 
 function describe(props: LiveRegionProps, previous: unknown): string {
@@ -88,6 +102,14 @@ function describe(props: LiveRegionProps, previous: unknown): string {
       return describeDefectListChanges(previous as DefectsSnapshot, props.snapshot);
     case 'defect':
       return describeDefectChanges(previous as DefectSnapshot, props.snapshot);
+    case 'releases':
+      return describeReleaseListChanges(previous as ReleasesSnapshot, props.snapshot);
+    case 'release':
+      return describeReleaseChanges(previous as ReleaseSnapshot, props.snapshot);
+    case 'environments':
+      return describeEnvironmentListChanges(previous as EnvironmentsSnapshot, props.snapshot);
+    case 'environment':
+      return describeEnvironmentChanges(previous as EnvironmentSnapshot, props.snapshot);
   }
 }
 
@@ -98,7 +120,14 @@ function describe(props: LiveRegionProps, previous: unknown): string {
  */
 export function LiveRegion(props: LiveRegionProps) {
   const projectId =
-    props.scope === 'project' || props.scope === 'conversations' || props.scope === 'pullRequest' || props.scope === 'defect'
+    props.scope === 'project' ||
+    props.scope === 'conversations' ||
+    props.scope === 'pullRequest' ||
+    props.scope === 'defect' ||
+    props.scope === 'releases' ||
+    props.scope === 'release' ||
+    props.scope === 'environments' ||
+    props.scope === 'environment'
       ? props.projectId
       : props.scope === 'defects'
         ? props.filters.projectId
@@ -111,6 +140,8 @@ export function LiveRegion(props: LiveRegionProps) {
     ...(defectsFilters?.pullRequestId ? { pullRequestId: defectsFilters.pullRequestId } : {}),
     ...(defectsFilters?.taskId ? { taskIds: [defectsFilters.taskId] } : {}),
     ...(props.scope === 'defect' ? { defectId: props.defectId } : {}),
+    ...(props.scope === 'release' ? { releaseId: props.releaseId } : {}),
+    ...(props.scope === 'environment' ? { environmentId: props.environmentId } : {}),
   });
   const signature = JSON.stringify(props.snapshot);
   const resetKey = props.resetKey ?? '';

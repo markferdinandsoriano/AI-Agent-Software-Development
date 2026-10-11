@@ -8,6 +8,8 @@ export const NOTICES = {
   'download-failed': 'The Markdown file couldn’t be downloaded. Try again.',
   'log-download-failed': 'The log couldn’t be downloaded. Try again.',
   'log-unavailable': 'This log failed its integrity check or is missing, so it isn’t offered for download. Other logs aren’t affected.',
+  'report-unavailable': 'This report failed its integrity check or is missing, so it isn’t offered for download. Other versions aren’t affected.',
+  'report-download-failed': 'The report couldn’t be downloaded. Try again.',
 } as const;
 export type NoticeKey = keyof typeof NOTICES;
 
@@ -21,7 +23,7 @@ export function noticeMessage(raw: string | null): string | null {
   return isNoticeKey(raw) ? NOTICES[raw] : null;
 }
 
-const ERROR_NOTICES: ReadonlySet<NoticeKey> = new Set(['download-failed', 'log-download-failed', 'log-unavailable']);
+const ERROR_NOTICES: ReadonlySet<NoticeKey> = new Set(['download-failed', 'log-download-failed', 'log-unavailable', 'report-unavailable', 'report-download-failed']);
 
 /** Most notices confirm an action; a few report a failure that landed on a redirect (the Markdown and log downloads). */
 export function noticeTone(key: NoticeKey): 'success' | 'error' {

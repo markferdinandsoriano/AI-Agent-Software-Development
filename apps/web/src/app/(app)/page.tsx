@@ -7,19 +7,22 @@ import { EmptyState } from '@/components/states/empty-state';
 import { PageHeader } from '@/components/states/page-header';
 import { apiGet } from '@/lib/api/client';
 import { getPendingApprovalCount, getUsage } from '@/lib/data/live-pages';
+import { getOrganizationSettings } from '@/lib/data/organization';
 import { getMe } from '@/lib/session';
 import { describeAuditEntry, formatDateTime } from '@/lib/format';
 import { AgentExecutionPanel } from './agent-execution-panel';
+import { DeliveryPanel } from './delivery-panel';
 import { OverviewStats } from './overview-stats';
 
 export const metadata: Metadata = { title: 'Company Overview' };
 
 export default async function OverviewPage() {
-  const [overview, me, usage, pendingApprovals] = await Promise.all([
+  const [overview, me, usage, pendingApprovals, settings] = await Promise.all([
     apiGet('/api/v1/overview', overviewResponseSchema),
     getMe(),
     getUsage('today'),
     getPendingApprovalCount(),
+    getOrganizationSettings(),
   ]);
   if (!overview.ok) {
     return (
@@ -71,14 +74,17 @@ export default async function OverviewPage() {
             </Link>
           </CardContent>
         </Card>
-        <AgentExecutionPanel
-          spend={
-            usage.ok
-              ? { spentTodayUsd: usage.data.limits.organizationSpentTodayUsd, limitUsd: usage.data.limits.organizationDailyLimitUsd }
-              : null
-          }
-          pendingApprovals={pendingApprovals}
-        />
+        <div className="grid content-start gap-6">
+          <AgentExecutionPanel
+            spend={
+              usage.ok
+                ? { spentTodayUsd: usage.data.limits.organizationSpentTodayUsd, limitUsd: usage.data.limits.organizationDailyLimitUsd }
+                : null
+            }
+            pendingApprovals={pendingApprovals}
+          />
+          <DeliveryPanel delivery={overview.data.delivery ?? null} releasesEnabled={settings.ok ? settings.data.releasePolicy.enabled : null} />
+        </div>
       </div>
     </>
   );

@@ -7,6 +7,9 @@ import { artifactRefLabel, projectEngineeringIntro } from '@/lib/artifacts/forma
 import { formatUsd, sumUsd, taskAnchorId } from '@/lib/projects/format';
 import { BlockedNote, isTestPlanProjectTask } from './blocked-note';
 import { EngineeringTaskBlock } from './engineering-task';
+import { ReleaseBlock } from './release-block';
+import { isReleaseFixTask, isReleaseTask } from '@/lib/projects/release-block';
+import type { PhaseContext } from '@/lib/releases/format';
 import { RunHistory } from './run-history';
 import { TaskStatusBadge } from './status-badges';
 import { retryView } from '@/lib/projects/retry';
@@ -28,6 +31,8 @@ interface TreeContext {
   /** Every artifact in the project: "Traces to" ids resolve against the requirements and backlog (ux spec §6.3). */
   refs: RefContext;
   runs: readonly ProjectRun[];
+  /** Phase 6: the live freeze, next window and capacity for the release block's phase sentences. */
+  phase: PhaseContext;
 }
 
 const LINK = 'inline-block py-0.5 underline underline-offset-4';
@@ -201,8 +206,12 @@ function EngineeringGroup({ lead, tasks, ctx }: { lead: ProjectTask; tasks: Proj
   const name = lead.assignee?.name ?? AGENT_ROLE_LABELS[lead.assigneeRole];
   const plan = [...lead.artifacts].sort((a, b) => b.version - a.version)[0];
   // The orchestrator-added test plan runs first, so it is listed first and isn't counted as proposed by the lead (§9.3).
-  const ordered = [...tasks.filter(isTestPlanProjectTask), ...tasks.filter((t) => !isTestPlanProjectTask(t))];
-  const proposed = tasks.filter((t) => !isTestPlanProjectTask(t));
+  // Phase 6 ux §11.1: the release task renders last as its own block, with its fix tasks inside it.
+  const releaseTask = tasks.find(isReleaseTask);
+  const fixes = [...tasks.filter((t) => !isReleaseTask(t) && isReleaseFixTask(t)), ...(releaseTask ? (ctx.childrenOf.get(releaseTask.id) ?? []) : [])];
+  const work = tasks.filter((t) => !isReleaseTask(t) && !isReleaseFixTask(t));
+  const ordered = [...work.filter(isTestPlanProjectTask), ...work.filter((t) => !isTestPlanProjectTask(t))];
+  const proposed = work.filter((t) => !isTestPlanProjectTask(t));
   return (
     <>
       <p className="text-sm text-muted-foreground">
@@ -222,6 +231,18 @@ function EngineeringGroup({ lead, tasks, ctx }: { lead: ProjectTask; tasks: Proj
             <EngineeringTaskBlock task={child} ctx={ctx} />
           </li>
         ))}
+        {releaseTask ? (
+          <li key={releaseTask.id}>
+            <ReleaseBlock
+              task={releaseTask}
+              engineering={proposed}
+              fixes={fixes}
+              runs={ctx.runsOf.get(releaseTask.id) ?? []}
+              ctx={ctx}
+              phase={ctx.phase}
+            />
+          </li>
+        ) : null}
       </ol>
     </>
   );
@@ -258,7 +279,7 @@ function TaskNode({ task, ctx, depth }: { task: ProjectTask; ctx: TreeContext; d
  * The CEO task with the tasks it delegated, as nested ordered lists (not an ARIA tree: nothing to expand or select).
  * Keys are task and run ids, so live refreshes update nodes in place and keep <details> state, loaded outputs and focus.
  */
-export function TaskTree({ project, manage }: { project: ProjectDetail; manage: boolean }) {
+export function TaskTree({ project, manage, phase = {} }: { project: ProjectDetail; manage: boolean; phase?: PhaseContext }) {
   const tasksById = new Map(project.tasks.map((task) => [task.id, task]));
   const childrenOf = new Map<string, ProjectTask[]>();
   const roots: ProjectTask[] = [];
@@ -281,6 +302,7 @@ export function TaskTree({ project, manage }: { project: ProjectDetail; manage: 
     pendingApprovalId: project.pendingApprovalId,
     refs: { selfKind: '', inputs: project.tasks.flatMap((t) => t.artifacts) },
     runs: project.runs,
+    phase,
   };
   const finished = project.tasks.filter((task) => isTerminalTaskStatus(task.status)).length;
   const hasOutput = project.tasks.some((task) => task.status === 'succeeded' && task.hasOutput);

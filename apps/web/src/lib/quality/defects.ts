@@ -35,6 +35,8 @@ export interface DefectFilters {
   source?: string | undefined;
   pullRequestId?: string | undefined;
   taskId?: string | undefined;
+  /** Phase 6: the defects of one release candidate (from the release page's "View all"). */
+  releaseId?: string | undefined;
   cursor?: string | undefined;
 }
 
@@ -56,6 +58,7 @@ export function parseDefectFilters(params: Record<string, string | string[] | un
     projectId: uuid('projectId'),
     pullRequestId: uuid('pullRequestId'),
     taskId: uuid('taskId'),
+    releaseId: uuid('releaseId'),
     cursor: uuid('cursor'),
     status: oneOf('status', DEFECT_STATUSES),
     severity: oneOf('severity', SEVERITIES),
@@ -66,7 +69,7 @@ export function parseDefectFilters(params: Record<string, string | string[] | un
 /** The list URL for a set of filters (pagination cursor last). */
 export function defectsHref(filters: DefectFilters): string {
   const query = new URLSearchParams();
-  for (const key of ['projectId', 'status', 'severity', 'source', 'pullRequestId', 'taskId', 'cursor'] as const) {
+  for (const key of ['projectId', 'status', 'severity', 'source', 'pullRequestId', 'taskId', 'releaseId', 'cursor'] as const) {
     const value = filters[key];
     if (value) query.set(key, value);
   }

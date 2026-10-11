@@ -140,12 +140,14 @@ export function describeAuditEntry(entry: AuditLogEntry): string {
     case AUDIT_ACTIONS.APPROVAL_APPROVED: {
       const project = text(m, 'projectName');
       if (text(m, 'kind') === 'quality_gate') return project ? `${actor} accepted a quality gate in “${project}”` : `${actor} accepted a quality gate`;
+      if (text(m, 'kind') === 'production_release') return project ? `${actor} approved a production release of “${project}”` : `${actor} approved a production release`;
       return project ? `${actor} approved the plan for “${project}”` : `${actor} approved a plan`;
     }
     case AUDIT_ACTIONS.APPROVAL_REJECTED: {
       // The decision reason is never shown here (it is not on the viewer allowlist either).
       const project = text(m, 'projectName');
       if (text(m, 'kind') === 'quality_gate') return project ? `${actor} rejected a quality gate in “${project}”` : `${actor} rejected a quality gate`;
+      if (text(m, 'kind') === 'production_release') return project ? `${actor} rejected a production release of “${project}”` : `${actor} rejected a production release`;
       return project ? `${actor} rejected the plan for “${project}”` : `${actor} rejected a plan`;
     }
     case AUDIT_ACTIONS.DEFECT_RESOLVED: {
@@ -160,6 +162,30 @@ export function describeAuditEntry(entry: AuditLogEntry): string {
       return `${actor} changed the quality policy${qualityPolicyChanges(m)}`;
     case AUDIT_ACTIONS.ORGANIZATION_SETTINGS_UPDATED:
       return `${actor} changed the organization’s limits${settingsChanges(m)}`;
+    case AUDIT_ACTIONS.RELEASE_CREATED_MANUALLY:
+      return `${actor} created a release for ${projectTarget(text(m, 'projectName'))}`;
+    case AUDIT_ACTIONS.DEPLOYMENT_REQUESTED: {
+      // The decision reason is never shown here (it is hidden from viewers in the API).
+      const action = text(m, 'action');
+      const environment = text(m, 'environment');
+      const word = action === 'rollback' ? 'roll back' : (action ?? 'a deployment');
+      return environment ? `${actor} requested ${word} on ${environment}` : `${actor} requested ${word}`;
+    }
+    case AUDIT_ACTIONS.DEPLOYMENT_CANCELLED: {
+      const action = text(m, 'action');
+      const environment = text(m, 'environment');
+      const word = action === 'rollback' ? 'roll back' : (action ?? 'deployment');
+      return environment ? `${actor} cancelled a ${word} request on ${environment}` : `${actor} cancelled a ${word} request`;
+    }
+    case AUDIT_ACTIONS.ENVIRONMENT_PORT_CHANGED: {
+      const from = textOrNumber(m, 'from');
+      const to = textOrNumber(m, 'to');
+      return from && to ? `${actor} moved an environment from port ${from} to ${to}` : `${actor} moved an environment to another port`;
+    }
+    case AUDIT_ACTIONS.ORGANIZATION_RELEASE_POLICY_UPDATED:
+      return `${actor} changed the release policy`;
+    case AUDIT_ACTIONS.ORGANIZATION_SCHEDULING_UPDATED:
+      return `${actor} changed scheduling`;
     case AUDIT_ACTIONS.INVITATION_CREATED:
       return `${actor} invited ${text(m, 'email') ?? 'someone'} as ${roleLabel(text(m, 'role'))}`;
     case AUDIT_ACTIONS.INVITATION_REVOKED:

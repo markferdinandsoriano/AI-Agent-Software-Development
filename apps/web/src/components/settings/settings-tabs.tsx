@@ -10,6 +10,9 @@ const TABS = [
   { href: '/settings/audit-log', label: 'Audit log', manageOnly: false },
   // Phase 5 ux §11.1: every role reads the quality policy (U-11).
   { href: '/settings/quality', label: 'Quality', manageOnly: false },
+  // Phase 6 ux §14.1: two tabs, audited separately; every role reads them (V-22).
+  { href: '/settings/release', label: 'Release', manageOnly: false },
+  { href: '/settings/scheduling', label: 'Scheduling', manageOnly: false },
 ];
 
 /** Viewers cannot manage invitations, so their tab is hidden. */

@@ -1,5 +1,6 @@
 'use client';
 
+import { isReleaseRun } from '@/lib/runs/release';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import type { ActivityRun } from '@aico/shared';
@@ -51,7 +52,13 @@ export function RunningNow({ runs, renderedAt }: { runs: ActivityRun[]; rendered
                 {run.taskTitle}
               </Link>
               <span className="block text-xs text-muted-foreground [overflow-wrap:anywhere]">{run.projectName}</span>
-              {run.purpose === 'security_review' || run.purpose === 'qa_review' ? (
+              {run.purpose === 'release_security_review' || run.purpose === 'release_qa_verification' ? (
+                <span className="block text-xs text-muted-foreground">
+                  {run.agent.name} is reviewing the release ({run.purpose === 'release_security_review' ? 'Security' : 'QA'}, candidate {run.round}).
+                </span>
+              ) : isReleaseRun(run) ? (
+                <span className="block text-xs text-muted-foreground">{run.agent.name} — release pipeline: checks, staging and production run without a model call.</span>
+              ) : run.purpose === 'security_review' || run.purpose === 'qa_review' ? (
                 <span className="block text-xs text-muted-foreground">
                   {run.agent.name} is reviewing “{run.taskTitle}” ({run.purpose === 'security_review' ? 'Security' : 'QA'}, {roundWord(run.round)}).
                 </span>

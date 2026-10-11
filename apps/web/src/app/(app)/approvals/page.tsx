@@ -1,20 +1,24 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { z } from 'zod';
-import type { Approval } from '@aico/shared';
+import { type Approval, DEFAULT_RELEASE_POLICY, type MemberRole, nextWindowStart, type ReleaseWindow } from '@aico/shared';
 import { Alert, Badge, Button, Card, CardContent } from '@aico/ui';
 import { ApprovalActions, PENDING_HEADING_ID } from '@/components/approvals/approval-actions';
 import { PlanDetails } from '@/components/approvals/plan-details';
+import { ProductionReleaseCard, ProductionReleaseSummary } from '@/components/approvals/production-release-card';
 import { QualityGateCard, QualityGateSummary } from '@/components/approvals/quality-gate-card';
 import { type ReviewerReadiness, spendLine, type Spend, TechnicalPlanCard } from '@/components/approvals/technical-plan-card';
 import { TechnicalPlanDetails } from '@/components/approvals/technical-plan-details';
 import { LiveLine } from '@/components/live/live-line';
 import { LiveRegion } from '@/components/live/live-region';
 import { ProjectStatusBadge } from '@/components/projects/status-badges';
+import { LoopbackWarning } from '@/components/releases/loopback-warning';
 import { ApiErrorState } from '@/components/states/api-error-state';
 import { PageHeader } from '@/components/states/page-header';
 import { getUsage, loadApprovals } from '@/lib/data/live-pages';
 import { getOrganizationSettings, loadAllAgents } from '@/lib/data/organization';
+import { loadEnvironments } from '@/lib/data/releases';
+import { servedTag } from '@/lib/environments/group';
 import { formatDateTime } from '@/lib/format';
 import { canManage, getActiveRole, isOwner } from '@/lib/permissions';
 import { taskAnchorId } from '@/lib/projects/format';
@@ -25,7 +29,7 @@ export const metadata: Metadata = { title: 'Approvals' };
 
 const TITLE = 'Approvals';
 const DESCRIPTION =
-  'Decisions wait here before agents act: the CEO agent’s project plans, the Engineering Team Lead’s technical plans, and pull requests whose quality gate still has blocking defects. Nothing in them runs or merges until an owner or admin decides.';
+  'Decisions wait here before agents act: the CEO agent’s project plans, the Engineering Team Lead’s technical plans, pull requests whose quality gate still has blocking defects, and releases waiting to go to production. Nothing in them runs, merges or deploys until someone with the right role decides.';
 const LINK = 'underline underline-offset-4';
 
 type Props = { searchParams: Promise<{ cursor?: string }> };
@@ -34,7 +38,22 @@ function When({ at }: { at: string }) {
   return <time dateTime={at}>{formatDateTime(at)}</time>;
 }
 
-const KIND_WORDS: Record<Approval['kind'], string> = { project_plan: 'Project plan', technical_plan: 'Technical plan', quality_gate: 'Quality gate' };
+const KIND_WORDS: Record<Approval['kind'], string> = {
+  project_plan: 'Project plan',
+  technical_plan: 'Technical plan',
+  quality_gate: 'Quality gate',
+  production_release: 'Production release',
+};
+
+/** What the production cards need from the live policy and the environments (Phase 6 ux §10.2 items 7–8). */
+interface ProductionContext {
+  role: MemberRole | undefined;
+  userId: string | null;
+  freeze: { active: boolean; reason: string | null };
+  windows: readonly ReleaseWindow[];
+  nextWindowStart: string;
+  productionTags: ReadonlyMap<string, string | null>;
+}
 
 function KindBadge({ kind }: { kind: Approval['kind'] }) {
   return <Badge variant="outline">{KIND_WORDS[kind] ?? kind}</Badge>;
@@ -46,14 +65,36 @@ function PendingCard({
   nextApprovalId,
   spend,
   readiness,
+  production,
 }: {
   approval: Approval;
   manage: boolean;
   nextApprovalId: string | null;
   spend: Spend | null;
   readiness: ReviewerReadiness | null;
+  production: ProductionContext;
 }) {
   const { project } = approval;
+  if (approval.kind === 'production_release') {
+    return (
+      <ProductionReleaseCard
+        approvalId={approval.id}
+        project={project}
+        createdAt={approval.createdAt}
+        payload={approval.payload}
+        decisionBlockedReason={approval.decisionBlockedReason}
+        role={production.role}
+        userId={production.userId}
+        nextApprovalId={nextApprovalId}
+        placement="approvals"
+        freeze={production.freeze}
+        windows={production.windows}
+        nextWindowStart={production.nextWindowStart}
+        currentProductionTag={production.productionTags.get(project.id) ?? null}
+        environmentId={approval.deployment?.environmentId ?? null}
+      />
+    );
+  }
   if (approval.kind === 'quality_gate') {
     return (
       <QualityGateCard
@@ -200,8 +241,73 @@ function DecidedQualityGate({ approval }: { approval: Extract<Approval, { kind: 
   );
 }
 
+const WITHDRAWN_BECAUSE: Record<string, string> = {
+  release_pipeline: 'the project was cancelled or the release task failed',
+  manual: 'the request was cancelled',
+};
+
+/** A decided production release (Phase 6 ux §10.6). */
+function DecidedProductionRelease({ approval }: { approval: Extract<Approval, { kind: 'production_release' }> }) {
+  const status = decisionBadge(approval);
+  const { payload } = approval;
+  return (
+    <li>
+      <article
+        id={`approval-${approval.id}`}
+        tabIndex={-1}
+        aria-labelledby={`approval-${approval.id}-title`}
+        className="grid scroll-mt-20 gap-1.5 rounded-md border border-border p-3 outline-none focus:outline-2 focus:outline-offset-2 focus:outline-ring"
+      >
+        <h3 id={`approval-${approval.id}-title`} className="flex flex-wrap items-center gap-2 text-sm font-medium">
+          <KindBadge kind={approval.kind} />
+          <Link href={`/releases/${payload.releaseId}`} className={`${LINK} font-mono text-xs [overflow-wrap:anywhere]`}>
+            {payload.tag}
+          </Link>
+          <span className="font-normal">in</span>
+          <Link href={`/projects/${approval.project.id}`} className={`${LINK} [overflow-wrap:anywhere]`}>
+            {approval.project.name}
+          </Link>
+          {status ? <Badge variant={status.variant}>{status.label}</Badge> : null}
+        </h3>
+        <p className="text-sm text-muted-foreground">
+          {approval.status === 'cancelled' ? (
+            <>
+              Withdrawn {approval.decidedAt ? <When at={approval.decidedAt} /> : null}: {WITHDRAWN_BECAUSE[payload.trigger] ?? 'it was withdrawn'} before a decision.
+            </>
+          ) : (
+            <>
+              {approval.status === 'approved' ? 'Approved' : 'Rejected'} by {approval.decidedBy?.name ?? 'someone'}
+              {approval.decidedAt ? (
+                <>
+                  {' '}
+                  · <When at={approval.decidedAt} />
+                </>
+              ) : null}
+              {payload.requestedBy ? ` · requested by ${payload.requestedBy.name}` : null}
+            </>
+          )}
+        </p>
+        {approval.status !== 'cancelled' && approval.reason ? (
+          <p className="text-sm">
+            Reason: <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{approval.reason}</span>
+          </p>
+        ) : null}
+        <details>
+          <summary className="w-fit cursor-pointer rounded-sm py-2 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+            View what was decided
+          </summary>
+          <div className="grid gap-3 pb-2">
+            <ProductionReleaseSummary payload={payload} currentStatuses={approval.currentDefectStatuses} headingLevel="h4" placement="approvals" releaseId={payload.releaseId} />
+          </div>
+        </details>
+      </article>
+    </li>
+  );
+}
+
 function DecidedItem({ approval }: { approval: Approval }) {
   if (approval.kind === 'quality_gate') return <DecidedQualityGate approval={approval} />;
+  if (approval.kind === 'production_release') return <DecidedProductionRelease approval={approval} />;
   const status = decisionBadge(approval);
   return (
     <li>
@@ -270,6 +376,8 @@ export default async function ApprovalsPage({ searchParams }: Props) {
   const [me, result, usage] = await Promise.all([getMe(), loadApprovals(cursor.success ? cursor.data : undefined), getUsage('today')]);
   // The technical-plan card names missing reviewers and the fix-round limit when the page can read them (Phase 5 ux §8).
   const readiness = result.ok && result.data.pending.some((item) => item.kind === 'technical_plan') ? await loadReadiness() : null;
+  const productionPending = result.ok && result.data.pending.some((item) => item.kind === 'production_release');
+  const [settings, environments] = productionPending ? await Promise.all([getOrganizationSettings(), loadEnvironments()]) : [null, null];
   if (!result.ok) {
     return (
       <>
@@ -284,8 +392,26 @@ export default async function ApprovalsPage({ searchParams }: Props) {
   const owner = role !== undefined && isOwner(role);
   const { pending, decided, nextCursor } = result.data;
   const snapshot = {
-    items: [...pending, ...decided].map((item) => ({ id: item.id, project: item.project.name, status: item.status, kind: item.kind, task: item.task?.title ?? null })),
+    items: [...pending, ...decided].map((item) => ({
+      id: item.id,
+      project: item.project.name,
+      status: item.status,
+      kind: item.kind,
+      task: item.kind === 'production_release' ? item.payload.tag : (item.task?.title ?? null),
+    })),
   };
+  const policy = settings?.ok ? settings.data.releasePolicy : DEFAULT_RELEASE_POLICY;
+  const production: ProductionContext = {
+    role,
+    userId: me.ok ? me.data.user.id : null,
+    freeze: environments?.ok ? environments.data.freeze : policy.freeze,
+    windows: policy.windows,
+    nextWindowStart: environments?.ok ? environments.data.nextWindowStart : nextWindowStart(policy.windows, new Date()).toISOString(),
+    productionTags: new Map(
+      environments?.ok ? environments.data.items.filter((env) => env.name === 'production').map((env) => [env.project.id, servedTag(env.currentRelease)] as const) : [],
+    ),
+  };
+  const stagingLinks = pending.some((item) => item.kind === 'production_release' && item.payload.stagingUrl !== null);
   const limits = usage.ok ? usage.data.limits : null;
   const spend = limits ? { spentTodayUsd: limits.organizationSpentTodayUsd, limitUsd: limits.organizationDailyLimitUsd } : null;
 
@@ -295,9 +421,10 @@ export default async function ApprovalsPage({ searchParams }: Props) {
       <PageHeader title={TITLE} description={DESCRIPTION} />
       <div className="grid gap-6">
         <LiveLine className="-mt-4" />
+        {stagingLinks ? <LoopbackWarning /> : null}
         {limits && !limits.requirePlanApproval ? (
           <p className="text-sm text-muted-foreground">
-            Plan approval is turned off, so new project plans and technical plans run without waiting. Quality gates always wait for an owner or admin.
+            Plan approval is turned off, so new project plans and technical plans run without waiting. Quality gates and production releases follow their own policies.
             {owner ? (
               <>
                 {' '}
@@ -317,8 +444,8 @@ export default async function ApprovalsPage({ searchParams }: Props) {
           </h2>
           {pending.length === 0 ? (
             <p className="text-sm text-muted-foreground">
-              Nothing is waiting for a decision. A project plan appears before delegated tasks run, a technical plan before agents write code, and a quality
-              gate when a pull request still has blocking defects after its fix rounds.
+              Nothing is waiting for a decision. A project plan appears before delegated tasks run, a technical plan before agents write code, a quality gate
+              when a pull request still has blocking defects after its fix rounds, and a production release when the release policy asks for one.
             </p>
           ) : (
             pending.map((approval, index) => (
@@ -328,6 +455,7 @@ export default async function ApprovalsPage({ searchParams }: Props) {
                 manage={manage}
                 spend={spend}
                 readiness={readiness}
+                production={production}
                 nextApprovalId={pending[index + 1]?.id ?? pending[index - 1]?.id ?? null}
               />
             ))

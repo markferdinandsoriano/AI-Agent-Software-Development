@@ -10,6 +10,7 @@ vi.mock('next/navigation', () => ({ useRouter: () => ({ replace }), usePathname:
 
 const card = (overrides: Partial<BoardTask> = {}): BoardTask => ({
   id: uuid(),
+  kind: 'work',
   projectId: uuid(),
   projectName: 'Spring launch',
   parentTaskId: null,
@@ -25,6 +26,7 @@ const card = (overrides: Partial<BoardTask> = {}): BoardTask => ({
   finishedAt: null,
   latestPullRequest: null,
   approvalKind: null,
+  release: null,
   ...overrides,
 });
 const zero: TaskStatusCounts = { pending: 0, awaiting_approval: 0, queued: 0, running: 0, succeeded: 0, failed: 0, blocked: 0, cancelled: 0 };

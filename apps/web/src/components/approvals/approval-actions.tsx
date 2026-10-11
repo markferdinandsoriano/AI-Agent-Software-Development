@@ -16,11 +16,13 @@ export const PENDING_HEADING_ID = 'pending-heading';
 export const TASKS_HEADING_ID = 'tasks-heading';
 /** The pull request page's Merge state heading: focus lands there after a quality-gate decision (Phase 5 ux §7.4). */
 export const MERGE_STATE_HEADING_ID = 'merge-state-heading';
+/** The release page's "Where it is" heading: focus lands there after a production decision (Phase 6 ux §10.5). */
+export const RELEASE_STATUS_HEADING_ID = 'status-heading';
 const count = new Intl.NumberFormat('en-US');
 
 export type DecisionKind = 'project_plan' | 'technical_plan';
 /** Where focus goes once the card leaves: the next pending card (Approvals), the Tasks heading or the Merge state heading. */
-export type FocusAfter = 'next-approval' | 'tasks' | 'merge-state';
+export type FocusAfter = 'next-approval' | 'tasks' | 'merge-state' | 'release-status';
 
 /** Labels per approval kind (2B §5.2–5.3; Phase 4 ux §6.2, §6.4). */
 function copy(kind: DecisionKind, projectName: string, tasks: number) {
@@ -45,13 +47,17 @@ function copy(kind: DecisionKind, projectName: string, tasks: number) {
 }
 
 /** After a decision the card leaves: focus the next pending card or the pending heading (§5.4), or a page heading. */
-function focusNext(nextApprovalId: string | null, focusAfter: FocusAfter = 'next-approval') {
+export function focusNext(nextApprovalId: string | null, focusAfter: FocusAfter = 'next-approval') {
   if (focusAfter === 'tasks') {
     focusWhenReady(() => document.getElementById(TASKS_HEADING_ID));
     return;
   }
   if (focusAfter === 'merge-state') {
     focusWhenReady(() => document.getElementById(MERGE_STATE_HEADING_ID));
+    return;
+  }
+  if (focusAfter === 'release-status') {
+    focusWhenReady(() => document.getElementById(RELEASE_STATUS_HEADING_ID));
     return;
   }
   focusWhenReady(() => (nextApprovalId ? document.getElementById(`approval-${nextApprovalId}`) : null) ?? document.getElementById(PENDING_HEADING_ID));
@@ -84,6 +90,8 @@ interface ReasonDialogProps {
   fields: Record<string, string>;
   /** Moves focus once the dialog closed after a success (the card is gone by then). */
   onSuccess: () => void;
+  /** V-19 (Phase 6): the reason is optional ("Reason (optional)", no asterisk). */
+  optional?: boolean;
 }
 
 /**
@@ -137,12 +145,12 @@ export function ReasonDialog(props: ReasonDialogProps) {
           {Object.entries(props.fields).map(([name, value]) => (
             <input key={name} type="hidden" name={name} value={value} />
           ))}
-          <p className="text-sm text-muted-foreground">Fields marked * are required.</p>
+          {props.optional ? null : <p className="text-sm text-muted-foreground">Fields marked * are required.</p>}
           <div className="grid gap-1">
             <TextareaField
               name="reason"
-              label="Reason"
-              required
+              label={props.optional ? 'Reason (optional)' : 'Reason'}
+              required={!props.optional}
               rows={4}
               value={reason}
               onChange={(event) => setReason(event.target.value)}

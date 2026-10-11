@@ -11,7 +11,7 @@ import { PageHeader } from '@/components/states/page-header';
 import { BoardFilters, type Option } from '@/components/tasks/board-filters';
 import { TaskBoard } from '@/components/tasks/task-board';
 import { getProjectOptions, loadBoard } from '@/lib/data/live-pages';
-import { loadAllAgents } from '@/lib/data/organization';
+import { getOrganizationSettings, loadAllAgents } from '@/lib/data/organization';
 import { canManage, getActiveRole } from '@/lib/permissions';
 import { getMe } from '@/lib/session';
 import { agentGroups } from '@/lib/tasks/agent-options';
@@ -34,7 +34,7 @@ export default async function TaskBoardPage({ searchParams }: Props) {
     agentId: agentId.success ? agentId.data : undefined,
     assigneeRole: assigneeRole.success ? assigneeRole.data : undefined,
   };
-  const [me, board, projects, agents] = await Promise.all([getMe(), loadBoard(filters), getProjectOptions(), loadAllAgents()]);
+  const [me, board, projects, agents, settings] = await Promise.all([getMe(), loadBoard(filters), getProjectOptions(), loadAllAgents(), getOrganizationSettings()]);
   if (!board.ok) {
     return (
       <>
@@ -111,7 +111,12 @@ export default async function TaskBoardPage({ searchParams }: Props) {
             </Link>
           </p>
         ) : null}
-        <TaskBoard columns={columns} counts={counts} initialColumn={parseColumn(params.column) ?? initialPhoneColumn(counts)} />
+        <TaskBoard
+          columns={columns}
+          counts={counts}
+          initialColumn={parseColumn(params.column) ?? initialPhoneColumn(counts)}
+          freezeActive={settings.ok ? settings.data.releasePolicy.freeze.active : false}
+        />
       </div>
     </>
   );
