@@ -25,6 +25,24 @@ export const ERROR_CODES = [
   'DEFECT_DECIDED_BY_APPROVAL',
   /** 500: a stored artifact is missing or failed its integrity check; its content is never served (REQ-22). */
   'ARTIFACT_UNAVAILABLE',
+  /** Phase 6 (409): the environment has a queued or running operation, or (`pending_request`) a pending deploy request. */
+  'DEPLOYMENT_IN_PROGRESS',
+  /** Phase 6 (409): the release cannot go there (`not_verified`, `no_image`, `other_project`, `no_previous_release`). */
+  'RELEASE_NOT_DEPLOYABLE',
+  /** Phase 6 (409): the release's image was removed from the image store (retention or by hand). */
+  'RELEASE_IMAGE_MISSING',
+  /** Phase 6 (409): WORKER_MAX_RUNNING_ENVIRONMENTS environments already run, or (`ports_exhausted`) no port is free. */
+  'ENVIRONMENT_CAPACITY',
+  /** Phase 6 (409): the project already has its release task. */
+  'RELEASE_TASK_EXISTS',
+  /** Phase 6 (409): the organization's release policy is off. */
+  'RELEASE_POLICY_DISABLED',
+  /** Phase 6 (403): only the release policy's approver role may decide production releases or request production deploys. */
+  'APPROVER_ROLE_REQUIRED',
+  /** Phase 6 (409): separation of duties (`accepted_risk_in_scope`, `requested_deployment`). */
+  'SEPARATION_OF_DUTIES',
+  /** Phase 6 (409): separation of duties needs at least two members at the approver role or above. */
+  'NOT_ENOUGH_APPROVERS',
   'SERVICE_UNAVAILABLE',
   'INTERNAL',
 ] as const;

@@ -31,6 +31,21 @@ export const AUDIT_ACTIONS = {
   ORGANIZATION_QUALITY_POLICY_UPDATED: 'organization.quality_policy_updated',
   /** Phase 5: an Admin resolved a non-blocking defect (metadata `status`, `severity`, `source`, `decisionReason`). */
   DEFECT_RESOLVED: 'defect.resolved',
+  /** Phase 6: an Admin created the release task of a project that had none (metadata `projectName`, `taskId`). */
+  RELEASE_CREATED_MANUALLY: 'release.created_manually',
+  /**
+   * Phase 6: a deployment was requested (manual: the member; pipeline and reconcile: actor null). Metadata `action`,
+   * `environment`, `environmentId`, `releaseId`, `trigger`, `status`, `decisionReason` (hidden from viewers).
+   */
+  DEPLOYMENT_REQUESTED: 'deployment.requested',
+  /** Phase 6: a waiting deployment was cancelled (by a member, or by the project's cancel). */
+  DEPLOYMENT_CANCELLED: 'deployment.cancelled',
+  /** Phase 6 (A-17): the worker moved an environment to a new port (system actor; metadata `from`, `to`). */
+  ENVIRONMENT_PORT_CHANGED: 'environment.port_changed',
+  /** Phase 6: the release policy changed (metadata `from`, `to`). */
+  ORGANIZATION_RELEASE_POLICY_UPDATED: 'organization.release_policy_updated',
+  /** Phase 6: a run cap changed (metadata `from`, `to`). */
+  ORGANIZATION_SCHEDULING_UPDATED: 'organization.scheduling_updated',
   INVITATION_CREATED: 'invitation.created',
   INVITATION_REVOKED: 'invitation.revoked',
   INVITATION_ACCEPTED: 'invitation.accepted',
@@ -52,6 +67,9 @@ export const AUDIT_TARGET_TYPES = [
   'task',
   'approval',
   'defect',
+  'release',
+  'environment',
+  'deployment',
 ] as const;
 export type AuditTargetType = (typeof AUDIT_TARGET_TYPES)[number];
 

@@ -59,9 +59,12 @@ describe('project response schemas', () => {
       pendingApproval: null,
       repositoryId: null,
       repository: null,
+      releaseTaskId: null,
       tasks: [
         {
           id,
+          kind: 'work',
+          release: null,
           parentTaskId: null,
           title: 'P',
           objective: 'Build it.',

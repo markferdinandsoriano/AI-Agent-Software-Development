@@ -13,7 +13,13 @@ import {
   RUN_PURPOSES,
   RUN_STATUSES,
   TASK_BLOCKED_REASONS,
+  TASK_KINDS,
   TASK_STATUSES,
+  ENVIRONMENT_NAMES,
+  ENVIRONMENT_STATUSES,
+  RELEASE_PHASES,
+  RELEASE_STATUSES,
+  RELEASE_VERDICTS,
 } from '../orchestration.ts';
 import { AGENT_OUTPUT_SCHEMA_IDS, ESTIMATES } from './agent-outputs.ts';
 import { artifactRefSchema } from './artifact-ref.ts';
@@ -68,8 +74,27 @@ export const projectAgentRefSchema = z.object({
 });
 export type ProjectAgentRef = z.infer<typeof projectAgentRefSchema>;
 
+/**
+ * Phase 6 (REQ-110): the release task's latest candidate and the project's environments; null for other tasks and before
+ * the first cut.
+ */
+export const taskReleaseSchema = z.object({
+  releaseId: z.uuid(),
+  version: z.string(),
+  candidate: z.number().int().positive(),
+  tag: z.string(),
+  status: z.enum(RELEASE_STATUSES),
+  phase: z.enum(RELEASE_PHASES).nullable(),
+  verdict: z.enum(RELEASE_VERDICTS).nullable(),
+  fixRound: z.number().int().nonnegative(),
+  environments: z.array(z.object({ id: z.uuid(), name: z.enum(ENVIRONMENT_NAMES), status: z.enum(ENVIRONMENT_STATUSES) })),
+});
+export type TaskRelease = z.infer<typeof taskReleaseSchema>;
+
 export const projectTaskSchema = z.object({
   id: z.uuid(),
+  /** Phase 6: `release` for the project's release task (its run is the release pipeline), else `work`. */
+  kind: z.enum(TASK_KINDS),
   parentTaskId: z.uuid().nullable(),
   title: z.string(),
   objective: z.string(),
@@ -111,6 +136,8 @@ export const projectTaskSchema = z.object({
   earlierPullRequests: z.array(taskPullRequestRefSchema),
   /** For `awaiting_approval` tasks: which approval they wait for. Null otherwise. */
   approvalKind: approvalKindSchema.nullable(),
+  /** Phase 6: the release task's latest candidate; null otherwise. */
+  release: taskReleaseSchema.nullable(),
   attempts: z.number().int().nonnegative(),
   maxAttempts: z.number().int().positive(),
   createdAt: isoDateTimeSchema,
@@ -218,6 +245,8 @@ export const projectDetailSchema = projectSummarySchema.extend({
   repository: z
     .object({ id: z.uuid(), name: z.string(), provider: z.enum(REPOSITORY_PROVIDERS), status: z.enum(REPOSITORY_STATUSES) })
     .nullable(),
+  /** Phase 6: the release task, once it exists (null for projects without one: POST /projects/:id/releases). */
+  releaseTaskId: z.uuid().nullable(),
   /** Root task first, then children in creation order. */
   tasks: z.array(projectTaskSchema),
   /** Top-level runs (one per attempt), oldest first; review runs are counted on their coding run (Phase 5). */

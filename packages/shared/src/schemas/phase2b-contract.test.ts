@@ -9,6 +9,7 @@ import {
   boardTaskSchema,
   ERROR_CODES,
   DEFAULT_QUALITY_POLICY,
+  DEFAULT_RELEASE_POLICY,
   isRetryableTask,
   LIVE_EVENT_TYPES,
   liveEventSchema,
@@ -114,6 +115,8 @@ describe('Task Board and task output', () => {
       finishedAt: null,
       latestPullRequest: null,
       approvalKind: 'project_plan',
+      kind: 'work',
+      release: null,
     };
     const page = taskListResponseSchema.parse({
       items: [task],
@@ -192,6 +195,7 @@ describe('approvals', () => {
     subjectId: id,
     projectId: id,
     task: null,
+    deployment: null,
     project: { id, name: 'P', status: 'active' },
     status: 'pending',
     payload: {
@@ -270,7 +274,7 @@ describe('usage and organization settings', () => {
     for (const bad of [{}, { dailyCostLimitUsd: '1.234' }, { dailyCostLimitUsd: '-1' }, { dailyCostLimitUsd: 5 }, { dailyCostLimitUsd: '123456789' }]) {
       expect(updateOrganizationSettingsBodySchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
     }
-    expect(organizationSettingsSchema.parse({ dailyCostLimitUsd: null, requirePlanApproval: true, qualityPolicy: DEFAULT_QUALITY_POLICY }).requirePlanApproval).toBe(true);
+    expect(organizationSettingsSchema.parse({ dailyCostLimitUsd: null, requirePlanApproval: true, qualityPolicy: DEFAULT_QUALITY_POLICY, releasePolicy: DEFAULT_RELEASE_POLICY, maxConcurrentRunsPerProject: 2, maxConcurrentRuns: null }).requirePlanApproval).toBe(true);
   });
 });
 
@@ -290,6 +294,10 @@ describe('live events', () => {
       'check_run.created',
       'defect.status',
       'review.created',
+      'release.status',
+      'environment.status',
+      'deployment.status',
+      'release_review.created',
     ]);
     const event = liveEventSchema.parse({ v: 1, organizationId: id, type: 'task.status', projectId: id, taskId: id, status: 'running', at: now });
     expect(event.type).toBe('task.status');

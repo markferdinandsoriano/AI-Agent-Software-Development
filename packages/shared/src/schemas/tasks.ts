@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { AGENT_ROLES } from '../agents.ts';
-import { TASK_BLOCKED_REASONS, TASK_STATUSES } from '../orchestration.ts';
+import { RELEASE_PHASES, RELEASE_STATUSES, TASK_BLOCKED_REASONS, TASK_KINDS, TASK_STATUSES } from '../orchestration.ts';
 import { isoDateTimeSchema, paginationQuerySchema, repeatableQueryParam } from './common.ts';
 import { approvalKindSchema } from './approvals.ts';
 import { projectAgentRefSchema } from './projects.ts';
@@ -20,6 +20,8 @@ export type TaskListQuery = z.infer<typeof taskListQuerySchema>;
 /** A task card: no objective and never the output. */
 export const boardTaskSchema = z.object({
   id: z.uuid(),
+  /** Phase 6: `release` for a project's release task. */
+  kind: z.enum(TASK_KINDS),
   projectId: z.uuid(),
   projectName: z.string(),
   parentTaskId: z.uuid().nullable(),
@@ -37,6 +39,10 @@ export const boardTaskSchema = z.object({
   latestPullRequest: boardPullRequestSchema.nullable(),
   /** For `awaiting_approval` tasks: which approval they wait for. */
   approvalKind: approvalKindSchema.nullable(),
+  /** Phase 6: a release task's latest candidate (version, candidate, status, phase); null otherwise. */
+  release: z
+    .object({ releaseId: z.uuid(), version: z.string(), candidate: z.number().int().positive(), status: z.enum(RELEASE_STATUSES), phase: z.enum(RELEASE_PHASES).nullable() })
+    .nullable(),
 });
 export type BoardTask = z.infer<typeof boardTaskSchema>;
 

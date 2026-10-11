@@ -135,6 +135,21 @@ export const RUN_EVENT_PREVIEW_FIELDS = [
   'stoppedBecause',
   'mergeReady',
   'gate',
+  // Phase 6 release runs: release.*, deployment.* (ids, versions, shas, statuses and counts only).
+  'releaseId',
+  'candidate',
+  'tag',
+  'commitSha',
+  'entryCount',
+  'fixRound',
+  'taskCount',
+  'imageId',
+  'deploymentId',
+  'environmentId',
+  'environment',
+  'action',
+  'failureDetail',
+  'checkCount',
 ] as const;
 
 /**

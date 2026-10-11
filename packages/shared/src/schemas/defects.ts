@@ -24,6 +24,8 @@ export const defectListQuerySchema = paginationQuerySchema.extend({
   pullRequestId: z.uuid().optional(),
   taskId: z.uuid().optional(),
   repositoryId: z.uuid().optional(),
+  /** Phase 6: the defects of one release candidate. */
+  releaseId: z.uuid().optional(),
   status: repeatableQueryParam(z.enum(DEFECT_STATUSES)).optional(),
   severity: repeatableQueryParam(z.enum(SEVERITIES)).optional(),
   source: repeatableQueryParam(z.enum(DEFECT_SOURCES)).optional(),
@@ -38,6 +40,10 @@ export const defectSchema = z.object({
   /** The pull request that found it (audit defects: the first that reported the advisory). */
   pullRequest: z.object({ id: z.uuid(), number: z.number().int().positive(), status: z.enum(PULL_REQUEST_STATUSES) }).nullable(),
   reviewId: z.uuid().nullable(),
+  /** Phase 6: the release candidate a release defect (smoke, release reviews) was found on; null otherwise. */
+  release: z.object({ id: z.uuid(), version: z.string(), candidate: z.number().int().positive(), tag: z.string() }).nullable(),
+  /** Phase 6: the release review that found it. */
+  releaseReviewId: z.uuid().nullable(),
   source: z.enum(DEFECT_SOURCES),
   severity: z.enum(SEVERITIES),
   category: z.string(),

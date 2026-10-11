@@ -4,6 +4,7 @@ import {
   CHECK_STEPS,
   CODING_ROLES,
   DEFAULT_QUALITY_POLICY,
+  DEFAULT_RELEASE_POLICY,
   GUARDRAIL_REASON_CODES,
   isRetryableTask,
   isTestPath,
@@ -45,7 +46,7 @@ const rebased = 'b'.repeat(40);
 
 describe('Phase 5 vocabulary (REQ-1)', () => {
   it('extends the check steps, phases, statuses, details, reasons and events', () => {
-    expect(CHECK_STEPS).toEqual(['install', 'build', 'lint', 'test', 'audit', 'secrets']);
+    expect(CHECK_STEPS).toEqual(['install', 'build', 'lint', 'test', 'audit', 'secrets', 'package', 'smoke']);
     expect(SANDBOX_STEPS).toEqual(['install', 'build', 'lint', 'test']);
     expect(QUALITY_GATES).toEqual(['install', 'build', 'lint', 'test', 'audit', 'secrets', 'security_review', 'qa_review']);
     expect(CODING_ROLES).toEqual(['FRONTEND', 'BACKEND', 'SECURITY', 'QA']);
@@ -94,7 +95,7 @@ describe('quality policy (REQ-8)', () => {
     const { lint: _lint, ...partial } = DEFAULT_QUALITY_POLICY;
     expect(updateOrganizationSettingsBodySchema.safeParse({ qualityPolicy: partial }).success).toBe(false);
     expect(updateOrganizationSettingsBodySchema.parse({ qualityPolicy: { ...DEFAULT_QUALITY_POLICY, lint: false } }).qualityPolicy?.lint).toBe(false);
-    expect(organizationSettingsSchema.parse({ dailyCostLimitUsd: null, requirePlanApproval: true, qualityPolicy: DEFAULT_QUALITY_POLICY }).qualityPolicy.blockSeverity).toBe('high');
+    expect(organizationSettingsSchema.parse({ dailyCostLimitUsd: null, requirePlanApproval: true, qualityPolicy: DEFAULT_QUALITY_POLICY, releasePolicy: DEFAULT_RELEASE_POLICY, maxConcurrentRunsPerProject: 2, maxConcurrentRuns: null }).qualityPolicy.blockSeverity).toBe('high');
   });
 });
 
@@ -358,6 +359,7 @@ describe('quality_gate approvals (REQ-7, REQ-62)', () => {
     projectId: id,
     project: { id, name: 'P', status: 'active' },
     task: { id, title: 'API' },
+    deployment: null,
     status: 'pending',
     createdAt: now,
     decidedBy: null,
@@ -409,6 +411,8 @@ describe('defects and reviews API (REQ-57–60)', () => {
     resolvedAt: null,
     createdAt: now,
     updatedAt: now,
+    release: null,
+    releaseReviewId: null,
   };
   it('parses a list with counts, a detail and the resolution body', () => {
     expect(defectListQuerySchema.parse({}).limit).toBe(50);

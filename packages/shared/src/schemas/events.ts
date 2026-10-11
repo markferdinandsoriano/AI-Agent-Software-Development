@@ -26,6 +26,14 @@ export const LIVE_EVENT_TYPES = [
   'defect.status',
   /** Phase 5: a review row was recorded (status is its verdict). */
   'review.created',
+  /** Phase 6: a release candidate was cut or changed status or phase (status is the release's). */
+  'release.status',
+  /** Phase 6: an environment changed status, health, current release or port (status is the environment's). */
+  'environment.status',
+  /** Phase 6: a deployment was requested or changed status. */
+  'deployment.status',
+  /** Phase 6: a release review row was recorded (status is its verdict). */
+  'release_review.created',
 ] as const;
 export type LiveEventType = (typeof LIVE_EVENT_TYPES)[number];
 
@@ -69,8 +77,14 @@ export const liveEventSchema = z.object({
   checkRunId: z.uuid().optional(),
   /** Phase 5: `defect.status`. */
   defectId: z.uuid().optional(),
-  /** Phase 5: `review.created`. */
+  /** Phase 5: `review.created`; Phase 6: `release_review.created`. */
   reviewId: z.uuid().optional(),
+  /** Phase 6: `release.status`, `release_review.created`. */
+  releaseId: z.uuid().optional(),
+  /** Phase 6: `environment.status`, `deployment.status`. */
+  environmentId: z.uuid().optional(),
+  /** Phase 6: `deployment.status`. */
+  deploymentId: z.uuid().optional(),
   /**
    * The new status (project, task, run, approval, repository, pull request, check run, defect, review verdict) or agent state (enabled,
    * disabled, suspended, archived).
