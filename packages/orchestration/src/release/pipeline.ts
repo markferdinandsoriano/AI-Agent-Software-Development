@@ -69,6 +69,8 @@ export interface ReleaseOptions {
   /** The platform gateway script copied into every image. */
   gatewayScript: string;
   maxRunningEnvironments: number;
+  /** S6-3: WORKER_MAX_ENVIRONMENTS_PER_ORG (default the host's limit); a release waits for a slot of both. */
+  maxEnvironmentsPerOrganization?: number;
   /** A capacity-waiting release run is requeued this far ahead (default 5 min). */
   capacityRetryMs?: number;
   /** A frozen production deploy re-checks this far ahead (default 60 min). */
@@ -172,6 +174,14 @@ export class ReleasePipeline {
     }
   }
 
+  /** The host's and the organization's environment limits (S6-3). */
+  private environmentLimits(): { maxRunningEnvironments: number; maxEnvironmentsPerOrganization?: number } {
+    return {
+      maxRunningEnvironments: this.release.maxRunningEnvironments,
+      ...(this.release.maxEnvironmentsPerOrganization !== undefined ? { maxEnvironmentsPerOrganization: this.release.maxEnvironmentsPerOrganization } : {}),
+    };
+  }
+
   private checkTime(deadline: number, signal: AbortSignal): void {
     if (signal.aborted) throw cancelled();
     if (Date.now() >= deadline) throw new Fatal({ category: 'timeout', message: 'The release run timed out.', retryable: true }, null, 'timed_out');
@@ -267,7 +277,7 @@ export class ReleasePipeline {
     // ---- Capacity (REQ-27, A-5) ----
     const staging = await this.prisma.$transaction((tx) => ensureEnvironmentRow(tx, { organizationId: input.organizationId, projectId: input.projectId, name: 'staging' }), TX_OPTIONS);
     const before = await this.prisma.environment.findUniqueOrThrow({ where: { id: staging.id }, select: { desiredState: true } });
-    const reserved = await this.prisma.$transaction((tx) => reserveEnvironmentSlot(tx, staging.id, this.release.maxRunningEnvironments), TX_OPTIONS);
+    const reserved = await this.prisma.$transaction((tx) => reserveEnvironmentSlot(tx, staging.id, this.environmentLimits()), TX_OPTIONS);
     if (!reserved) {
       await this.phase(candidate.id, 'waiting_for_capacity');
       return { kind: 'wait', delayMs: this.release.capacityRetryMs ?? 5 * 60_000, message: 'Every environment slot is taken; the release waits for one.' };
@@ -967,7 +977,7 @@ export class ReleasePipeline {
       return { kind: 'wait', delayMs: Math.max(1_000, nextWindowStart(live.windows, now).getTime() - now.getTime()), message: 'Production deploys wait for the next window.' };
     }
     const production = await this.prisma.$transaction((tx) => ensureEnvironmentRow(tx, { organizationId: input.organizationId, projectId: input.projectId, name: 'production' }), TX_OPTIONS);
-    if (!(await this.prisma.$transaction((tx) => reserveEnvironmentSlot(tx, production.id, this.release.maxRunningEnvironments), TX_OPTIONS))) {
+    if (!(await this.prisma.$transaction((tx) => reserveEnvironmentSlot(tx, production.id, this.environmentLimits()), TX_OPTIONS))) {
       await this.phase(release.id, 'waiting_for_capacity');
       return { kind: 'wait', delayMs: this.release.capacityRetryMs ?? 5 * 60_000, message: 'Every environment slot is taken; production waits for one.' };
     }

@@ -74,7 +74,7 @@ describe('loadWorkerEnv', () => {
 
 describe('workerPoolSize', () => {
   it('sizes the database pool to the run and deploy concurrency plus headroom for polling, heartbeats and the monitor', () => {
-    expect(workerPoolSize(loadWorkerEnv({ ...base, WORKER_CONCURRENCY: '8' }))).toBe(13);
+    expect(workerPoolSize(loadWorkerEnv({ ...base, WORKER_CONCURRENCY: '8' }))).toBe(14);
     expect(workerPoolSize(loadWorkerEnv({ ...base, WORKER_CONCURRENCY: '2', WORKER_DEPLOY_CONCURRENCY: '4' }))).toBe(10);
   });
 });

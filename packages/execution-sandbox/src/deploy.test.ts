@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
@@ -6,6 +7,8 @@ import { afterAll, describe, expect, it } from 'vitest';
 import {
   APP_LIMITS,
   buildImageArgs,
+  edgeConfigHash,
+  edgePublishNetworkFor,
   edgeRunArgs,
   GATEWAY_LIMITS,
   generateContainerfile,
@@ -13,10 +16,11 @@ import {
   podContainerArgs,
   podCreateArgs,
   probeRunArgs,
+  publishNetworkCreateArgs,
   smokeRunArgs,
 } from './deploy-args.ts';
 import { FakeDeploymentRunner } from './deploy-fake.ts';
-import { parseProbeLines } from './deploy-podman.ts';
+import { parseProbeLines, probeFromHost, readSmokeResults } from './deploy-podman.ts';
 import { deployScriptsDir } from './deploy-types.ts';
 import { assembleImageContext, buildManifest } from './image-context.ts';
 import { canBindLoopback, parsePortRange, PLATFORM_PORTS, portRangeProblem } from './ports.ts';
@@ -32,6 +36,9 @@ const PROJECT = '01920000-0000-7000-8000-00000000b001';
 const INSTANCE = 'abcdef0123456789';
 const BASE = `docker.io/library/node@sha256:${'e'.repeat(64)}`;
 const IMAGE = `sha256:${'c'.repeat(64)}`;
+const HOST = `${'0123456789abcdef'.repeat(2)}-staging.localhost`;
+const HASH = 'f'.repeat(64);
+const edgeInput = { environmentId: ENV, environment: 'production' as const, port: 20901, image: BASE, edgeScript: '/opt/aico/edge.mjs', runDir: '/data/env/x', instanceId: INSTANCE, configHash: HASH };
 
 /** Every `-e` value of an argv. */
 const envOf = (args: string[]) => args.flatMap((a, i) => (args[i - 1] === '-e' ? [a.split('=')[0]] : []));
@@ -50,16 +57,45 @@ function expectHardened(args: string[], limits: { memory: string; cpus: string; 
 
 describe('deployment argv (REQ-37, REQ-38, AC-18)', () => {
   it('hardens the edge, publishes 127.0.0.1 only, attaches both networks and mounts only its script and run directory read-only', () => {
-    const args = edgeRunArgs({ environmentId: ENV, environment: 'production', port: 20901, image: BASE, edgeScript: '/opt/aico/edge.mjs', runDir: '/data/env/x', instanceId: INSTANCE });
+    const args = edgeRunArgs(edgeInput);
     expectHardened(args, GATEWAY_LIMITS);
     expect(args[args.indexOf('-p') + 1]).toBe('127.0.0.1:20901:8080');
     expect(args.filter((a) => a === '-p')).toHaveLength(1);
-    expect(networksOf(args)).toEqual([`aico-env-${ENV}`, 'podman']);
+    // S6-7: published from this instance's own bridge, which no sandbox container ever joins (not the default network).
+    expect(networksOf(args)).toEqual([`aico-env-${ENV}`, edgePublishNetworkFor(INSTANCE)]);
+    expect(networksOf(args)).not.toContain('podman');
+    // F3: node is not PID 1 (a stop takes milliseconds, not the stop timeout).
+    expect(args).toContain('--init');
+    // S6-6: the configuration it was started with, to recreate it when that changes.
+    expect(args).toContain(`aico.edge-config=${HASH}`);
     expect(mountsOf(args)).toEqual(['/opt/aico/edge.mjs:/aico/edge.mjs:ro,nosuid,nodev', '/data/env/x:/aico/run:ro,nosuid,nodev,noexec']);
     expect(envOf(args)).toEqual(['PORT', 'NODE_ENV', 'AICO_ENVIRONMENT', 'AICO_RELEASE']);
     expect(args).toContain('--restart=on-failure:3');
     expect(args).toEqual(expect.arrayContaining(['aico.env=' + ENV, 'aico.instance=' + INSTANCE]));
-    expect(() => edgeRunArgs({ environmentId: ENV, environment: 'staging', port: 80, image: BASE, edgeScript: '/a', runDir: '/b', instanceId: INSTANCE })).toThrow();
+    expect(() => edgeRunArgs({ ...edgeInput, port: 80 })).toThrow();
+    expect(() => edgeRunArgs({ ...edgeInput, configHash: 'x' })).toThrow();
+  });
+
+  it('publishes edges from a per-instance bridge network, and hashes everything the edge reads at start (S6-6, S6-7)', () => {
+    expect(edgePublishNetworkFor(INSTANCE)).toBe(`aico-edge-publish-${INSTANCE}`);
+    const create = publishNetworkCreateArgs({ instanceId: INSTANCE });
+    expect(create).not.toContain('--internal');
+    expect(create).toEqual(expect.arrayContaining([`aico.instance=${INSTANCE}`, edgePublishNetworkFor(INSTANCE)]));
+    const base = { config: { cookieNames: ['aico_session'], hostname: HOST, port: 20901 }, publishNetwork: edgePublishNetworkFor(INSTANCE), hostIp: '127.0.0.1', image: BASE, edgeScriptSha256: 'a'.repeat(64) };
+    const hash = edgeConfigHash(base);
+    expect(hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(edgeConfigHash({ ...base })).toBe(hash);
+    for (const changed of [
+      { ...base, config: { ...base.config, cookieNames: ['aico_session', 'other'] } },
+      { ...base, config: { ...base.config, hostname: `x${HOST.slice(1)}` } },
+      { ...base, config: { ...base.config, port: 20902 } },
+      { ...base, publishNetwork: 'podman' },
+      { ...base, hostIp: '0.0.0.0' },
+      { ...base, image: `docker.io/library/node@sha256:${'d'.repeat(64)}` },
+      { ...base, edgeScriptSha256: 'b'.repeat(64) },
+    ]) {
+      expect(edgeConfigHash(changed)).not.toBe(hash);
+    }
   });
 
   it('runs app and gateway in the pod on the internal network only, with exactly the four environment variables and no mounts or ports', () => {
@@ -75,6 +111,7 @@ describe('deployment argv (REQ-37, REQ-38, AC-18)', () => {
       expect(envOf(args)).toEqual(['PORT', 'NODE_ENV', 'AICO_ENVIRONMENT', 'AICO_RELEASE']);
       expect(args).toContain(IMAGE);
       expect(args.slice(-2)).toEqual(['node', role === 'app' ? '/app/api/dist/server.js' : '/aico/gateway.mjs']);
+      expect(args).toContain('--init');
       expect(args).toEqual(expect.arrayContaining([`aico.env=${ENV}`, `aico.deployment=${DEP}`, `aico.release=${REL}`, `aico.instance=${INSTANCE}`]));
     }
     expect(() => podContainerArgs({ role: 'app', deploymentId: DEP, environmentId: ENV, environment: 'staging', releaseId: REL, releaseTag: 'x', imageId: 'localhost/aico/x:1', instanceId: INSTANCE })).toThrow(/image id/);
@@ -92,6 +129,12 @@ describe('deployment argv (REQ-37, REQ-38, AC-18)', () => {
     expectHardenedLoose(smoke);
     expect(networksOf(smoke)).toEqual([`aico-env-${ENV}`]);
     expect(mountsOf(smoke)).toEqual(['/w/rel/x:/workspace:ro,nosuid,nodev', '/w/rel/x-results:/workspace/.aico:rw,nosuid,nodev,noexec']);
+    // S6-1: the build sandbox's limits, including its largest file (RLIMIT_FSIZE) and its /tmp.
+    expect(smoke).toContain(`fsize=${512 * 1024 * 1024}:${512 * 1024 * 1024}`);
+    expect(smoke).toContain('/tmp:rw,size=512m,nosuid,nodev,noexec');
+    expect(smoke).toEqual(expect.arrayContaining(['--memory=1g', '--cpus=2', '--pids-limit=512']));
+    const capped = smokeRunArgs({ containerName: 's', environmentId: ENV, deploymentId: DEP, address: '10.89.0.2:8080', workspaceDir: '/w', resultsDir: '/r', timeoutSeconds: 1, image: BASE, instanceId: INSTANCE, runId: RUN, maxFileBytes: 1024 * 1024 });
+    expect(capped).toContain(`fsize=${1024 * 1024}:${1024 * 1024}`);
     expect(smoke).toContain('SMOKE_BASE_URL=http://10.89.0.2:8080');
     expect(smoke.slice(-3)).toEqual(['npm', 'run', 'smoke']);
     expect(() => smokeRunArgs({ containerName: 's', environmentId: ENV, deploymentId: DEP, address: 'evil.example:80', workspaceDir: '/w', resultsDir: '/r', timeoutSeconds: 1, image: BASE, instanceId: INSTANCE, runId: RUN })).toThrow();
@@ -204,26 +247,84 @@ describe('environment ports (REQ-39, AC-19)', () => {
   });
 });
 
+describe('smoke results and host probes (S6-5, S6-2)', () => {
+  it('reads smoke-results.json only as a small regular file: never through a symbolic link, a FIFO or past the cap', async () => {
+    const dir = mkdtempSync(path.join(scratch, 'results-'));
+    expect(await readSmokeResults(dir, 1024)).toBeNull();
+    writeFileSync(path.join(dir, 'smoke-results.json'), '{"ok":true}');
+    expect((await readSmokeResults(dir, 1024))?.toString()).toBe('{"ok":true}');
+    expect(await readSmokeResults(dir, 4)).toBeNull();
+    const secret = path.join(scratch, 'host-secret.txt');
+    writeFileSync(secret, 'host secret');
+    rmSync(path.join(dir, 'smoke-results.json'));
+    symlinkSync(secret, path.join(dir, 'smoke-results.json'));
+    expect(await readSmokeResults(dir, 1024)).toBeNull();
+    rmSync(path.join(dir, 'smoke-results.json'));
+    execFileSync('mkfifo', [path.join(dir, 'smoke-results.json')]);
+    expect(await readSmokeResults(dir, 1024)).toBeNull();
+    rmSync(path.join(dir, 'smoke-results.json'));
+    mkdirSync(path.join(dir, 'smoke-results.json'));
+    expect(await readSmokeResults(dir, 1024)).toBeNull();
+  });
+
+  it('probes through the edge with the environment hostname as Host, never the loopback address', async () => {
+    const hosts: string[] = [];
+    const server = net.createServer();
+    await new Promise<void>((resolve) => server.listen({ port: 0, host: '127.0.0.1' }, resolve));
+    const port = (server.address() as net.AddressInfo).port;
+    server.close();
+    const http = await import('node:http');
+    const edge = http.createServer((req, res) => {
+      hosts.push(req.headers.host ?? '');
+      if (req.headers.host !== `${HOST}:${port}`) {
+        res.writeHead(421);
+        return res.end();
+      }
+      if (req.url === '/api/health') {
+        res.setHeader('content-type', 'application/json');
+        return res.end('{"status":"ok"}');
+      }
+      res.setHeader('content-type', 'text/html');
+      res.end('<!doctype html>');
+    });
+    await new Promise<void>((resolve) => edge.listen({ port, host: '127.0.0.1' }, resolve));
+    try {
+      expect((await probeFromHost({ port, hostname: HOST }, 'health', 3_000)).ok).toBe(true);
+      expect((await probeFromHost({ port, hostname: HOST }, 'platform', 3_000)).ok).toBe(true);
+      expect(new Set(hosts)).toEqual(new Set([`${HOST}:${port}`]));
+    } finally {
+      await new Promise((resolve) => edge.close(resolve));
+    }
+  });
+});
+
 describe('FakeDeploymentRunner (REQ-125)', () => {
   it('simulates images, environments, pods and upstreams, and fails health or smoke on request', async () => {
     const fake = new FakeDeploymentRunner();
     const built = await fake.buildImage({ contextDir: '/c', tag: 't', runId: RUN, signal: new AbortController().signal, timeoutMs: 1000 });
     expect(built.status).toBe('built');
     const imageId = built.status === 'built' ? built.imageId : '';
-    expect(await fake.ensureEnvironment({ environmentId: ENV, port: 20901, upstream: null })).toEqual({ status: 'ok', recreated: { network: true, edge: true } });
+    expect(await fake.ensureEnvironment({ environmentId: ENV, port: 20901, hostname: HOST, upstream: null })).toEqual({ status: 'ok', recreated: { network: true, edge: true } });
     const pod = await fake.startPod({ deploymentId: DEP, environmentId: ENV, environment: 'staging', imageId, releaseId: REL, releaseTag: 'v0.1.0-rc.1' });
     expect(pod.podName).toBe(`aico-${DEP}`);
     expect((await fake.probe({ environmentId: ENV, address: pod.address, mode: 'health', timeoutMs: 1, signal: new AbortController().signal, deploymentId: DEP })).ok).toBe(true);
-    expect((await fake.probeEdge({ port: 20901, mode: 'health', timeoutMs: 1 })).ok).toBe(false);
+    expect((await fake.probeEdge({ port: 20901, hostname: HOST, mode: 'health', timeoutMs: 1 })).ok).toBe(false);
     await fake.switchUpstream({ environmentId: ENV, address: pod.address });
-    expect((await fake.probeEdge({ port: 20901, mode: 'health', timeoutMs: 1 })).ok).toBe(true);
+    expect((await fake.probeEdge({ port: 20901, hostname: HOST, mode: 'health', timeoutMs: 1 })).ok).toBe(true);
+    // A wrong hostname is refused like the real edge does (S6-2); a stopped edge answers nothing (F6).
+    expect((await fake.probeEdge({ port: 20901, hostname: 'other-staging.localhost', mode: 'health', timeoutMs: 1 })).ok).toBe(false);
+    await fake.stopEdge(ENV);
+    expect(fake.environments.get(ENV)?.edgeRunning).toBe(false);
+    expect((await fake.probeEdge({ port: 20901, hostname: HOST, mode: 'health', timeoutMs: 1 })).ok).toBe(false);
+    expect(await fake.ensureEnvironment({ environmentId: ENV, port: 20901, hostname: HOST, upstream: pod.address })).toEqual({ status: 'ok', recreated: { network: false, edge: false } });
+    expect((await fake.probeEdge({ port: 20901, hostname: HOST, mode: 'health', timeoutMs: 1 })).ok).toBe(true);
     fake.mode = 'smoke_fail';
     const results = mkdtempSync(path.join(scratch, 'smoke-'));
     const smoke = await fake.runSmoke({ environmentId: ENV, deploymentId: DEP, address: pod.address, workspaceDir: '/w', resultsDir: results, runId: RUN, timeoutMs: 1, signal: new AbortController().signal });
     expect(smoke.status).toBe('failed');
     expect(JSON.parse(readFileSync(path.join(results, 'smoke-results.json'), 'utf8')).numFailedTests).toBe(1);
     const busy = new FakeDeploymentRunner({ portsInUse: new Set([20902]) });
-    expect(await busy.ensureEnvironment({ environmentId: ENV, port: 20902, upstream: null })).toEqual({ status: 'port_in_use' });
+    expect(await busy.ensureEnvironment({ environmentId: ENV, port: 20902, hostname: HOST, upstream: null })).toEqual({ status: 'port_in_use' });
     expect(() => new FakeDeploymentRunner({ nodeEnv: 'production' })).toThrow(/refused in production/);
     await fake.removeImage(imageId);
     await expect(fake.startPod({ deploymentId: DEP, environmentId: ENV, environment: 'staging', imageId, releaseId: REL, releaseTag: 'x' })).rejects.toThrow(/release_image_missing/);

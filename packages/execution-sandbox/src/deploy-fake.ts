@@ -58,7 +58,8 @@ export class FakeDeploymentRunner implements DeploymentRunner {
   readonly name = 'fake' as const;
   readonly calls: FakeDeployCall[] = [];
   readonly images = new Map<string, { tag: string; sizeBytes: number }>();
-  readonly environments = new Map<string, { port: number; upstream: string | null; edgeRunning: boolean; network: boolean }>();
+  /** `edgeExists` false: no edge container; `edgeRunning` false with `edgeExists`: a stopped edge (F6). */
+  readonly environments = new Map<string, { port: number; hostname: string | null; upstream: string | null; edgeRunning: boolean; edgeExists: boolean; network: boolean }>();
   readonly pods = new Map<string, FakePod>();
   mode: FakeDeployMode;
   private nextAddress = 2;
@@ -95,15 +96,22 @@ export class FakeDeploymentRunner implements DeploymentRunner {
     this.images.delete(imageId);
   }
 
-  async ensureEnvironment(request: { environmentId: string; port: number; upstream: string | null; environment?: 'staging' | 'production' }): Promise<EnsureEnvironmentResult> {
+  async ensureEnvironment(request: { environmentId: string; port: number; hostname: string; upstream: string | null; environment?: 'staging' | 'production' }): Promise<EnsureEnvironmentResult> {
     this.calls.push({ op: 'ensureEnvironment', environmentId: request.environmentId, address: request.upstream });
     const custom = this.override<EnsureEnvironmentResult>('ensure', request);
     if (custom) return custom;
     const existing = this.environments.get(request.environmentId);
     if (this.options.portsInUse?.has(request.port) && existing?.port !== request.port) return { status: 'port_in_use' };
-    const recreated = { network: !existing?.network, edge: !existing || !existing.edgeRunning || existing.port !== request.port };
-    this.environments.set(request.environmentId, { port: request.port, upstream: request.upstream, edgeRunning: true, network: true });
+    // A stopped edge with the same configuration is started again (not recreated); another configuration recreates it (S6-6).
+    const recreated = { network: !existing?.network, edge: !existing || !existing.edgeExists || existing.port !== request.port || existing.hostname !== request.hostname };
+    this.environments.set(request.environmentId, { port: request.port, hostname: request.hostname, upstream: request.upstream, edgeRunning: true, edgeExists: true, network: true });
     return { status: 'ok', recreated };
+  }
+
+  async stopEdge(environmentId: string): Promise<void> {
+    this.calls.push({ op: 'stopEdge', environmentId });
+    const env = this.environments.get(environmentId);
+    if (env) env.edgeRunning = false;
   }
 
   async startPod(request: StartPodRequest): Promise<{ podName: string; address: string }> {
@@ -146,11 +154,14 @@ export class FakeDeploymentRunner implements DeploymentRunner {
     return { ok: true, failures: [], log: `[fake probe] ${request.mode} passed\n`, infrastructure: false };
   }
 
-  async probeEdge(request: { port: number; mode: 'health' | 'platform'; timeoutMs: number }): Promise<ProbeResult> {
+  async probeEdge(request: { port: number; hostname: string; mode: 'health' | 'platform'; timeoutMs: number }): Promise<ProbeResult> {
     this.calls.push({ op: `probeEdge:${request.mode}` });
     const custom = this.override<ProbeResult>('probeEdge', request);
     if (custom) return custom;
     const env = [...this.environments.values()].find((e) => e.port === request.port);
+    if (env && env.hostname !== request.hostname) {
+      return { ok: false, failures: [{ probe: 'health', detail: 'GET /__aico/health answered 421' }], log: '[fake edge] misdirected request\n', infrastructure: false };
+    }
     if (!env || !env.edgeRunning || !env.upstream || this.mode === 'unhealthy') {
       return { ok: false, failures: [{ probe: 'health', detail: 'GET /__aico/health answered 503' }], log: '[fake edge] not serving\n', infrastructure: false };
     }
@@ -191,7 +202,7 @@ export class FakeDeploymentRunner implements DeploymentRunner {
     this.calls.push({ op: 'switchUpstream', environmentId: request.environmentId, address: request.address });
     const env = this.environments.get(request.environmentId);
     if (env) env.upstream = request.address;
-    else this.environments.set(request.environmentId, { port: 0, upstream: request.address, edgeRunning: false, network: false });
+    else this.environments.set(request.environmentId, { port: 0, hostname: null, upstream: request.address, edgeRunning: false, edgeExists: false, network: false });
   }
 
   async stopPod(podName: string): Promise<void> {
@@ -208,28 +219,33 @@ export class FakeDeploymentRunner implements DeploymentRunner {
   async listOwned(): Promise<OwnedResources> {
     return {
       pods: [...this.pods.entries()].map(([name, pod]) => ({ name, deploymentId: pod.deploymentId, environmentId: pod.environmentId, running: pod.running })),
-      edges: [...this.environments.entries()].filter(([, env]) => env.port > 0).map(([environmentId, env]) => ({ environmentId, running: env.edgeRunning })),
+      edges: [...this.environments.entries()].filter(([, env]) => env.port > 0 && env.edgeExists).map(([environmentId, env]) => ({ environmentId, running: env.edgeRunning })),
       networks: [...this.environments.entries()].filter(([, env]) => env.network).map(([id]) => `aico-env-${id}`),
     };
   }
 
   async inspectEdge(environmentId: string): Promise<{ exists: boolean; running: boolean }> {
     const env = this.environments.get(environmentId);
-    return { exists: env !== undefined && env.port > 0, running: env?.edgeRunning ?? false };
+    return { exists: env !== undefined && env.port > 0 && env.edgeExists, running: env?.edgeRunning ?? false };
   }
 
-  async recreateEdge(environmentId: string, port: number): Promise<boolean> {
+  async recreateEdge(environmentId: string, port: number, hostname: string): Promise<boolean> {
     this.calls.push({ op: 'recreateEdge', environmentId });
     const env = this.environments.get(environmentId);
     if (!env) return false;
     env.port = port;
+    env.hostname = hostname;
     env.edgeRunning = true;
+    env.edgeExists = true;
     return true;
   }
 
-  /** Test hook: the edge container died (OOM, crash). */
+  /** Test hook: the edge container died (OOM, crash) and is gone. */
   killEdge(environmentId: string): void {
     const env = this.environments.get(environmentId);
-    if (env) env.edgeRunning = false;
+    if (env) {
+      env.edgeRunning = false;
+      env.edgeExists = false;
+    }
   }
 }

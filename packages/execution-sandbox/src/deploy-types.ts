@@ -77,6 +77,9 @@ export interface SmokeRequest {
   signal: AbortSignal;
 }
 
+/** The smoke tests' JSON results, in the results directory (the only writable mount of the smoke container). */
+export const SMOKE_RESULTS_FILE = 'smoke-results.json';
+
 export interface SmokeResult {
   status: 'passed' | 'failed' | 'timed_out' | 'error';
   exitCode: number | null;
@@ -107,10 +110,14 @@ export interface DeploymentRunner {
   imageExists(imageId: string): Promise<boolean>;
   removeImage(imageId: string): Promise<void>;
   /**
-   * Idempotent, at the start of every operation: the environment's `--internal` network, its config and upstream files
-   * (from the database: `upstream` is the current gateway or null), and its edge publishing 127.0.0.1:<port>.
+   * Idempotent, at the start of every operation but stop: the environment's `--internal` network, its config and
+   * upstream files (from the database: `upstream` is the current gateway or null), and its edge publishing
+   * 127.0.0.1:<port> for `http://<hostname>:<port>` only (S6-2). A stopped edge is started again; an edge started with
+   * another configuration (cookie names, hostname, port, publish network or address, image, script) is recreated (S6-6).
    */
-  ensureEnvironment(request: { environmentId: string; port: number; upstream: string | null; environment?: EnvironmentKind }): Promise<EnsureEnvironmentResult>;
+  ensureEnvironment(request: { environmentId: string; port: number; hostname: string; upstream: string | null; environment?: EnvironmentKind }): Promise<EnsureEnvironmentResult>;
+  /** Stops the edge of a stopped environment (F6); its port stays the environment's, and the next operation starts it. */
+  stopEdge(environmentId: string): Promise<void>;
   /** Creates the deployment's pod (app + gateway) on the environment network; returns its gateway address. */
   startPod(request: StartPodRequest): Promise<{ podName: string; address: string }>;
   /** Starts a stopped pod again (rollback, start, reconcile); returns its (possibly new) gateway address. */
@@ -120,8 +127,11 @@ export interface DeploymentRunner {
   addressOf(podName: string, environmentId: string): Promise<string | null>;
   /** Probes the gateway from a container on the environment network (`health`: up to `timeoutMs` for startup). */
   probe(request: { environmentId: string; address: string; mode: 'health' | 'platform'; timeoutMs: number; signal: AbortSignal; deploymentId: string; runId?: string | null }): Promise<ProbeResult>;
-  /** Probes through the edge from the host (`127.0.0.1:<port>`): the production post-switch check and the monitor. */
-  probeEdge(request: { port: number; mode: 'health' | 'platform'; timeoutMs: number }): Promise<ProbeResult>;
+  /**
+   * Probes through the edge from the host (connecting to `127.0.0.1:<port>` with `Host: <hostname>:<port>`, the only
+   * Host the edge serves): the production post-switch check and the monitor.
+   */
+  probeEdge(request: { port: number; hostname: string; mode: 'health' | 'platform'; timeoutMs: number }): Promise<ProbeResult>;
   runSmoke(request: SmokeRequest): Promise<SmokeResult>;
   /** Atomically replaces the edge's upstream file (write, fsync, rename); null empties it (the edge answers 503). */
   switchUpstream(request: { environmentId: string; address: string | null }): Promise<void>;
@@ -130,8 +140,8 @@ export interface DeploymentRunner {
   /** This instance's deployment pods, edges and environment networks. */
   listOwned(): Promise<OwnedResources>;
   inspectEdge(environmentId: string): Promise<{ exists: boolean; running: boolean }>;
-  /** Recreates a dead edge (A-18) on the same port; false when it could not. */
-  recreateEdge?(environmentId: string, port: number, environment?: EnvironmentKind): Promise<boolean>;
+  /** Recreates a dead edge (A-18) on the same port and hostname; false when it could not. */
+  recreateEdge?(environmentId: string, port: number, hostname: string, environment?: EnvironmentKind): Promise<boolean>;
 }
 
 export class DeployError extends Error {

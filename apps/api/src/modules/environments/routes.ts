@@ -1,15 +1,16 @@
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { deploymentSchema, environmentDetailQuerySchema, environmentDetailSchema, environmentListQuerySchema, environmentListResponseSchema, idParamsSchema, requestDeploymentBodySchema } from '@aico/shared';
+import { deployContextOf } from '../../lib/deploy-context.ts';
 import { requireOrg } from '../../plugins/auth.ts';
 import { createDeployment } from '../deployments/service.ts';
 import { getEnvironment, listEnvironments } from './service.ts';
 
 export const environmentRoutes: FastifyPluginAsyncZod = async (app) => {
   const { prisma, env } = app.deps;
-  const deploy = { deployQueue: env.WORKER_DEPLOY_QUEUE, maxRunningEnvironments: env.WORKER_MAX_RUNNING_ENVIRONMENTS };
+  const deploy = deployContextOf(env);
 
   app.get('/', { schema: { querystring: environmentListQuerySchema, response: { 200: environmentListResponseSchema } } }, async (request) =>
-    listEnvironments(prisma, requireOrg(request), request.query, env.WORKER_MAX_RUNNING_ENVIRONMENTS),
+    listEnvironments(prisma, requireOrg(request), request.query, deploy),
   );
 
   app.get('/:id', { schema: { params: idParamsSchema, querystring: environmentDetailQuerySchema, response: { 200: environmentDetailSchema } } }, async (request) =>

@@ -96,4 +96,34 @@ describe('claimJobs (PostgreSQL)', () => {
     const claims = await Promise.all(Array.from({ length: 4 }, (_, i) => claimJobs(prisma, { queue, workerId: `w${i}`, limit: 2, leaseMs: 60_000 })));
     expect(claims.flat()).toHaveLength(2);
   });
+
+  it('caps an organization without maxConcurrentRuns at the default organization cap (S6-3)', async () => {
+    const queue = uniqueQueue('fair');
+    const company = await createCompany(prisma, {});
+    const other = await createCompany(prisma, {});
+    await prisma.organization.updateMany({ where: { id: { in: [company.organizationId, other.organizationId] } }, data: { maxConcurrentRunsPerProject: 8, maxConcurrentRuns: null } });
+    const setupQueue = uniqueQueue('setup');
+    const { project: a } = await createProject(prisma, { organizationId: company.organizationId, userId: company.userId, ceoId: company.ceo.id, queue: setupQueue, name: 'A' });
+    const { project: b } = await createProject(prisma, { organizationId: company.organizationId, userId: company.userId, ceoId: company.ceo.id, queue: setupQueue, name: 'B' });
+    const { project: c } = await createProject(prisma, { organizationId: other.organizationId, userId: other.userId, ceoId: other.ceo.id, queue: setupQueue, name: 'C' });
+    const job = (organizationId: string, projectId: string, seconds: number) =>
+      prisma.job.create({
+        data: { organizationId, projectId, queue, kind: 'run_task', payload: { taskId: randomUUID() }, runAfter: new Date(Date.now() - 600_000 + seconds * 1000), idempotencyKey: randomUUID() },
+        select: { id: true },
+      });
+    for (let i = 0; i < 4; i++) {
+      await job(company.organizationId, a.id, i);
+      await job(company.organizationId, b.id, i + 10);
+    }
+    const c1 = await job(other.organizationId, c.id, 100);
+    // WORKER_CONCURRENCY 4: ceil(4 / 2) = 2 runs for an organization without its own cap; the rest is the other's.
+    const claimed = await claimJobs(prisma, { queue, workerId: 'w', limit: 4, leaseMs: 60_000, defaultOrganizationCap: 2 });
+    const byOrg = (organizationId: string) => claimed.filter((j) => j.organizationId === organizationId).length;
+    expect(byOrg(company.organizationId)).toBe(2);
+    expect(claimed.map((j) => j.id)).toContain(c1.id);
+    // Its own maxConcurrentRuns wins over the default.
+    await prisma.organization.update({ where: { id: company.organizationId }, data: { maxConcurrentRuns: 3 } });
+    expect((await claimJobs(prisma, { queue, workerId: 'w', limit: 4, leaseMs: 60_000, defaultOrganizationCap: 2 })).map((j) => j.organizationId)).toEqual([company.organizationId]);
+  });
 });
+

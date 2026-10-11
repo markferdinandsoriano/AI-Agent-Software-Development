@@ -1,5 +1,6 @@
 import { type ArtifactStore, phase6StorageKey, uuidv7 } from '@aico/artifact-store';
 import { Prisma, type PrismaClient } from '@aico/database';
+import type { Logger } from '@aico/observability';
 import {
   AGENT_ROLES,
   type BusinessAnalystRequirementsOutput,
@@ -15,6 +16,7 @@ import {
   SEVERITIES,
   TERMINAL_RELEASE_STATUSES,
 } from '@aico/shared';
+import { describeError } from '../describe-error.ts';
 
 /**
  * Phase 6 release report (`release.report` v1, REQ-92, REQ-93): built from the database (and the stored requirements,
@@ -240,28 +242,38 @@ export async function prepareReleaseReport(prisma: PrismaClient, store: Artifact
 
 export async function insertReleaseReport(tx: Prisma.TransactionClient, report: PreparedReport): Promise<void> {
   await tx.releaseReport.create({ data: report });
+  // F9: the release leaves the pending-final-report index with the row that ends it.
+  if (report.stage === 'final') await tx.release.updateMany({ where: { id: report.releaseId, finalReportAt: null }, data: { finalReportAt: new Date() } });
 }
 
 /**
  * REQ-93, A-33: every terminal release gets a final report version. Terminal statuses are reached in the worker and in
  * the API (a rejected approval, a cancelled project); only the worker writes the store, so it writes the missing final
  * reports here (the monitor tick and the end of every release run). Returns how many it wrote.
+ *
+ * F9: releases are taken fewest failed attempts first (then oldest), from a partial index of terminal releases without
+ * a final report; a failure is counted on the release (`finalReportAttempts`, `finalReportFailedAt`) and logged at warn,
+ * so releases whose report keeps failing move behind the others instead of holding every tick's slots.
  */
-export async function writePendingFinalReports(prisma: PrismaClient, store: ArtifactStore, limit = 20): Promise<number> {
+export async function writePendingFinalReports(prisma: PrismaClient, store: ArtifactStore, options: { limit?: number; logger?: Logger } = {}): Promise<number> {
   const pending = await prisma.release.findMany({
-    where: { status: { in: [...TERMINAL_RELEASE_STATUSES] }, reports: { none: { stage: 'final' } } },
-    orderBy: { updatedAt: 'asc' },
-    take: limit,
-    select: { id: true },
+    where: { status: { in: [...TERMINAL_RELEASE_STATUSES] }, finalReportAt: null },
+    orderBy: [{ finalReportAttempts: 'asc' }, { updatedAt: 'asc' }, { id: 'asc' }],
+    take: options.limit ?? 20,
+    select: { id: true, organizationId: true, finalReportAttempts: true },
   });
   let written = 0;
-  for (const { id } of pending) {
+  for (const release of pending) {
     try {
-      const prepared = await prepareReleaseReport(prisma, store, id, 'final');
+      const prepared = await prepareReleaseReport(prisma, store, release.id, 'final');
       await prisma.$transaction((tx) => insertReleaseReport(tx, prepared));
       written++;
-    } catch {
-      // A concurrent writer took the version, or the store failed: the next tick tries again.
+    } catch (error) {
+      // A concurrent writer took the version, or the store failed: counted, and tried again after the others.
+      await prisma.$executeRaw`
+        UPDATE "Release" SET "finalReportAttempts" = "finalReportAttempts" + 1, "finalReportFailedAt" = now()
+        WHERE id = ${release.id}::uuid AND "finalReportAt" IS NULL`.catch(() => 0);
+      options.logger?.warn({ organizationId: release.organizationId, releaseId: release.id, attempts: release.finalReportAttempts + 1, error: describeError(error) }, 'The final release report could not be written');
     }
   }
   return written;

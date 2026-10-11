@@ -6,7 +6,7 @@ import { createLogger } from '@aico/observability';
 import { DeploymentLane, HealthMonitor, Orchestrator, reconcileEnvironments } from '@aico/orchestration';
 import { prepareDelivery } from './delivery.ts';
 import { engineeringDirectories, prepareEngineering, sandboxCapacityWarning, startLeftoverSweep, sweepContainers, sweepWorkspaces } from './engineering.ts';
-import { type WorkerEnv, loadWorkerEnv, workerPoolSize } from './env.ts';
+import { defaultOrganizationRunCap, type WorkerEnv, loadWorkerEnv, maxEnvironmentsPerOrganization, workerPoolSize } from './env.ts';
 import { type HealthServer, startHealthServer } from './health.ts';
 import { createWorkerArtifactStore } from './store.ts';
 import { createTransport, transportWarning } from './transport.ts';
@@ -71,6 +71,8 @@ const orchestrator = new Orchestrator({
   // The bundle does not carry the template: describe the one in the repository (as the git provider uses).
   projectTemplateDir: engineeringDirectories(env).templateDir,
   heartbeatMs: env.WORKER_HEARTBEAT_MS,
+  // S6-3: an organization without its own run cap gets half the worker (rounded up).
+  defaultOrganizationRunCap: defaultOrganizationRunCap(env),
   defaultRunBudgetUsd: env.WORKER_DEFAULT_RUN_BUDGET_USD,
   defaultDailyLimitUsd: env.WORKER_DEFAULT_DAILY_LIMIT_USD,
   release: delivery.release,
@@ -87,6 +89,7 @@ const lane = new DeploymentLane({
   concurrency: env.WORKER_DEPLOY_CONCURRENCY,
   pollIntervalMs: env.WORKER_POLL_INTERVAL_MS,
   maxRunningEnvironments: env.WORKER_MAX_RUNNING_ENVIRONMENTS,
+  maxEnvironmentsPerOrganization: maxEnvironmentsPerOrganization(env),
 });
 const monitor = new HealthMonitor({ prisma, operations: delivery.operations, logger, intervalMs: env.WORKER_ENV_HEALTH_INTERVAL_MS, store: artifactStore });
 let health: HealthServer | undefined;
@@ -158,6 +161,8 @@ try {
       deployConcurrency: env.WORKER_DEPLOY_CONCURRENCY,
       envPortRange: env.WORKER_ENV_PORT_RANGE,
       maxRunningEnvironments: env.WORKER_MAX_RUNNING_ENVIRONMENTS,
+      maxEnvironmentsPerOrganization: maxEnvironmentsPerOrganization(env),
+      defaultOrganizationRunCap: defaultOrganizationRunCap(env),
     },
     'Worker started',
   );

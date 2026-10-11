@@ -1,6 +1,7 @@
 import type { Prisma } from '@aico/database';
 import {
   DEFAULT_RELEASE_POLICY,
+  environmentUrl,
   hasAtLeastRole,
   type MemberRole,
   nextWindowStart,
@@ -55,15 +56,42 @@ export async function countDesiredRunning(tx: Tx, exceptEnvironmentId?: string):
   return tx.environment.count({ where: { desiredState: 'running', ...(exceptEnvironmentId ? { id: { not: exceptEnvironmentId } } : {}) } });
 }
 
+/** One organization's environments desired running (S6-3: WORKER_MAX_ENVIRONMENTS_PER_ORG). */
+export async function countOrganizationDesiredRunning(tx: Tx, organizationId: string, exceptEnvironmentId?: string): Promise<number> {
+  return tx.environment.count({ where: { organizationId, desiredState: 'running', ...(exceptEnvironmentId ? { id: { not: exceptEnvironmentId } } : {}) } });
+}
+
+/** The environment limits (worker and API must match): the host's and each organization's (S6-3; default the host's). */
+export interface EnvironmentLimits {
+  maxRunningEnvironments: number;
+  maxEnvironmentsPerOrganization?: number;
+}
+
 /**
- * Reserves a running slot for an environment (REQ-88): under a transaction advisory lock so concurrent reservations are
- * exact. True when it is already desired running or a slot was free (it is then desired running).
+ * Which limit keeps an environment from starting (REQ-88, S6-3): `host` (WORKER_MAX_RUNNING_ENVIRONMENTS environments of
+ * every organization desired running), `organization` (its organization's WORKER_MAX_ENVIRONMENTS_PER_ORG), or null. An
+ * environment already desired running holds its slot.
  */
-export async function reserveEnvironmentSlot(tx: Tx, environmentId: string, maxRunningEnvironments: number): Promise<boolean> {
+export async function environmentCapacityBlock(tx: Tx, environmentId: string, limits: EnvironmentLimits): Promise<'host' | 'organization' | null> {
+  const env = await tx.environment.findUniqueOrThrow({ where: { id: environmentId }, select: { desiredState: true, organizationId: true } });
+  if (env.desiredState === 'running') return null;
+  if ((await countDesiredRunning(tx, environmentId)) >= limits.maxRunningEnvironments) return 'host';
+  const perOrganization = limits.maxEnvironmentsPerOrganization ?? limits.maxRunningEnvironments;
+  if ((await countOrganizationDesiredRunning(tx, env.organizationId, environmentId)) >= perOrganization) return 'organization';
+  return null;
+}
+
+/**
+ * Reserves a running slot for an environment (REQ-88, S6-3): under a transaction advisory lock so concurrent reservations
+ * are exact. True when it is already desired running or both the host and its organization had a slot (it is then
+ * desired running).
+ */
+export async function reserveEnvironmentSlot(tx: Tx, environmentId: string, limits: EnvironmentLimits | number): Promise<boolean> {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('aico_env_capacity'))`;
+  const resolved = typeof limits === 'number' ? { maxRunningEnvironments: limits } : limits;
   const env = await tx.environment.findUniqueOrThrow({ where: { id: environmentId }, select: { desiredState: true } });
   if (env.desiredState === 'running') return true;
-  if ((await countDesiredRunning(tx, environmentId)) >= maxRunningEnvironments) return false;
+  if ((await environmentCapacityBlock(tx, environmentId, resolved)) !== null) return false;
   await tx.environment.update({ where: { id: environmentId }, data: { desiredState: 'running' } });
   return true;
 }
@@ -76,7 +104,10 @@ export async function releaseEnvironmentSlot(tx: Tx, environmentId: string): Pro
 export interface ReleaseScope {
   /** Open blocking release defects of the cycle plus open blocking audit advisories of this release's audit. */
   openBlockingIds: string[];
-  /** Accepted or won't-fix defects of changelog tasks and accepted advisories still present (A-27). */
+  /**
+   * Accepted or won't-fix defects of changelog tasks and accepted advisories still present (A-27), plus high and critical
+   * release defects a release reviewer reported fixed (S6-11).
+   */
   otherRiskCount: number;
   defectsInScope: ProductionReleasePayload['defectsInScope'];
   defectsInScopeCount: number;
@@ -111,11 +142,19 @@ export async function releaseScope(tx: Tx, releaseId: string): Promise<ReleaseSc
     },
     select,
   });
-  const all = [...releaseOpen, ...auditOpen, ...accepted.filter((d) => !releaseOpen.some((o) => o.id === d.id))];
+  // S6-11: a high or critical release defect that a release reviewer (a model) reported fixed is risk until a person
+  // looks: its fix was never confirmed by a probe or a test the platform ran. Smoke defects fixed by a passing smoke run
+  // are not counted.
+  const reviewerFixed = await tx.defect.findMany({
+    where: { organizationId: release.organizationId, releaseId: { in: cycleIds }, status: 'fixed', severity: { in: ['critical', 'high'] }, source: { in: ['release_security_review', 'release_qa_verification'] } },
+    select,
+  });
+  const risk = [...accepted, ...reviewerFixed];
+  const all = [...releaseOpen, ...auditOpen, ...risk.filter((d) => !releaseOpen.some((o) => o.id === d.id))];
   const sorted = all.sort((a, b) => Number(b.status === 'open') - Number(a.status === 'open') || SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity));
   return {
     openBlockingIds: [...releaseOpen, ...auditOpen].map((d) => d.id),
-    otherRiskCount: accepted.length,
+    otherRiskCount: risk.length,
     defectsInScope: sorted.slice(0, PRODUCTION_RELEASE_MAX_LISTED_DEFECTS).map((d) => ({
       defectId: d.id,
       source: d.source,
@@ -130,39 +169,87 @@ export async function releaseScope(tx: Tx, releaseId: string): Promise<ReleaseSc
   };
 }
 
+export type ProductionDecisionBlock = 'approver_role' | 'accepted_risk_in_scope' | 'requested_deployment';
+
+/** The changelog task ids of a release (A-27): what separation of duties looks at. */
+function changelogTaskIdsOf(changelog: unknown): string[] {
+  return ((changelog as { entries?: { taskId?: unknown }[] } | null)?.entries ?? []).flatMap((e) => (typeof e.taskId === 'string' ? [e.taskId] : []));
+}
+
+/** The stricter of two approver roles (S6-8): OWNER when either says OWNER. */
+export function stricterApproverRole(a: 'ADMIN' | 'OWNER', b: 'ADMIN' | 'OWNER'): 'ADMIN' | 'OWNER' {
+  return a === 'OWNER' || b === 'OWNER' ? 'OWNER' : 'ADMIN';
+}
+
 /**
- * Why `userId` may not decide a production release (REQ-67, A-12, A-13), or null when it may: `approver_role` (below
- * the payload policy's approver role); with separation of duties on in both the payload's policy and the current one,
- * `accepted_risk_in_scope` (resolved a defect in scope, or approved a quality gate of a changelog task) or
- * `requested_deployment` (asked for this manual deployment). `forReject` checks the role only.
+ * Why `userId` may not decide each production release (REQ-67, A-12, A-13), or null when it may, for a page of payloads
+ * at once (F2): the live policy is read once, the releases' changelogs in one query, and the decider's resolved defects
+ * and approved quality gates in one query each, whatever the number of approvals.
+ * - `approver_role`: below the stricter of the payload's approver role and the live policy's (S6-8);
+ * - with separation of duties on in both the payload's policy and the live one: `requested_deployment` (asked for this
+ *   manual deployment) or `accepted_risk_in_scope` (resolved a listed defect or a defect of a changelog task, or approved
+ *   a quality gate of a changelog task).
+ * `forReject` checks the role only.
  */
+export async function productionDecisionBlocks(
+  tx: Tx,
+  input: { organizationId: string; userId: string; role: MemberRole; payloads: readonly ProductionReleasePayload[]; forReject?: boolean },
+): Promise<(ProductionDecisionBlock | null)[]> {
+  if (input.payloads.length === 0) return [];
+  const live = await readReleasePolicyOf(tx, input.organizationId);
+  const result: (ProductionDecisionBlock | null)[] = input.payloads.map((payload) => (hasAtLeastRole(input.role, stricterApproverRole(payload.policy.approverRole, live.approverRole)) ? null : 'approver_role'));
+  if (input.forReject || !live.separationOfDuties) return result;
+  const checked = input.payloads.flatMap((payload, i) => (result[i] === null && payload.policy.separationOfDuties ? [{ payload, i }] : []));
+  if (checked.length === 0) return result;
+  const releases = await tx.release.findMany({
+    where: { organizationId: input.organizationId, id: { in: [...new Set(checked.map((c) => c.payload.releaseId))] } },
+    select: { id: true, changelog: true },
+  });
+  const changelogOf = new Map(releases.map((r) => [r.id, changelogTaskIdsOf(r.changelog)]));
+  const listedIds = [...new Set(checked.flatMap((c) => c.payload.defectsInScope.map((d) => d.defectId)))];
+  const taskIds = [...new Set(checked.flatMap((c) => changelogOf.get(c.payload.releaseId) ?? []))];
+  // One transaction client: its queries run one after another.
+  const resolved =
+    listedIds.length + taskIds.length === 0
+      ? []
+      : await tx.defect.findMany({
+          where: {
+            organizationId: input.organizationId,
+            status: { in: ['accepted', 'wont_fix'] },
+            resolvedById: input.userId,
+            OR: [...(listedIds.length > 0 ? [{ id: { in: listedIds } }] : []), ...(taskIds.length > 0 ? [{ taskId: { in: taskIds } }] : [])],
+          },
+          select: { id: true, taskId: true },
+        });
+  const gates =
+    taskIds.length === 0
+      ? []
+      : await tx.approval.findMany({
+          where: { organizationId: input.organizationId, kind: 'quality_gate', status: 'approved', subjectType: 'task', subjectId: { in: taskIds }, decidedById: input.userId },
+          select: { subjectId: true },
+        });
+  const resolvedIds = new Set(resolved.map((d) => d.id));
+  const resolvedTasks = new Set(resolved.flatMap((d) => (d.taskId ? [d.taskId] : [])));
+  const gateTasks = new Set(gates.map((g) => g.subjectId));
+  for (const { payload, i } of checked) {
+    if (payload.requestedBy?.id === input.userId) {
+      result[i] = 'requested_deployment';
+      continue;
+    }
+    const tasks = changelogOf.get(payload.releaseId) ?? [];
+    // Every accepted defect of the scope, not only the listed hundred.
+    if (payload.defectsInScope.some((d) => resolvedIds.has(d.defectId)) || tasks.some((t) => gateTasks.has(t) || resolvedTasks.has(t))) result[i] = 'accepted_risk_in_scope';
+  }
+  return result;
+}
+
+/** One payload's decision block (the approve and reject paths); see productionDecisionBlocks. */
 export async function productionDecisionBlock(
   tx: Tx,
   input: { organizationId: string; userId: string; role: MemberRole; payload: ProductionReleasePayload; forReject?: boolean },
-): Promise<'approver_role' | 'accepted_risk_in_scope' | 'requested_deployment' | null> {
-  if (!hasAtLeastRole(input.role, input.payload.policy.approverRole)) return 'approver_role';
-  if (input.forReject) return null;
-  const current = await readReleasePolicyOf(tx, input.organizationId);
-  if (!(input.payload.policy.separationOfDuties && current.separationOfDuties)) return null;
-  if (input.payload.requestedBy?.id === input.userId) return 'requested_deployment';
-  const ids = input.payload.defectsInScope.map((d) => d.defectId);
-  if (ids.length > 0) {
-    const resolved = await tx.defect.count({ where: { id: { in: ids }, status: { in: ['accepted', 'wont_fix'] }, resolvedById: input.userId } });
-    if (resolved > 0) return 'accepted_risk_in_scope';
-  }
-  const scope = await releaseScope(tx, input.payload.releaseId);
-  if (scope.changelogTaskIds.length > 0) {
-    const gates = await tx.approval.count({
-      where: { organizationId: input.organizationId, kind: 'quality_gate', status: 'approved', subjectType: 'task', subjectId: { in: scope.changelogTaskIds }, decidedById: input.userId },
-    });
-    if (gates > 0) return 'accepted_risk_in_scope';
-  }
-  // Every accepted defect of the scope, not only the listed hundred.
-  if (scope.changelogTaskIds.length === 0) return null;
-  const resolvedInScope = await tx.defect.count({
-    where: { organizationId: input.organizationId, status: { in: ['accepted', 'wont_fix'] }, resolvedById: input.userId, taskId: { in: scope.changelogTaskIds } },
-  });
-  return resolvedInScope > 0 ? 'accepted_risk_in_scope' : null;
+): Promise<ProductionDecisionBlock | null> {
+  const [block] = await productionDecisionBlocks(tx, { organizationId: input.organizationId, userId: input.userId, role: input.role, payloads: [input.payload], ...(input.forReject ? { forReject: true } : {}) });
+  return block ?? null;
 }
 
 /**
@@ -229,7 +316,7 @@ export async function buildProductionPayload(
     defectsInScope: input.scope.defectsInScope,
     defectsInScopeCount: input.scope.defectsInScopeCount,
     openBlockingReleaseDefectIds: input.scope.openBlockingIds,
-    stagingUrl: staging?.port ? `http://127.0.0.1:${staging.port}` : null,
+    stagingUrl: staging?.port ? environmentUrl(release.projectId, 'staging', staging.port) : null,
     reportId: input.report?.id ?? null,
     reportVersion: input.report?.version ?? null,
   };

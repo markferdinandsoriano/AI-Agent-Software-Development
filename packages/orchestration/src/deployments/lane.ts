@@ -6,7 +6,7 @@ import { enqueueDeployJob, productionGate, readReleasePolicyOf, reserveEnvironme
 import { describeError } from '../describe-error.ts';
 import { type ClaimedDeployJob, claimDeployJobs, expiredLeaseJobIds, finishJob, lockJob, renewDeployLease, requeueJob } from '../queue.ts';
 import { writePendingFinalReports } from '../release/report.ts';
-import type { DeploymentOperations } from './operations.ts';
+import { type DeploymentOperations, hostnameOf } from './operations.ts';
 
 /**
  * Phase 6 deployment lane (ADR 0017, REQ-79–REQ-82): manual and reconcile operations are `deploy` jobs on their own
@@ -16,6 +16,11 @@ import type { DeploymentOperations } from './operations.ts';
  */
 
 const TX_OPTIONS = { timeout: 15_000, maxWait: 10_000 } as const;
+/**
+ * WORKER_DEPLOY_CONCURRENCY's default (F4): one slow operation (a deploy waiting for its health probe, up to a minute)
+ * leaves a slot for a rollback or a stop, which the claim also takes first.
+ */
+export const DEFAULT_DEPLOY_CONCURRENCY = 2;
 /** An environment busy with another operation: the job comes back this soon, its attempt refunded. */
 export const ENVIRONMENT_BUSY_RETRY_MS = 5_000;
 
@@ -25,9 +30,12 @@ export interface DeploymentLaneOptions {
   logger: Logger;
   queue: string;
   workerId: string;
-  concurrency: number;
+  /** Operations at once (WORKER_DEPLOY_CONCURRENCY; default DEFAULT_DEPLOY_CONCURRENCY). */
+  concurrency?: number;
   pollIntervalMs: number;
   maxRunningEnvironments: number;
+  /** S6-3: WORKER_MAX_ENVIRONMENTS_PER_ORG (default the host's limit). */
+  maxEnvironmentsPerOrganization?: number;
   leaseMs?: number;
   heartbeatMs?: number;
 }
@@ -38,9 +46,11 @@ export class DeploymentLane {
   private loop: Promise<void> | null = null;
   private wake: (() => void) | null = null;
   private readonly leaseMs: number;
+  private readonly concurrency: number;
 
   constructor(private readonly options: DeploymentLaneOptions) {
     this.leaseMs = options.leaseMs ?? 120_000;
+    this.concurrency = options.concurrency ?? DEFAULT_DEPLOY_CONCURRENCY;
   }
 
   get inFlight(): number {
@@ -81,7 +91,7 @@ export class DeploymentLane {
       let claimed: ClaimedDeployJob[] = [];
       try {
         await this.reapExpiredLeases();
-        const free = this.options.concurrency - this.running.size;
+        const free = this.concurrency - this.running.size;
         claimed = free > 0 ? await this.claim(free) : [];
       } catch (error) {
         this.options.logger.error({ err: describeError(error) }, 'Deployment poll failed');
@@ -95,7 +105,7 @@ export class DeploymentLane {
           });
         this.running.add(task);
       }
-      if (claimed.length === 0 || this.running.size >= this.options.concurrency) {
+      if (claimed.length === 0 || this.running.size >= this.concurrency) {
         await new Promise<void>((resolve) => {
           const timer = setTimeout(done, this.options.pollIntervalMs);
           function done() {
@@ -138,7 +148,8 @@ export class DeploymentLane {
     }
     if (deployment.status === 'waiting') await prisma.deployment.updateMany({ where: { id: deployment.id, status: 'waiting' }, data: { status: 'queued', notBefore: null } });
     if ((deployment.action === 'deploy' || deployment.action === 'start') && deployment.trigger !== 'reconcile' && deployment.environment.desiredState !== 'running') {
-      const reserved = await prisma.$transaction((tx) => reserveEnvironmentSlot(tx, deployment.environmentId, this.options.maxRunningEnvironments), TX_OPTIONS);
+      const limits = { maxRunningEnvironments: this.options.maxRunningEnvironments, ...(this.options.maxEnvironmentsPerOrganization !== undefined ? { maxEnvironmentsPerOrganization: this.options.maxEnvironmentsPerOrganization } : {}) };
+      const reserved = await prisma.$transaction((tx) => reserveEnvironmentSlot(tx, deployment.environmentId, limits), TX_OPTIONS);
       if (!reserved) {
         await prisma.deployment.updateMany({ where: { id: deployment.id, status: 'queued' }, data: { status: 'failed', failureDetail: 'capacity', finishedAt: new Date() } });
         await finish('done');
@@ -197,7 +208,8 @@ export class DeploymentLane {
  * Worker startup reconcile (REQ-81, A-26): recreate missing networks and edges, rewrite every upstream from the
  * database, start a `reconcile` deployment of the current release where the environment should run but its pod is gone
  * or stopped, remove pods that are neither current nor previous anywhere, and fail deployments left running without a
- * live lease. The database is the source of truth.
+ * live lease. The database is the source of truth. A stopped environment's edge stays stopped (F6), and images no
+ * release needs any more are removed (F5).
  */
 export async function reconcileEnvironments(input: { prisma: PrismaClient; operations: DeploymentOperations; logger: Logger; deployQueue: string }): Promise<{ started: number; removed: number; repaired: number }> {
   const { prisma, operations } = input;
@@ -226,7 +238,24 @@ export async function reconcileEnvironments(input: { prisma: PrismaClient; opera
     const current = env.currentDeploymentId ? `aico-${env.currentDeploymentId}` : null;
     const state = current ? await runner.podState(current) : 'missing';
     const address = current && state === 'running' && env.desiredState === 'running' ? await runner.addressOf(current, env.id) : null;
-    const ensured = await runner.ensureEnvironment({ environmentId: env.id, port: env.port, upstream: address, environment: env.name });
+    if (env.desiredState !== 'running') {
+      // S6-9, F6: a stopped environment serves nothing. A stop that died before reaching Podman is finished here (unless
+      // another holder's lease is live); its edge stays stopped until the next start runs it again on the same port.
+      const leased = env.leaseToken !== null && env.leaseExpiresAt !== null && env.leaseExpiresAt > new Date();
+      if (leased) continue;
+      if (current && state === 'running') await runner.stopPod(current);
+      await runner.switchUpstream({ environmentId: env.id, address: null });
+      await runner.stopEdge(env.id);
+      if (env.status === 'running' || env.status === 'deploying') {
+        await prisma.environment.updateMany({
+          where: { id: env.id, desiredState: 'stopped', status: { in: ['running', 'deploying'] } },
+          data: { status: env.currentReleaseId ? 'stopped' : 'empty', health: 'unknown', consecutiveHealthFailures: 0 },
+        });
+        result.repaired++;
+      }
+      continue;
+    }
+    const ensured = await runner.ensureEnvironment({ environmentId: env.id, port: env.port, hostname: hostnameOf(env), upstream: address, environment: env.name });
     if (ensured.status === 'ok' && (ensured.recreated.edge || ensured.recreated.network)) result.repaired++;
     if (env.desiredState === 'running' && env.currentReleaseId && state !== 'running') {
       const active = await prisma.deployment.count({ where: { environmentId: env.id, status: { in: ['queued', 'running'] } } });
@@ -251,7 +280,8 @@ export async function reconcileEnvironments(input: { prisma: PrismaClient; opera
       result.started++;
     }
   }
-  if (result.started + result.removed + result.repaired > 0) input.logger.warn(result, 'Reconciled environments');
+  const images = await operations.retainAll();
+  if (result.started + result.removed + result.repaired + images > 0) input.logger.warn({ ...result, imagesRemoved: images }, 'Reconciled environments');
   return result;
 }
 
@@ -289,23 +319,27 @@ export class HealthMonitor {
 
   async tick(): Promise<void> {
     const { prisma, operations } = this.options;
-    const envs = await prisma.environment.findMany({ where: { desiredState: 'running', status: 'running', port: { not: null } }, select: { id: true, name: true, port: true, health: true, consecutiveHealthFailures: true } });
+    const envs = await prisma.environment.findMany({
+      where: { desiredState: 'running', status: 'running', port: { not: null } },
+      select: { id: true, projectId: true, name: true, port: true, health: true, consecutiveHealthFailures: true },
+    });
     const queue = [...envs];
     const worker = async () => {
       for (let env = queue.shift(); env; env = queue.shift()) {
         const port = env.port as number;
+        const hostname = hostnameOf(env);
         const edge = await operations.runner.inspectEdge(env.id).catch(() => ({ exists: true, running: true }));
         if ((!edge.exists || !edge.running) && operations.runner.recreateEdge) {
-          const ok = await operations.runner.recreateEdge(env.id, port, env.name).catch(() => false);
+          const ok = await operations.runner.recreateEdge(env.id, port, hostname, env.name).catch(() => false);
           this.options.logger.warn({ environmentId: env.id, recreated: ok }, 'The environment edge was not running');
         }
-        const probe = await operations.runner.probeEdge({ port, mode: 'health', timeoutMs: 2_000 }).catch(() => ({ ok: false }));
+        const probe = await operations.runner.probeEdge({ port, hostname, mode: 'health', timeoutMs: 2_000 }).catch(() => ({ ok: false }));
         const failures = probe.ok ? 0 : env.consecutiveHealthFailures + 1;
         const health = probe.ok ? 'healthy' : failures >= 3 ? 'unhealthy' : env.health === 'unknown' ? 'unknown' : env.health;
         await prisma.environment.updateMany({ where: { id: env.id, status: 'running' }, data: { healthCheckedAt: new Date(), consecutiveHealthFailures: failures, ...(health !== env.health ? { health } : {}) } });
       }
     };
     await Promise.all(Array.from({ length: Math.min(this.options.concurrency ?? 8, Math.max(1, envs.length)) }, worker));
-    if (this.options.store) await writePendingFinalReports(prisma, this.options.store).catch(() => 0);
+    if (this.options.store) await writePendingFinalReports(prisma, this.options.store, { logger: this.options.logger }).catch(() => 0);
   }
 }

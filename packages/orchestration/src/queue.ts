@@ -104,7 +104,17 @@ const MAX_CANDIDATES_PER_PROJECT = 8;
  */
 export async function claimJobs(
   prisma: PrismaClient,
-  input: { queue: string; workerId: string; limit: number; leaseMs: number },
+  input: {
+    queue: string;
+    workerId: string;
+    limit: number;
+    leaseMs: number;
+    /**
+     * S6-3: the run cap of an organization whose `maxConcurrentRuns` is null (the worker passes
+     * ceil(WORKER_CONCURRENCY / 2)), so one organization never holds every run slot of a shared host. Absent: no cap.
+     */
+    defaultOrganizationCap?: number;
+  },
 ): Promise<ClaimedJob[]> {
   if (input.limit <= 0) return [];
   const rows = await prisma.$transaction(async (tx) => {
@@ -129,7 +139,7 @@ export async function claimJobs(
     const ids = chooseFairJobs({
       candidates,
       leased: leased.map((row) => ({ projectId: row.projectId, organizationId: row.organizationId, count: Number(row.count) })),
-      caps: new Map(orgs.map((org) => [org.id, { perProject: org.maxConcurrentRunsPerProject, perOrganization: org.maxConcurrentRuns }])),
+      caps: new Map(orgs.map((org) => [org.id, { perProject: org.maxConcurrentRunsPerProject, perOrganization: org.maxConcurrentRuns ?? input.defaultOrganizationCap ?? null }])),
       limit: input.limit,
     });
     if (ids.length === 0) return [];
@@ -178,16 +188,20 @@ export async function claimDeployJobs(
   input: { queue: string; workerId: string; limit: number; leaseMs: number },
 ): Promise<ClaimedDeployJob[]> {
   if (input.limit <= 0) return [];
+  // F4: rollback and stop first (they reduce exposure), then by age. A malformed payload sorts with the deploys (and is
+  // dead-lettered below).
   const rows = await prisma.$queryRaw<ClaimRow[]>`
     UPDATE "Job" AS j
     SET status = 'leased', "leaseToken" = gen_random_uuid(), "leasedBy" = ${input.workerId},
         "leaseExpiresAt" = now() + ${input.leaseMs} * interval '1 millisecond', attempts = j.attempts + 1, "updatedAt" = now()
     WHERE j.id IN (
-      SELECT id FROM "Job"
-      WHERE queue = ${input.queue} AND status = 'queued' AND kind = 'deploy' AND "runAfter" <= now()
-      ORDER BY "runAfter", id
+      SELECT q.id FROM "Job" q
+      LEFT JOIN "Deployment" d
+        ON d.id = CASE WHEN q.payload->>'deploymentId' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (q.payload->>'deploymentId')::uuid END
+      WHERE q.queue = ${input.queue} AND q.status = 'queued' AND q.kind = 'deploy' AND q."runAfter" <= now()
+      ORDER BY CASE WHEN d.action IN ('rollback', 'stop') THEN 0 ELSE 1 END, q."runAfter", q.id
       LIMIT ${input.limit}
-      FOR UPDATE SKIP LOCKED
+      FOR UPDATE OF q SKIP LOCKED
     )
     RETURNING j.id, j."organizationId", j.queue, j.payload, j.attempts, j."maxAttempts", j."leaseToken"`;
   const claimed: ClaimedDeployJob[] = [];

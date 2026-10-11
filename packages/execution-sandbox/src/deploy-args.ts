@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import {
   ADDRESS_PATTERN,
@@ -14,6 +15,9 @@ import {
   UUID_PATTERN,
 } from './deploy-types.ts';
 import { CONTAINER_UID, DEFAULT_PODMAN_LIMITS, INSTANCE_LABEL, MANAGED_LABEL, RUN_LABEL } from './podman.ts';
+
+/** The configuration hash an edge was started with (S6-6): a different one means the edge is recreated. */
+export const EDGE_CONFIG_LABEL = 'aico.edge-config';
 
 /**
  * Exact argv of every Phase 6 podman call (ADR 0015, REQ-37, REQ-38): argument arrays, never a shell. Every edge, app,
@@ -33,8 +37,47 @@ export const GATEWAY_LIMITS: ContainerLimits = { memory: '96m', cpus: '0.5', pid
 export const EDGE_LIMITS: ContainerLimits = GATEWAY_LIMITS;
 /** Probe and smoke containers get the sandbox test step's limits (REQ-37). */
 export const PROBE_LIMITS: ContainerLimits = { memory: DEFAULT_PODMAN_LIMITS.memory, cpus: DEFAULT_PODMAN_LIMITS.cpus, pidsLimit: DEFAULT_PODMAN_LIMITS.pidsLimit };
-/** The rootless default bridge, which the edge needs to publish its port. */
-export const DEFAULT_NETWORK = 'podman';
+/**
+ * The bridge network edges publish from (S6-7): one per worker installation, never the rootless default `podman`
+ * network the sandbox's install and audit containers use, so no sandbox container can reach an edge directly.
+ */
+export function edgePublishNetworkFor(instanceId: string): string {
+  assertInstance(instanceId);
+  return `aico-edge-publish-${instanceId}`;
+}
+
+/** `podman network create` of the publish network: a plain bridge (it must publish), labelled with this instance. */
+export function publishNetworkCreateArgs(input: { instanceId: string }): string[] {
+  return ['network', 'create', '--label', `${INSTANCE_LABEL}=${input.instanceId}`, '--label', `${ROLE_LABEL}=edge-publish`, edgePublishNetworkFor(input.instanceId)];
+}
+
+/** What the edge reads from `config.json` at start (S6-2): its cookie names and the one Host it serves. */
+export interface EdgeConfig {
+  cookieNames: readonly string[];
+  /** `<slug>.localhost`: the environment's own hostname. */
+  hostname: string;
+  /** The published host port (`http://<hostname>:<port>` is the environment URL). */
+  port: number;
+}
+
+export const EDGE_HOSTNAME_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.localhost$/;
+
+/**
+ * The hash of everything an edge depends on at start (S6-6): its configuration, the network it publishes from, the
+ * published host address, its image and its script. A running edge whose label differs is recreated.
+ */
+export function edgeConfigHash(input: { config: EdgeConfig; publishNetwork: string; hostIp: string; image: string; edgeScriptSha256: string }): string {
+  const canonical = JSON.stringify({
+    cookieNames: [...input.config.cookieNames],
+    hostname: input.config.hostname,
+    port: input.config.port,
+    publishNetwork: input.publishNetwork,
+    hostIp: input.hostIp,
+    image: input.image,
+    edgeScriptSha256: input.edgeScriptSha256,
+  });
+  return createHash('sha256').update(canonical).digest('hex');
+}
 export const EDGE_CONTAINER_PORT = 8080;
 export const APP_PORT = 3000;
 
@@ -144,7 +187,7 @@ export function networkCreateArgs(input: { environmentId: string; instanceId: st
 }
 
 /**
- * The edge: platform code on the pinned base image, on the environment network and the default network (to publish),
+ * The edge: platform code on the pinned base image, on the environment network and this instance's publish network,
  * publishing 127.0.0.1:<port> only, with its script and its run directory (config and upstream) mounted read-only.
  */
 export function edgeRunArgs(input: {
@@ -155,25 +198,32 @@ export function edgeRunArgs(input: {
   edgeScript: string;
   runDir: string;
   instanceId: string;
+  /** edgeConfigHash of what it starts with (S6-6). */
+  configHash: string;
 }): string[] {
   assertPath(input.edgeScript, 'edge script');
   assertPath(input.runDir, 'environment directory');
   assertInstance(input.instanceId);
   if (!Number.isInteger(input.port) || input.port < 1024 || input.port > 32767) throw new DeployError('Invalid port.', false);
+  if (!/^[0-9a-f]{64}$/.test(input.configHash)) throw new DeployError('Invalid edge configuration hash.', false);
   return [
     'run',
     '-d',
     '--name',
     edgeNameFor(input.environmentId),
     ...labels({ environmentId: input.environmentId, instanceId: input.instanceId, role: 'edge' }),
+    '--label',
+    `${EDGE_CONFIG_LABEL}=${input.configHash}`,
     '--network',
     networkNameFor(input.environmentId),
     '--network',
-    DEFAULT_NETWORK,
+    edgePublishNetworkFor(input.instanceId),
     '-p',
     `127.0.0.1:${input.port}:${EDGE_CONTAINER_PORT}`,
     // keep-id: its read-only mounts (script, run directory) are the worker user's files; the edge writes nothing.
     ...hardeningArgs(EDGE_LIMITS, { keepId: true }),
+    // F3: a minimal init is PID 1 and forwards signals, so node stops at once instead of after the stop timeout.
+    '--init',
     '--restart=on-failure:3',
     '--pull=never',
     '-v',
@@ -225,6 +275,8 @@ export function podContainerArgs(input: {
     `${pod}-${app ? 'app' : 'gw'}`,
     ...labels({ environmentId: input.environmentId, deploymentId: input.deploymentId, releaseId: input.releaseId, instanceId: input.instanceId, role: input.role }),
     ...hardeningArgs(app ? APP_LIMITS : GATEWAY_LIMITS),
+    // F3: node is not PID 1 (which ignores SIGTERM without a handler): `pod stop` takes milliseconds, not its timeout.
+    '--init',
     '--restart=on-failure:3',
     '--pull=never',
     ...appEnv({ port: app ? APP_PORT : EDGE_CONTAINER_PORT, environment: input.environment, release: input.releaseTag }),
@@ -313,7 +365,9 @@ export function probeRunArgs(input: {
 
 /**
  * The smoke tests (REQ-50): `npm run smoke` in the release workspace mounted read-only, with only `.aico/` writable (a
- * scratch directory mounted over it), on the environment network only, against the new deployment's gateway.
+ * scratch directory mounted over it), on the environment network only, against the new deployment's gateway. The build
+ * sandbox's limits apply (S6-1): memory, CPUs, processes, its /tmp size and its largest file (RLIMIT_FSIZE); the driver
+ * also watches the size of the results directory.
  */
 export function smokeRunArgs(input: {
   containerName: string;
@@ -326,11 +380,15 @@ export function smokeRunArgs(input: {
   image: string;
   instanceId: string;
   runId: string;
+  /** RLIMIT_FSIZE (WORKER_SANDBOX_MAX_FILE_BYTES; default the sandbox's 512 MiB). */
+  maxFileBytes?: number;
 }): string[] {
   assertPath(input.workspaceDir, 'workspace');
   assertPath(input.resultsDir, 'results directory');
   assertInstance(input.instanceId);
   if (!ADDRESS_PATTERN.test(input.address)) throw new DeployError('Invalid gateway address.', false);
+  const maxFileBytes = input.maxFileBytes ?? DEFAULT_PODMAN_LIMITS.maxFileBytes;
+  if (!Number.isInteger(maxFileBytes) || maxFileBytes < 1) throw new DeployError('Invalid file size limit.', false);
   return [
     'run',
     '--rm',
@@ -339,7 +397,9 @@ export function smokeRunArgs(input: {
     ...scopedLabels({ environmentId: input.environmentId, deploymentId: input.deploymentId, instanceId: input.instanceId, runId: input.runId, role: 'smoke' }),
     '--network',
     networkNameFor(input.environmentId),
-    ...hardeningArgs(PROBE_LIMITS, { keepId: true }),
+    ...hardeningArgs(PROBE_LIMITS, { keepId: true, tmpfsSize: DEFAULT_PODMAN_LIMITS.tmpfsSize }),
+    '--ulimit',
+    `fsize=${maxFileBytes}:${maxFileBytes}`,
     '--timeout',
     String(input.timeoutSeconds),
     '--pull=never',

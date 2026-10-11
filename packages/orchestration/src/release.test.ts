@@ -9,13 +9,25 @@ import { TEST_DATABASE_URL } from '@aico/database/testing';
 import { deployScriptsDir, FakeDeploymentRunner, type FakeDeploymentOptions, FakeSandboxRunner, type FakeSandboxResponder } from '@aico/execution-sandbox';
 import { LocalGitProvider } from '@aico/git-provider';
 import { createLogger } from '@aico/observability';
-import { DEFAULT_QUALITY_POLICY, DEFAULT_RELEASE_POLICY, type EngineeringLeadTechnicalPlanOutput, productionReleasePayloadSchema, type ReleasePolicy, type TechnicalPlanPayload } from '@aico/shared';
+import type { ArtifactStore } from '@aico/artifact-store';
+import {
+  DEFAULT_QUALITY_POLICY,
+  DEFAULT_RELEASE_POLICY,
+  type EngineeringLeadTechnicalPlanOutput,
+  environmentHostname,
+  environmentUrl,
+  productionReleasePayloadSchema,
+  type ReleasePolicy,
+  type TechnicalPlanPayload,
+} from '@aico/shared';
 import { createAgent, createCompany, createProject, testArtifactStore, uniqueQueue } from '../test/fixtures.ts';
 import { cancelDeployment, cancelProject, createReleaseTask, decideApproval, onReleasePolicyChanged, requestDeployment, retryTask } from './control.ts';
 import { makeWaitingProductionJobsDue } from './delivery-rules.ts';
-import { DeploymentLane, HealthMonitor, reconcileEnvironments } from './deployments/lane.ts';
+import { DEFAULT_DEPLOY_CONCURRENCY, DeploymentLane, HealthMonitor, reconcileEnvironments } from './deployments/lane.ts';
 import { DeploymentOperations, type DeploymentRuntimeOptions, SimulatedCrash } from './deployments/operations.ts';
 import { Orchestrator } from './orchestrator.ts';
+import { claimDeployJobs } from './queue.ts';
+import { writePendingFinalReports } from './release/report.ts';
 
 /**
  * Phase 6 release pipeline on fake infrastructure (TS-3, TS-5, TS-6, TS-9, TS-13–TS-19, TS-22): the fake transport, the
@@ -235,6 +247,8 @@ describe('production approval (REQ-65–REQ-68, AC-33, AC-34)', () => {
     const approval = await prisma.approval.findFirstOrThrow({ where: { projectId: s.project.id, kind: 'production_release', status: 'pending' } });
     const payload = productionReleasePayloadSchema.parse(approval.payload);
     expect(payload).toMatchObject({ askedBecause: 'always', trigger: 'release_pipeline', releaseId: release!.id, verdict: 'passed', openBlockingReleaseDefectIds: [], reportVersion: 1 });
+    // S6-2: the staging link is the environment's own hostname on its port.
+    expect(payload.stagingUrl).toBe(environmentUrl(s.project.id, 'staging', (await s.env('staging'))!.port!));
     expect(approval.subjectType).toBe('task');
     expect((await prisma.releaseReport.findMany({ where: { releaseId: release!.id } })).map((r) => [r.version, r.stage])).toEqual([[1, 'verification']]);
     const run = await prisma.agentRun.findFirstOrThrow({ where: { taskId: releaseTask.id, parentRunId: null }, orderBy: { createdAt: 'desc' } });
@@ -319,6 +333,23 @@ describe('production approval (REQ-65–REQ-68, AC-33, AC-34)', () => {
     await prisma.organization.update({ where: { id: s.organizationId }, data: { releasePolicy: { ...DEFAULT_RELEASE_POLICY, separationOfDuties: false } } });
     expect((await decide(s, approval.id, adminA.id, 'ADMIN', 'approve')).changed).toBe(true);
   });
+
+  it('requires the stricter of the approval snapshot and the live policy approver role (S6-8)', async () => {
+    const s = await setup({ policy: { productionApproval: 'always', approverRole: 'ADMIN' } });
+    const admin = await member(s.organizationId, 'ADMIN');
+    await s.orch.drain();
+    const approval = await prisma.approval.findFirstOrThrow({ where: { projectId: s.project.id, kind: 'production_release', status: 'pending' } });
+    expect(productionReleasePayloadSchema.parse(approval.payload).policy.approverRole).toBe('ADMIN');
+    // The owner raised the role after the approval was asked: the live policy wins for approve and reject.
+    await prisma.organization.update({ where: { id: s.organizationId }, data: { releasePolicy: { ...DEFAULT_RELEASE_POLICY, productionApproval: 'always', approverRole: 'OWNER' } } });
+    await expect(decide(s, approval.id, admin.id, 'ADMIN', 'approve')).rejects.toMatchObject({ code: 'APPROVER_ROLE_REQUIRED', details: { approverRole: 'OWNER' } });
+    await expect(decide(s, approval.id, admin.id, 'ADMIN', 'reject', 'No.')).rejects.toMatchObject({ code: 'APPROVER_ROLE_REQUIRED' });
+    // Lowered again, but the snapshot said OWNER: still the stricter one.
+    await prisma.organization.update({ where: { id: s.organizationId }, data: { releasePolicy: { ...DEFAULT_RELEASE_POLICY, productionApproval: 'always', approverRole: 'ADMIN' } } });
+    await prisma.approval.update({ where: { id: approval.id }, data: { payload: { ...(approval.payload as object), policy: { productionApproval: 'always', approverRole: 'OWNER', separationOfDuties: false } } } });
+    await expect(decide(s, approval.id, admin.id, 'ADMIN', 'approve')).rejects.toMatchObject({ code: 'APPROVER_ROLE_REQUIRED', details: { approverRole: 'OWNER' } });
+    expect((await decide(s, approval.id, s.userId, 'OWNER', 'approve')).changed).toBe(true);
+  });
 });
 
 describe('verdict and fix rounds (REQ-59–REQ-64, AC-30, AC-31)', () => {
@@ -329,7 +360,10 @@ describe('verdict and fix rounds (REQ-59–REQ-64, AC-30, AC-31)', () => {
     const fix = await s.byKey('release-fix-1-backend');
     const releaseTask = await s.byKey('release');
     expect(fix).toMatchObject({ kind: 'work', parentTaskId: releaseTask.id, createdByAgentId: null, outputSchemaId: 'engineer.code_change', assigneeRole: 'BACKEND' });
-    expect(fix.acceptanceCriteria[0]).toMatch(/Smoke test failed/);
+    // S6-4: generic criteria naming the defect; its title (probe and test output) stays in the inert inputs JSON only.
+    const fixDefect = await prisma.defect.findFirstOrThrow({ where: { source: 'smoke', task: { projectId: s.project.id } } });
+    expect(fix.acceptanceCriteria).toEqual([`Resolve release defect ${fixDefect.id} listed in inputs.releaseDefects`]);
+    expect(fix.acceptanceCriteria.join('\n')).not.toContain(fixDefect.title);
     expect(releaseTask.status).toBe('pending');
     const [rc1] = await releases(s.project.id);
     expect(rc1).toMatchObject({ status: 'verifying', phase: 'fixing', fixRound: 1 });
@@ -374,18 +408,32 @@ describe('verdict and fix rounds (REQ-59–REQ-64, AC-30, AC-31)', () => {
     ]);
   });
 
-  it('fixes a security release finding in one round and reports it fixed on rc.2', async () => {
+  it('fixes a security release finding in one round, reports it fixed on rc.2, and asks a person before production (S6-11)', async () => {
     const s = await setup({ scenario: 'release_fixed_round1' });
     await s.orch.drain();
-    const all = await releases(s.project.id);
+    let all = await releases(s.project.id);
     expect(all.map((r) => [r.tag, r.status])).toEqual([
       ['v0.1.0-rc.1', 'superseded'],
-      ['v0.1.0-rc.2', 'released'],
+      ['v0.1.0-rc.2', 'verified'],
     ]);
     expect(await prisma.task.count({ where: { projectId: s.project.id, delegationKey: 'release-fix-1-security' } })).toBe(1);
     const defect = await prisma.defect.findFirstOrThrow({ where: { releaseId: all[0]!.id, source: 'release_security_review' } });
     expect(defect.status).toBe('fixed');
+    expect(['high', 'critical']).toContain(defect.severity);
     expect(defect.releaseReviewId).not.toBeNull();
+    // A model reported the high finding fixed: under risk_accepted (the default) production waits for a person.
+    expect(DEFAULT_RELEASE_POLICY.productionApproval).toBe('risk_accepted');
+    const approval = await prisma.approval.findFirstOrThrow({ where: { projectId: s.project.id, kind: 'production_release', status: 'pending' } });
+    const payload = productionReleasePayloadSchema.parse(approval.payload);
+    expect(payload).toMatchObject({ askedBecause: 'accepted_risk', releaseId: all[1]!.id, openBlockingReleaseDefectIds: [] });
+    expect(payload.defectsInScope).toEqual([expect.objectContaining({ defectId: defect.id, status: 'fixed', release: true })]);
+    await decide(s, approval.id, s.userId, 'OWNER', 'approve');
+    await s.orch.drain();
+    all = await releases(s.project.id);
+    expect(all.map((r) => [r.tag, r.status])).toEqual([
+      ['v0.1.0-rc.1', 'superseded'],
+      ['v0.1.0-rc.2', 'released'],
+    ]);
   });
 
   it('synthesizes a missing-verification defect for a must id left not_verified and gives it to QA', async () => {
@@ -532,6 +580,32 @@ describe('release failures and waits (REQ-27, REQ-33, REQ-43, REQ-69, A-5, A-11)
     expect(s.runner.images.has(rc1!.imageId!)).toBe(false);
     expect(s.runner.images.has(rc2!.imageId!)).toBe(true);
   });
+
+  it('removes the image of a candidate that failed verification beyond the retention (F5, AC-42)', async () => {
+    const s = await setup({ deploy: { mode: 'smoke_fail' }, policy: { maxFixRounds: 0 }, runtime: { imageRetention: 0 } });
+    await s.orch.drain();
+    const [rc1] = await releases(s.project.id);
+    expect(rc1).toMatchObject({ status: 'verification_failed' });
+    // No deploy succeeded, so nothing else would have pruned it; staging never switched to it.
+    expect((await s.env('staging'))?.currentReleaseId ?? null).toBeNull();
+    expect(rc1!.imageRemovedAt).not.toBeNull();
+    expect(s.runner.images.has(rc1!.imageId!)).toBe(false);
+  });
+
+  it('prunes images of releases that ended elsewhere at worker start (F5)', async () => {
+    const s = await setup({ policy: { productionApproval: 'always' }, runtime: { imageRetention: 0 } });
+    await s.orch.drain();
+    const approval = await prisma.approval.findFirstOrThrow({ where: { projectId: s.project.id, kind: 'production_release', status: 'pending' } });
+    // Rejected in the API (which never runs Podman); staging stops serving it.
+    await decide(s, approval.id, s.userId, 'OWNER', 'reject', 'Not this one.');
+    const staging = (await s.env('staging'))!;
+    await prisma.environment.update({ where: { id: staging.id }, data: { currentReleaseId: null, currentDeploymentId: null, desiredState: 'stopped', status: 'empty' } });
+    const [rc1] = await releases(s.project.id);
+    expect(s.runner.images.has(rc1!.imageId!)).toBe(true);
+    await reconcileEnvironments({ prisma, operations: s.operations, logger, deployQueue: s.deployQueue });
+    expect((await releases(s.project.id))[0]!.imageRemovedAt).not.toBeNull();
+    expect(s.runner.images.has(rc1!.imageId!)).toBe(false);
+  });
 });
 
 describe('createReleaseTask (REQ-18)', () => {
@@ -554,15 +628,21 @@ describe('createReleaseTask (REQ-18)', () => {
 });
 
 describe('manual deployments and the lane (REQ-72–REQ-81, REQ-125, A-41)', () => {
-  const crash = { afterSwitchCommit: false };
-  async function released() {
+  const crash = { afterSwitchCommit: false, beforeStopPod: false };
+  async function released(deploy?: FakeDeploymentOptions) {
     const s = await setup({
+      ...(deploy ? { deploy } : {}),
       runtime: {
         leaseMs: 300,
         hooks: {
           afterSwitchCommit: async () => {
             if (!crash.afterSwitchCommit) return;
             crash.afterSwitchCommit = false;
+            throw new SimulatedCrash();
+          },
+          beforeStopPod: async () => {
+            if (!crash.beforeStopPod) return;
+            crash.beforeStopPod = false;
             throw new SimulatedCrash();
           },
         },
@@ -572,7 +652,11 @@ describe('manual deployments and the lane (REQ-72–REQ-81, REQ-125, A-41)', () 
     const [release] = await releases(s.project.id);
     expect(release?.status).toBe('released');
     const admin = await member(s.organizationId, 'ADMIN');
-    const request = (target: { environmentId: string } | { projectId: string; name: 'staging' | 'production' }, action: 'deploy' | 'rollback' | 'stop' | 'start', extra: { releaseId?: string; reason?: string; role?: 'OWNER' | 'ADMIN'; max?: number } = {}) =>
+    const request = (
+      target: { environmentId: string } | { projectId: string; name: 'staging' | 'production' },
+      action: 'deploy' | 'rollback' | 'stop' | 'start',
+      extra: { releaseId?: string; reason?: string; role?: 'OWNER' | 'ADMIN'; max?: number; orgMax?: number } = {},
+    ) =>
       tx((db) =>
         requestDeployment(db, {
           organizationId: s.organizationId,
@@ -584,27 +668,63 @@ describe('manual deployments and the lane (REQ-72–REQ-81, REQ-125, A-41)', () 
           ...(extra.releaseId ? { releaseId: extra.releaseId } : {}),
           ...(extra.reason ? { reason: extra.reason } : {}),
           maxRunningEnvironments: extra.max ?? 1000,
+          ...(extra.orgMax !== undefined ? { maxEnvironmentsPerOrganization: extra.orgMax } : {}),
           deployQueue: s.deployQueue,
         }),
       );
-    return { ...s, release: release!, admin, request };
+    /** Gives production an earlier release to roll back to: another candidate of the same image, its pod long removed. */
+    const withPrevious = async () => {
+      const production = (await s.env('production'))!;
+      const earlier = await prisma.release.create({
+        data: {
+          organizationId: release!.organizationId,
+          projectId: release!.projectId,
+          repositoryId: release!.repositoryId,
+          taskId: release!.taskId,
+          runId: release!.runId,
+          version: '0.0.9',
+          candidate: 1,
+          tag: 'v0.0.9-rc.1',
+          commitSha: release!.commitSha,
+          status: 'verified',
+          imageId: release!.imageId,
+          policy: release!.policy as Prisma.InputJsonValue,
+          changelog: release!.changelog as Prisma.InputJsonValue,
+        },
+        select: { id: true },
+      });
+      const deployed = await prisma.deployment.create({
+        data: { organizationId: s.organizationId, projectId: s.project.id, environmentId: production.id, releaseId: earlier.id, action: 'deploy', trigger: 'manual', requestedById: s.userId, status: 'succeeded', finishedAt: new Date() },
+        select: { id: true },
+      });
+      await prisma.environment.update({ where: { id: production.id }, data: { previousReleaseId: earlier.id, previousDeploymentId: deployed.id } });
+      return { production, earlierId: earlier.id };
+    };
+    return { ...s, release: release!, admin, request, withPrevious };
   }
 
   it('starts and stops staging through the lane, refusing repeats, a busy environment and full capacity', async () => {
     const s = await released();
     const staging = (await s.env('staging'))!;
-    await expect(s.request({ environmentId: staging.id }, 'start', { max: 1 })).rejects.toMatchObject({ code: 'ENVIRONMENT_CAPACITY' });
-    const started = await s.request({ environmentId: staging.id }, 'start');
+    await expect(s.request({ environmentId: staging.id }, 'start', { max: 1 })).rejects.toMatchObject({ code: 'ENVIRONMENT_CAPACITY', details: { reason: 'capacity', limit: 'host', max: 1 } });
+    // S6-3: production holds the organization's only slot; the host has room.
+    await expect(s.request({ environmentId: staging.id }, 'start', { orgMax: 1 })).rejects.toMatchObject({ code: 'ENVIRONMENT_CAPACITY', details: { reason: 'capacity', limit: 'organization', max: 1 } });
+    // F6: the release stopped staging's edge with it; its port stays the environment's.
+    expect(s.runner.environments.get(staging.id)).toMatchObject({ edgeRunning: false, port: staging.port });
+    const started = await s.request({ environmentId: staging.id }, 'start', { orgMax: 2 });
     expect(started).toMatchObject({ status: 'queued', environmentName: 'staging', approvalId: null });
     await expect(s.request({ environmentId: staging.id }, 'stop')).rejects.toMatchObject({ code: 'DEPLOYMENT_IN_PROGRESS', details: { reason: 'in_progress' } });
     expect(await s.lane.drain()).toBe(1);
     expect(await prisma.deployment.findUniqueOrThrow({ where: { id: started.deploymentId } })).toMatchObject({ status: 'succeeded', trigger: 'manual', requestedById: s.admin.id });
-    expect(await s.env('staging')).toMatchObject({ status: 'running', desiredState: 'running', currentReleaseId: s.release.id });
+    expect(await s.env('staging')).toMatchObject({ status: 'running', desiredState: 'running', currentReleaseId: s.release.id, port: staging.port });
+    // The start ran the edge again on the same port, for the environment's own hostname (S6-2).
+    expect(s.runner.environments.get(staging.id)).toMatchObject({ edgeRunning: true, port: staging.port, hostname: environmentHostname(s.project.id, 'staging') });
     await expect(s.request({ environmentId: staging.id }, 'start')).rejects.toMatchObject({ details: { reason: 'already_running' } });
     const stopped = await s.request({ projectId: s.project.id, name: 'staging' }, 'stop');
     await s.lane.drain();
     expect(await prisma.deployment.findUniqueOrThrow({ where: { id: stopped.deploymentId } })).toMatchObject({ status: 'succeeded', releaseId: null });
-    expect(await s.env('staging')).toMatchObject({ status: 'stopped', desiredState: 'stopped' });
+    expect(await s.env('staging')).toMatchObject({ status: 'stopped', desiredState: 'stopped', port: staging.port });
+    expect(s.runner.environments.get(staging.id)?.edgeRunning).toBe(false);
     await expect(s.request({ environmentId: staging.id }, 'stop')).rejects.toMatchObject({ details: { reason: 'already_stopped' } });
   });
 
@@ -675,7 +795,161 @@ describe('manual deployments and the lane (REQ-72–REQ-81, REQ-125, A-41)', () 
     const deploy = await s.request({ projectId: s.project.id, name: 'staging' }, 'deploy', { releaseId: s.release.id });
     await s.lane.drain();
     expect((await prisma.deployment.findUniqueOrThrow({ where: { id: deploy.deploymentId } })).status).toBe('succeeded');
-    expect(await s.env('staging')).toMatchObject({ status: 'running', currentReleaseId: s.release.id });
+    // F11: it passed the health probe and the platform probes, so it is healthy now, not unknown until the monitor's tick.
+    const after = (await s.env('staging'))!;
+    expect(after).toMatchObject({ status: 'running', currentReleaseId: s.release.id, health: 'healthy', consecutiveHealthFailures: 0 });
+    expect(after.healthCheckedAt).not.toBeNull();
+  });
+
+  it('a stop that crashes before touching the pod leaves the environment stopped, never started again by reconcile (S6-9)', async () => {
+    const s = await released();
+    const production = (await s.env('production'))!;
+    const stop = await s.request({ environmentId: production.id }, 'stop');
+    crash.beforeStopPod = true;
+    await expect(s.lane.drain()).rejects.toBeInstanceOf(SimulatedCrash);
+    // The transaction that started the stop committed its desired state and its row; Podman was not touched yet.
+    expect(await s.env('production')).toMatchObject({ desiredState: 'stopped' });
+    expect((await prisma.deployment.findUniqueOrThrow({ where: { id: stop.deploymentId } })).status).toBe('running');
+    expect(s.runner.pods.get(`aico-${production.currentDeploymentId}`)?.running).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    await reconcileEnvironments({ prisma, operations: s.operations, logger, deployQueue: s.deployQueue });
+    expect(await prisma.deployment.findUniqueOrThrow({ where: { id: stop.deploymentId } })).toMatchObject({ status: 'failed', failureDetail: 'interrupted' });
+    expect(await prisma.deployment.count({ where: { environmentId: production.id, trigger: 'reconcile' } })).toBe(0);
+    // Podman is made to match: the pod and the edge are stopped, nothing is served.
+    expect(await s.env('production')).toMatchObject({ desiredState: 'stopped', status: 'stopped' });
+    expect(s.runner.pods.get(`aico-${production.currentDeploymentId}`)?.running).toBe(false);
+    expect(s.runner.environments.get(production.id)).toMatchObject({ edgeRunning: false, upstream: null });
+  });
+
+  it('starts a rollback within one poll while a slow deploy holds a lane slot (F4)', async () => {
+    const gate: { environmentId: string | null; open: () => void; opened: Promise<void> } = { environmentId: null, open: () => undefined, opened: Promise.resolve() };
+    gate.opened = new Promise<void>((resolve) => (gate.open = resolve));
+    const s = await released({
+      respond: (op, request) =>
+        op === 'probe' && gate.environmentId !== null && (request as { environmentId: string }).environmentId === gate.environmentId
+          ? gate.opened.then(() => ({ ok: true, failures: [], log: '[slow probe] passed\n', infrastructure: false }))
+          : undefined,
+    });
+    const staging = (await s.env('staging'))!;
+    const production = (await s.env('production'))!;
+    gate.environmentId = staging.id;
+    const pollIntervalMs = 500;
+    // The default concurrency: a slow operation leaves room for a rollback or a stop.
+    const lane = new DeploymentLane({ prisma, operations: s.operations, logger, queue: s.deployQueue, workerId: 'lane-f4', pollIntervalMs, maxRunningEnvironments: s.maxRunningEnvironments });
+    expect(DEFAULT_DEPLOY_CONCURRENCY).toBe(2);
+    const statusOf = async (id: string) => (await prisma.deployment.findUniqueOrThrow({ where: { id } })).status;
+    const until = async (check: () => Promise<boolean>, ms: number) => {
+      const end = Date.now() + ms;
+      while (Date.now() < end) {
+        if (await check()) return true;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      return false;
+    };
+    const slow = await s.request({ environmentId: staging.id }, 'start');
+    lane.start();
+    try {
+      expect(await until(async () => (await statusOf(slow.deploymentId)) === 'running', 5_000)).toBe(true);
+      await s.withPrevious();
+      const rollback = await s.request({ environmentId: production.id }, 'rollback');
+      const requested = Date.now();
+      expect(await until(async () => (await statusOf(rollback.deploymentId)) !== 'queued', pollIntervalMs * 2)).toBe(true);
+      expect(Date.now() - requested).toBeLessThan(pollIntervalMs * 2);
+      expect(await until(async () => (await statusOf(rollback.deploymentId)) === 'succeeded', 5_000)).toBe(true);
+      expect(await statusOf(slow.deploymentId)).toBe('running');
+    } finally {
+      gate.open();
+      await lane.stop();
+    }
+    expect(await statusOf(slow.deploymentId)).toBe('succeeded');
+  });
+});
+
+describe('the deployments lane claim (F4)', () => {
+  it('claims rollbacks and stops before older deploys, then by age', async () => {
+    const s = await setup();
+    await s.orch.drain();
+    const [release] = await releases(s.project.id);
+    const staging = (await s.env('staging'))!;
+    const production = (await s.env('production'))!;
+    const request = async (environmentId: string, action: 'deploy' | 'rollback' | 'stop', seconds: number) => {
+      const deployment = await prisma.deployment.create({
+        data: { organizationId: s.organizationId, projectId: s.project.id, environmentId, releaseId: action === 'stop' ? null : release!.id, action, trigger: 'manual', requestedById: s.userId, status: 'queued' },
+        select: { id: true },
+      });
+      return prisma.job.create({
+        data: { organizationId: s.organizationId, projectId: s.project.id, queue: s.deployQueue, kind: 'deploy', payload: { deploymentId: deployment.id }, runAfter: new Date(Date.now() - 600_000 + seconds * 1000), idempotencyKey: `deploy:${deployment.id}` },
+        select: { id: true },
+      });
+    };
+    const deploy = await request(staging.id, 'deploy', 1);
+    const rollback = await request(production.id, 'rollback', 2);
+    const stop = await request(staging.id, 'stop', 3);
+    const malformed = await prisma.job.create({
+      data: { organizationId: s.organizationId, projectId: s.project.id, queue: s.deployQueue, kind: 'deploy', payload: { deploymentId: 'not-a-uuid' }, runAfter: new Date(Date.now() - 600_000), idempotencyKey: crypto.randomUUID() },
+      select: { id: true },
+    });
+    const claim = (limit: number) => claimDeployJobs(prisma, { queue: s.deployQueue, workerId: 'lane', limit, leaseMs: 60_000 });
+    expect((await claim(1)).map((j) => j.id)).toEqual([rollback.id]);
+    expect((await claim(1)).map((j) => j.id)).toEqual([stop.id]);
+    // Then by age: the malformed payload (dead-lettered, not returned) and the deploy.
+    expect((await claim(5)).map((j) => j.id)).toEqual([deploy.id]);
+    expect((await prisma.job.findUniqueOrThrow({ where: { id: malformed.id } })).status).toBe('dead');
+  });
+});
+
+describe('pending final release reports (F9)', () => {
+  it('a release whose report keeps failing never holds back the others (21 failing, 20 per tick)', async () => {
+    const s = await setup();
+    await s.orch.drain();
+    // Reports other tests left pending are written (or counted as failed) first: they sort behind untried releases.
+    await writePendingFinalReports(prisma, s.store, { limit: 1000 });
+    const [base] = await releases(s.project.id);
+    const clone = (n: number) =>
+      prisma.release.create({
+        data: {
+          organizationId: base!.organizationId,
+          projectId: base!.projectId,
+          repositoryId: base!.repositoryId,
+          taskId: base!.taskId,
+          runId: base!.runId,
+          version: '9.0.0',
+          candidate: n,
+          tag: `v9.0.0-rc.${n}`,
+          commitSha: base!.commitSha,
+          status: 'build_failed',
+          policy: base!.policy as Prisma.InputJsonValue,
+          changelog: base!.changelog as Prisma.InputJsonValue,
+        },
+        select: { id: true },
+      });
+    const failing: string[] = [];
+    for (let n = 1; n <= 21; n++) failing.push((await clone(n)).id);
+    const good = (await clone(22)).id;
+    const broken = new Proxy(s.store, {
+      get(target, property) {
+        if (property === 'put') {
+          return async (key: string, bytes: Uint8Array) => {
+            const text = Buffer.from(bytes).toString('utf8');
+            if (failing.some((id) => text.includes(id))) throw new Error('store unavailable');
+            return target.put(key, bytes);
+          };
+        }
+        const value = Reflect.get(target, property) as unknown;
+        return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+      },
+    }) as ArtifactStore;
+    const warnings: unknown[] = [];
+    const warnLogger = { ...logger, warn: (payload: unknown) => warnings.push(payload) } as unknown as typeof logger;
+    // First tick: the 20 oldest pending (all failing) fail, each counted and logged at warn.
+    expect(await writePendingFinalReports(prisma, broken, { logger: warnLogger })).toBe(0);
+    expect(warnings).toHaveLength(20);
+    expect(await prisma.release.count({ where: { id: { in: failing }, finalReportAttempts: 1, finalReportFailedAt: { not: null } } })).toBe(20);
+    // Second tick: the untried ones go first; the good release gets its final report.
+    expect(await writePendingFinalReports(prisma, broken, { logger: warnLogger })).toBe(1);
+    expect(await prisma.releaseReport.count({ where: { releaseId: good, stage: 'final' } })).toBe(1);
+    expect((await prisma.release.findUniqueOrThrow({ where: { id: good } })).finalReportAt).not.toBeNull();
+    expect(await prisma.release.count({ where: { id: { in: failing }, finalReportAt: null } })).toBe(21);
   });
 });
 

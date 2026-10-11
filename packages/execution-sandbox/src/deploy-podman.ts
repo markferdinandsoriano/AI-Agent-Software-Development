@@ -1,14 +1,22 @@
 import { execFile, spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+import { constants as fsConstants } from 'node:fs';
 import { mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import {
   buildImageArgs,
+  EDGE_CONFIG_LABEL,
+  type EdgeConfig,
+  edgeConfigHash,
+  EDGE_HOSTNAME_PATTERN,
+  edgePublishNetworkFor,
   edgeRunArgs,
   EDGE_CONTAINER_PORT,
   networkCreateArgs,
+  publishNetworkCreateArgs,
   podContainerArgs,
   podCreateArgs,
   probeRunArgs,
@@ -32,13 +40,14 @@ import {
   type ProbeFailure,
   type ProbeResult,
   ROLE_LABEL,
+  SMOKE_RESULTS_FILE,
   type SmokeRequest,
   type SmokeResult,
   type StartPodRequest,
   UUID_PATTERN,
 } from './deploy-types.ts';
 import { CappedLog, DEFAULT_LOG_CAP_BYTES } from './log.ts';
-import { INSTANCE_LABEL, podmanEnvironment } from './podman.ts';
+import { DEFAULT_MAX_FILE_BYTES, DEFAULT_MAX_WORKSPACE_BYTES, directoryBytes, INSTANCE_LABEL, podmanEnvironment } from './podman.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -57,14 +66,23 @@ export interface PodmanDeploymentOptions {
   environmentOf?: (environmentId: string) => EnvironmentKind;
   podmanPath?: string;
   logCapBytes?: number;
+  /** S6-1: the smoke container's largest file (RLIMIT_FSIZE; WORKER_SANDBOX_MAX_FILE_BYTES, default 512 MiB). */
+  maxFileBytes?: number;
+  /** S6-1: the smoke tests are stopped when their results directory grows past this (WORKER_SANDBOX_MAX_WORKSPACE_BYTES). */
+  maxResultsBytes?: number;
+  /** How often the results directory is measured during the smoke tests (default 5 s). */
+  watchdogIntervalMs?: number;
 }
+
+/** The host address every edge publishes on: loopback only (ADR 0015). */
+const EDGE_HOST_IP = '127.0.0.1';
 
 interface RunOutcome {
   code: number | null;
   stdout: string;
   log: Buffer;
   logTruncated: boolean;
-  stopped: 'timeout' | 'aborted' | null;
+  stopped: 'timeout' | 'aborted' | 'disk' | null;
 }
 
 /** The `podman` deployment driver (ADR 0015). Every call is an argument array; nothing goes through a shell. */
@@ -89,19 +107,37 @@ export class PodmanDeploymentRunner implements DeploymentRunner {
     );
   }
 
-  /** Runs podman to completion with a deadline and an abort signal, keeping a capped combined log and stdout. */
-  private run(args: readonly string[], input: { timeoutMs: number; signal?: AbortSignal; killName?: string }): Promise<RunOutcome> {
+  /**
+   * Runs podman to completion with a deadline and an abort signal, keeping a capped combined log and stdout. With
+   * `watch`, a directory is measured every interval and the container stopped (`disk`) when it grows past its limit.
+   */
+  private run(args: readonly string[], input: { timeoutMs: number; signal?: AbortSignal; killName?: string; watch?: { dir: string; maxBytes: number; intervalMs: number } }): Promise<RunOutcome> {
     return new Promise((resolve) => {
       const log = new CappedLog(this.options.logCapBytes ?? DEFAULT_LOG_CAP_BYTES);
       let stdout = '';
       let stopped: RunOutcome['stopped'] = null;
       const child = spawn(this.podman, [...args], { shell: false, stdio: ['ignore', 'pipe', 'pipe'], env: podmanEnvironment() });
-      const stop = (reason: 'timeout' | 'aborted') => {
+      const stop = (reason: 'timeout' | 'aborted' | 'disk') => {
         if (stopped) return;
         stopped = reason;
         if (input.killName) void this.exec(['rm', '-f', '--ignore', input.killName]).catch(() => undefined);
         child.kill('SIGKILL');
       };
+      let measuring = false;
+      const watchdog = input.watch
+        ? setInterval(() => {
+            const watch = input.watch as NonNullable<typeof input.watch>;
+            if (measuring || stopped) return;
+            measuring = true;
+            void directoryBytes(watch.dir)
+              .then((bytes) => {
+                if (bytes !== null && bytes > watch.maxBytes) stop('disk');
+              })
+              .finally(() => {
+                measuring = false;
+              });
+          }, input.watch.intervalMs)
+        : null;
       const timer = setTimeout(() => stop('timeout'), input.timeoutMs);
       const onAbort = () => stop('aborted');
       input.signal?.addEventListener('abort', onAbort, { once: true });
@@ -113,6 +149,7 @@ export class PodmanDeploymentRunner implements DeploymentRunner {
       child.stderr.on('data', (chunk: Buffer) => log.write(chunk));
       const finish = (code: number | null) => {
         clearTimeout(timer);
+        if (watchdog) clearInterval(watchdog);
         input.signal?.removeEventListener('abort', onAbort);
         resolve({ code, stdout, log: log.toBuffer(), logTruncated: log.truncated, stopped });
       };
@@ -182,36 +219,70 @@ export class PodmanDeploymentRunner implements DeploymentRunner {
     await this.atomicWrite(path.join(dir, 'upstream'), request.address ? `${request.address}\n` : '');
   }
 
-  async inspectEdge(environmentId: string): Promise<{ exists: boolean; running: boolean; port: number | null }> {
+  async inspectEdge(environmentId: string): Promise<{ exists: boolean; running: boolean; port: number | null; hostIp: string | null; configHash: string | null }> {
     try {
-      const { stdout } = await this.exec(['container', 'inspect', '--format', '{{.State.Running}}|{{json .HostConfig.PortBindings}}', edgeNameFor(environmentId)]);
-      const [running, bindings] = stdout.trim().split('|');
-      const parsed = JSON.parse(bindings ?? '{}') as Record<string, { HostIp?: string; HostPort?: string }[] | null>;
-      const port = Number(parsed[`${EDGE_CONTAINER_PORT}/tcp`]?.[0]?.HostPort ?? NaN);
-      return { exists: true, running: running === 'true', port: Number.isFinite(port) ? port : null };
+      const { stdout } = await this.exec(['container', 'inspect', '--format', `{{.State.Running}}|{{index .Config.Labels "${EDGE_CONFIG_LABEL}"}}|{{json .HostConfig.PortBindings}}`, edgeNameFor(environmentId)]);
+      const [running, hash, ...rest] = stdout.trim().split('|');
+      const parsed = JSON.parse(rest.join('|') || '{}') as Record<string, { HostIp?: string; HostPort?: string }[] | null>;
+      const binding = parsed[`${EDGE_CONTAINER_PORT}/tcp`]?.[0];
+      const port = Number(binding?.HostPort ?? NaN);
+      return { exists: true, running: running === 'true', port: Number.isFinite(port) ? port : null, hostIp: binding?.HostIp ?? null, configHash: hash && /^[0-9a-f]{64}$/.test(hash) ? hash : null };
     } catch {
-      return { exists: false, running: false, port: null };
+      return { exists: false, running: false, port: null, hostIp: null, configHash: null };
     }
   }
 
-  async ensureEnvironment(request: { environmentId: string; port: number; upstream: string | null; environment?: EnvironmentKind }): Promise<EnsureEnvironmentResult> {
+  private edgeScriptHash: string | null = null;
+  private publishNetworkReady = false;
+
+  /** The edge's configuration (written to config.json) and the hash of everything it depends on at start (S6-6). */
+  private async edgeConfig(port: number, hostname: string): Promise<{ config: EdgeConfig; hash: string }> {
+    if (!EDGE_HOSTNAME_PATTERN.test(hostname)) throw new DeployError('Invalid environment hostname.', false);
+    if (!Number.isInteger(port) || port < 1024 || port > 32767) throw new DeployError('Invalid port.', false);
+    this.edgeScriptHash ??= createHash('sha256').update(await readFile(path.join(this.options.scriptsDir, 'edge.mjs'))).digest('hex');
+    const config: EdgeConfig = { cookieNames: [...this.options.cookieNames], hostname, port };
+    const hash = edgeConfigHash({ config, publishNetwork: edgePublishNetworkFor(this.options.instanceId), hostIp: EDGE_HOST_IP, image: this.options.image, edgeScriptSha256: this.edgeScriptHash });
+    return { config, hash };
+  }
+
+  private async writeEdgeConfig(environmentId: string, config: EdgeConfig): Promise<void> {
+    const dir = this.envDir(environmentId);
+    await mkdir(dir, { recursive: true, mode: 0o755 });
+    await this.atomicWrite(path.join(dir, 'config.json'), `${JSON.stringify(config)}\n`);
+  }
+
+  /** This instance's publish network (S6-7), created once. */
+  private async ensurePublishNetwork(): Promise<void> {
+    if (this.publishNetworkReady) return;
+    const name = edgePublishNetworkFor(this.options.instanceId);
+    if (!(await this.ok(['network', 'exists', name]))) {
+      await this.exec(publishNetworkCreateArgs({ instanceId: this.options.instanceId })).catch(async (error: unknown) => {
+        // Another operation may have created it meanwhile.
+        if (!(await this.ok(['network', 'exists', name]))) throw error;
+      });
+    }
+    this.publishNetworkReady = true;
+  }
+
+  async ensureEnvironment(request: { environmentId: string; port: number; hostname: string; upstream: string | null; environment?: EnvironmentKind }): Promise<EnsureEnvironmentResult> {
     const recreated = { network: false, edge: false };
     try {
-      const dir = this.envDir(request.environmentId);
-      await mkdir(dir, { recursive: true, mode: 0o755 });
-      await this.atomicWrite(path.join(dir, 'config.json'), `${JSON.stringify({ cookieNames: this.options.cookieNames })}\n`);
+      const { config, hash } = await this.edgeConfig(request.port, request.hostname);
+      await this.writeEdgeConfig(request.environmentId, config);
       await this.switchUpstream({ environmentId: request.environmentId, address: request.upstream });
       if (!(await this.ok(['network', 'exists', networkNameFor(request.environmentId)]))) {
         await this.exec(networkCreateArgs({ environmentId: request.environmentId, instanceId: this.options.instanceId }));
         recreated.network = true;
       }
+      await this.ensurePublishNetwork();
       const edge = await this.inspectEdge(request.environmentId);
-      if (edge.exists && edge.port === request.port) {
+      if (edge.exists && edge.port === request.port && edge.hostIp === EDGE_HOST_IP && edge.configHash === hash) {
         if (!edge.running) await this.exec(['start', edgeNameFor(request.environmentId)]);
         return { status: 'ok', recreated };
       }
+      // Missing, or started with another configuration (S6-6): recreated on the environment's port.
       if (edge.exists) await this.exec(['rm', '-f', '--ignore', edgeNameFor(request.environmentId)]);
-      const started = await this.startEdge(request.environmentId, request.port, request.environment);
+      const started = await this.startEdge(request.environmentId, request.port, hash, request.environment);
       if (started !== 'ok') return started === 'port_in_use' ? { status: 'port_in_use' } : { status: 'error', message: 'The environment edge could not start.' };
       recreated.edge = true;
       return { status: 'ok', recreated };
@@ -220,7 +291,7 @@ export class PodmanDeploymentRunner implements DeploymentRunner {
     }
   }
 
-  private async startEdge(environmentId: string, port: number, environment?: EnvironmentKind): Promise<'ok' | 'port_in_use' | 'error'> {
+  private async startEdge(environmentId: string, port: number, configHash: string, environment?: EnvironmentKind): Promise<'ok' | 'port_in_use' | 'error'> {
     const args = edgeRunArgs({
       environmentId,
       environment: environment ?? this.options.environmentOf?.(environmentId) ?? 'staging',
@@ -229,6 +300,7 @@ export class PodmanDeploymentRunner implements DeploymentRunner {
       edgeScript: path.join(this.options.scriptsDir, 'edge.mjs'),
       runDir: this.envDir(environmentId),
       instanceId: this.options.instanceId,
+      configHash,
     });
     try {
       await this.exec(args);
@@ -236,13 +308,26 @@ export class PodmanDeploymentRunner implements DeploymentRunner {
     } catch (error) {
       const text = `${(error as { stderr?: string }).stderr ?? ''} ${error instanceof Error ? error.message : ''}`;
       await this.exec(['rm', '-f', '--ignore', edgeNameFor(environmentId)]).catch(() => undefined);
+      // The publish network may have been removed meanwhile: checked again on the next attempt.
+      this.publishNetworkReady = false;
       return /address already in use|EADDRINUSE|bind/i.test(text) ? 'port_in_use' : 'error';
     }
   }
 
-  async recreateEdge(environmentId: string, port: number, environment?: EnvironmentKind): Promise<boolean> {
-    await this.exec(['rm', '-f', '--ignore', edgeNameFor(environmentId)]).catch(() => undefined);
-    return (await this.startEdge(environmentId, port, environment)) === 'ok';
+  async recreateEdge(environmentId: string, port: number, hostname: string, environment?: EnvironmentKind): Promise<boolean> {
+    try {
+      const { config, hash } = await this.edgeConfig(port, hostname);
+      await this.writeEdgeConfig(environmentId, config);
+      await this.ensurePublishNetwork();
+      await this.exec(['rm', '-f', '--ignore', edgeNameFor(environmentId)]).catch(() => undefined);
+      return (await this.startEdge(environmentId, port, hash, environment)) === 'ok';
+    } catch {
+      return false;
+    }
+  }
+
+  async stopEdge(environmentId: string): Promise<void> {
+    await this.exec(['stop', '-t', '2', '--ignore', edgeNameFor(environmentId)]).catch(() => undefined);
   }
 
   // ---- Pods ----
@@ -328,8 +413,8 @@ export class PodmanDeploymentRunner implements DeploymentRunner {
     return { ok: outcome.code === 0 && failures.length === 0, failures, log: outcome.log.toString('utf8').slice(-8192), infrastructure: infrastructure && outcome.stopped !== 'aborted' };
   }
 
-  probeEdge(request: { port: number; mode: 'health' | 'platform'; timeoutMs: number }): Promise<ProbeResult> {
-    return probeFromHost(`http://127.0.0.1:${request.port}`, request.mode, request.timeoutMs);
+  probeEdge(request: { port: number; hostname: string; mode: 'health' | 'platform'; timeoutMs: number }): Promise<ProbeResult> {
+    return probeFromHost({ port: request.port, hostname: request.hostname }, request.mode, request.timeoutMs);
   }
 
   async runSmoke(request: SmokeRequest): Promise<SmokeResult> {
@@ -346,15 +431,32 @@ export class PodmanDeploymentRunner implements DeploymentRunner {
       image: this.options.image,
       instanceId: this.options.instanceId,
       runId: request.runId,
+      maxFileBytes: this.options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES,
     });
-    const outcome = await this.run(args, { timeoutMs: request.timeoutMs, signal: request.signal, killName: containerName });
+    const maxResultsBytes = this.options.maxResultsBytes ?? DEFAULT_MAX_WORKSPACE_BYTES;
+    const outcome = await this.run(args, {
+      timeoutMs: request.timeoutMs,
+      signal: request.signal,
+      killName: containerName,
+      watch: { dir: request.resultsDir, maxBytes: maxResultsBytes, intervalMs: this.options.watchdogIntervalMs ?? 5_000 },
+    });
+    // S6-5: the container is gone before anyone reads what it wrote (a killed `--rm` container may linger).
+    await this.exec(['rm', '-f', '--ignore', containerName]).catch(() => undefined);
     const base = { durationMs: Date.now() - started, log: outcome.log, logTruncated: outcome.logTruncated };
     if (outcome.stopped === 'aborted') return { ...base, status: 'error', exitCode: null, summary: 'The smoke tests were stopped.', aborted: true };
+    // S6-1: limits the release hit are the release's failure (a smoke defect), not the infrastructure's.
+    if (outcome.stopped === 'disk') {
+      return { ...base, status: 'failed', exitCode: null, summary: `disk_limit: the smoke tests wrote more than ${maxResultsBytes} bytes under .aico/ and were stopped.`, aborted: false };
+    }
     if (outcome.stopped === 'timeout') return { ...base, status: 'timed_out', exitCode: null, summary: `npm run smoke ran longer than ${Math.round(request.timeoutMs / 1000)} s and was stopped.`, aborted: false };
     if (outcome.code === null || outcome.code === 125 || outcome.code === 126) {
       return { ...base, status: 'error', exitCode: outcome.code, summary: `The smoke container could not run (podman exit ${outcome.code ?? 'signal'}).`, aborted: false };
     }
     if (outcome.code === 0) return { ...base, status: 'passed', exitCode: 0, summary: 'npm run smoke passed.', aborted: false };
+    if (/SIGXFSZ|File size limit exceeded|EFBIG/.test(outcome.log.toString('utf8'))) {
+      const maxFileBytes = this.options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
+      return { ...base, status: 'failed', exitCode: outcome.code, summary: `file_limit: the smoke tests wrote a file larger than ${maxFileBytes} bytes and were stopped (exit ${outcome.code}).`, aborted: false };
+    }
     return { ...base, status: 'failed', exitCode: outcome.code, summary: `npm run smoke exited with code ${outcome.code}.`, aborted: false };
   }
 
@@ -412,17 +514,40 @@ export function parseProbeLines(stdout: string): { probe: ProbeFailure['probe'] 
   return out;
 }
 
-/** The same probes from the host (through the edge on 127.0.0.1): 2 s per request, `health` retried until `timeoutMs`. */
-export async function probeFromHost(base: string, mode: 'health' | 'platform', timeoutMs: number): Promise<ProbeResult> {
-  const get = async (p: string) => {
-    try {
-      const response = await fetch(`${base}${p}`, { signal: AbortSignal.timeout(2_000), redirect: 'manual' });
-      const body = (await response.text()).slice(0, 4096);
-      return { status: response.status, type: response.headers.get('content-type') ?? '', body };
-    } catch {
-      return { status: 0, type: '', body: '' };
-    }
-  };
+/** One GET to `127.0.0.1:<port>` with `Host: <hostname>:<port>` (2 s), the body capped at 4 KiB; status 0 on any error. */
+function getThroughEdge(target: { port: number; hostname: string }, requestPath: string): Promise<{ status: number; type: string; body: string }> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (value: { status: number; type: string; body: string }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+    const req = http.request({ host: '127.0.0.1', port: target.port, path: requestPath, method: 'GET', headers: { host: `${target.hostname}:${target.port}` }, agent: false }, (res) => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk: string) => {
+        if (body.length < 4096) body += chunk;
+      });
+      res.on('end', () => done({ status: res.statusCode ?? 0, type: String(res.headers['content-type'] ?? ''), body: body.slice(0, 4096) }));
+      res.on('error', () => done({ status: 0, type: '', body: '' }));
+    });
+    const timer = setTimeout(() => {
+      req.destroy();
+      done({ status: 0, type: '', body: '' });
+    }, 2_000);
+    req.on('error', () => done({ status: 0, type: '', body: '' }));
+    req.end();
+  });
+}
+
+/**
+ * The same probes from the host, through the edge: connects to 127.0.0.1:<port> and sends the environment's own Host
+ * (the only one the edge serves, S6-2). 2 s per request; `health` is retried until `timeoutMs`.
+ */
+export async function probeFromHost(target: { port: number; hostname: string }, mode: 'health' | 'platform', timeoutMs: number): Promise<ProbeResult> {
+  const get = (p: string) => getThroughEdge(target, p);
   if (mode === 'health') {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
@@ -447,6 +572,27 @@ export async function probeFromHost(base: string, mode: 'health' | 'platform', t
   }
   if (!healthy) failures.push({ probe: 'api_health', detail: `GET /api/health answered ${api.status}` });
   return { ok: failures.length === 0, failures, log: failures.map((f) => f.detail).join('\n') || 'GET / and GET /api/health passed\n', infrastructure: false };
+}
+
+/**
+ * S6-5: the smoke tests' `smoke-results.json`, only as a regular file of at most `maxBytes`, opened without following
+ * a symbolic link (O_NOFOLLOW) or blocking on a FIFO (O_NONBLOCK) and checked with fstat on the open descriptor, so a
+ * file swapped after a check is never what is read. Null otherwise. The results are untrusted (Zod-validated by callers).
+ */
+export async function readSmokeResults(resultsDir: string, maxBytes: number): Promise<Buffer | null> {
+  let handle: Awaited<ReturnType<typeof open>> | null = null;
+  try {
+    handle = await open(path.join(resultsDir, SMOKE_RESULTS_FILE), fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size > maxBytes) return null;
+    const buffer = Buffer.alloc(stat.size);
+    const { bytesRead } = await handle.read(buffer, 0, stat.size, 0);
+    return buffer.subarray(0, bytesRead);
+  } catch {
+    return null;
+  } finally {
+    await handle?.close().catch(() => undefined);
+  }
 }
 
 /** Writes nothing; kept for symmetry with the sandbox runner (used by tests to prepare a results directory). */

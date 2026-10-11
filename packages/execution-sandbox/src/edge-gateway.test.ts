@@ -25,8 +25,8 @@ async function freePort(): Promise<number> {
   return port;
 }
 
-async function startScript(script: 'edge.mjs' | 'gateway.mjs', env: Record<string, string>): Promise<number> {
-  const port = await freePort();
+async function startScript(script: 'edge.mjs' | 'gateway.mjs', env: Record<string, string>, fixedPort?: number): Promise<number> {
+  const port = fixedPort ?? (await freePort());
   const child = spawn(process.execPath, [path.join(deployScriptsDir(), script)], { env: { PATH: process.env.PATH, PORT: String(port), ...env }, stdio: 'ignore' });
   children.push(child);
   for (let i = 0; i < 100; i++) {
@@ -50,7 +50,7 @@ async function upstream(handler: http.RequestListener): Promise<number> {
   return (server.address() as net.AddressInfo).port;
 }
 
-function request(port: number, options: { path?: string; method?: string; headers?: Record<string, string>; body?: Buffer }): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> {
+function send(port: number, options: { path?: string; method?: string; headers?: Record<string, string>; body?: Buffer }): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> {
   return new Promise((resolve, reject) => {
     let answered = false;
     const req = http.request({ host: '127.0.0.1', port, path: options.path ?? '/', method: options.method ?? 'GET', headers: options.headers }, (res) => {
@@ -68,11 +68,40 @@ function request(port: number, options: { path?: string; method?: string; header
   });
 }
 
+const HOSTNAME = `${'0123456789abcdef'.repeat(2)}-staging.localhost`;
+
 describe('edge.mjs (REQ-40, REQ-41, AC-20)', () => {
+  it('serves only its own hostname and port (S6-2, S6-12): other Host headers are refused before any upstream', async () => {
+    const dir = path.join(scratch, 'edge-host');
+    mkdirSync(dir);
+    const edgePort = await freePort();
+    writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ cookieNames: ['aico_session'], hostname: HOSTNAME, port: edgePort }));
+    const hits: string[] = [];
+    const a = await upstream((req, res) => {
+      hits.push(req.headers.host ?? '');
+      res.end('A');
+    });
+    writeFileSync(path.join(dir, 'upstream'), `127.0.0.1:${a}\n`);
+    const edge = await startScript('edge.mjs', { AICO_EDGE_DIR: dir }, edgePort);
+    const ok = await send(edge, { headers: { host: `${HOSTNAME}:${edgePort}` } });
+    expect(ok).toMatchObject({ status: 200, body: 'A' });
+    // Case-insensitive, as browsers may send it.
+    expect((await send(edge, { headers: { host: `${HOSTNAME.toUpperCase()}:${edgePort}` } })).status).toBe(200);
+    for (const host of [`127.0.0.1:${edgePort}`, `localhost:${edgePort}`, `evil.example:${edgePort}`, HOSTNAME, `${HOSTNAME}:1`, `other-staging.localhost:${edgePort}`, `${HOSTNAME}.evil.example:${edgePort}`]) {
+      const refused = await send(edge, { headers: { host } });
+      expect(refused.status, host).toBe(421);
+      expect(refused.body).not.toContain('A');
+    }
+    expect(hits).toHaveLength(2);
+  });
+
+
   it('strips platform cookies, filters Set-Cookie, caps bodies, headers and upstream time, answers 503 without an upstream and follows switches', async () => {
     const dir = path.join(scratch, 'edge');
     mkdirSync(dir);
-    writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ cookieNames: ['aico_session'] }));
+    const edgePort = await freePort();
+    const host = `${HOSTNAME}:${edgePort}`;
+    writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ cookieNames: ['aico_session'], hostname: HOSTNAME, port: edgePort }));
     writeFileSync(path.join(dir, 'upstream'), '');
     const seen: { cookie?: string; path?: string }[] = [];
     const a = await upstream((req, res) => {
@@ -89,7 +118,8 @@ describe('edge.mjs (REQ-40, REQ-41, AC-20)', () => {
       });
     });
     const b = await upstream((_req, res) => res.end('B'));
-    const edge = await startScript('edge.mjs', { AICO_EDGE_DIR: dir, AICO_EDGE_UPSTREAM_TIMEOUT_MS: '500' });
+    const edge = await startScript('edge.mjs', { AICO_EDGE_DIR: dir, AICO_EDGE_UPSTREAM_TIMEOUT_MS: '500' }, edgePort);
+    const request = (port: number, options: Parameters<typeof send>[1]) => send(port, { ...options, headers: { host, ...options.headers } });
 
     expect((await request(edge, {})).status).toBe(503);
     writeFileSync(path.join(dir, 'upstream'), `127.0.0.1:${a}\n`);
@@ -129,6 +159,7 @@ describe('gateway.mjs (REQ-36)', () => {
       res.end(`api:${req.url}`);
     });
     const gateway = await startScript('gateway.mjs', { AICO_APP_DIR: app, AICO_API_PORT: String(api) });
+    const request = send;
     const index = await request(gateway, { path: '/' });
     expect(index.status).toBe(200);
     expect(index.headers['content-type']).toContain('text/html');

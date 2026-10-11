@@ -28,8 +28,8 @@ import { lockOrganizationRow, orgSpentTodayUsd, PAUSED_JOB_DEFER_MS, setQueuedJo
 import { enqueueTaskJob, RELEASE_TASK, releaseTaskKey, resolveProject, settleCancellingProject, transitionTask } from './workflow.ts';
 import {
   buildProductionPayload,
-  countDesiredRunning,
   cycleReleases,
+  environmentCapacityBlock,
   enqueueDeployJob,
   makeWaitingProductionJobsDue,
   productionGate,
@@ -38,6 +38,7 @@ import {
   releaseEnvironmentSlot,
   releaseScope,
   reserveEnvironmentSlot,
+  stricterApproverRole,
 } from './delivery-rules.ts';
 
 /**
@@ -394,6 +395,8 @@ export async function decideApproval(
     /** Phase 6: the deployments queue for an approved manual production deploy. */
     deployQueue?: string;
     maxRunningEnvironments?: number;
+    /** S6-3: WORKER_MAX_ENVIRONMENTS_PER_ORG (default the host's limit). */
+    maxEnvironmentsPerOrganization?: number;
   },
 ): Promise<ControlResult & { projectId: string; kind: string }> {
   const ref = await tx.approval.findFirst({
@@ -420,7 +423,9 @@ export async function decideApproval(
     production = productionReleasePayloadSchema.parse(approval.payload);
     const block = await productionDecisionBlock(tx, { organizationId: input.organizationId, userId: input.userId, role: input.role ?? 'VIEWER', payload: production, forReject: input.decision === 'reject' });
     if (block === 'approver_role') {
-      throw new ControlError('APPROVER_ROLE_REQUIRED', `Only ${production.policy.approverRole === 'OWNER' ? 'owners' : 'owners and admins'} decide production releases.`, { reason: 'approver_role', approverRole: production.policy.approverRole });
+      // S6-8: the stricter of the role snapshotted on the approval and the live policy's.
+      const approverRole = stricterApproverRole(production.policy.approverRole, (await readReleasePolicyOf(tx, input.organizationId)).approverRole);
+      throw new ControlError('APPROVER_ROLE_REQUIRED', `Only ${approverRole === 'OWNER' ? 'owners' : 'owners and admins'} decide production releases.`, { reason: 'approver_role', approverRole });
     }
     if (block) {
       throw new ControlError(
@@ -554,7 +559,19 @@ async function cancelWaitingDeployment(tx: Tx, deploymentId: string, now: Date):
 /** Production release decision effects (REQ-68). */
 async function decideProductionRelease(
   tx: Tx,
-  input: { organizationId: string; userId: string; decision: 'approve' | 'reject'; reason?: string; projectId: string; payload: ProductionReleasePayload; now: Date; deployQueue?: string; maxRunningEnvironments?: number; approvalId: string },
+  input: {
+    organizationId: string;
+    userId: string;
+    decision: 'approve' | 'reject';
+    reason?: string;
+    projectId: string;
+    payload: ProductionReleasePayload;
+    now: Date;
+    deployQueue?: string;
+    maxRunningEnvironments?: number;
+    maxEnvironmentsPerOrganization?: number;
+    approvalId: string;
+  },
 ): Promise<void> {
   const { payload, now } = input;
   if (input.decision === 'approve') {
@@ -576,7 +593,10 @@ async function decideProductionRelease(
     if (deployment.status !== 'awaiting_approval') return;
     const gate = productionGate(await readReleasePolicyOf(tx, input.organizationId), now);
     if (gate.open) {
-      await reserveEnvironmentSlot(tx, deployment.environmentId, input.maxRunningEnvironments ?? Number.MAX_SAFE_INTEGER);
+      await reserveEnvironmentSlot(tx, deployment.environmentId, {
+        maxRunningEnvironments: input.maxRunningEnvironments ?? Number.MAX_SAFE_INTEGER,
+        ...(input.maxEnvironmentsPerOrganization !== undefined ? { maxEnvironmentsPerOrganization: input.maxEnvironmentsPerOrganization } : {}),
+      });
       await tx.deployment.update({ where: { id: deployment.id }, data: { status: 'queued' } });
       await enqueueDeployJob(tx, { organizationId: input.organizationId, projectId: input.projectId, deploymentId: deployment.id, queue: input.deployQueue ?? DEPLOYMENTS_QUEUE });
     } else {
@@ -665,6 +685,8 @@ export interface RequestDeploymentInput {
   releaseId?: string;
   reason?: string;
   maxRunningEnvironments: number;
+  /** S6-3: WORKER_MAX_ENVIRONMENTS_PER_ORG (default the host's limit). */
+  maxEnvironmentsPerOrganization?: number;
   deployQueue?: string;
 }
 
@@ -737,8 +759,14 @@ export async function requestDeployment(
     releaseId = env.currentReleaseId;
   }
   const needsSlot = (input.action === 'deploy' || input.action === 'start') && env.desiredState !== 'running';
-  if (needsSlot && (await countDesiredRunning(tx, environmentId)) >= input.maxRunningEnvironments) {
-    throw new ControlError('ENVIRONMENT_CAPACITY', `${input.maxRunningEnvironments} environments are already running on this host. Stop one first.`, { reason: 'capacity', max: input.maxRunningEnvironments });
+  const limits = { maxRunningEnvironments: input.maxRunningEnvironments, ...(input.maxEnvironmentsPerOrganization !== undefined ? { maxEnvironmentsPerOrganization: input.maxEnvironmentsPerOrganization } : {}) };
+  const capacity = needsSlot ? await environmentCapacityBlock(tx, environmentId, limits) : null;
+  if (capacity === 'host') {
+    throw new ControlError('ENVIRONMENT_CAPACITY', `${input.maxRunningEnvironments} environments are already running on this host. Stop one first.`, { reason: 'capacity', limit: 'host', max: input.maxRunningEnvironments });
+  }
+  if (capacity === 'organization') {
+    const max = input.maxEnvironmentsPerOrganization ?? input.maxRunningEnvironments;
+    throw new ControlError('ENVIRONMENT_CAPACITY', `Your organization already runs ${max} environments, its limit. Stop one first.`, { reason: 'capacity', limit: 'organization', max });
   }
   const now = new Date();
   // Production deploys follow the current policy (A-14); start is held by a freeze or window too (A-11).
@@ -800,7 +828,7 @@ export async function requestDeployment(
     approvalId = approval.id;
     await tx.deployment.update({ where: { id: deployment.id }, data: { status: 'awaiting_approval', approvalId } });
   } else {
-    if (status === 'queued' && needsSlot) await reserveEnvironmentSlot(tx, environmentId, input.maxRunningEnvironments);
+    if (status === 'queued' && needsSlot) await reserveEnvironmentSlot(tx, environmentId, limits);
     await enqueueDeployJob(tx, {
       organizationId: input.organizationId,
       projectId,
@@ -838,7 +866,7 @@ export async function onReleasePolicyChanged(tx: Tx, input: { organizationId: st
   return input.freezeOrWindowsChanged ? makeWaitingProductionJobsDue(tx, input.organizationId) : 0;
 }
 
-export { productionDecisionBlock, readReleasePolicyOf, releaseScope } from './delivery-rules.ts';
+export { productionDecisionBlock, productionDecisionBlocks, readReleasePolicyOf, releaseScope, stricterApproverRole } from './delivery-rules.ts';
 
 export { budgetState, effectiveDailyLimit, orgLimitReached } from './budget.ts';
 export { orgSpentTodayUsd, spentTodayUsd } from './queue.ts';

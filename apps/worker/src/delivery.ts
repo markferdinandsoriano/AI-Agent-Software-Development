@@ -7,7 +7,7 @@ import type { PrismaClient } from '@aico/database';
 import { type DeploymentRunner, FakeDeploymentRunner, PodmanDeploymentRunner, preparePodman } from '@aico/execution-sandbox';
 import type { Logger } from '@aico/observability';
 import { DeploymentOperations, type ReleaseOptions } from '@aico/orchestration';
-import { envPortRange, type WorkerEnv } from './env.ts';
+import { envPortRange, maxEnvironmentsPerOrganization, type WorkerEnv } from './env.ts';
 
 /** The repository root (src/ in development, dist/ when bundled: both two levels below apps/worker). */
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
@@ -41,7 +41,16 @@ export async function prepareDelivery(
   if (env.WORKER_DEPLOY_DRIVER === 'podman') {
     baseImage = input.sandboxImage ?? (await preparePodman({ image: env.WORKER_SANDBOX_IMAGE })).image;
     await mkdir(dirs.envDir, { recursive: true, mode: 0o700 });
-    runner = new PodmanDeploymentRunner({ image: baseImage, instanceId: input.instanceId, envRoot: dirs.envDir, scriptsDir: dirs.scriptsDir, cookieNames: env.WORKER_PLATFORM_COOKIE_NAMES });
+    runner = new PodmanDeploymentRunner({
+      image: baseImage,
+      instanceId: input.instanceId,
+      envRoot: dirs.envDir,
+      scriptsDir: dirs.scriptsDir,
+      cookieNames: env.WORKER_PLATFORM_COOKIE_NAMES,
+      // S6-1: the smoke container gets the build sandbox's file size limit and disk watchdog.
+      maxFileBytes: env.WORKER_SANDBOX_MAX_FILE_BYTES,
+      maxResultsBytes: env.WORKER_SANDBOX_MAX_WORKSPACE_BYTES,
+    });
   } else {
     runner = new FakeDeploymentRunner({ mode: env.WORKER_FAKE_DEPLOY, nodeEnv: env.NODE_ENV });
   }
@@ -52,6 +61,7 @@ export async function prepareDelivery(
     // The fake publishes nothing: a real bind test would only make e2e depend on the host's free ports.
     ...(env.WORKER_DEPLOY_DRIVER === 'fake' ? { canBind: async () => true } : {}),
     maxRunningEnvironments: env.WORKER_MAX_RUNNING_ENVIRONMENTS,
+    maxEnvironmentsPerOrganization: maxEnvironmentsPerOrganization(env),
     imageRetention: env.WORKER_RELEASE_IMAGE_RETENTION,
   });
   return {
@@ -63,6 +73,7 @@ export async function prepareDelivery(
       baseImage,
       gatewayScript: path.join(dirs.scriptsDir, 'gateway.mjs'),
       maxRunningEnvironments: env.WORKER_MAX_RUNNING_ENVIRONMENTS,
+      maxEnvironmentsPerOrganization: maxEnvironmentsPerOrganization(env),
       deployQueue: env.WORKER_DEPLOY_QUEUE,
       reviewCallTimeoutMs: env.WORKER_REVIEW_CALL_TIMEOUT_SECONDS * 1000,
     },

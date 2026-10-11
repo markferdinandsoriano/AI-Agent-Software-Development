@@ -13,6 +13,7 @@ import {
   projectTaskParamsSchema,
   taskOutputResponseSchema,
 } from '@aico/shared';
+import { deployContextOf } from '../../lib/deploy-context.ts';
 import { requireOrg } from '../../plugins/auth.ts';
 import { createDeployment } from '../deployments/service.ts';
 import { createRelease } from '../releases/service.ts';
@@ -69,7 +70,7 @@ export const projectRoutes: FastifyPluginAsyncZod = async (app) => {
         { projectId: request.params.id, name: request.params.name },
         request.body,
         request.ip,
-        { deployQueue: env.WORKER_DEPLOY_QUEUE, maxRunningEnvironments: env.WORKER_MAX_RUNNING_ENVIRONMENTS },
+        deployContextOf(env),
       );
       return reply.status(202).send(deployment);
     },

@@ -1,5 +1,5 @@
 import type { Prisma, PrismaClient } from '@aico/database';
-import { decideApproval, productionDecisionBlock } from '@aico/orchestration/control';
+import { decideApproval, productionDecisionBlocks } from '@aico/orchestration/control';
 import {
   type Approval,
   type ApprovalListQuery,
@@ -14,6 +14,7 @@ import {
 } from '@aico/shared';
 import { recordAudit } from '../../lib/audit.ts';
 import { runControl } from '../../lib/control.ts';
+import type { DeployContext } from '../../lib/deploy-context.ts';
 import { badRequest, notFound } from '../../lib/errors.ts';
 import { toPage } from '../../lib/pagination.ts';
 import type { OrgContext } from '../../plugins/auth.ts';
@@ -21,12 +22,6 @@ import type { OrgContext } from '../../plugins/auth.ts';
 const approvalInclude = { decidedBy: { select: { id: true, name: true } } } as const;
 type ApprovalRow = Prisma.ApprovalGetPayload<{ include: typeof approvalInclude }>;
 type Db = PrismaClient | Prisma.TransactionClient;
-
-/** Phase 6: where an approval decision sends deploy jobs, and the host capacity it checks. */
-export interface DeployContext {
-  deployQueue: string;
-  maxRunningEnvironments: number;
-}
 
 async function toApprovals(db: Db, ctx: OrgContext, rows: ApprovalRow[]): Promise<Approval[]> {
   const projects = await db.project.findMany({
@@ -48,13 +43,16 @@ async function toApprovals(db: Db, ctx: OrgContext, rows: ApprovalRow[]): Promis
       : await db.deployment.findMany({ where: { organizationId: ctx.organizationId, id: { in: deploymentSubjects } }, select: { id: true, environmentId: true, environment: { select: { name: true } } } });
   const deploymentById = new Map(deployments.map((d) => [d.id, { id: d.id, environmentId: d.environmentId, environmentName: d.environment.name }]));
   const productionPayloads = new Map(rows.filter((row) => row.kind === 'production_release').map((row) => [row.id, productionReleasePayloadSchema.parse(row.payload)]));
-  // Whether this caller may decide each pending production release (role and separation of duties, A-12).
-  const blocks = new Map<string, Awaited<ReturnType<typeof productionDecisionBlock>>>();
-  for (const row of rows) {
-    const payload = productionPayloads.get(row.id);
-    if (!payload || row.status !== 'pending') continue;
-    blocks.set(row.id, await productionDecisionBlock(db as Prisma.TransactionClient, { organizationId: ctx.organizationId, userId: ctx.userId, role: ctx.role, payload }));
-  }
+  // Whether this caller may decide each pending production release (role and separation of duties, A-12): one batch
+  // for the page (F2), so the query count does not grow with the number of pending approvals.
+  const pendingProduction = rows.filter((row) => row.status === 'pending' && productionPayloads.has(row.id));
+  const decided = await productionDecisionBlocks(db as Prisma.TransactionClient, {
+    organizationId: ctx.organizationId,
+    userId: ctx.userId,
+    role: ctx.role,
+    payloads: pendingProduction.map((row) => productionPayloads.get(row.id) as ProductionReleasePayload),
+  });
+  const blocks = new Map(pendingProduction.map((row, i) => [row.id, decided[i] ?? null]));
   // Quality gates (Phase 5): the current status of each listed defect, for the decided view.
   const gatePayloads = new Map(rows.filter((row) => row.kind === 'quality_gate').map((row) => [row.id, qualityGatePayloadSchema.parse(row.payload)]));
   const listed = [
@@ -188,6 +186,7 @@ export async function decide(
         role: ctx.role,
         deployQueue: deploy.deployQueue,
         maxRunningEnvironments: deploy.maxRunningEnvironments,
+        maxEnvironmentsPerOrganization: deploy.maxEnvironmentsPerOrganization,
       }),
     );
     if (result.changed) {

@@ -1,8 +1,12 @@
 // AI Company environment edge (Phase 6, ADR 0015). Platform code, Node built-ins only, mounted read-only into the edge
 // container of one environment. It is the only path in: it publishes 127.0.0.1:<port> on the host and forwards HTTP/1.1
 // to the current deployment's gateway, whose address the worker writes into the upstream file (replaced atomically).
-// It strips the platform's session cookie from requests and drops Set-Cookie headers that name it or carry a Domain
-// attribute (cookie tossing). It never logs requests or bodies and never follows redirects.
+// It serves only its environment's own origin, `http://<hostname>:<port>` (a per-environment `*.localhost` name, so
+// browsers keep each environment's cookies apart): any other Host header is refused before an upstream is contacted,
+// which also defeats DNS rebinding (S6-2, S6-12). It strips the platform's session cookie from requests and drops
+// Set-Cookie headers that name it or carry a Domain attribute (cookie tossing). It never logs requests or bodies and
+// never follows redirects. Its configuration (config.json) is read once at start; the worker recreates the edge when it
+// changes (S6-6).
 import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -15,17 +19,30 @@ const UPSTREAM_TIMEOUT_MS = Number(process.env.AICO_EDGE_UPSTREAM_TIMEOUT_MS ?? 
 const UPSTREAM_PATTERN = /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{2,5})$/;
 const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade', 'proxy-connection']);
 
-function loadCookieNames() {
+function loadConfig() {
   try {
-    const config = JSON.parse(readFileSync(path.join(RUN_DIR, 'config.json'), 'utf8'));
-    const names = Array.isArray(config.cookieNames) ? config.cookieNames.filter((n) => typeof n === 'string' && /^[A-Za-z0-9_-]+$/.test(n)) : [];
-    return names.length > 0 ? names : ['aico_session'];
+    return JSON.parse(readFileSync(path.join(RUN_DIR, 'config.json'), 'utf8'));
   } catch {
-    return ['aico_session'];
+    return {};
   }
 }
 
+const CONFIG = loadConfig();
+
+function loadCookieNames() {
+  const names = Array.isArray(CONFIG.cookieNames) ? CONFIG.cookieNames.filter((n) => typeof n === 'string' && /^[A-Za-z0-9_-]+$/.test(n)) : [];
+  return names.length > 0 ? names : ['aico_session'];
+}
+
+/** The one Host this edge answers (`<hostname>:<port>`, lowercase); null (refuse everything) without a valid config. */
+function loadAllowedHost() {
+  const hostname = typeof CONFIG.hostname === 'string' && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.localhost$/.test(CONFIG.hostname) ? CONFIG.hostname : null;
+  const port = Number.isInteger(CONFIG.port) && CONFIG.port >= 1024 && CONFIG.port <= 65535 ? CONFIG.port : null;
+  return hostname && port ? `${hostname}:${port}` : null;
+}
+
 const COOKIE_NAMES = new Set(loadCookieNames().map((n) => n.toLowerCase()));
+const ALLOWED_HOST = loadAllowedHost();
 
 /** A cookie name the platform owns, case-insensitively and in its __Host-/__Secure- prefixed forms. */
 function isPlatformCookie(name) {
@@ -72,6 +89,11 @@ function fail(res, status, message) {
 }
 
 const server = http.createServer({ maxHeaderSize: MAX_HEADER_BYTES, requestTimeout: 60_000 }, (req, res) => {
+  if (ALLOWED_HOST === null || String(req.headers.host ?? '').trim().toLowerCase() !== ALLOWED_HOST) {
+    fail(res, 421, 'Misdirected request.');
+    req.resume();
+    return;
+  }
   const upstream = readUpstream();
   if (!upstream) return fail(res, 503, 'This environment is not serving a release.');
   const declared = Number(req.headers['content-length'] ?? '0');

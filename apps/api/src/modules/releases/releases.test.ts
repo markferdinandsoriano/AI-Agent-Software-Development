@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { chmodSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import type { Prisma, PrismaClient } from '@aico/database';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -19,6 +20,7 @@ import {
   releaseReviewDetailSchema,
   taskListResponseSchema,
   defectListResponseSchema,
+  environmentUrl,
 } from '@aico/shared';
 import { authed, createMemberSession, createTestApp, testArtifactStore, testPrisma, type TestSession } from '../../../test/helpers.ts';
 import { deliveredProject, deliveryStack, type DeliveryStack } from '../../../test/phase6.ts';
@@ -141,10 +143,14 @@ describe('environments and manual deployments (REQ-72–REQ-78, REQ-105, REQ-106
     ]);
     const staging = list.items.find((e) => e.name === 'staging')!;
     const production = list.items.find((e) => e.name === 'production')!;
-    expect(production.url).toMatch(/^http:\/\/127\.0\.0\.1:209[0-9]{2}$/);
+    // S6-2: the environment's own *.localhost hostname on its port (the edge refuses any other Host).
+    expect(production.url).toBe(environmentUrl(project.id, 'production', production.port!));
+    expect(production.url).toMatch(/^http:\/\/[0-9a-f]{32}-production\.localhost:209[0-9]{2}$/);
     expect(production.currentRelease).toMatchObject({ id: release.id, tag: 'v0.1.0-rc.1', imageRemoved: false });
     expect(staging.lastDeployment).toMatchObject({ action: 'stop', trigger: 'release_pipeline', status: 'succeeded' });
-    expect(list.capacity.max).toBe(50);
+    // S6-10: availability and this organization's own count and quota (default 3); no host-wide count.
+    expect(list.capacity).toEqual({ available: true, organizationRunning: 1, organizationMax: 3 });
+    expect(JSON.stringify(list.capacity)).not.toMatch(/"running"|"max"/);
     expect(list.freeze).toEqual({ active: false, reason: null });
 
     // Viewers may not operate; another organization gets 404; a staging start by an admin is accepted (202).
@@ -232,18 +238,107 @@ describe('environments and manual deployments (REQ-72–REQ-78, REQ-105, REQ-106
   it('refuses a start beyond the host capacity (AC-45)', async () => {
     const small = await createTestApp({ WORKER_DEPLOY_QUEUE: deployQueue, WORKER_MAX_RUNNING_ENVIRONMENTS: '1' });
     try {
-      const { admin, project } = await released();
+      const { admin, viewer, project } = await released();
       const staging = (await testPrisma.environment.findFirstOrThrow({ where: { projectId: project.id, name: 'staging' } })).id;
       const response = await small.inject({ method: 'POST', url: `/api/v1/environments/${staging}/deployments`, headers: authed(admin.cookie), payload: { action: 'start' } });
       expect(response.statusCode).toBe(409);
-      expect(response.json()).toMatchObject({ error: { code: 'ENVIRONMENT_CAPACITY' } });
+      expect(response.json()).toMatchObject({ error: { code: 'ENVIRONMENT_CAPACITY', details: { reason: 'capacity', limit: 'host', max: 1 } } });
+      // The per-organization quota defaults to the host's limit when that is lower (S6-3); the list says no room.
+      const list = environmentListResponseSchema.parse((await small.inject({ method: 'GET', url: `/api/v1/environments?projectId=${project.id}`, headers: authed(viewer.cookie) })).json());
+      expect(list.capacity).toEqual({ available: false, organizationRunning: 1, organizationMax: 1 });
     } finally {
       await small.close();
+    }
+  });
+
+  it("refuses a start beyond the organization's environment quota, naming that limit (S6-3)", async () => {
+    const quota = await createTestApp({ WORKER_DEPLOY_QUEUE: deployQueue, WORKER_MAX_RUNNING_ENVIRONMENTS: '50', WORKER_MAX_ENVIRONMENTS_PER_ORG: '1' });
+    try {
+      const { admin, viewer, project } = await released();
+      const staging = (await testPrisma.environment.findFirstOrThrow({ where: { projectId: project.id, name: 'staging' } })).id;
+      const response = await quota.inject({ method: 'POST', url: `/api/v1/environments/${staging}/deployments`, headers: authed(admin.cookie), payload: { action: 'start' } });
+      expect(response.statusCode).toBe(409);
+      expect(response.json()).toMatchObject({ error: { code: 'ENVIRONMENT_CAPACITY', details: { reason: 'capacity', limit: 'organization', max: 1 } } });
+      const list = environmentListResponseSchema.parse((await quota.inject({ method: 'GET', url: `/api/v1/environments`, headers: authed(viewer.cookie) })).json());
+      expect(list.capacity).toEqual({ available: false, organizationRunning: 1, organizationMax: 1 });
+      // A quota above the host's limit is refused at startup (the API and the worker must agree).
+      await expect(createTestApp({ WORKER_MAX_RUNNING_ENVIRONMENTS: '2', WORKER_MAX_ENVIRONMENTS_PER_ORG: '3' })).rejects.toThrow(/WORKER_MAX_ENVIRONMENTS_PER_ORG/);
+    } finally {
+      await quota.close();
     }
   });
 });
 
 describe('production approval through /approvals (REQ-65–REQ-68)', () => {
+  it('lists 25 pending production approvals with as many queries as one (F2)', async () => {
+    const { owner, project } = await deliveredProject(app, stack, { policy: { productionApproval: 'always', separationOfDuties: true } });
+    const admin = await createMemberSession(app, owner.organizationId, 'ADMIN');
+    const counter = { queries: 0 };
+    const counting = testPrisma.$extends({
+      query: {
+        $allOperations({ args, query }) {
+          counter.queries++;
+          return query(args);
+        },
+      },
+    }) as unknown as PrismaClient;
+    const counted = await createTestApp({ WORKER_DEPLOY_QUEUE: deployQueue, WORKER_MAX_RUNNING_ENVIRONMENTS: '50' }, { prisma: counting });
+    try {
+      const list = async () => {
+        counter.queries = 0;
+        const response = await counted.inject({ method: 'GET', url: '/api/v1/approvals?status=pending&limit=25', headers: authed(admin.cookie) });
+        expect(response.statusCode, response.body).toBe(200);
+        return { queries: counter.queries, page: approvalListResponseSchema.parse(response.json()) };
+      };
+      // Approvals about their own releases (other candidates), with separation of duties on in the snapshot and live.
+      const first = await testPrisma.approval.findFirstOrThrow({ where: { projectId: project.id, kind: 'production_release', status: 'pending' } });
+      const release = await testPrisma.release.findFirstOrThrow({ where: { projectId: project.id }, orderBy: { createdAt: 'desc' } });
+      const addApprovals = async (from: number, to: number) => {
+        for (let n = from; n <= to; n++) {
+          const candidate = await testPrisma.release.create({
+            data: {
+              organizationId: release.organizationId,
+              projectId: release.projectId,
+              repositoryId: release.repositoryId,
+              taskId: release.taskId,
+              runId: release.runId,
+              version: `0.0.${n}`,
+              candidate: 1,
+              tag: `v0.0.${n}-rc.1`,
+              commitSha: release.commitSha,
+              status: 'verified',
+              policy: release.policy as Prisma.InputJsonValue,
+              changelog: release.changelog as Prisma.InputJsonValue,
+            },
+            select: { id: true },
+          });
+          await testPrisma.approval.create({
+            data: {
+              organizationId: owner.organizationId,
+              kind: 'production_release',
+              subjectType: 'deployment',
+              subjectId: randomUUID(),
+              projectId: project.id,
+              payload: { ...(first.payload as object), releaseId: candidate.id, policy: { productionApproval: 'always', approverRole: 'ADMIN', separationOfDuties: true } },
+            },
+          });
+        }
+      };
+      // Two (a task subject and a deployment subject), then 25: the same number of queries.
+      await addApprovals(1, 1);
+      const two = await list();
+      expect(two.page.items).toHaveLength(2);
+      expect(two.queries).toBeGreaterThan(0);
+      await addApprovals(2, 24);
+      const many = await list();
+      expect(many.page.items).toHaveLength(25);
+      expect(many.page.items.every((a) => a.kind === 'production_release' && a.decisionBlockedReason === null)).toBe(true);
+      expect(many.queries).toBe(two.queries);
+    } finally {
+      await counted.close();
+    }
+  });
+
   it('lists the pipeline approval with its payload and approves it with the right role', async () => {
     const { owner, project } = await deliveredProject(app, stack, { policy: { productionApproval: 'always' } });
     const admin = await createMemberSession(app, owner.organizationId, 'ADMIN');

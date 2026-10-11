@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { envPortRange, loadWorkerEnv } from './env.ts';
+import { defaultOrganizationRunCap, envPortRange, loadWorkerEnv, maxEnvironmentsPerOrganization, workerPoolSize } from './env.ts';
 
 /** Phase 6 worker configuration (REQ-39, REQ-79, REQ-86, REQ-128; AC-11, AC-19). */
 const base = { DATABASE_URL: 'postgresql://postgres:postgres@127.0.0.1:54329/ai_company' };
@@ -13,7 +13,7 @@ describe('Phase 6 worker env', () => {
       WORKER_RESERVED_PORTS: [],
       WORKER_PLATFORM_COOKIE_NAMES: ['aico_session'],
       WORKER_MAX_RUNNING_ENVIRONMENTS: 6,
-      WORKER_DEPLOY_CONCURRENCY: 1,
+      WORKER_DEPLOY_CONCURRENCY: 2,
       WORKER_RELEASE_RUN_TIMEOUT_SECONDS: 3600,
       WORKER_ENV_HEALTH_INTERVAL_MS: 60_000,
       WORKER_RELEASE_IMAGE_RETENTION: 3,
@@ -54,5 +54,27 @@ describe('Phase 6 worker env', () => {
     expect(() => loadWorkerEnv({ ...base, NODE_ENV: 'production', WORKER_MODEL_TRANSPORT: 'claude-cli', WORKER_DEPLOY_DRIVER: 'fake' })).toThrow(/WORKER_DEPLOY_DRIVER/);
     expect(() => loadWorkerEnv({ ...base, WORKER_DEPLOY_DRIVER: 'podman', WORKER_FAKE_DEPLOY: 'unhealthy' })).toThrow(/WORKER_FAKE_DEPLOY/);
     expect(loadWorkerEnv({ ...base, NODE_ENV: 'test', WORKER_FAKE_DEPLOY: 'smoke_fail' }).WORKER_FAKE_DEPLOY).toBe('smoke_fail');
+  });
+
+  it('runs two deploy operations at once by default, and sizes the pool for them (F4)', () => {
+    const env = loadWorkerEnv({ ...base, WORKER_CONCURRENCY: '2' });
+    expect(env.WORKER_DEPLOY_CONCURRENCY).toBe(2);
+    expect(workerPoolSize(env)).toBe(2 + 2 + 4);
+    expect(workerPoolSize({ WORKER_CONCURRENCY: 2 })).toBe(8);
+  });
+
+  it('caps organizations without their own run cap at half the worker, rounded up (S6-3)', () => {
+    expect(defaultOrganizationRunCap(loadWorkerEnv({ ...base, WORKER_CONCURRENCY: '1' }))).toBe(1);
+    expect(defaultOrganizationRunCap(loadWorkerEnv({ ...base, WORKER_CONCURRENCY: '2' }))).toBe(1);
+    expect(defaultOrganizationRunCap(loadWorkerEnv({ ...base, WORKER_CONCURRENCY: '5' }))).toBe(3);
+    expect(defaultOrganizationRunCap(loadWorkerEnv({ ...base, WORKER_CONCURRENCY: '8' }))).toBe(4);
+  });
+
+  it('bounds environments per organization by the host limit (S6-3)', () => {
+    expect(maxEnvironmentsPerOrganization(loadWorkerEnv(base))).toBe(3);
+    expect(maxEnvironmentsPerOrganization(loadWorkerEnv({ ...base, WORKER_MAX_RUNNING_ENVIRONMENTS: '2' }))).toBe(2);
+    expect(maxEnvironmentsPerOrganization(loadWorkerEnv({ ...base, WORKER_MAX_ENVIRONMENTS_PER_ORG: '6' }))).toBe(6);
+    expect(() => loadWorkerEnv({ ...base, WORKER_MAX_RUNNING_ENVIRONMENTS: '4', WORKER_MAX_ENVIRONMENTS_PER_ORG: '5' })).toThrow(/WORKER_MAX_ENVIRONMENTS_PER_ORG/);
+    expect(() => loadWorkerEnv({ ...base, WORKER_MAX_ENVIRONMENTS_PER_ORG: '0' })).toThrow(/WORKER_MAX_ENVIRONMENTS_PER_ORG/);
   });
 });

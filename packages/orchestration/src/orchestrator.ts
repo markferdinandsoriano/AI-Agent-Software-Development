@@ -53,6 +53,7 @@ import { testCasesFor } from './quality/evidence.ts';
 import { fixDefectsForTask } from './release/fix-rounds.ts';
 import { ReleasePipeline, type ReleaseOptions, type ReleaseOutcome } from './release/pipeline.ts';
 import { writePendingFinalReports } from './release/report.ts';
+import { describeError } from './describe-error.ts';
 import type { RuntimeEvent } from '@aico/agent-runtime';
 import { type HeartbeatResult, HeartbeatPolicy } from './heartbeat.ts';
 import { checkPostCall, checkPreCall, effectiveDailyLimit, orgLimitReached, runBudgetUsd } from './budget.ts';
@@ -97,6 +98,11 @@ export interface OrchestratorOptions {
   workerId: string;
   leaseMs?: number;
   heartbeatMs?: number;
+  /**
+   * S6-3: the run cap of organizations without `maxConcurrentRuns` (the worker passes ceil(WORKER_CONCURRENCY / 2)).
+   * Absent: such organizations are capped only by the worker's concurrency.
+   */
+  defaultOrganizationRunCap?: number;
   /** Deadline for one run (both model calls). Default 300 s (A-6). */
   runTimeoutMs?: number;
   /**
@@ -336,7 +342,13 @@ export class Orchestrator {
   }
 
   claim(limit: number): Promise<ClaimedJob[]> {
-    return claimJobs(this.prisma, { queue: this.queue, workerId: this.options.workerId, limit, leaseMs: this.leaseMs });
+    return claimJobs(this.prisma, {
+      queue: this.queue,
+      workerId: this.options.workerId,
+      limit,
+      leaseMs: this.leaseMs,
+      ...(this.options.defaultOrganizationRunCap !== undefined ? { defaultOrganizationCap: this.options.defaultOrganizationRunCap } : {}),
+    });
   }
 
   /** Renews the lease and reports whether the run should go on (`held`), lost its lease, or is being cancelled. */
@@ -435,8 +447,12 @@ export class Orchestrator {
       shutdown?.removeEventListener('abort', onShutdown);
     }
     const outcome = await this.completeReleaseRun(job, started, result.outcome, result.events, controller.signal);
+    // F5: a release that ended without a successful deploy keeps no image beyond the retention (current, previous, newest).
+    if (result.outcome.kind === 'failed' && this.options.release) {
+      await this.options.release.operations.retain(started.projectId).catch((error: unknown) => this.logger.warn({ projectId: started.projectId, error: describeError(error) }, 'Image retention failed'));
+    }
     // REQ-93: final reports of releases that ended (here, in the API or by a cancel) are written by the worker.
-    await writePendingFinalReports(this.prisma, this.artifactStore).catch(() => 0);
+    await writePendingFinalReports(this.prisma, this.artifactStore, { logger: this.logger }).catch(() => 0);
     return outcome;
   }
 

@@ -5,15 +5,10 @@ import { AUDIT_ACTIONS, type Deployment, deploymentLogFilename, type Environment
 import type { FastifyBaseLogger } from 'fastify';
 import { recordAudit } from '../../lib/audit.ts';
 import { runControl } from '../../lib/control.ts';
+import type { DeployContext } from '../../lib/deploy-context.ts';
 import { AppError, notFound } from '../../lib/errors.ts';
 import type { OrgContext } from '../../plugins/auth.ts';
 import { deploymentInclude, toDeployment } from './mappers.ts';
-
-/** Where deploy jobs go and the host's capacity (WORKER_DEPLOY_QUEUE, WORKER_MAX_RUNNING_ENVIRONMENTS; must match the worker). */
-export interface DeployContext {
-  deployQueue: string;
-  maxRunningEnvironments: number;
-}
 
 /** GET /deployments/:id (VIEWER): reasons are null for Viewers. */
 export async function getDeployment(prisma: PrismaClient, ctx: OrgContext, id: string): Promise<Deployment> {
@@ -68,6 +63,7 @@ export async function createDeployment(
       ...(body.releaseId ? { releaseId: body.releaseId } : {}),
       ...(body.reason ? { reason: body.reason } : {}),
       maxRunningEnvironments: deploy.maxRunningEnvironments,
+      maxEnvironmentsPerOrganization: deploy.maxEnvironmentsPerOrganization,
       deployQueue: deploy.deployQueue,
     };
     const result = await runControl(() => requestDeployment(tx, input));

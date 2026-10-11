@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { ARTIFACT_STORE_DRIVERS } from '@aico/artifact-store';
 import { parseFakeScenarios } from '@aico/agent-runtime';
 import { parsePortRange, PLATFORM_PORTS, portRangeProblem } from '@aico/execution-sandbox';
-import { DEFAULT_DAILY_LIMIT_USD, DEFAULT_RUN_BUDGET_USD, DEPLOYMENTS_QUEUE, MODEL_TRANSPORTS, ORCHESTRATION_QUEUE } from '@aico/shared';
+import { DEFAULT_DEPLOY_CONCURRENCY } from '@aico/orchestration';
+import { DEFAULT_DAILY_LIMIT_USD, DEFAULT_RUN_BUDGET_USD, defaultEnvironmentsPerOrganization, DEPLOYMENTS_QUEUE, MODEL_TRANSPORTS, ORCHESTRATION_QUEUE } from '@aico/shared';
 
 const int = (min: number, max: number) => z.coerce.number().int().min(min).max(max);
 const queueName = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/, 'Lowercase letters, digits, - and _ (at most 64)');
@@ -135,8 +136,13 @@ export const workerEnvSchema = z
       .pipe(z.array(z.string().regex(/^[A-Za-z0-9_-]+$/, 'Letters, digits, - and _')).min(1).max(20)),
     /** Environments with desiredState running across the host (REQ-86). Must match the API's. */
     WORKER_MAX_RUNNING_ENVIRONMENTS: int(1, 50).default(6),
-    /** Deploy operations at once on the deployments lane (REQ-79). */
-    WORKER_DEPLOY_CONCURRENCY: int(1, 4).default(1),
+    /**
+     * S6-3: environments one organization may have desired running (at most WORKER_MAX_RUNNING_ENVIRONMENTS; default 3,
+     * or the host's limit when lower). Must match the API's.
+     */
+    WORKER_MAX_ENVIRONMENTS_PER_ORG: int(1, 50).optional(),
+    /** Deploy operations at once on the deployments lane (REQ-79; F4: default 2, so a slow deploy leaves a slot for a rollback). */
+    WORKER_DEPLOY_CONCURRENCY: int(1, 4).default(DEFAULT_DEPLOY_CONCURRENCY),
     /** Whole deadline of a release run (REQ-24). */
     WORKER_RELEASE_RUN_TIMEOUT_SECONDS: int(300, 14_400).default(3600),
     /** Health monitor interval (REQ-82). */
@@ -196,6 +202,9 @@ export const workerEnvSchema = z
     if (env.WORKER_DEPLOY_DRIVER === 'fake' && env.NODE_ENV === 'production') {
       ctx.addIssue({ code: 'custom', path: ['WORKER_DEPLOY_DRIVER'], message: 'fake runs no environments and is refused in production' });
     }
+    if (env.WORKER_MAX_ENVIRONMENTS_PER_ORG !== undefined && env.WORKER_MAX_ENVIRONMENTS_PER_ORG > env.WORKER_MAX_RUNNING_ENVIRONMENTS) {
+      ctx.addIssue({ code: 'custom', path: ['WORKER_MAX_ENVIRONMENTS_PER_ORG'], message: 'must not exceed WORKER_MAX_RUNNING_ENVIRONMENTS' });
+    }
     if (env.WORKER_FAKE_DEPLOY !== 'healthy' && (env.WORKER_DEPLOY_DRIVER !== 'fake' || env.NODE_ENV === 'production')) {
       ctx.addIssue({ code: 'custom', path: ['WORKER_FAKE_DEPLOY'], message: 'is a test knob of the fake deployment driver and is refused otherwise and in production' });
     }
@@ -254,5 +263,18 @@ export function envPortRange(env: Pick<WorkerEnv, 'WORKER_ENV_PORT_RANGE'>): { f
  * reapers, heartbeats and the health monitor (Phase 6: concurrency + deploy concurrency + 4).
  */
 export function workerPoolSize(env: Pick<WorkerEnv, 'WORKER_CONCURRENCY'> & Partial<Pick<WorkerEnv, 'WORKER_DEPLOY_CONCURRENCY'>>): number {
-  return env.WORKER_CONCURRENCY + (env.WORKER_DEPLOY_CONCURRENCY ?? 1) + 4;
+  return env.WORKER_CONCURRENCY + (env.WORKER_DEPLOY_CONCURRENCY ?? DEFAULT_DEPLOY_CONCURRENCY) + 4;
+}
+
+/**
+ * S6-3: the run cap of an organization whose `maxConcurrentRuns` is null: half the worker's concurrency, rounded up, so
+ * one organization never holds every run slot of the shared host (an owner may set a higher cap, up to the worker's).
+ */
+export function defaultOrganizationRunCap(env: Pick<WorkerEnv, 'WORKER_CONCURRENCY'>): number {
+  return Math.ceil(env.WORKER_CONCURRENCY / 2);
+}
+
+/** S6-3: the per-organization environment limit in force (WORKER_MAX_ENVIRONMENTS_PER_ORG, or its default). */
+export function maxEnvironmentsPerOrganization(env: Pick<WorkerEnv, 'WORKER_MAX_RUNNING_ENVIRONMENTS' | 'WORKER_MAX_ENVIRONMENTS_PER_ORG'>): number {
+  return env.WORKER_MAX_ENVIRONMENTS_PER_ORG ?? defaultEnvironmentsPerOrganization(env.WORKER_MAX_RUNNING_ENVIRONMENTS);
 }

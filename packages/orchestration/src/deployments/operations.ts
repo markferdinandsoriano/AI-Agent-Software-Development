@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, readFile, rm } from 'node:fs/promises';
+import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { type ArtifactStore, phase6StorageKey } from '@aico/artifact-store';
 import type { PrismaClient } from '@aico/database';
-import { CappedLog, canBindLoopback, DeployError, type DeploymentRunner, type ProbeFailure, type SmokeResult } from '@aico/execution-sandbox';
+import { CappedLog, canBindLoopback, DeployError, type DeploymentRunner, type ProbeFailure, readSmokeResults, type SmokeResult } from '@aico/execution-sandbox';
 import { type Logger } from '@aico/observability';
-import { AUDIT_ACTIONS, DEPLOYMENT_LOG_MAX_BYTES, type DeploymentFailureDetail, type DeploymentPhase } from '@aico/shared';
+import { AUDIT_ACTIONS, DEPLOYMENT_LOG_MAX_BYTES, type DeploymentFailureDetail, type DeploymentPhase, type EnvironmentName, environmentHostname } from '@aico/shared';
 import { describeError } from '../describe-error.ts';
 import { releaseEnvironmentSlot } from '../delivery-rules.ts';
 
@@ -28,13 +28,19 @@ export interface DeploymentRuntimeOptions {
   /** The bind test of a candidate port (default: really binds 127.0.0.1; the fake driver passes `async () => true`). */
   canBind?: (port: number) => Promise<boolean>;
   maxRunningEnvironments: number;
+  /** S6-3: WORKER_MAX_ENVIRONMENTS_PER_ORG (default the host's limit). */
+  maxEnvironmentsPerOrganization?: number;
   /** WORKER_RELEASE_IMAGE_RETENTION: newest releases per project whose images are kept (besides current and previous). */
   imageRetention: number;
   /** Startup budget of the health probe (default 60 s). */
   healthTimeoutMs?: number;
   /** Platform probes and the post-switch check (default 15 s). */
   probeTimeoutMs?: number;
-  /** Drain before the old pod stops (default 5 s). */
+  /**
+   * Drain before the old pod stops (default 2 s, F3): requests the edge already sent to the old pod finish (the edge reads
+   * the upstream per request, so new ones go to the new pod at once). With an init as PID 1 the stop itself takes
+   * milliseconds, so the old pod no longer serves for drain + the 5 s stop timeout.
+   */
   drainMs?: number;
   /** Environment lease (default 120 s), renewed every third. */
   leaseMs?: number;
@@ -43,6 +49,8 @@ export interface DeploymentRuntimeOptions {
     beforeSwitch?: (deploymentId: string) => Promise<void>;
     afterSwitchCommit?: (deploymentId: string) => Promise<void>;
     afterUpstreamWrite?: (deploymentId: string) => Promise<void>;
+    /** Stop, after its transaction committed (desiredState stopped, the row running) and before the pod is touched (S6-9). */
+    beforeStopPod?: (deploymentId: string) => Promise<void>;
   };
 }
 
@@ -73,7 +81,7 @@ export interface OperationContext {
   signal: AbortSignal;
   /** The release run that owns this operation (probe and smoke containers are swept with it). */
   runId?: string | null;
-  /** Staging verification: run the smoke tests against the new deployment (template v3). */
+  /** Staging verification: run the smoke tests against the new deployment (template v4: read-only workspace, F1). */
   smoke?: { workspaceDir: string; resultsDir: string; timeoutMs: number } | null;
   /** Production deploys: probe through the edge after the switch and switch back on failure (REQ-43). */
   postSwitchCheck?: boolean;
@@ -93,6 +101,9 @@ class OperationFailure extends Error {
 }
 
 const podOf = (deploymentId: string | null) => (deploymentId ? `aico-${deploymentId}` : null);
+/** The environment's own hostname (S6-2): the only Host its edge serves, and what host probes send. */
+export const hostnameOf = (env: { projectId: string; name: EnvironmentName }) => environmentHostname(env.projectId, env.name);
+export const DEFAULT_DRAIN_MS = 2_000;
 
 export class DeploymentOperations {
   readonly runner: DeploymentRunner;
@@ -215,7 +226,7 @@ export class DeploymentOperations {
     let port = env.port ?? (await this.allocatePort(environmentId, null));
     const upstream = await this.currentUpstream(env.id, env.currentDeploymentId, env.desiredState);
     for (let attempt = 0; attempt < 2; attempt++) {
-      const ensured = await this.runner.ensureEnvironment({ environmentId, port, upstream, environment: env.name });
+      const ensured = await this.runner.ensureEnvironment({ environmentId, port, hostname: hostnameOf(env), upstream, environment: env.name });
       if (ensured.status === 'ok') {
         if (ensured.recreated.edge || ensured.recreated.network) log.write(`environment: ${ensured.recreated.network ? 'network created; ' : ''}${ensured.recreated.edge ? 'edge started' : ''} on 127.0.0.1:${port}\n`);
         return port;
@@ -255,17 +266,27 @@ export class DeploymentOperations {
         log.write('lease: took over an expired lease; reconciling the environment first\n');
         await this.reconcileEnvironment(environmentId, deploymentId);
       }
-      const marked = await this.prisma.deployment.updateMany({
-        where: { id: deploymentId, status: { in: ['queued', 'running'] } },
-        data: { status: 'running', startedAt: new Date(), phase: 'starting' },
-      });
+      const start = { where: { id: deploymentId, status: { in: ['queued' as const, 'running' as const] } }, data: { status: 'running' as const, startedAt: new Date(), phase: 'starting' as const } };
+      // S6-9: a stop is the environment's desired state before anything touches Podman, in the transaction that starts its
+      // row: a crash from here on leaves it stopped (reconcile never starts it again), never half running.
+      const marked =
+        deployment.action === 'stop'
+          ? await this.prisma.$transaction(async (tx) => {
+              const updated = await tx.deployment.updateMany(start);
+              if (updated.count > 0) await tx.environment.update({ where: { id: environmentId }, data: { desiredState: 'stopped' } });
+              return updated;
+            }, TX_OPTIONS)
+          : await this.prisma.deployment.updateMany(start);
       if (marked.count === 0) return { status: 'cancelled' };
       ctx.emit?.('deployment.started', { deploymentId, environmentId, action: deployment.action, releaseId: deployment.releaseId });
       const before = deployment.environment;
       try {
-        if (deployment.action !== 'stop') await this.prisma.environment.update({ where: { id: environmentId }, data: { status: 'deploying' } });
-        const port = await this.ensureEnvironment(environmentId, log);
-        const outcome = await this.run(deployment, port, ctx, log);
+        // A stop needs no edge: the edge is stopped with the environment (F6).
+        if (deployment.action !== 'stop') {
+          await this.prisma.environment.update({ where: { id: environmentId }, data: { status: 'deploying' } });
+          await this.ensureEnvironment(environmentId, log);
+        }
+        const outcome = await this.run(deployment, ctx, log);
         await this.finish(deploymentId, outcome.status === 'rolled_back' ? 'rolled_back' : 'succeeded', null, log, started);
         if (outcome.status === 'succeeded') await this.retain(deployment.projectId).catch((error: unknown) => this.logger.warn({ error: describeError(error) }, 'Image retention failed'));
         ctx.emit?.('deployment.finished', { deploymentId, environmentId, status: outcome.status === 'rolled_back' ? 'rolled_back' : 'succeeded' });
@@ -352,15 +373,13 @@ export class DeploymentOperations {
     await mkdir(path.join(smoke.workspaceDir, '.aico'), { recursive: true }).catch(() => undefined);
     const result = await this.runner.runSmoke({ environmentId, deploymentId, address, workspaceDir: smoke.workspaceDir, resultsDir: smoke.resultsDir, runId: ctx.runId ?? deploymentId, timeoutMs: smoke.timeoutMs, signal: ctx.signal });
     log.write(`smoke: ${result.summary}\n`);
-    const file = path.join(smoke.resultsDir, 'smoke-results.json');
-    const stat = await lstat(file).catch(() => null);
-    const resultsBytes = stat?.isFile() && stat.size <= SMOKE_RESULTS_MAX_BYTES ? await readFile(file).catch(() => null) : null;
+    // S6-5: read only after the runner removed the container; never through a link, a FIFO or past the cap (fstat).
+    const resultsBytes = await readSmokeResults(smoke.resultsDir, SMOKE_RESULTS_MAX_BYTES);
     return { result, resultsBytes };
   }
 
   private async run(
     deployment: { id: string; action: string; releaseId: string | null; release: { id: string; imageId: string | null; imageRemovedAt: Date | null; tag: string } | null; environment: { id: string; name: string; currentReleaseId: string | null; currentDeploymentId: string | null; previousReleaseId: string | null; previousDeploymentId: string | null } },
-    _port: number,
     ctx: OperationContext,
     log: CappedLog,
   ): Promise<{ status: 'succeeded'; smoke: SmokeOutcome | null } | { status: 'rolled_back' }> {
@@ -377,11 +396,14 @@ export class DeploymentOperations {
     };
 
     if (deployment.action === 'stop') {
+      await this.options.hooks?.beforeStopPod?.(deployment.id);
       await this.runner.switchUpstream({ environmentId, address: null });
       const current = podOf(env.currentDeploymentId);
       if (current) await this.runner.stopPod(current);
+      // F6: a stopped environment publishes nothing; its port stays its own and the next start runs the edge again.
+      await this.runner.stopEdge(environmentId);
       await this.prisma.environment.update({ where: { id: environmentId }, data: { desiredState: 'stopped', status: 'stopped', health: 'unknown', consecutiveHealthFailures: 0 } });
-      log.write('stopped: the edge answers 503\n');
+      log.write('stopped: the deployment and the edge are stopped\n');
       return { status: 'succeeded', smoke: null };
     }
 
@@ -464,8 +486,9 @@ export class DeploymentOperations {
     // ---- Production post-switch check (REQ-43): through the edge; switch back on failure. ----
     if (ctx.postSwitchCheck && deployment.action === 'deploy') {
       const port = (await this.prisma.environment.findUniqueOrThrow({ where: { id: environmentId }, select: { port: true } })).port as number;
-      const health = await this.runner.probeEdge({ port, mode: 'health', timeoutMs: this.options.probeTimeoutMs ?? 15_000 });
-      const platform = health.ok ? await this.runner.probeEdge({ port, mode: 'platform', timeoutMs: this.options.probeTimeoutMs ?? 15_000 }) : health;
+      const hostname = hostnameOf(env);
+      const health = await this.runner.probeEdge({ port, hostname, mode: 'health', timeoutMs: this.options.probeTimeoutMs ?? 15_000 });
+      const platform = health.ok ? await this.runner.probeEdge({ port, hostname, mode: 'platform', timeoutMs: this.options.probeTimeoutMs ?? 15_000 }) : health;
       if (!platform.ok) {
         log.write(`post-switch check failed: ${platform.failures.map((f) => f.detail).join('; ')}\n`);
         const previousPod = podOf(oldCurrent.deploymentId);
@@ -496,12 +519,13 @@ export class DeploymentOperations {
     await this.setPhase(deployment.id, 'draining', log);
     const oldPod = podOf(oldCurrent.deploymentId);
     if (oldPod && oldCurrent.deploymentId !== servingDeploymentId) {
-      await new Promise((resolve) => setTimeout(resolve, this.options.drainMs ?? 5_000));
+      await new Promise((resolve) => setTimeout(resolve, this.options.drainMs ?? DEFAULT_DRAIN_MS));
       await this.runner.stopPod(oldPod);
     }
     const olderPod = podOf(oldPrevious.deploymentId);
     if (olderPod && oldPrevious.deploymentId !== next.previousDeploymentId && oldPrevious.deploymentId !== servingDeploymentId) await this.runner.removePod(olderPod);
-    await this.prisma.environment.update({ where: { id: environmentId }, data: { status: 'running', health: 'unknown', consecutiveHealthFailures: 0 } });
+    // F11: the serving pod just passed the health probe and the platform probes.
+    await this.prisma.environment.update({ where: { id: environmentId }, data: { status: 'running', health: 'healthy', healthCheckedAt: new Date(), consecutiveHealthFailures: 0 } });
     return { status: 'succeeded', smoke };
   }
 
@@ -524,6 +548,17 @@ export class DeploymentOperations {
       await this.prisma.release.update({ where: { id: release.id }, data: { imageRemovedAt: new Date() } });
       removed.push(release.id);
     }
+    return removed;
+  }
+
+  /**
+   * Retention for every project with a removable image (F5): run at worker start, so images of releases that ended
+   * without a successful deploy (rejected or cancelled in the API, a failure before this worker's restart) do not stay.
+   */
+  async retainAll(): Promise<number> {
+    const projects = await this.prisma.release.groupBy({ by: ['projectId'], where: { imageId: { not: null }, imageRemovedAt: null, status: { not: 'building' } } });
+    let removed = 0;
+    for (const { projectId } of projects) removed += (await this.retain(projectId).catch((error: unknown) => (this.logger.warn({ projectId, error: describeError(error) }, 'Image retention failed'), []))).length;
     return removed;
   }
 }

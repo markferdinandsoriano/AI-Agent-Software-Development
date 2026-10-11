@@ -1,11 +1,12 @@
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { approvalListQuerySchema, approvalListResponseSchema, approvalSchema, approveApprovalBodySchema, idParamsSchema, rejectApprovalBodySchema } from '@aico/shared';
+import { deployContextOf } from '../../lib/deploy-context.ts';
 import { requireOrg } from '../../plugins/auth.ts';
 import { decide, listApprovals } from './service.ts';
 
 export const approvalRoutes: FastifyPluginAsyncZod = async (app) => {
   const { prisma, env } = app.deps;
-  const deploy = { deployQueue: env.WORKER_DEPLOY_QUEUE, maxRunningEnvironments: env.WORKER_MAX_RUNNING_ENVIRONMENTS };
+  const deploy = deployContextOf(env);
 
   app.get('/', { schema: { querystring: approvalListQuerySchema, response: { 200: approvalListResponseSchema } } }, async (request) =>
     listApprovals(prisma, requireOrg(request), request.query),
