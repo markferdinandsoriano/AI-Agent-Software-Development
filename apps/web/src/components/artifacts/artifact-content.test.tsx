@@ -1,0 +1,183 @@
+import { render, screen, within } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
+import { ArtifactContent } from './artifact-content';
+
+const reqId = '0190a000-0000-7000-8000-0000000000a1';
+const backlogId = '0190a000-0000-7000-8000-0000000000a2';
+const requirementsRef = { id: reqId, kind: 'requirements' as const, version: 1, title: 'Specify requirements' };
+const backlogRef = { id: backlogId, kind: 'backlog' as const, version: 1, title: 'Plan the backlog' };
+
+const requirements = {
+  summary: 'A minimal first release <b>bold</b>.',
+  userStories: [
+    { id: 'US-1', asA: 'project owner', iWant: 'to submit a brief', soThat: 'work starts', acceptanceCriteria: ['A brief can be submitted.'] },
+    { id: 'US-2', asA: 'owner', iWant: '[x](javascript:alert(1))', soThat: 'https://evil.example', acceptanceCriteria: ['| --- |'] },
+  ],
+  functionalRequirements: [{ id: 'FR-1', statement: 'Store each brief.', priority: 'must' }],
+  nonFunctionalRequirements: [{ id: 'NFR-1', statement: 'Pages meet WCAG 2.2 AA.' }],
+  assumptions: [],
+  openQuestions: ['Which integrations first?'],
+};
+
+const backlog = {
+  summary: 'One epic.',
+  epics: [
+    {
+      id: 'EP-1',
+      title: 'Brief to status',
+      goal: 'An owner follows progress.',
+      requirementIds: ['US-1', 'US-2'],
+      stories: [
+        { id: 'ST-1', title: 'Submit a brief', asA: 'owner', iWant: 'to submit', soThat: 'work starts', acceptanceCriteria: ['Saved.'], priority: 'must', estimate: 's', requirementIds: ['US-1', 'FR-1'] },
+        { id: 'ST-2', title: 'Follow status', asA: 'owner', iWant: 'to follow', soThat: 'I know', acceptanceCriteria: ['Live.'], priority: 'wont', estimate: 'xl', requirementIds: ['NFR-1'] },
+      ],
+    },
+  ],
+  releasePlan: [{ name: 'First release', storyIds: ['ST-1', 'ST-2'] }],
+  risks: ['Realtime may be needed.'],
+  assumptions: [],
+  openQuestions: [],
+};
+
+const plan = {
+  summary: 'A web app over an API.',
+  architecture: {
+    overview: 'Server-rendered web app.',
+    components: [{ name: 'Web app', responsibility: 'Pages', technology: 'Next.js' }],
+    dataModel: [{ entity: 'Brief', fields: ['id', 'text'], notes: '' }],
+    integrations: [],
+  },
+  decisions: [{ title: 'Database', choice: 'PostgreSQL', rationale: 'Transactions.', alternatives: [] }],
+  nonFunctional: [{ concern: 'Accessibility', approach: 'axe on every page.' }],
+  engineeringTasks: [
+    { key: 'design-ui', role: 'UI_UX', title: 'Design the pages', objective: 'Layouts.', acceptanceCriteria: ['Phone and desktop.'], traceIds: ['US-1'], estimate: 's', dependsOn: [] },
+    { key: 'web', role: 'FRONTEND', title: 'Build the pages', objective: 'Implement.', acceptanceCriteria: ['Works.'], traceIds: ['ST-1', 'FR-1'], estimate: 'm', dependsOn: ['design-ui'] },
+    { key: 'qa', role: 'QA', title: 'Test it', objective: 'Cover.', acceptanceCriteria: ['Green.'], traceIds: ['NFR-1'], estimate: 'm', dependsOn: ['web'] },
+  ],
+  risks: [],
+  openQuestions: [],
+};
+
+describe('ArtifactContent: requirements', () => {
+  it('renders sections with counts, anchored stories and FR/NFR tables, and a section nav', () => {
+    render(<ArtifactContent schemaId="business_analyst.requirements" content={requirements} selfKind="requirements" inputs={[]} />);
+    expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual([
+      'Summary',
+      'User stories (2)',
+      'Functional requirements (1)',
+      'Non-functional requirements (1)',
+      'Assumptions (0)',
+      'Open questions (1)',
+    ]);
+    const nav = screen.getByRole('navigation', { name: 'Sections' });
+    expect(within(nav).getByRole('link', { name: 'User stories (2)' })).toHaveAttribute('href', '#section-user-stories');
+    const story = document.getElementById('US-1');
+    expect(story?.tagName).toBe('ARTICLE');
+    expect(story).toHaveAttribute('tabindex', '-1');
+    expect(within(story!).getByRole('heading', { level: 3, name: 'US-1' })).toBeInTheDocument();
+    expect(within(story!).getByText('As a project owner, I want to submit a brief, so that work starts.')).toBeInTheDocument();
+    const fr = screen.getByRole('region', { name: 'Functional requirements' });
+    expect(within(fr).getByRole('rowheader', { name: /FR-1/ })).toHaveAttribute('id', 'FR-1');
+    expect(within(fr).getAllByText('Must').length).toBeGreaterThan(0);
+    expect(within(screen.getByRole('region', { name: 'Non-functional requirements' })).getByRole('rowheader', { name: 'NFR-1' })).toHaveAttribute('id', 'NFR-1');
+    expect(screen.getByText('None listed.')).toBeInTheDocument();
+  });
+
+  it('shows agent text literally: no HTML, no Markdown, no links', () => {
+    render(<ArtifactContent schemaId="business_analyst.requirements" content={requirements} selfKind="requirements" inputs={[]} />);
+    expect(screen.getByText('A minimal first release <b>bold</b>.')).toBeInTheDocument();
+    expect(screen.getByText('As a owner, I want [x](javascript:alert(1)), so that https://evil.example.')).toBeInTheDocument();
+    expect(screen.getByText('| --- |')).toBeInTheDocument();
+    expect(document.querySelector('b')).toBeNull();
+    expect(screen.queryAllByRole('link').every((link) => link.getAttribute('href')?.startsWith('#section-'))).toBe(true);
+  });
+
+  it('renders a v1 output without ids or anchors', () => {
+    const v1 = {
+      summary: 'Old.',
+      userStories: [{ asA: 'owner', iWant: 'x', soThat: 'y', acceptanceCriteria: ['z'] }],
+      functionalRequirements: [{ id: 'REQ 1', statement: 'Old FR.', priority: 'should' }],
+      nonFunctionalRequirements: ['Fast.'],
+      assumptions: [],
+      openQuestions: [],
+    };
+    render(<ArtifactContent schemaId="business_analyst.requirements" content={v1} selfKind="requirements" inputs={[]} />);
+    expect(screen.getByText('As a owner, I want x, so that y.')).toBeInTheDocument();
+    expect(screen.getByText('Fast.')).toBeInTheDocument();
+    expect(screen.getByText('REQ 1')).not.toHaveAttribute('id');
+    expect(screen.queryByRole('region', { name: 'Document content as text' })).not.toBeInTheDocument();
+  });
+});
+
+describe('ArtifactContent: backlog', () => {
+  it('renders epics with stories, priorities, estimates, cross-references and the release plan', () => {
+    render(<ArtifactContent schemaId="product_manager.backlog" content={backlog} selfKind="backlog" inputs={[requirementsRef]} />);
+    expect(screen.getByText('1 epic and 2 stories: 1 must, 0 should, 0 could, 1 won’t.')).toBeInTheDocument();
+    const epic = document.getElementById('EP-1')!;
+    expect(within(epic).getByRole('heading', { level: 3, name: 'EP-1 · Brief to status' })).toBeInTheDocument();
+    const story = document.getElementById('ST-2')!;
+    expect(within(story).getByRole('heading', { level: 4, name: 'ST-2 · Follow status' })).toBeInTheDocument();
+    expect(within(story).getByText('Won’t')).toBeInTheDocument();
+    expect(within(story).getByText('Estimate: XL')).toBeInTheDocument();
+    expect(within(story).getByRole('list', { name: 'Covers:' })).toBeInTheDocument();
+    expect(within(story).getByRole('link', { name: 'NFR-1' })).toHaveAttribute('href', `/artifacts/${reqId}#NFR-1`);
+    const release = screen.getByRole('heading', { level: 3, name: 'First release' }).closest('li')!;
+    expect(within(release).getByRole('link', { name: 'ST-1' })).toHaveAttribute('href', '#ST-1');
+    expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual([
+      'Summary',
+      'Epics (1)',
+      'Release plan (1)',
+      'Risks (1)',
+      'Assumptions (0)',
+      'Open questions (0)',
+    ]);
+  });
+
+  it('shows references as plain text when the requirements artifact is unknown', () => {
+    render(<ArtifactContent schemaId="product_manager.backlog" content={backlog} selfKind="backlog" inputs={[]} />);
+    const story = document.getElementById('ST-1')!;
+    expect(within(story).queryByRole('link', { name: 'US-1' })).not.toBeInTheDocument();
+    expect(within(story).getByText('US-1')).toBeInTheDocument();
+  });
+});
+
+describe('ArtifactContent: technical plan', () => {
+  it('renders architecture, decisions, NFR approach and engineering tasks with dependencies and traces', () => {
+    render(<ArtifactContent schemaId="engineering_lead.technical_plan" content={plan} selfKind="technical_plan" inputs={[requirementsRef, backlogRef]} />);
+    expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual([
+      'Summary',
+      'Architecture',
+      'Decisions (1)',
+      'Non-functional approach (1)',
+      'Engineering tasks (3)',
+      'Risks (0)',
+      'Open questions (0)',
+    ]);
+    expect(screen.getByRole('region', { name: 'Components' })).toHaveTextContent('Next.js');
+    expect(screen.getByRole('heading', { level: 4, name: 'Brief' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Non-functional approach' })).toHaveTextContent('axe on every page.');
+    expect(
+      screen.getByText('3 engineering tasks. None runs yet: 2 for Frontend, Backend and UI/UX run in Phase 4, and 1 for Security and QA runs in Phase 5.'),
+    ).toBeInTheDocument();
+    const web = document.getElementById('eng-web')!;
+    expect(web).toHaveAttribute('tabindex', '-1');
+    expect(within(web).getByText('Frontend Developer')).toBeInTheDocument();
+    expect(within(web).getByText('Estimate: M')).toBeInTheDocument();
+    expect(within(web).getByText('Runs in Phase 4')).toBeInTheDocument();
+    expect(within(web).getByText('Key: web')).toBeInTheDocument();
+    expect(within(web).getByRole('link', { name: '“Design the pages”' })).toHaveAttribute('href', '#eng-design-ui');
+    expect(within(web).getByRole('link', { name: 'ST-1' })).toHaveAttribute('href', `/artifacts/${backlogId}#ST-1`);
+    expect(within(web).getByRole('link', { name: 'FR-1' })).toHaveAttribute('href', `/artifacts/${reqId}#FR-1`);
+    expect(screen.queryByText(/trace id/i)).not.toBeInTheDocument();
+  });
+});
+
+describe('ArtifactContent: fallback', () => {
+  it('shows content that fails the parse as text in a focusable region', () => {
+    render(<ArtifactContent schemaId="product_manager.backlog" content={{ nope: true }} selfKind="backlog" inputs={[]} />);
+    expect(screen.getByText('This document can’t be shown in a structured form, so it’s shown as text.')).toBeInTheDocument();
+    const region = screen.getByRole('region', { name: 'Document content as text' });
+    expect(region).toHaveAttribute('tabindex', '0');
+    expect(region).toHaveTextContent('"nope": true');
+  });
+});

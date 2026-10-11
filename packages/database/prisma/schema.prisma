@@ -63,6 +63,8 @@ enum TaskStatus {
 
 enum TaskBlockedReason {
   role_not_runnable_until_phase_3
+  role_not_runnable_until_phase_4
+  role_not_runnable_until_phase_5
   no_eligible_agent
   dependency_not_satisfiable
   agent_unavailable
@@ -88,6 +90,14 @@ enum RunFailureCategory {
   policy_violation
   timeout
   cancelled_by_owner
+  storage_error
+}
+
+/// What a planning task stores (Phase 3, ADR 0009).
+enum ArtifactKind {
+  requirements
+  backlog
+  technical_plan
 }
 
 enum CostSource {
@@ -146,6 +156,7 @@ model Organization {
   costRecords    CostRecord[]
   jobs           Job[]
   approvals      Approval[]
+  artifacts      Artifact[]
 }
 
 model User {
@@ -255,6 +266,7 @@ model Agent {
   createdTasks           Task[]                @relation("TaskCreatedByAgent")
   runs                   AgentRun[]
   costRecords            CostRecord[]
+  artifactsCreated       Artifact[]
 
   @@index([organizationId, departmentId])
   @@index([organizationId, role])
@@ -324,6 +336,7 @@ model Project {
   tasks          Task[]
   runs           AgentRun[]
   costRecords    CostRecord[]
+  artifacts      Artifact[]
 
   @@index([organizationId, id])
   @@index([organizationId, status])
@@ -350,6 +363,12 @@ model Task {
   attempts           Int                @default(0)
   /// Stored for display. Retries are governed by Job.maxAttempts (same value).
   maxAttempts        Int                @default(3)
+  /// Engineering tasks (Phase 3): the requirement/story ids the task fulfils.
+  traceIds           String[]           @default([])
+  /// Engineering tasks: xs | s | m | l | xl.
+  estimate           String?
+  /// The artifacts the latest attempt was given as inputs (written at each run start).
+  artifactInputIds   String[]           @default([]) @db.Uuid
   createdAt          DateTime           @default(now()) @db.Timestamptz(3)
   updatedAt          DateTime           @updatedAt @db.Timestamptz(3)
   finishedAt         DateTime?          @db.Timestamptz(3)
@@ -363,10 +382,13 @@ model Task {
   dependents         TaskDependency[]   @relation("TaskDependencyDependsOn")
   runs               AgentRun[]
   costRecords        CostRecord[]
+  artifacts          Artifact[]
 
   @@index([projectId])
   @@index([organizationId])
   @@index([organizationId, status, id])
+  /// Task Board role filter and its counts (Phase 3).
+  @@index([organizationId, assigneeRole, status])
 }
 
 model TaskDependency {
@@ -413,6 +435,7 @@ model AgentRun {
   agentConfigVersion   AgentConfigVersion  @relation(fields: [agentConfigVersionId], references: [id], onDelete: Restrict)
   events               AgentEvent[]
   costRecords          CostRecord[]
+  artifacts            Artifact[]
 
   @@unique([taskId, attempt])
   @@index([projectId])
@@ -520,4 +543,38 @@ model Job {
   /// Predicates are written in PostgreSQL's normalized form (IN becomes = ANY) so `migrate dev` sees no drift.
   @@index([queue, status, runAfter], where: raw("status = ANY (ARRAY['queued'::\"JobStatus\", 'leased'::\"JobStatus\"])"))
   @@index([queue, status, leaseExpiresAt], where: raw("status = 'leased'::\"JobStatus\""))
+}
+
+/// An accepted planning output stored in the artifact store (ADR 0009). Content is never in this row: `storageKey`
+/// names the object and `sha256` verifies it on every read. Append-only (UPDATE, DELETE and TRUNCATE rejected by
+/// triggers); the id is a UUIDv7 generated in the app before the object is written.
+model Artifact {
+  id               String       @id @db.Uuid
+  organizationId   String       @db.Uuid
+  projectId        String       @db.Uuid
+  taskId           String       @db.Uuid
+  runId            String       @db.Uuid
+  kind             ArtifactKind
+  schemaId         String
+  schemaVersion    Int
+  /// Per task, starting at 1 (max + 1 under the project lock).
+  version          Int
+  /// The producing task's title (A-10).
+  title            String
+  storageKey       String       @unique
+  sha256           String
+  sizeBytes        Int
+  contentType      String       @default("application/json")
+  createdByAgentId String       @db.Uuid
+  createdAt        DateTime     @default(now()) @db.Timestamptz(3)
+  organization     Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  project          Project      @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  task             Task         @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  run              AgentRun     @relation(fields: [runId], references: [id], onDelete: Restrict)
+  createdByAgent   Agent        @relation(fields: [createdByAgentId], references: [id], onDelete: Restrict)
+
+  @@unique([taskId, version])
+  @@index([organizationId, projectId, kind, id])
+  @@index([organizationId, kind, id])
+  @@index([organizationId, id])
 }

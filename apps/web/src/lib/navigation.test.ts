@@ -18,13 +18,15 @@ describe('navigation', () => {
     ]);
   });
 
-  it('marks the Phase 1, 2A and 2B sections as available', () => {
+  it('marks the Phase 1, 2A, 2B and 3 sections as available', () => {
     expect(NAV_ITEMS.filter((i) => i.availableInPhase === null).map((i) => i.slug)).toEqual([
       '',
       'organization',
       'projects',
       'tasks',
       'activity',
+      'conversations',
+      'artifacts',
       'approvals',
       'budget',
       'settings',
@@ -37,19 +39,20 @@ describe('navigation', () => {
     expect(summary('activity')).toBe('Runs in progress and recent runs, with tokens, cost and each run’s events.');
     expect(summary('approvals')).toBe('The CEO agent’s plans, waiting for your decision before delegated work runs.');
     expect(summary('budget')).toBe('AI spend by project, agent, department and model, with the organization’s daily limit.');
-    expect(summary('conversations')).toBe('Structured handoffs between agents, once more roles work together.');
+    expect(summary('conversations')).toBe('Every handoff between agents in a project, in order, with the documents each one carried.');
+    expect(summary('artifacts')).toBe(
+      'Requirements, backlogs and technical plans written by planning agents, with versions and Markdown downloads.',
+    );
   });
 
   it('labels each upcoming section with the phase that delivers it', () => {
-    expect(Object.fromEntries(UPCOMING_SECTIONS.map((i) => [i.slug, i.availableInPhase]))).toEqual({
-      conversations: '3',
-      repositories: '4',
-      artifacts: '3',
-    });
+    expect(Object.fromEntries(UPCOMING_SECTIONS.map((i) => [i.slug, i.availableInPhase]))).toEqual({ repositories: '4' });
   });
 
   it('finds upcoming sections by slug', () => {
-    expect(findUpcomingSection('conversations')?.label).toBe('Agent Conversations');
+    expect(findUpcomingSection('repositories')?.label).toBe('Repositories');
+    expect(findUpcomingSection('conversations')).toBeUndefined();
+    expect(findUpcomingSection('artifacts')).toBeUndefined();
     expect(findUpcomingSection('tasks')).toBeUndefined();
     expect(findUpcomingSection('projects')).toBeUndefined();
     expect(findUpcomingSection('organization')).toBeUndefined();

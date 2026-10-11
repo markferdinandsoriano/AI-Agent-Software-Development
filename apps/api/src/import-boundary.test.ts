@@ -31,4 +31,18 @@ describe('apps/api dependency rule (docs/architecture/overview.md)', () => {
   it('allows @aico/orchestration/control', async () => {
     expect(await restrictedImports("import { retryTask } from '@aico/orchestration/control';\nexport const used = retryTask;\n")).toEqual([]);
   });
+
+  it('gives the app only the reader (S3)', async () => {
+    const { readOnlyArtifactStore, FilesystemArtifactStore } = await import('@aico/artifact-store');
+    const reader = readOnlyArtifactStore(new FilesystemArtifactStore({ root: '/nonexistent/artifacts' }));
+    expect(Object.keys(reader).sort()).toEqual(['exists', 'get']);
+    const server = await import('node:fs').then((fs) => fs.readFileSync(path.join(apiDir, 'src/server.ts'), 'utf8'));
+    expect(server).toMatch(/readOnlyArtifactStore\(/);
+  });
+
+  it('allows @aico/artifact-store (read-only artifact access, Phase 3 C-6)', async () => {
+    expect(
+      await restrictedImports("import { createArtifactStore } from '@aico/artifact-store';\nexport const used = createArtifactStore;\n"),
+    ).toEqual([]);
+  });
 });

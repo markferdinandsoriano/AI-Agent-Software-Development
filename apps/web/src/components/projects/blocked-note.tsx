@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import type { ReactNode } from 'react';
-import { AGENT_ROLE_LABELS, type ProjectTask } from '@aico/shared';
+import { AGENT_ROLE_LABELS, isPlanningRole, type ProjectTask } from '@aico/shared';
+import { phaseForReason, phaseForRole } from '@/lib/artifacts/format';
 import { Alert } from '@aico/ui';
 import { TaskLink } from './task-link';
 
@@ -22,12 +23,25 @@ function reasonContent(task: ProjectTask, tasksById: ReadonlyMap<string, Project
   const role = AGENT_ROLE_LABELS[task.assigneeRole];
   const agentName = task.assignee?.name ?? 'The assigned agent';
   switch (task.blockedReason) {
-    case 'role_not_runnable_until_phase_3':
-      return `${role} agents don’t run yet. In this version only the CEO and Business Analyst do work; ${role} tasks start in Phase 3. The task is kept so you can see the CEO’s full plan.`;
+    case 'role_not_runnable_until_phase_4':
+    case 'role_not_runnable_until_phase_5': {
+      const phase = phaseForReason(task.blockedReason);
+      return `${role} agents don’t run yet. Planning agents (Business Analyst, Product Manager and Engineering Team Lead) run now; ${role} tasks start in Phase ${phase}. The task is kept so you can see the full plan.`;
+    }
+    case 'role_not_runnable_until_phase_3': {
+      // Rows recorded in Phase 2, before these roles could run.
+      const phase = phaseForRole(task.assigneeRole);
+      const next = isPlanningRole(task.assigneeRole)
+        ? ` ${role} agents run now, so a new project can include this work.`
+        : phase
+          ? ` ${role} tasks start in Phase ${phase}.`
+          : '';
+      return `This task was recorded when ${role} agents couldn’t run yet. It won’t start on its own.${next}`;
+    }
     case 'no_eligible_agent':
       return (
         <>
-          No Business Analyst agent was available when this task was created: none is registered, or each one is disabled, suspended or archived.{' '}
+          No {role} agent was available when this task was created: none is registered, or each one is disabled, suspended or archived.{' '}
           {manage ? (
             <>
               <Link href="/organization/agents/new" className="underline underline-offset-4">

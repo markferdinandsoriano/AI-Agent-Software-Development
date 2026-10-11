@@ -10,6 +10,8 @@ export const taskListQuerySchema = paginationQuerySchema.extend({
   assigneeAgentId: z.uuid().optional(),
   /** Repeatable: `?status=failed&status=cancelled`. */
   status: repeatableQueryParam(z.enum(TASK_STATUSES)).optional(),
+  /** Repeatable: `?assigneeRole=FRONTEND&assigneeRole=BACKEND` (REQ-25). Counts honour it. */
+  assigneeRole: repeatableQueryParam(z.enum(AGENT_ROLES)).optional(),
 });
 export type TaskListQuery = z.infer<typeof taskListQuerySchema>;
 
@@ -40,7 +42,7 @@ export const taskStatusCountsSchema = z.object(
 );
 export type TaskStatusCounts = z.infer<typeof taskStatusCountsSchema>;
 
-/** Newest first. `counts` covers every status for the same project/agent filters (ignoring `status` and the cursor). */
+/** Newest first. `counts` covers every status for the same project/agent/role filters (ignoring `status` and the cursor). */
 export const taskListResponseSchema = z.object({
   items: z.array(boardTaskSchema),
   nextCursor: z.uuid().nullable(),

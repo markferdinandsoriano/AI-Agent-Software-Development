@@ -32,7 +32,9 @@ describe('board columns', () => {
   });
   it('words blocked reasons briefly', () => {
     expect(blockedShortLabel('org_budget_exceeded')).toBe('Organization daily limit reached');
-    expect(blockedShortLabel('role_not_runnable_until_phase_3')).toBe('Role runs in Phase 3');
+    expect(blockedShortLabel('role_not_runnable_until_phase_3')).toBe('Recorded before its role could run');
+    expect(blockedShortLabel('role_not_runnable_until_phase_4')).toBe('Runs in Phase 4');
+    expect(blockedShortLabel('role_not_runnable_until_phase_5')).toBe('Runs in Phase 5');
     expect(blockedShortLabel(null)).toBe('Can’t run');
     expect(blockedShortLabel('weird')).toBe('Can’t run');
   });

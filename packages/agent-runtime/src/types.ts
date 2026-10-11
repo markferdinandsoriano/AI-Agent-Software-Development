@@ -76,12 +76,23 @@ export class TransportError extends Error {
   }
 }
 
-/** Reference to a stored artifact. Always empty in Phase 2A (artifacts arrive in Phase 3). */
+/**
+ * Reference to a stored artifact (Phase 3: the latest artifact of each succeeded dependency). Carries no storage key
+ * (S7): the orchestrator keeps keys to itself, and refs are never written into the prompt.
+ */
 export interface ArtifactRef {
   artifactId: string;
-  kind: 'requirements' | 'backlog' | 'design_spec' | 'architecture' | 'code_change' | 'test_report' | 'security_report' | 'release_report';
+  kind:
+    | 'requirements'
+    | 'backlog'
+    | 'technical_plan'
+    | 'design_spec'
+    | 'architecture'
+    | 'code_change'
+    | 'test_report'
+    | 'security_report'
+    | 'release_report';
   version: number;
-  storageKey: string;
   sha256: string;
 }
 

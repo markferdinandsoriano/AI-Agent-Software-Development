@@ -37,13 +37,25 @@ const AGENTS = [
     name: 'CEO',
     role: 'CEO' as const,
     department: 'Executive Office',
-    systemInstructions: 'Interpret owner requests, set goals and delegate discovery to the Business Analyst.',
+    systemInstructions: 'Interpret owner requests, set goals and delegate planning to the Business Analyst, Product Manager and Engineering Lead.',
   },
   {
     name: 'Business Analyst',
     role: 'BUSINESS_ANALYST' as const,
     department: 'Business Analysis',
     systemInstructions: 'Turn project briefs into requirements, user stories and acceptance criteria.',
+  },
+  {
+    name: 'Product Manager',
+    role: 'PRODUCT_MANAGER' as const,
+    department: 'Product Management',
+    systemInstructions: 'Turn requirements into a prioritized backlog of epics and stories with a release plan.',
+  },
+  {
+    name: 'Engineering Lead',
+    role: 'ENGINEERING_LEAD' as const,
+    department: 'Engineering',
+    systemInstructions: 'Turn requirements and the backlog into a technical plan and engineering tasks.',
   },
 ];
 

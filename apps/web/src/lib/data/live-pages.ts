@@ -27,17 +27,19 @@ export const getProjectOptions = cache(() => apiGet('/api/v1/projects?limit=100'
 export interface BoardFilters {
   projectId?: string | undefined;
   agentId?: string | undefined;
+  assigneeRole?: string | undefined;
 }
 
 export type BoardData = { columns: Record<BoardColumnKey, TaskListResponse['items']>; counts: TaskListResponse['counts'] };
 
-/** One request per column (newest 50 each); every response carries the counts for the same project/agent filters. */
+/** One request per column (newest 50 each); every response carries the counts for the same project/agent/role filters. */
 export async function loadBoard(filters: BoardFilters): Promise<ApiResult<BoardData>> {
   const results = await Promise.all(
     BOARD_COLUMNS.map((column) => {
       const query = new URLSearchParams({ limit: String(CARDS_PER_COLUMN) });
       if (filters.projectId) query.set('projectId', filters.projectId);
       if (filters.agentId) query.set('assigneeAgentId', filters.agentId);
+      if (filters.assigneeRole) query.set('assigneeRole', filters.assigneeRole);
       for (const status of column.statuses) query.append('status', status);
       return apiGet(`/api/v1/tasks?${query.toString()}`, taskListResponseSchema);
     }),

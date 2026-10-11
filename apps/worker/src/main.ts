@@ -6,6 +6,7 @@ import { createLogger } from '@aico/observability';
 import { Orchestrator } from '@aico/orchestration';
 import { type WorkerEnv, loadWorkerEnv, workerPoolSize } from './env.ts';
 import { type HealthServer, startHealthServer } from './health.ts';
+import { createWorkerArtifactStore } from './store.ts';
 import { createTransport, transportWarning } from './transport.ts';
 import { Worker } from './worker.ts';
 
@@ -21,16 +22,27 @@ try {
   process.exit(1);
 }
 
+// REQ-17: the artifact store root must exist or be creatable, and writable, before any run starts.
+const artifactStore = createWorkerArtifactStore(env);
+try {
+  await artifactStore.checkWritable();
+} catch (error) {
+  process.stderr.write(`Artifact store unavailable: ${error instanceof Error ? error.message : String(error)} Check ARTIFACT_STORE_DIR (${artifactStore.root}).\n`);
+  process.exit(1);
+}
+
 const logger = createLogger({ name: 'worker', level: env.LOG_LEVEL });
 const prisma = createPrismaClient(env.DATABASE_URL, { poolSize: workerPoolSize(env) });
 const transport = createTransport(env);
 const orchestrator = new Orchestrator({
   prisma,
   transport,
+  artifactStore,
   logger,
   queue: env.WORKER_QUEUE,
   workerId: `${hostname()}:${process.pid}`,
   runTimeoutMs: env.WORKER_RUN_TIMEOUT_SECONDS * 1000,
+  planningRunTimeoutMs: env.WORKER_PLANNING_RUN_TIMEOUT_SECONDS * 1000,
   heartbeatMs: env.WORKER_HEARTBEAT_MS,
   defaultRunBudgetUsd: env.WORKER_DEFAULT_RUN_BUDGET_USD,
   defaultDailyLimitUsd: env.WORKER_DEFAULT_DAILY_LIMIT_USD,

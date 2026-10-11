@@ -48,7 +48,9 @@ export function initialPhoneColumn(counts: TaskStatusCounts): BoardColumnKey {
 }
 
 const BLOCKED_SHORT: Record<string, string> = {
-  role_not_runnable_until_phase_3: 'Role runs in Phase 3',
+  role_not_runnable_until_phase_3: 'Recorded before its role could run',
+  role_not_runnable_until_phase_4: 'Runs in Phase 4',
+  role_not_runnable_until_phase_5: 'Runs in Phase 5',
   no_eligible_agent: 'No agent available',
   dependency_not_satisfiable: 'Waiting on a task that can’t finish',
   agent_unavailable: 'Agent unavailable',

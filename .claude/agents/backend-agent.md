@@ -115,7 +115,7 @@ pnpm lint; echo "exit=$?"
 - Security and performance findings on the backend come back to you to fix.
 - Don't touch the development database's data destructively; tests use only `_test` and `_e2e`
   databases.
-- Don't commit.
+- Commit only when the master's brief asks for it: stage by explicit path (never `git add -A`), use conventional commit messages, never push.
 
 ## Report
 

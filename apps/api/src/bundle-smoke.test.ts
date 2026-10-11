@@ -1,6 +1,8 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { mkdtempSync } from 'node:fs';
 import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -31,6 +33,7 @@ describe('built API bundle', () => {
         WEB_ORIGIN: 'http://localhost:4000',
         API_PORT: String(port),
         LOG_LEVEL: 'silent',
+        ARTIFACT_STORE_DIR: path.join(mkdtempSync(path.join(tmpdir(), 'aico-api-smoke-')), 'artifacts-test'),
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -53,5 +56,30 @@ describe('built API bundle', () => {
     }
     const [code] = exited ? [child.exitCode] : ((await once(child, 'exit')) as [number | null]);
     expect(code).toBe(0);
+  });
+
+  it('refuses to start with the reserved s3 artifact store driver or a relative root', async () => {
+    for (const overrides of [{ ARTIFACT_STORE_DRIVER: 's3' }, { ARTIFACT_STORE_DIR: 'relative/artifacts' }]) {
+      const child = spawn(process.execPath, ['dist/server.js'], {
+        cwd: apiDir,
+        env: {
+          PATH: process.env.PATH,
+          NODE_ENV: 'test',
+          DATABASE_URL: TEST_DATABASE_URL,
+          WEB_ORIGIN: 'http://localhost:4000',
+          API_PORT: String(await freePort()),
+          LOG_LEVEL: 'silent',
+          ...overrides,
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let stderr = '';
+      child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString()));
+      const timer = setTimeout(() => child.kill('SIGKILL'), 15_000);
+      const [code] = (await once(child, 'exit')) as [number | null];
+      clearTimeout(timer);
+      expect(code).toBe(1);
+      expect(stderr).toMatch(/ARTIFACT_STORE_(DRIVER|DIR)/);
+    }
   });
 });

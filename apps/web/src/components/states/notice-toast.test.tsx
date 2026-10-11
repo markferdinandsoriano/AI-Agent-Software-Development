@@ -8,11 +8,12 @@ vi.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(search),
   usePathname: () => '/organization/agents/1',
 }));
-vi.mock('sonner', () => ({ toast: { success: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 afterEach(() => {
   vi.restoreAllMocks();
   vi.mocked(toast.success).mockClear();
+  vi.mocked(toast.error).mockClear();
   search = 'notice=agent-created';
 });
 
@@ -23,6 +24,13 @@ describe('NoticeToast', () => {
     expect(toast.success).toHaveBeenCalledTimes(1);
     expect(toast.success).toHaveBeenCalledWith('Agent registered.', { id: 'agent-created' });
     expect(replace).toHaveBeenCalledWith(null, '', '/organization/agents/1');
+  });
+
+  it('shows an error notice as an error toast', () => {
+    search = 'notice=download-failed';
+    render(<NoticeToast />);
+    expect(toast.error).toHaveBeenCalledWith('The Markdown file couldn’t be downloaded. Try again.', { id: 'download-failed' });
+    expect(toast.success).not.toHaveBeenCalled();
   });
 
   it('ignores unknown notices', () => {

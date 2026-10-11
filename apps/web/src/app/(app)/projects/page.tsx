@@ -54,7 +54,7 @@ export default async function ProjectsPage({ searchParams }: { searchParams: Pro
             ) : manage ? (
               <EmptyState
                 title="No projects yet"
-                description="Submit a brief and the CEO agent will plan the work and hand tasks to your Business Analyst. You’ll see each run’s tokens and cost here."
+                description="Submit a brief and the CEO agent plans the work for your planning agents. You’ll see each run’s tokens and cost here."
                 action={<NewProjectButton />}
               />
             ) : (

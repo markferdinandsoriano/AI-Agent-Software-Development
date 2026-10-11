@@ -105,10 +105,24 @@ describe('failureExplanation', () => {
     expect(failureExplanation({ status: 'cancelled', failureCategory: 'cancelled_by_owner', failureMessage: null, costUnknown: false })).toBe(stopped);
     expect(failureExplanation({ status: 'cancelled', failureCategory: null, failureMessage: null })).toBeNull();
   });
+  it('tells an input integrity failure from a failed save, and words an unknown storage failure generically', () => {
+    const run = (storageFailure: 'input_integrity' | 'write_failed' | null, failureMessage: string | null = null) =>
+      failureExplanation({ status: 'failed', failureCategory: 'storage_error', failureMessage, storageFailure });
+    expect(run('input_integrity')).toBe(
+      'Why it failed: A document this task needed failed its integrity check or is missing, so the run stopped before any model call. No cost was recorded.',
+    );
+    expect(run('write_failed', 'Store unavailable.')).toBe(
+      'Why it failed: The agent’s document couldn’t be saved, so its output wasn’t used. The model calls it made are paid for and included in the cost. Retrying runs the task again. Details: Store unavailable.',
+    );
+    expect(run(null)).toBe(
+      'Why it failed: A stored document couldn’t be read or saved, so the run stopped and its output wasn’t used. Any model calls it made are included in the cost.',
+    );
+  });
 });
 
 describe('outcomeNote', () => {
-  const t = (status: string, blockedReason: string | null = null) => ({ status, blockedReason, parentTaskId: 'root' });
+  const t = (status: string, blockedReason: string | null = null, artifacts: unknown[] = []) => ({ status, blockedReason, parentTaskId: 'root', artifacts });
+  const doc = [{ id: 'a' }];
   it('is null while the project is active, paused, cancelling or cancelled', () => {
     for (const status of ['active', 'paused', 'cancelling', 'cancelled']) expect(outcomeNote(status, [t('running')], true)).toBeNull();
   });
@@ -116,15 +130,34 @@ describe('outcomeNote', () => {
     expect(outcomeNote('completed', [t('succeeded'), t('succeeded')], true)).toEqual({
       tone: 'info',
       text: 'Completed. Every task finished and its output was accepted.',
+      artifactsLink: false,
+    });
+    expect(outcomeNote('completed', [t('succeeded', null, doc)], true)?.artifactsLink).toBe(true);
+  });
+  it('counts tasks waiting for Phase 4 and 5 roles, with the artifacts sentence and link when documents exist', () => {
+    expect(
+      outcomeNote('completed', [t('succeeded', null, doc), t('blocked', 'role_not_runnable_until_phase_4'), t('blocked', 'role_not_runnable_until_phase_5')], true),
+    ).toEqual({
+      tone: 'info',
+      text: 'Completed. The planning documents are saved, and 2 tasks are waiting for roles that run in Phase 4 or 5; they’re listed below as blocked.',
+      artifactsLink: true,
+    });
+    expect(outcomeNote('completed', [t('succeeded'), t('blocked', 'role_not_runnable_until_phase_4')], false)).toEqual({
+      tone: 'info',
+      text: 'Completed. 1 task is waiting for roles that run in Phase 4 or 5; it’s listed below as blocked.',
+      artifactsLink: false,
     });
   });
-  it('counts delegated tasks waiting for Phase 3 roles', () => {
+  it('words legacy Phase 3 blocks as recorded, and counts all three reasons when mixed', () => {
     expect(outcomeNote('completed', [t('succeeded'), t('blocked', 'role_not_runnable_until_phase_3')], true)?.text).toBe(
-      'Completed. 1 delegated task is waiting for roles that run in Phase 3; they’re listed below as blocked.',
+      'Completed. 1 delegated task was recorded for roles that couldn’t run yet; it’s listed below as blocked.',
     );
     expect(
       outcomeNote('completed', [t('blocked', 'role_not_runnable_until_phase_3'), t('blocked', 'role_not_runnable_until_phase_3')], false)?.text,
-    ).toBe('Completed. 2 delegated tasks are waiting for roles that run in Phase 3; they’re listed below as blocked.');
+    ).toBe('Completed. 2 delegated tasks were recorded for roles that couldn’t run yet; they’re listed below as blocked.');
+    expect(
+      outcomeNote('completed', [t('blocked', 'role_not_runnable_until_phase_3'), t('blocked', 'role_not_runnable_until_phase_5', [])], false)?.text,
+    ).toBe('Completed. 2 tasks are waiting for roles that run in Phase 4 or 5; they’re listed below as blocked.');
   });
   it('explains a completed project whose plan was rejected', () => {
     expect(outcomeNote('completed', [t('succeeded'), t('cancelled', 'plan_rejected')], true)?.text).toBe(
@@ -140,10 +173,13 @@ describe('outcomeNote', () => {
     expect(outcomeNote('failed', [t('failed'), t('blocked', 'dependency_not_satisfiable'), t('blocked', 'no_eligible_agent')], true)).toEqual({
       tone: 'destructive',
       text: `Failed. 1 task failed and 2 are blocked.${manage}`,
+      artifactsLink: false,
     });
     expect(outcomeNote('failed', [t('failed'), t('failed')], false)?.text).toBe(`Failed. 2 tasks failed.${viewer}`);
     expect(outcomeNote('failed', [t('blocked', 'agent_unavailable')], true)?.text).toBe(`Failed. 1 task is blocked.${manage}`);
-    expect(outcomeNote('failed', [t('blocked', 'role_not_runnable_until_phase_3'), t('failed')], true)?.text).toBe(`Failed. 1 task failed.${manage}`);
+    for (const reason of ['role_not_runnable_until_phase_3', 'role_not_runnable_until_phase_4', 'role_not_runnable_until_phase_5']) {
+      expect(outcomeNote('failed', [t('blocked', reason), t('failed')], true)?.text).toBe(`Failed. 1 task failed.${manage}`);
+    }
   });
 });
 

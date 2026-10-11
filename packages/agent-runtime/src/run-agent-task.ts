@@ -1,8 +1,10 @@
 import { capEventPayload, sha256, summarizeText } from '@aico/observability';
 import {
   AGENT_OUTPUT_SCHEMAS,
+  agentOutputMaxBytes,
   type AgentRole,
-  MAX_AGENT_OUTPUT_BYTES,
+  findOutputAcceptanceIssues,
+  type OutputAcceptanceContext,
   outputJsonSchema,
 } from '@aico/shared';
 import { fromMicros, toMicros } from './money.ts';
@@ -28,6 +30,11 @@ export interface RunAgentTaskInput {
   /** Deadline for the whole run, across both calls. */
   timeoutMs: number;
   signal: AbortSignal;
+  /**
+   * Data for the checks Zod cannot make (C-3): the stable ids this output may cite, computed by the orchestrator
+   * from the full input artifacts. A failed check is an invalid output (corrective call).
+   */
+  acceptanceContext?: OutputAcceptanceContext;
 }
 
 /** One initial call plus at most one corrective call (ADR 0006, A-3). */
@@ -35,7 +42,15 @@ export const MAX_MODEL_CALLS = 2;
 const PREVIEW_CHARS = 2000;
 const MAX_ISSUES = 20;
 
-function validate(schemaId: TaskHandoff['expectedOutput']['schemaId'], output: unknown): { ok: true; value: unknown } | { ok: false; issues: string[] } {
+/**
+ * Zod, the per-schema size cap (REQ-4), then the acceptance rules (plan rules, cross-artifact references). Exported
+ * so the orchestrator can re-run exactly the same checks before accepting a result (REQ-14).
+ */
+export function validateAgentOutput(
+  schemaId: TaskHandoff['expectedOutput']['schemaId'],
+  output: unknown,
+  context: OutputAcceptanceContext = {},
+): { ok: true; value: unknown } | { ok: false; issues: string[] } {
   const parsed = AGENT_OUTPUT_SCHEMAS[schemaId].schema.safeParse(output);
   if (!parsed.success) {
     return {
@@ -44,9 +59,12 @@ function validate(schemaId: TaskHandoff['expectedOutput']['schemaId'], output: u
     };
   }
   const bytes = Buffer.byteLength(JSON.stringify(parsed.data));
-  if (bytes > MAX_AGENT_OUTPUT_BYTES) {
-    return { ok: false, issues: [`(root): Output is ${bytes} bytes; the limit is ${MAX_AGENT_OUTPUT_BYTES}.`] };
+  const maxBytes = agentOutputMaxBytes(schemaId);
+  if (bytes > maxBytes) {
+    return { ok: false, issues: [`(root): Output is ${bytes} bytes; the limit is ${maxBytes}.`] };
   }
+  const issues = findOutputAcceptanceIssues(schemaId, parsed.data, context);
+  if (issues.length > 0) return { ok: false, issues: issues.slice(0, MAX_ISSUES) };
   return { ok: true, value: parsed.data };
 }
 
@@ -120,7 +138,7 @@ async function run(input: RunAgentTaskInput, state: { costUnknown: boolean }): P
         output: summarizeText(result.rawText, PREVIEW_CHARS),
       });
 
-      const validation = validate(schemaId, result.output);
+      const validation = validateAgentOutput(schemaId, result.output, input.acceptanceContext);
       if (validation.ok) {
         emit('output.validated', { callIndex, schemaId, outputSha256: sha256(JSON.stringify(validation.value)) });
         return { status: 'succeeded', output: validation.value, calls, events };

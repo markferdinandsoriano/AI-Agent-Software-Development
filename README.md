@@ -38,11 +38,12 @@ Open http://localhost:4000.
 | `pnpm db:start` | Start embedded PostgreSQL on port 54329 (data in `.data/pg`) and create the `ai_company`, `ai_company_test` and `ai_company_e2e` databases |
 | `pnpm db:migrate` | Apply (and, if the schema changed, create) Prisma migrations on the dev database |
 | `pnpm db:generate` | Regenerate the Prisma client. Turbo also does this before typecheck, lint, test, build and dev |
-| `pnpm db:seed` | Create a development owner, organization and two agents (a CEO and a Business Analyst). Idempotent |
+| `pnpm db:seed` | Create a development owner, organization and the planning team (CEO, Business Analyst, Product Manager, Engineering Lead). Idempotent |
 | `pnpm dev` | Run the API, web and worker in watch mode. The worker uses the `claude-cli` transport by default, so creating a project runs real (billed) model calls and the worker logs a warning at startup; set `WORKER_MODEL_TRANSPORT=fake` to avoid that |
 | `pnpm typecheck` / `pnpm lint` | Strict TypeScript and ESLint (including jsx-a11y) across the monorepo |
 | `pnpm test` | Unit and integration tests. Integration tests use the real `ai_company_test` database, so `pnpm db:start` must be running |
 | `pnpm build` | Production builds (API bundle with tsup, web with Next.js) |
+| `pnpm artifacts:gc [--apply [--force]]` | List artifact store objects that no Artifact row references (and temp files of interrupted writes) older than 24 h, with the store root and counts. Nothing is deleted without `--apply`; with it, deleting more than half of the stored objects is refused (a wrong `DATABASE_URL` or root looks like that) unless `--force` is also given |
 | `pnpm e2e` | Build the API and web, reset `ai_company_e2e`, start the API (:4100) and web (:3100), and run Playwright with axe accessibility scans |
 
 The first `pnpm e2e` on a machine needs a Chromium for Playwright: `pnpm --filter @aico/web exec playwright install chromium`.
@@ -80,10 +81,13 @@ The test and e2e helpers drop and recreate the `public` schema before each run. 
 | `WORKER_QUEUE` | worker | `orchestration` | Job queue to poll. Keep the default (the API enqueues there); tests use a private queue |
 | `WORKER_DEFAULT_DAILY_LIMIT_USD` | worker, api | `5.00` | Daily cost ceiling for agents whose configuration has no daily cost limit, enforced by the worker like an agent's own limit. The API reads it only to report effective limits on the Budget page and to refuse retries: **set the same value for both** |
 | `WORKER_DEFAULT_RUN_BUDGET_USD` | worker | `0.50` | `--max-budget-usd` for agents without a daily cost limit (with a limit, the remaining daily budget is used) |
-| `WORKER_RUN_TIMEOUT_SECONDS` | worker | `300` | Deadline for one run, including the corrective call |
+| `WORKER_RUN_TIMEOUT_SECONDS` | worker | `300` | Deadline for one run, including the corrective call (CEO and Business Analyst) |
+| `WORKER_PLANNING_RUN_TIMEOUT_SECONDS` | worker | `900` | The same deadline for Product Manager and Engineering Lead runs, whose outputs are large (a real Eng Lead call took 194 s) |
 | `WORKER_HEARTBEAT_MS` | worker | `30000` | Lease renewal interval (100–30000). Each heartbeat also checks for an owner cancel, so it bounds how long a cancelled run keeps going (plus the CLI's 5 s kill grace). e2e uses 500 |
 | `WORKER_FAKE_DELAY_MS` | worker | `0` | Simulated latency per call for the `fake` transport |
 | `WORKER_HEALTH_PORT` / `WORKER_HEALTH_HOST` | worker | unset / `127.0.0.1` | When set, serves `GET /health` (200 while polling, 503 otherwise) |
+| `ARTIFACT_STORE_DRIVER` | worker, api | `filesystem` | Artifact store driver (ADR 0009). `s3` is reserved: both processes refuse to start with it |
+| `ARTIFACT_STORE_DIR` | worker, api | `<repo>/.data/artifacts` | Absolute root of the filesystem store. **Set the same value for both**: the worker writes (and creates the root, mode 0700, at startup; it exits 1 if it cannot write there), the API only reads. e2e uses `<repo>/.data/artifacts-e2e` |
 | `API_URL` | web | `http://127.0.0.1:4001` | Where the web server reaches the API |
 | `WEB_TRUST_PROXY` | web | unset (false) | Whether the web server forwards a client IP to the API. See below |
 
@@ -131,13 +135,15 @@ docs/             Architecture, decisions (ADRs), backlog, specs and plans
 - There is no password reset yet (it needs email delivery).
 - **Agent prompts are visible to every member.** Viewers can read agent configurations, including system instructions. Never put secrets in prompts.
 - Agent limits are enforced by the orchestrator on every run: today's (UTC) spend at or over `dailyCostLimitUsd` (or `WORKER_DEFAULT_DAILY_LIMIT_USD` when the agent has none) blocks a run before any model call, and a run that pushes the day over the limit ends `budget_exceeded`. Either way the agent is suspended until an admin re-enables it. Concurrent runs of one agent can overshoot by at most one run each (no reservation).
-- `maxTokensPerRun` is enforced **after** the call: the `claude` CLI has no output-token cap flag, so the run that crosses the limit (input, output and cache tokens) completes, is paid for, ends `budget_exceeded` with its output discarded, and suspends the agent.
+- `maxTokensPerRun` is enforced **after** the call: the `claude` CLI has no output-token cap flag, so the run that crosses the limit (input, output and cache tokens) completes, is paid for, ends `budget_exceeded` with its output discarded, and suspends the agent. Before the call, a run whose assembled prompt alone is estimated (bytes ÷ 3) over the limit ends the same way without any model call (Phase 3: large input artifacts).
 - An organization can have at most 5 open projects (active, paused or cancelling); `POST /projects`, and a retry that would reopen a finished project, return 409 `TOO_MANY_ACTIVE_PROJECTS` beyond that.
 - **The cost of a model call stopped mid-flight is unknown.** Cancelling a project aborts its in-flight run at the next worker heartbeat (`WORKER_HEARTBEAT_MS`) by killing the `claude` CLI, which then never reports usage. Every completed call's cost is recorded; the killed call's cost is not recorded and never estimated (the run shows `costUnknown`). It is bounded by the run's `--max-budget-usd`. The same applies to a worker shutdown during a call.
 - The organization daily limit (`dailyCostLimitUsd`, Budget page) is checked before every run and bounds each run's `--max-budget-usd`. The run that crosses it keeps its output, and every active project is then paused (audited with a system actor); nothing resumes automatically at UTC midnight, and resume is refused while the organization is still at its limit. Concurrent runs can overshoot by at most one run each.
 - Live updates (SSE) carry ids and statuses only and are not replayed: on reconnect a page refetches. Each API process keeps one PostgreSQL `LISTEN` connection; at most 10 streams per session, 20 per user, 100 per organization and 200 per API process (429 beyond, naming the cap).
 - Agent runs bill the owner's local Claude login through the `claude` CLI. The worker passes the CLI only `PATH`, `HOME`, `USER`, `LANG`, `TMPDIR` and `CLAUDE_CONFIG_DIR`; the CLI reads its credentials from `$HOME/.claude`.
-- In Phase 2A only the CEO and Business Analyst run. Delegations to other roles are recorded as blocked tasks until Phase 3.
+- The CEO, Business Analyst, Product Manager and Engineering Lead run (Phase 3). Delegations to UI/UX, frontend and backend roles, and the Eng Lead's engineering tasks for them, are recorded as blocked until Phase 4; security and QA until Phase 5. A plan whose PM or Eng Lead has no eligible agent fails the project; register the planning team first.
+- Artifacts are stored on the local filesystem (ADR 0009), so the API and the worker must share a disk and the same `ARTIFACT_STORE_DIR`. The API only reads (it is given a get/exists-only reader): in a deployment, mount the store read-only for the API process and read-write only for the worker. Back the directory up with the database. A stored document that is missing or fails its sha256 check is never served. Objects of runs whose result was not accepted remain until `artifacts:gc` removes them (after 24 h). There is no retention or deletion of artifacts.
+- Downstream agents receive at most 48 KB of each upstream document and 128 KB in total (with a truncation marker; the full id index is always included), so an Eng Lead run can use about 35k input tokens. An agent with a small `maxTokensPerRun` will be suspended after such a run.
 - Re-enabling a suspended agent does not restart its blocked task by itself: an admin retries the task (`POST /tasks/:id/retry`). Cancel is final; a cancelled project cannot be resumed or retried.
 - Plan approval is on by default for every organization (`requirePlanApproval`): a CEO plan's delegated tasks wait on the Approvals page. The Owner can turn it off on the Budget page.
 - Archiving an agent can't be undone in the UI. Archived agents keep their department, so a department that holds one can't be deleted.

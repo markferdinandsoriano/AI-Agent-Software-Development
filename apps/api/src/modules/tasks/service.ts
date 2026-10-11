@@ -44,12 +44,13 @@ function toBoardTask(row: BoardRow): BoardTask {
   };
 }
 
-/** Task Board (REQ-20): newest first, never outputs; counts per status for the same project/agent filters. */
+/** Task Board (REQ-20): newest first, never outputs; counts per status for the same project/agent/role filters. */
 export async function listTasks(prisma: PrismaClient, ctx: OrgContext, query: TaskListQuery): Promise<TaskListResponse> {
   const scope: Prisma.TaskWhereInput = {
     organizationId: ctx.organizationId,
     ...(query.projectId ? { projectId: query.projectId } : {}),
     ...(query.assigneeAgentId ? { assigneeAgentId: query.assigneeAgentId } : {}),
+    ...(query.assigneeRole ? { assigneeRole: { in: query.assigneeRole } } : {}),
   };
   const [rows, grouped] = await Promise.all([
     prisma.task.findMany({

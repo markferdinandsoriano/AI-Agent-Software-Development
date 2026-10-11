@@ -98,7 +98,7 @@ export function mainNav(page: Page) {
 /** Registers an agent through the UI (the e2e organization is fresh; agents are not seeded). Returns its page URL. */
 export async function registerAgent(
   page: Page,
-  input: { name: string; role: 'CEO' | 'BUSINESS_ANALYST' | 'QA'; department: string },
+  input: { name: string; role: 'CEO' | 'BUSINESS_ANALYST' | 'PRODUCT_MANAGER' | 'ENGINEERING_LEAD' | 'QA'; department: string },
 ): Promise<string> {
   await page.goto('/organization/agents/new');
   await page.getByLabel('Name').fill(input.name);
@@ -112,9 +112,15 @@ export async function registerAgent(
   return page.url();
 }
 
-export async function registerCeoAndAnalyst(page: Page): Promise<void> {
+/**
+ * The Phase 3 planning team: CEO, Business Analyst, Product Manager and Engineering Team Lead. Without the PM and the
+ * Eng Lead, a fake-transport plan now fails the project (A-18), so every chain flow registers all four.
+ */
+export async function registerPlanningTeam(page: Page): Promise<void> {
   await registerAgent(page, { name: 'Chief Executive', role: 'CEO', department: 'Executive Office' });
   await registerAgent(page, { name: 'Bea Analyst', role: 'BUSINESS_ANALYST', department: 'Business Analysis' });
+  await registerAgent(page, { name: 'Pat Manager', role: 'PRODUCT_MANAGER', department: 'Product Management' });
+  await registerAgent(page, { name: 'Eli Lead', role: 'ENGINEERING_LEAD', department: 'Engineering' });
 }
 
 /** Submits a brief from /projects/new and waits for the project page. */
@@ -126,12 +132,18 @@ export async function submitProject(page: Page, input: { name: string; brief: st
   await expect(page.getByRole('heading', { level: 1, name: input.name })).toBeVisible();
 }
 
-/** The fake transport takes a few seconds per run; live updates must carry the page to the finished state on its own. */
+/**
+ * The fake transport takes a few seconds per run (the planning chain is four sequential runs); live updates must
+ * carry the page to the finished state on its own.
+ */
 export async function waitForProjectToFinish(page: Page): Promise<void> {
   await expect(page.getByRole('note').filter({ hasText: /^Information:(Completed|Failed)\. / }).or(
     page.getByRole('note').filter({ hasText: /^Error:Failed\. / }),
-  )).toBeVisible({ timeout: 45_000 });
+  )).toBeVisible({ timeout: 60_000 });
 }
+
+/** The chain's fake costs: CEO $0.004200 + BA $0.009000 + PM $0.011000 + Eng Lead $0.014000. */
+export const CHAIN_COST = '$0.038200';
 
 /** The project page's single polite live region. */
 export function liveRegion(page: Page) {

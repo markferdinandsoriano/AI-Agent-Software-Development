@@ -2,8 +2,11 @@ import Link from 'next/link';
 import { Fragment, type ReactNode } from 'react';
 import { AGENT_ROLE_LABELS, isTerminalTaskStatus, type ProjectDetail, type ProjectRun, type ProjectTask } from '@aico/shared';
 import { Badge } from '@aico/ui';
+import type { RefContext } from '@/components/artifacts/ref-list';
+import { artifactRefLabel, projectEngineeringIntro } from '@/lib/artifacts/format';
 import { formatUsd, sumUsd, taskAnchorId } from '@/lib/projects/format';
 import { BlockedNote } from './blocked-note';
+import { EngineeringTaskBlock } from './engineering-task';
 import { RunHistory } from './run-history';
 import { TaskStatusBadge } from './status-badges';
 import { retryView } from '@/lib/projects/retry';
@@ -22,6 +25,8 @@ interface TreeContext {
   projectId: string;
   projectStatus: string;
   pendingApprovalId: string | null;
+  /** Every artifact in the project: "Traces to" ids resolve against the requirements and backlog (ux spec §6.3). */
+  refs: RefContext;
 }
 
 const LINK = 'inline-block py-0.5 underline underline-offset-4';
@@ -101,6 +106,26 @@ function Assignee({ task }: { task: ProjectTask }) {
   );
 }
 
+function ArtifactsLine({ task }: { task: ProjectTask }) {
+  if (task.artifacts.length === 0) return null;
+  const newestFirst = [...task.artifacts].sort((a, b) => b.version - a.version);
+  return (
+    <p className="flex flex-wrap items-baseline gap-x-2 text-sm">
+      <span className="text-muted-foreground">Artifacts:</span>
+      {newestFirst.map((artifact) => (
+        <Link
+          key={artifact.id}
+          href={`/artifacts/${artifact.id}`}
+          aria-label={`${artifactRefLabel(artifact)}, for “${task.title}”`}
+          className="inline-block py-0.5 underline underline-offset-4"
+        >
+          {artifactRefLabel(artifact)}
+        </Link>
+      ))}
+    </p>
+  );
+}
+
 function TaskBlock({ task, ctx }: { task: ProjectTask; ctx: TreeContext }) {
   const anchor = taskAnchorId(task.id);
   const runs = ctx.runsOf.get(task.id) ?? [];
@@ -131,6 +156,7 @@ function TaskBlock({ task, ctx }: { task: ProjectTask; ctx: TreeContext }) {
         ) : null}
       </p>
       <StatusLine task={task} ctx={ctx} />
+      <ArtifactsLine task={task} />
       <RetryTask view={retryView(task, ctx.projectStatus, ctx.manage)} projectId={ctx.projectId} task={task} />
       {isChild ? (
         <div className="grid gap-1">
@@ -170,8 +196,43 @@ function TaskBlock({ task, ctx }: { task: ProjectTask; ctx: TreeContext }) {
   );
 }
 
+function EngineeringGroup({ lead, tasks, ctx }: { lead: ProjectTask; tasks: ProjectTask[]; ctx: TreeContext }) {
+  const name = lead.assignee?.name ?? AGENT_ROLE_LABELS[lead.assigneeRole];
+  const plan = [...lead.artifacts].sort((a, b) => b.version - a.version)[0];
+  return (
+    <>
+      <p className="text-sm text-muted-foreground">
+        {projectEngineeringIntro(tasks.map((t) => ({ role: t.assigneeRole })))}
+        {plan ? (
+          <>
+            {' '}
+            <Link href={`/artifacts/${plan.id}`} className="inline-block py-0.5 underline underline-offset-4">
+              Read the technical plan
+            </Link>
+          </>
+        ) : null}
+      </p>
+      <ol aria-label={`Engineering tasks from ${name}`} className="grid gap-3 border-l border-border pl-3 sm:pl-4">
+        {tasks.map((child) => (
+          <li key={child.id}>
+            <EngineeringTaskBlock task={child} tasksById={ctx.tasksById} refs={ctx.refs} />
+          </li>
+        ))}
+      </ol>
+    </>
+  );
+}
+
 function TaskNode({ task, ctx, depth }: { task: ProjectTask; ctx: TreeContext; depth: number }) {
   const children = ctx.childrenOf.get(task.id) ?? [];
+  if (task.assigneeRole === 'ENGINEERING_LEAD' && children.length > 0) {
+    return (
+      <li className="grid gap-4">
+        <TaskBlock task={task} ctx={ctx} />
+        <EngineeringGroup lead={task} tasks={children} ctx={ctx} />
+      </li>
+    );
+  }
   return (
     <li className="grid gap-4">
       <TaskBlock task={task} ctx={ctx} />
@@ -214,6 +275,7 @@ export function TaskTree({ project, manage }: { project: ProjectDetail; manage: 
     projectId: project.id,
     projectStatus: project.status,
     pendingApprovalId: project.pendingApprovalId,
+    refs: { selfKind: '', inputs: project.tasks.flatMap((t) => t.artifacts) },
   };
   const finished = project.tasks.filter((task) => isTerminalTaskStatus(task.status)).length;
   const hasOutput = project.tasks.some((task) => task.status === 'succeeded' && task.hasOutput);
@@ -225,6 +287,14 @@ export function TaskTree({ project, manage }: { project: ProjectDetail; manage: 
       </h2>
       <p className="text-sm text-muted-foreground tabular-nums">
         {project.tasks.length} {project.tasks.length === 1 ? 'task' : 'tasks'} · {finished} finished
+      </p>
+      <p className="flex flex-wrap gap-x-4 text-sm text-muted-foreground">
+        <Link href={`/artifacts?projectId=${project.id}`} className={LINK}>
+          Artifacts for this project
+        </Link>
+        <Link href={`/conversations?projectId=${project.id}`} className={LINK}>
+          Handoff timeline
+        </Link>
       </p>
       {hasOutput ? (
         <p className="text-sm text-muted-foreground">

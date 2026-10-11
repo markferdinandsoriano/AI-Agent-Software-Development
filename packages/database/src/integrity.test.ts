@@ -133,6 +133,47 @@ describe('database integrity', () => {
     await expect(prisma.approval.create({ data: approval })).resolves.toBeDefined();
   });
 
+  it('keeps Artifact rows append-only, unique per task version and well-formed (Phase 3)', async () => {
+    const { organization, agent, project, task, run } = await createRunGraph();
+    const row = (version: number, overrides: Record<string, unknown> = {}) => ({
+      id: randomUUID(),
+      organizationId: organization.id,
+      projectId: project.id,
+      taskId: task.id,
+      runId: run.id,
+      kind: 'requirements' as const,
+      schemaId: 'business_analyst.requirements',
+      schemaVersion: 2,
+      version,
+      title: 'Requirements',
+      storageKey: `org/${organization.id}/project/${project.id}/artifact/${randomUUID()}.json`,
+      sha256: 'a'.repeat(64),
+      sizeBytes: 10,
+      createdByAgentId: agent.id,
+      ...overrides,
+    });
+    const artifact = await prisma.artifact.create({ data: row(1) });
+    await expect(prisma.artifact.update({ where: { id: artifact.id }, data: { title: 'x' } })).rejects.toThrow(/append-only/);
+    await expect(prisma.artifact.delete({ where: { id: artifact.id } })).rejects.toThrow(/append-only/);
+    await expect(prisma.$executeRawUnsafe('TRUNCATE "Artifact"')).rejects.toThrow(/append-only/);
+    await expect(prisma.artifact.create({ data: row(1) })).rejects.toMatchObject({ code: 'P2002' });
+    await expect(prisma.artifact.create({ data: row(2, { sha256: 'not-a-hash' }) })).rejects.toThrow(/Artifact_values_check/);
+    await expect(prisma.artifact.create({ data: row(0) })).rejects.toThrow(/Artifact_values_check/);
+    await expect(prisma.artifact.create({ data: row(2) })).resolves.toBeDefined();
+  });
+
+  it('accepts the Phase 3 vocabulary: phase 4/5 reasons, storage_error, artifact.created, estimates', async () => {
+    const { organization, task, run } = await createRunGraph();
+    await expect(
+      prisma.task.update({ where: { id: task.id }, data: { status: 'blocked', blockedReason: 'role_not_runnable_until_phase_5', estimate: 'xl', traceIds: ['ST-1'] } }),
+    ).resolves.toMatchObject({ traceIds: ['ST-1'], artifactInputIds: [] });
+    await expect(prisma.task.update({ where: { id: task.id }, data: { estimate: 'huge' } })).rejects.toThrow(/Task_estimate_check/);
+    await expect(prisma.agentRun.update({ where: { id: run.id }, data: { failureCategory: 'storage_error' } })).resolves.toBeDefined();
+    await expect(
+      prisma.agentEvent.create({ data: { organizationId: organization.id, runId: run.id, traceId: run.traceId, type: 'artifact.created' } }),
+    ).resolves.toBeDefined();
+  });
+
   it('rejects TRUNCATE on AuditLog', async () => {
     await expect(prisma.$executeRawUnsafe('TRUNCATE "AuditLog"')).rejects.toThrow(/append-only/);
   });

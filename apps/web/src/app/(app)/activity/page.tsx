@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { pageCountSentence } from '@/lib/artifacts/format';
 import Link from 'next/link';
 import { z } from 'zod';
 import { RUN_STATUSES } from '@aico/shared';
@@ -65,7 +66,7 @@ export default async function ActivityPage({ searchParams }: Props) {
         ? filtered
           ? 'No runs match these filters.'
           : 'No runs to show.'
-        : `Showing ${recentRuns.length} ${recentRuns.length === 1 ? 'run' : 'runs'}.`,
+        : pageCountSentence(recentRuns.length, recent.data.nextCursor !== null, 'run', 'runs'),
   };
   const snapshot = {
     running: runningRuns.map((run) => ({ id: run.id, agent: run.agent.name, task: run.taskTitle })),

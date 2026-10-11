@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { AGENT_EVENT_TYPES, MODEL_TRANSPORTS, RUN_FAILURE_CATEGORIES, RUN_STATUSES } from '../orchestration.ts';
 import { isoDateTimeSchema, paginationQuerySchema, repeatableQueryParam } from './common.ts';
-import { projectAgentRefSchema, usdCostSchema } from './projects.ts';
+import { projectAgentRefSchema, storageFailureSchema, usdCostSchema } from './projects.ts';
 
 /** GET /runs (Agent Activity). `status=running` lists what is running now. */
 export const runListQuerySchema = paginationQuerySchema.extend({
@@ -36,6 +36,7 @@ export const activityRunSchema = z.object({
   failureCategory: z.enum(RUN_FAILURE_CATEGORIES).nullable(),
   /** User-safe; never contains model CLI stderr. */
   failureMessage: z.string().nullable(),
+  storageFailure: storageFailureSchema,
   /** True when a call was stopped mid-flight: its cost is unknown and not included in `costUsd` (A-3). */
   costUnknown: z.boolean(),
   createdAt: isoDateTimeSchema,
@@ -80,6 +81,8 @@ export const RUN_EVENT_PREVIEW_FIELDS = [
   'limitSource',
   'runTokens',
   'maxTokensPerRun',
+  /** budget.blocked phase 'pre' with reason max_tokens_per_run: the prompt-size estimate (P1). */
+  'estimatedTokens',
   'status',
   'outcome',
   'failureCategory',
@@ -88,6 +91,12 @@ export const RUN_EVENT_PREVIEW_FIELDS = [
   'late',
   'leaseExpired',
   'cancelledByOwner',
+  // artifact.created
+  'artifactId',
+  'kind',
+  'version',
+  'sizeBytes',
+  'sha256',
 ] as const;
 
 /**

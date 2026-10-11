@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { createArtifactStore, readOnlyArtifactStore, resolveArtifactStoreDir } from '@aico/artifact-store';
 import { createNotificationListener, createPrismaClient } from '@aico/database';
 import { buildApp } from './app.ts';
 import { EventHub } from './modules/events/hub.ts';
@@ -18,6 +19,12 @@ try {
 }
 
 const prisma = createPrismaClient(env.DATABASE_URL);
+// Read-only use (REQ-17): the API never creates the root; a missing or unreadable object is a 500 at read time.
+const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
+// S3: the API holds only { get, exists }; no write, list or delete path is reachable from this process.
+const artifactStore = readOnlyArtifactStore(
+  createArtifactStore({ driver: env.ARTIFACT_STORE_DRIVER, dir: resolveArtifactStoreDir(env.ARTIFACT_STORE_DIR, repoRoot) }),
+);
 // One dedicated LISTEN connection per process, outside the Prisma pool (ADR 0008).
 const listener = createNotificationListener(env.DATABASE_URL);
 const events = new EventHub({ source: listener, prisma });
@@ -55,7 +62,7 @@ listener.on('connect', ({ reconnect }) => {
 
 try {
   await listener.start();
-  app = await buildApp({ prisma, env, events });
+  app = await buildApp({ prisma, env, events, artifactStore });
   await app.listen({ port: env.API_PORT, host: env.API_HOST });
 } catch (error) {
   process.stderr.write(`Failed to start: ${error instanceof Error ? error.message : String(error)}\n`);

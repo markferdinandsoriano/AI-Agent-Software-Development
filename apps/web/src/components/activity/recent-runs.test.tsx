@@ -33,6 +33,7 @@ const activity = (overrides: Partial<ActivityRun> = {}): ActivityRun => ({
   costUsd: '0.009000',
   failureCategory: null,
   failureMessage: null,
+  storageFailure: null,
   costUnknown: false,
   createdAt: '2026-10-10T09:00:00.000Z',
   ...overrides,

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { FakeTransport } from '@aico/agent-runtime';
 import { createLogger } from '@aico/observability';
 import { Orchestrator } from '@aico/orchestration';
-import { testPrisma } from './helpers.ts';
+import { testArtifactStore, testPrisma } from './helpers.ts';
 
 const logger = createLogger({ name: 'api-test-worker', level: 'silent' });
 
@@ -13,7 +13,7 @@ const logger = createLogger({ name: 'api-test-worker', level: 'silent' });
 export async function runProjectWork(projectId: string, transport: FakeTransport = new FakeTransport()): Promise<Orchestrator> {
   const queue = `api-test-${randomUUID()}`;
   await moveProjectJobs(projectId, queue);
-  const orchestrator = new Orchestrator({ prisma: testPrisma, transport, logger, queue, workerId: 'api-test' });
+  const orchestrator = new Orchestrator({ prisma: testPrisma, transport, artifactStore: testArtifactStore, logger, queue, workerId: 'api-test' });
   await orchestrator.drain();
   return orchestrator;
 }

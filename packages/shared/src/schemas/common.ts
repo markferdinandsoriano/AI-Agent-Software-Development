@@ -21,6 +21,8 @@ export const ERROR_CODES = [
   'ORG_BUDGET_EXCEEDED',
   'PROJECT_CANCELLED',
   'APPROVAL_ALREADY_DECIDED',
+  /** 500: a stored artifact is missing or failed its integrity check; its content is never served (REQ-22). */
+  'ARTIFACT_UNAVAILABLE',
   'SERVICE_UNAVAILABLE',
   'INTERNAL',
 ] as const;

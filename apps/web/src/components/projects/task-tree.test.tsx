@@ -1,7 +1,20 @@
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ba, baOutput, ceo, ceoOutput, completedProject, project, run, task } from '../../../test/project-fixtures';
+import {
+  ba,
+  baOutput,
+  baOutputV2,
+  ceo,
+  ceoOutput,
+  completedProject,
+  elOutput,
+  planningProject,
+  pmOutput,
+  project,
+  run,
+  task,
+} from '../../../test/project-fixtures';
 import { TaskTree } from './task-tree';
 
 vi.mock('@/lib/actions/controls', () => ({ retryTaskAction: vi.fn() }));
@@ -76,14 +89,15 @@ describe('TaskTree', () => {
     expect(within(fr!).getByText('Must')).toBeInTheDocument();
   });
 
-  it('explains a task blocked until Phase 3 in a static note', () => {
+  it('explains a legacy task recorded before its role could run in a static note', () => {
     render(<TaskTree project={completedProject()} manage />);
     const block = screen.getByRole('article', { name: 'Plan the backlog' });
     const note = within(block).getByRole('note');
     expect(note).toHaveTextContent('Why it’s blocked');
     expect(note).toHaveTextContent(
-      'Product Manager agents don’t run yet. In this version only the CEO and Business Analyst do work; Product Manager tasks start in Phase 3. The task is kept so you can see the CEO’s full plan.',
+      'This task was recorded when Product Manager agents couldn’t run yet. It won’t start on its own. Product Manager agents run now, so a new project can include this work.',
     );
+    expect(note).not.toHaveTextContent('Phase 3');
     expect(within(block).getByText('Unassigned')).toBeInTheDocument();
     expect(within(block).getByText('Blocked')).toBeInTheDocument();
     expect(within(block).queryByRole('status')).not.toBeInTheDocument();
@@ -284,5 +298,104 @@ describe('TaskTree', () => {
     render(<TaskTree project={detail} manage={false} />);
     expect(screen.queryByRole('button', { name: /^Retry/ })).not.toBeInTheDocument();
     expect(screen.getAllByText('An owner or admin can retry it.')).toHaveLength(3);
+  });
+
+  it('words legacy blocks for later roles with the phase they start in', () => {
+    const root = task({ status: 'succeeded' });
+    const fe = task({ parentTaskId: root.id, title: 'FE', status: 'blocked', blockedReason: 'role_not_runnable_until_phase_3', assigneeRole: 'FRONTEND', assignee: null });
+    const qa = task({ parentTaskId: root.id, title: 'QA', status: 'blocked', blockedReason: 'role_not_runnable_until_phase_3', assigneeRole: 'QA', assignee: null });
+    render(<TaskTree project={project({ tasks: [root, fe, qa] })} manage />);
+    expect(within(screen.getByRole('article', { name: 'FE' })).getByRole('note')).toHaveTextContent(
+      'This task was recorded when Frontend Developer agents couldn’t run yet. It won’t start on its own. Frontend Developer tasks start in Phase 4.',
+    );
+    expect(within(screen.getByRole('article', { name: 'QA' })).getByRole('note')).toHaveTextContent('QA Engineer tasks start in Phase 5.');
+  });
+
+  it('names the task’s role when no agent was available', () => {
+    const root = task({ status: 'succeeded' });
+    const pmTask = task({ parentTaskId: root.id, title: 'Backlog', status: 'blocked', blockedReason: 'no_eligible_agent', assigneeRole: 'PRODUCT_MANAGER', assignee: null });
+    render(<TaskTree project={project({ tasks: [root, pmTask] })} manage />);
+    expect(screen.getByRole('note')).toHaveTextContent('No Product Manager agent was available when this task was created');
+  });
+});
+
+describe('TaskTree: Phase 3 planning', () => {
+  it('links to the project’s artifacts and handoff timeline', () => {
+    const detail = planningProject();
+    render(<TaskTree project={detail} manage />);
+    expect(screen.getByRole('link', { name: 'Artifacts for this project' })).toHaveAttribute('href', `/artifacts?projectId=${detail.id}`);
+    expect(screen.getByRole('link', { name: 'Handoff timeline' })).toHaveAttribute('href', `/conversations?projectId=${detail.id}`);
+  });
+
+  it('lists each planning task’s artifacts after its status line', () => {
+    const detail = planningProject();
+    render(<TaskTree project={detail} manage />);
+    const block = screen.getByRole('article', { name: 'Specify requirements' });
+    expect(within(block).getByText('Artifacts:')).toBeInTheDocument();
+    expect(within(block).getByRole('link', { name: 'Requirements, version 1, for “Specify requirements”' })).toHaveAttribute(
+      'href',
+      `/artifacts/${detail.tasks[1]!.artifacts[0]!.id}`,
+    );
+  });
+
+  it('keeps the full phase note for a CEO delegation to a Phase 4 role', () => {
+    render(<TaskTree project={planningProject()} manage />);
+    expect(within(screen.getByRole('article', { name: 'Build the web app' })).getByRole('note')).toHaveTextContent(
+      'Frontend Developer agents don’t run yet. Planning agents (Business Analyst, Product Manager and Engineering Team Lead) run now; Frontend Developer tasks start in Phase 4. The task is kept so you can see the full plan.',
+    );
+  });
+
+  it('groups the Eng Lead’s engineering tasks as compact blocks with phase lines and resolved traces', () => {
+    const detail = planningProject();
+    const [, requirements, backlog, plan] = detail.tasks;
+    render(<TaskTree project={detail} manage />);
+    const list = screen.getByRole('list', { name: 'Engineering tasks from Eli Lead' });
+    expect(within(list).getAllByRole('article')).toHaveLength(2);
+    const leadItem = list.closest('li')!;
+    expect(within(leadItem).getByText(/^2 engineering tasks proposed in the technical plan\. None runs yet: 1 task runs in Phase 4 and 1 in Phase 5\./)).toBeInTheDocument();
+    expect(within(leadItem).getByRole('link', { name: 'Read the technical plan' })).toHaveAttribute('href', `/artifacts/${plan!.artifacts[0]!.id}`);
+
+    const qa = within(list).getByRole('article', { name: 'Test the release' });
+    expect(qa).toHaveAttribute('id', `task-${detail.tasks[6]!.id}`);
+    expect(within(qa).queryByRole('note')).not.toBeInTheDocument();
+    expect(qa).toHaveTextContent('Runs in Phase 5. QA Engineer agents don’t run yet.');
+    expect(within(qa).getByText('No agent yet')).toBeInTheDocument();
+    expect(within(qa).getByText('Estimate: S')).toBeInTheDocument();
+    expect(within(qa).getByText('Blocked')).toBeInTheDocument();
+    expect(within(qa).getByRole('link', { name: 'ST-1' })).toHaveAttribute('href', `/artifacts/${backlog!.artifacts[0]!.id}#ST-1`);
+    expect(within(qa).getByRole('link', { name: 'NFR-1' })).toHaveAttribute('href', `/artifacts/${requirements!.artifacts[0]!.id}#NFR-1`);
+    expect(within(qa).queryByRole('link', { name: 'XX-9' })).not.toBeInTheDocument();
+    expect(within(qa).getByText('XX-9')).toBeInTheDocument();
+    expect(within(qa).getByRole('link', { name: '“Build the API”' })).toHaveAttribute('href', `#task-${detail.tasks[5]!.id}`);
+    const details = within(qa).getByText('Objective and acceptance criteria').closest('details');
+    expect(details).not.toHaveAttribute('open');
+    expect(within(details!).getByText('Cover it.')).toBeInTheDocument();
+    expect(within(qa).queryByRole('button')).not.toBeInTheDocument();
+  });
+
+  it('renders BA v2 ids, and the PM and Eng Lead summaries with links to their documents', async () => {
+    const detail = planningProject();
+    const [, requirements, backlog, plan] = detail.tasks;
+    serveOutputs({
+      [requirements!.id]: { outputSchemaId: 'business_analyst.requirements', output: baOutputV2 },
+      [backlog!.id]: { outputSchemaId: 'product_manager.backlog', output: pmOutput },
+      [plan!.id]: { outputSchemaId: 'engineering_lead.technical_plan', output: elOutput },
+    });
+    render(<TaskTree project={detail} manage />);
+    const baBlock = screen.getByRole('article', { name: 'Specify requirements' });
+    await expand(baBlock);
+    expect(within(baBlock).getByText('User stories (1)').closest('details')).toHaveTextContent('US-1');
+    expect(within(baBlock).getByText('NFR-1 · Pages meet WCAG 2.2 AA.')).toBeInTheDocument();
+
+    const pmBlock = screen.getByRole('article', { name: 'Plan the backlog' });
+    await expand(pmBlock);
+    expect(within(pmBlock).getByRole('heading', { level: 4, name: 'Summary' })).toBeInTheDocument();
+    expect(within(pmBlock).getByText('1 epic and 1 story: 1 must, 0 should, 0 could, 0 won’t.')).toBeInTheDocument();
+    expect(within(pmBlock).getByRole('link', { name: 'Read the full backlog' })).toHaveAttribute('href', `/artifacts/${backlog!.artifacts[0]!.id}`);
+
+    const elBlock = screen.getByRole('article', { name: 'Write the technical plan' });
+    await expand(elBlock);
+    expect(within(elBlock).getByText('2 components, 1 decision, 2 engineering tasks (listed below).')).toBeInTheDocument();
+    expect(within(elBlock).getByRole('link', { name: 'Read the full technical plan' })).toHaveAttribute('href', `/artifacts/${plan!.artifacts[0]!.id}`);
   });
 });

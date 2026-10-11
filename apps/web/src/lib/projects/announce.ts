@@ -1,7 +1,16 @@
 /** What the live region compares between two renders of a project page: statuses only, never tokens or costs. */
 export interface StatusSnapshot {
   project: string;
-  tasks: { id: string; title: string; status: string; parentTaskId: string | null; blockedReason?: string | null }[];
+  tasks: {
+    id: string;
+    title: string;
+    status: string;
+    parentTaskId: string | null;
+    blockedReason?: string | null;
+    /** Lets the Eng Lead's engineering tasks be announced as one sentence naming the agent. */
+    assigneeRole?: string;
+    assigneeName?: string | null;
+  }[];
 }
 
 const TASK_SENTENCES: Record<string, (title: string) => string> = {
@@ -16,7 +25,7 @@ const TASK_SENTENCES: Record<string, (title: string) => string> = {
 const MAX_TASK_SENTENCES = 3;
 const CANCELLING = new Set(['cancelling', 'cancelled']);
 
-function projectSentence(previous: string, next: string): string | null {
+export function projectSentence(previous: string, next: string): string | null {
   if (previous === next) return null;
   switch (next) {
     case 'active':
@@ -38,15 +47,27 @@ function projectSentence(previous: string, next: string): string | null {
 }
 
 /**
- * One polite message per refresh, in order: new delegations, plan events, task status changes (at most three, then a
+ * One polite message per refresh, in order: new delegations (the Eng Lead's as one sentence), plan events, task status changes (at most three, then a
  * count), and the project's change last. Empty when nothing a listener needs changed. `pending` and
  * `awaiting_approval` never get a per-task sentence, and a cancel's task cancellations are covered by the project's.
  */
 export function describeStatusChanges(previous: StatusSnapshot, next: StatusSnapshot): string {
   const before = new Map(previous.tasks.map((task) => [task.id, task.status]));
-  const created = next.tasks.filter((task) => !before.has(task.id) && task.parentTaskId !== null).length;
+  const byId = new Map(next.tasks.map((task) => [task.id, task]));
+  const created = next.tasks.filter((task) => !before.has(task.id) && task.parentTaskId !== null);
+  const engineering = new Map<string, number>();
+  let delegated = 0;
+  for (const task of created) {
+    const parent = task.parentTaskId === null ? undefined : byId.get(task.parentTaskId);
+    if (parent?.assigneeRole === 'ENGINEERING_LEAD') engineering.set(parent.id, (engineering.get(parent.id) ?? 0) + 1);
+    else delegated += 1;
+  }
   const sentences: string[] = [];
-  if (created > 0) sentences.push(`The CEO delegated ${created} ${created === 1 ? 'task' : 'tasks'}.`);
+  if (delegated > 0) sentences.push(`The CEO delegated ${delegated} ${delegated === 1 ? 'task' : 'tasks'}.`);
+  for (const [parentId, count] of engineering) {
+    const name = byId.get(parentId)?.assigneeName ?? 'The Engineering Team Lead';
+    sentences.push(`${name} proposed ${count} engineering ${count === 1 ? 'task' : 'tasks'}.`);
+  }
 
   const projectCancelled = previous.project !== next.project && CANCELLING.has(next.project);
   let waiting = false;
@@ -60,6 +81,8 @@ export function describeStatusChanges(previous: StatusSnapshot, next: StatusSnap
       waiting = true;
       continue;
     }
+    // A task that is new in this refresh never gets its own sentence (40 "is blocked" sentences can't happen).
+    if (old === undefined) continue;
     if (old === 'awaiting_approval') {
       if (task.status === 'cancelled' && task.blockedReason === 'plan_rejected') {
         rejected = true;

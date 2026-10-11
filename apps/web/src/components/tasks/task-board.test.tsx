@@ -65,7 +65,7 @@ describe('TaskBoard', () => {
     expect(screen.getByRole('article', { name: 'Blocked one' })).toHaveTextContent('Organization daily limit reached');
     expect(screen.getByRole('article', { name: 'Rejected one' })).toHaveTextContent('CancelledPlan rejected');
     expect(screen.getAllByText('No tasks.')).toHaveLength(4);
-    expect(screen.getByText('Showing the newest 50 of 60. Filter by project or agent to see others.')).toBeInTheDocument();
+    expect(screen.getByText('Showing the newest 50 of 60. Filter by project, agent or role to see others.')).toBeInTheDocument();
   });
 
   it('is a focusable scroll region only at md and up', () => {

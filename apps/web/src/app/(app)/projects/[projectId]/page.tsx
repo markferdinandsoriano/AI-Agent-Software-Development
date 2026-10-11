@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { z } from 'zod';
 import { Alert, Card, CardContent, CardHeader, CardTitle } from '@aico/ui';
+import { HashFocus } from '@/components/artifacts/anchor';
 import { LiveLine } from '@/components/live/live-line';
 import { LiveRegion } from '@/components/live/live-region';
 import { ProjectControls } from '@/components/projects/project-controls';
@@ -57,12 +58,15 @@ export default async function ProjectPage({ params }: Props) {
       status: task.status,
       parentTaskId: task.parentTaskId,
       blockedReason: task.blockedReason,
+      assigneeRole: task.assigneeRole,
+      assigneeName: task.assignee?.name ?? null,
     })),
   };
 
   return (
     <>
       <LiveRegion scope="project" projectId={project.id} snapshot={snapshot} />
+      <HashFocus />
       <PageHeader
         wrapTitle
         title={project.name}
@@ -93,6 +97,14 @@ export default async function ProjectPage({ params }: Props) {
         {outcome ? (
           <Alert variant={outcome.tone} role="note">
             {outcome.text}
+            {outcome.artifactsLink ? (
+              <>
+                {' '}
+                <Link href={`/artifacts?projectId=${project.id}`} className="inline-block py-0.5 underline underline-offset-4">
+                  View this project’s artifacts
+                </Link>
+              </>
+            ) : null}
           </Alert>
         ) : null}
         <ProjectTotals project={project} />
