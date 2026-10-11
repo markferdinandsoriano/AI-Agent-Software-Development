@@ -84,5 +84,20 @@ Isolated execution sandboxes; GitHub App integration (repositories, branches, pu
 ## Phase 5: Security and Quality Assurance
 Security and QA agents; dependency, secret and static scanning; test plan generation and execution; defect creation and remediation loops with retry limits; PR quality gates.
 
+Spec: [`docs/superpowers/specs/2026-10-11-phase5-security-quality-design.md`](superpowers/specs/2026-10-11-phase5-security-quality-design.md); ADRs 0012 (quality gates and scanning), 0013 (review agents and the remediation loop), 0014 (SECURITY and QA tasks through the coding pipeline). In short:
+1. Quality gate per pull request: install, build, test and secrets always; lint, audit, security review and QA review by organization policy (on by default, high and critical block). One required GitHub status, `aico/checks`.
+2. In-house secret scanner before push; ESLint in the sandbox from project template v2 (`--no-inline-config`, protected config); `npm audit` in a manifest-only container with registry network, cached per lockfile.
+3. Security and QA reviews as nested read-only agent runs (`Read`, `Glob`, `Grep`) with validated findings; the orchestrator decides the verdict.
+4. Defects, remediation by the coding agent (at most 2 rounds by default), then a `quality_gate` approval (accept the risk and merge, or reject).
+5. QA test plan before coding; planned SECURITY tasks are hardening changes and QA tasks write tests; retry runs tasks blocked for Phase 5 or for a missing agent (closes the Phase 4 `no_eligible_agent` follow-up).
+6. Pull request gate panel, Defects page, quality-gate approval card, test plan artifact, Quality settings. UX spec next (`2026-10-11-phase5-ux.md`).
+
+## Phase 5 follow-ups
+- Live updates: an event that arrives during a full page load, before the tab's SSE stream first opens, is not replayed (the in-tab 10 s replay covers only pages that subscribe after the stream is open). Refreshing on first open would break the idle no-refresh checks; a server-side `since` cursor would close it.
+- A resume run whose rebased checks fail while `main` has not moved is refused as not merge-ready on retry and its pull request closes (never merged): the owner must retry the task.
+- The approvals list carries each `quality_gate` card's full payload with up to 100 listed defects (plus their current statuses), page after page (performance P-7): send a summary in the list and load the defects with `GET /approvals/:id` or `GET /defects?pullRequestId=…` when the card opens.
+- A coding run that fails because one review failed reruns everything on retry (coding call, gates, both reviews): a resume path that reruns only the reviews of the unchanged head would save the coding call and the gates (performance P-2 follow-up).
+- The secret scanner is line-based: split, concatenated and encoded secrets are not detected (ADR 0012); the security review is the second line.
+
 ## Phase 6: Autonomous Delivery
 Release orchestration, staging deployment and verification, approval policies, production deployment controls, release reports, multi-project execution.

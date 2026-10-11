@@ -94,6 +94,22 @@ describe('TaskBoard', () => {
     expect(within(screen.getByRole('article', { name: 'Web' })).getAllByRole('link')).toHaveLength(1);
   });
 
+  it('shows the quality gate, review phases and a no-change result (Phase 5 ux §14)', () => {
+    const reviewing = card({ title: 'Web', assigneeRole: 'FRONTEND', latestPullRequest: { id: uuid(), number: 4, mergeState: 'reviewing' } });
+    const gate = card({ title: 'API', status: 'awaiting_approval', assigneeRole: 'BACKEND', approvalKind: 'quality_gate', latestPullRequest: { id: uuid(), number: 2, mergeState: 'awaiting_decision' } });
+    const noChange = card({ title: 'Audit', status: 'succeeded', assigneeRole: 'SECURITY', attempts: 1 });
+    render(
+      <TaskBoard
+        columns={{ ...empty, running: [reviewing], awaiting: [gate], done: [noChange] }}
+        counts={{ ...zero, running: 1, awaiting_approval: 1, succeeded: 1 }}
+        initialColumn="running"
+      />,
+    );
+    expect(screen.getByRole('article', { name: 'Web' })).toHaveTextContent('Attempt 2 of 3 · PR #4: In review');
+    expect(screen.getByRole('article', { name: 'API' })).toHaveTextContent('Quality gate waiting for a decision');
+    expect(screen.getByRole('article', { name: 'Audit' })).toHaveTextContent('Finished without a change');
+  });
+
   it('is a focusable scroll region only at md and up', () => {
     wide = false;
     render(<TaskBoard columns={empty} counts={zero} initialColumn="pending" />);

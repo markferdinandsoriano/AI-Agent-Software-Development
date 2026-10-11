@@ -1,8 +1,11 @@
 import type { Prisma } from '@aico/database';
 import {
   approvalTaskIds,
+  type DefectResolutionStatus,
   type ErrorCode,
   isRetryableTask,
+  RETRY_EXTENSION_BLOCKED_REASONS,
+  ROLE_OUTPUT_SCHEMA_IDS,
   MAX_ACTIVE_PROJECTS_PER_ORGANIZATION,
   OPEN_PROJECT_STATUSES,
   ORCHESTRATION_QUEUE,
@@ -38,6 +41,7 @@ export type ControlErrorCode = Extract<
   | 'PROJECT_CANCELLED'
   | 'TOO_MANY_ACTIVE_PROJECTS'
   | 'APPROVAL_ALREADY_DECIDED'
+  | 'DEFECT_DECIDED_BY_APPROVAL'
 >;
 
 /** A refused control. `details.reason` is a stable machine-readable reason; the message is user-safe. */
@@ -169,12 +173,14 @@ export async function cancelProject(
     where: { projectId: input.projectId, status: { in: ['pending', 'queued', 'awaiting_approval'] } },
     data: { status: 'cancelled', finishedAt: now },
   });
+  // Every pending approval of the project, of every kind (REQ-47: quality gates have a task subject).
   await tx.approval.updateMany({
-    where: { organizationId: input.organizationId, subjectType: 'project', subjectId: input.projectId, status: 'pending' },
+    where: { organizationId: input.organizationId, projectId: input.projectId, status: 'pending' },
     data: { status: 'cancelled', decidedAt: now },
   });
   // Open pull requests of tasks that are not running are closed now (REQ-24); a running task's run closes its own
-  // when the heartbeat aborts it, and a merge that already happened stays recorded.
+  // when the heartbeat aborts it, and a merge that already happened stays recorded. Closing makes their open non-audit
+  // defects obsolete (database trigger, REQ-43), including a pull request that waited for a decision.
   await tx.pullRequest.updateMany({
     where: { organizationId: input.organizationId, projectId: input.projectId, status: 'open', task: { status: { not: 'running' } } },
     data: { status: 'closed', closedReason: 'cancelled', closedAt: now, phase: null },
@@ -192,6 +198,11 @@ export async function cancelProject(
  * Re-queues a `failed` task, or one `blocked` for budget or an unavailable agent (REQ-14, A-12), on its existing
  * job row and key (C-4). Dependents blocked on it are reopened transitively (A-15), and a finished project
  * reopens. A task already back in line (an earlier retry) is an idempotent no-op.
+ *
+ * Phase 5 retry extension (REQ-17, A-10): a task blocked `no_eligible_agent`, `role_not_runnable_until_phase_5` or
+ * `dependency_not_runnable_until_phase_5` is retried only when it is a child of an Engineering Lead task; the first two
+ * get the oldest eligible agent of the role and its output schema; the third needs every dependency succeeded.
+ * Dependents blocked `dependency_not_runnable_until_phase_5` reopen as well.
  */
 export async function retryTask(
   tx: Tx,
@@ -217,7 +228,40 @@ export async function retryTask(
   if (project.status === 'cancelling' || project.status === 'cancelled') {
     throw new ControlError('PROJECT_CANCELLED', 'The project was cancelled; its tasks cannot be retried.', { reason: 'project_cancelled' });
   }
-  const agent = task.assignee;
+  let assign: { agentId: string; outputSchemaId: string } | null = null;
+  let agent = task.assignee;
+  if (task.status === 'blocked' && task.blockedReason !== null && RETRY_EXTENSION_BLOCKED_REASONS.includes(task.blockedReason)) {
+    const parent = task.parentTaskId ? await tx.task.findUnique({ where: { id: task.parentTaskId }, select: { assigneeRole: true } }) : null;
+    if (parent?.assigneeRole !== 'ENGINEERING_LEAD') {
+      throw new ControlError('TASK_NOT_RETRYABLE', 'Only engineering tasks of a technical plan can be retried this way.', {
+        reason: 'not_engineering_task',
+        status: task.status,
+        blockedReason: task.blockedReason,
+      });
+    }
+    if (task.blockedReason === 'dependency_not_runnable_until_phase_5') {
+      const waiting = await tx.taskDependency.count({ where: { taskId: task.id, dependsOn: { status: { not: 'succeeded' } } } });
+      if (waiting > 0) {
+        throw new ControlError('TASK_NOT_RETRYABLE', 'Retry the tasks it depends on first; this task runs once they succeed.', {
+          reason: 'dependencies_not_done',
+          status: task.status,
+          blockedReason: task.blockedReason,
+        });
+      }
+    } else {
+      const eligible = await tx.agent.findFirst({
+        where: { organizationId: input.organizationId, role: task.assigneeRole, enabled: true, archivedAt: null, suspendedAt: null, currentConfigVersionId: { not: null } },
+        orderBy: { id: 'asc' },
+        include: { currentConfigVersion: true },
+      });
+      if (!eligible) {
+        throw new ControlError('AGENT_UNAVAILABLE', UNAVAILABLE_AGENT_MESSAGES.unassigned, { reason: 'agent_unavailable', agentState: 'unassigned' });
+      }
+      agent = eligible;
+      // The orchestrator-added test plan task keeps its schema; every other role gets its own (REQ-17 b).
+      assign = { agentId: eligible.id, outputSchemaId: task.outputSchemaId === 'qa.test_plan' ? 'qa.test_plan' : ROLE_OUTPUT_SCHEMA_IDS[task.assigneeRole] };
+    }
+  }
   const config = agent?.currentConfigVersion ?? null;
   const agentState: UnavailableAgentState | null =
     agent === null || config === null
@@ -253,6 +297,7 @@ export async function retryTask(
     finishedAt: null,
     // "attempt n of max" stays coherent: this retry grants a fresh set of attempts.
     maxAttempts: task.attempts + TASK_MAX_ATTEMPTS,
+    ...(assign ? { assigneeAgentId: assign.agentId, outputSchemaId: assign.outputSchemaId } : {}),
   });
   // A paused project's work is parked until resume (which makes it due), like any other job of the project (CR-6).
   await enqueueTaskJob(tx, {
@@ -266,7 +311,7 @@ export async function retryTask(
   let frontier = [task.id];
   while (frontier.length > 0) {
     const dependents = await tx.taskDependency.findMany({
-      where: { dependsOnTaskId: { in: frontier }, task: { status: 'blocked', blockedReason: 'dependency_not_satisfiable' } },
+      where: { dependsOnTaskId: { in: frontier }, task: { status: 'blocked', blockedReason: { in: ['dependency_not_satisfiable', 'dependency_not_runnable_until_phase_5'] } } },
       select: { taskId: true },
     });
     const next = [...new Set(dependents.map((d) => d.taskId))].filter((id) => !reopenedTaskIds.includes(id));
@@ -284,10 +329,13 @@ export async function retryTask(
 }
 
 /**
- * Approves or rejects a pending plan (REQ-15). Approve: the plan's tasks become pending and dependency-free ones are
- * enqueued (their jobs wait while the project is paused). Reject: they are cancelled with `plan_rejected`, and the
- * project completes when nothing else can run. Repeating the same decision is a no-op; the opposite decision, or
- * deciding a cancelled approval, is refused.
+ * Approves or rejects a pending approval (REQ-15). A plan: its tasks become pending and dependency-free ones are
+ * enqueued (their jobs wait while the project is paused); rejected, they are cancelled with `plan_rejected`, and the
+ * project completes when nothing else can run. A quality gate (Phase 5, REQ-47): approve (reason required) accepts the
+ * pull request's open blocking defects and the listed ones, and requeues the task with fresh attempts (its next run
+ * merges, REQ-48); reject closes the pull request `gate_rejected` (its open non-audit defects become obsolete by
+ * trigger) and fails the task. Lock order: organization → project → approval → defects. Repeating the same decision is
+ * a no-op; the opposite decision, or deciding a cancelled approval, is refused.
  */
 export async function decideApproval(
   tx: Tx,
@@ -299,17 +347,18 @@ export async function decideApproval(
     reason?: string;
     queue?: string;
   },
-): Promise<ControlResult & { projectId: string }> {
+): Promise<ControlResult & { projectId: string; kind: string }> {
   const ref = await tx.approval.findFirst({
     where: { id: input.approvalId, organizationId: input.organizationId },
-    select: { subjectId: true },
+    select: { projectId: true, kind: true },
   });
   if (!ref) throw notFound('Approval');
-  await lockedProject(tx, input.organizationId, ref.subjectId);
+  if (ref.kind === 'quality_gate') await lockOrganizationRow(tx, input.organizationId);
+  await lockedProject(tx, input.organizationId, ref.projectId);
   const [approval] = await tx.$queryRaw<{ status: string; payload: unknown }[]>`
     SELECT status::text AS status, payload FROM "Approval" WHERE id = ${input.approvalId}::uuid FOR NO KEY UPDATE`;
   const target = input.decision === 'approve' ? 'approved' : 'rejected';
-  if (approval?.status === target) return { changed: false, projectId: ref.subjectId };
+  if (approval?.status === target) return { changed: false, projectId: ref.projectId, kind: ref.kind };
   if (approval?.status !== 'pending') {
     throw new ControlError('APPROVAL_ALREADY_DECIDED', 'This approval was already decided or cancelled.', {
       reason: 'already_decided',
@@ -319,18 +368,103 @@ export async function decideApproval(
   const now = new Date();
   await tx.approval.update({
     where: { id: input.approvalId },
-    data: { status: target, decidedById: input.userId, decidedAt: now, reason: input.decision === 'reject' ? (input.reason ?? null) : null },
+    // A-24: the reason is stored for either decision when given.
+    data: { status: target, decidedById: input.userId, decidedAt: now, reason: input.reason ?? null },
   });
+  if (ref.kind === 'quality_gate') {
+    await decideQualityGate(tx, { ...input, projectId: ref.projectId, payload: approval.payload, now });
+    await resolveProject(tx, { projectId: ref.projectId, queue: input.queue ?? ORCHESTRATION_QUEUE });
+    return { changed: true, projectId: ref.projectId, kind: ref.kind };
+  }
   // Only the tasks this approval lists move (REQ-10): a project can wait on a project_plan and a technical_plan
   // approval. awaiting_approval → pending | cancelled are state-machine transitions (state-machine.ts).
   const payload = approval.payload as { tasks?: { taskId?: unknown }[] } | null;
   const taskIds = approvalTaskIds({ tasks: (payload?.tasks ?? []).filter((t): t is { taskId: string } => typeof t.taskId === 'string') });
   await tx.task.updateMany({
-    where: { projectId: ref.subjectId, status: 'awaiting_approval', id: { in: taskIds } },
+    where: { projectId: ref.projectId, status: 'awaiting_approval', id: { in: taskIds } },
     data: input.decision === 'approve' ? { status: 'pending' } : { status: 'cancelled', blockedReason: 'plan_rejected', finishedAt: now },
   });
-  await resolveProject(tx, { projectId: ref.subjectId, queue: input.queue ?? ORCHESTRATION_QUEUE });
-  return { changed: true, projectId: ref.subjectId };
+  await resolveProject(tx, { projectId: ref.projectId, queue: input.queue ?? ORCHESTRATION_QUEUE });
+  return { changed: true, projectId: ref.projectId, kind: ref.kind };
+}
+
+async function decideQualityGate(
+  tx: Tx,
+  input: { organizationId: string; projectId: string; userId: string; decision: 'approve' | 'reject'; reason?: string; payload: unknown; now: Date },
+): Promise<void> {
+  const payload = input.payload as { taskId?: unknown; pullRequest?: { id?: unknown }; blockingDefects?: { defectId?: unknown }[] } | null;
+  const taskId = typeof payload?.taskId === 'string' ? payload.taskId : null;
+  const pullRequestId = typeof payload?.pullRequest?.id === 'string' ? payload.pullRequest.id : null;
+  if (!taskId || !pullRequestId) throw new ControlError('CONFLICT', 'This quality gate approval is malformed.', { reason: 'malformed_approval' });
+  const task = await tx.task.findFirst({ where: { id: taskId, projectId: input.projectId }, select: { id: true, status: true, attempts: true } });
+  if (!task) throw notFound('Task');
+  if (input.decision === 'approve') {
+    // The listed defects (audit ones of earlier pull requests included) and every open blocking one of this pull request.
+    const listed = (payload?.blockingDefects ?? []).flatMap((d) => (typeof d.defectId === 'string' ? [d.defectId] : []));
+    // P-8: lock only what this decision writes (the listed defects and this pull request's open ones), in id order.
+    // Every other defect status writer holds the project lock (reviews, the audit, resolveDefect) except the close
+    // trigger (closeIfOpen runs without it), which locks the pull request row first and then its open non-audit
+    // defects in no set order. Taking the pull request row first here as well orders this decision after (or before)
+    // any close of the same pull request, so the two never deadlock on its defects; the listed audit defects of other
+    // pull requests are never touched by that trigger.
+    await tx.$queryRaw`SELECT id FROM "PullRequest" WHERE id = ${pullRequestId}::uuid FOR NO KEY UPDATE`;
+    await tx.$queryRaw`
+      SELECT id FROM "Defect"
+      WHERE "organizationId" = ${input.organizationId}::uuid AND status = 'open'
+        AND (id = ANY(${listed}::uuid[]) OR "pullRequestId" = ${pullRequestId}::uuid)
+      ORDER BY id FOR NO KEY UPDATE`;
+    await tx.defect.updateMany({
+      where: {
+        organizationId: input.organizationId,
+        status: 'open',
+        OR: [{ id: { in: listed } }, { pullRequestId, blocking: true }],
+      },
+      data: { status: 'accepted', resolvedAt: input.now, resolvedById: input.userId, resolutionReason: input.reason ?? null },
+    });
+    if (task.status === 'awaiting_approval') {
+      await transitionTask(tx, task.id, 'awaiting_approval', 'pending', { maxAttempts: task.attempts + TASK_MAX_ATTEMPTS });
+    }
+    return;
+  }
+  await tx.pullRequest.updateMany({
+    where: { id: pullRequestId, status: 'open' },
+    data: { status: 'closed', closedReason: 'gate_rejected', closedAt: input.now, phase: null },
+  });
+  if (task.status === 'awaiting_approval') await transitionTask(tx, task.id, 'awaiting_approval', 'failed');
+}
+
+/**
+ * An Admin resolves an open **non-blocking** defect (REQ-59): `accepted` or `wont_fix` with a reason. A blocking defect
+ * is decided only through its pull request's quality-gate approval (409 DEFECT_DECIDED_BY_APPROVAL). Repeating the same
+ * resolution is a no-op; another one on a resolved defect is refused (409 CONFLICT `defect_already_resolved`).
+ */
+export async function resolveDefect(
+  tx: Tx,
+  input: { organizationId: string; defectId: string; userId: string; status: DefectResolutionStatus; reason: string },
+): Promise<ControlResult & { projectId: string; severity: string; source: string }> {
+  const ref = await tx.defect.findFirst({ where: { id: input.defectId, organizationId: input.organizationId }, select: { projectId: true } });
+  if (!ref) throw notFound('Defect');
+  await lockedProject(tx, input.organizationId, ref.projectId);
+  const [defect] = await tx.$queryRaw<{ status: string; blocking: boolean; severity: string; source: string }[]>`
+    SELECT status::text AS status, blocking, severity::text AS severity, source::text AS source FROM "Defect"
+    WHERE id = ${input.defectId}::uuid FOR NO KEY UPDATE`;
+  if (!defect) throw notFound('Defect');
+  const result = { projectId: ref.projectId, severity: defect.severity, source: defect.source };
+  if (defect.status === input.status) return { changed: false, ...result };
+  if (defect.status !== 'open') {
+    throw new ControlError('CONFLICT', 'This defect was already resolved.', { reason: 'defect_already_resolved', status: defect.status });
+  }
+  if (defect.blocking) {
+    throw new ControlError('DEFECT_DECIDED_BY_APPROVAL', 'A blocking defect is decided through its pull request’s quality-gate approval.', {
+      reason: 'defect_decided_by_approval',
+    });
+  }
+  const { count } = await tx.defect.updateMany({
+    where: { id: input.defectId, status: 'open' },
+    data: { status: input.status, resolvedAt: new Date(), resolvedById: input.userId, resolutionReason: input.reason },
+  });
+  if (count !== 1) throw new ControlError('CONFLICT', 'This defect changed while this request ran.', { reason: 'concurrent_change' });
+  return { changed: true, ...result };
 }
 
 export { budgetState, effectiveDailyLimit, orgLimitReached } from './budget.ts';

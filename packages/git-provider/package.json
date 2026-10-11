@@ -8,7 +8,8 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
     "lint": "eslint .",
-    "test": "vitest run"
+    "test": "vitest run",
+    "template:audit": "npm audit --prefix template --audit-level=high"
   },
   "dependencies": {
     "@aico/shared": "workspace:*"

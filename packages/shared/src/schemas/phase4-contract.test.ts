@@ -7,6 +7,7 @@ import {
   LATER_PHASE_BLOCKED_REASONS,
   GUARDRAIL_LIMITS,
   mergeStateFor,
+  PHASE4_CHECK_STEPS,
   RUN_FAILURE_DETAILS,
   TASK_BLOCKED_REASONS,
 } from '../orchestration.ts';
@@ -43,12 +44,29 @@ export const designSpec = {
   openQuestions: [],
 };
 
+/** The Phase 5 fields of a pull request opened before Phase 5. */
+export const PRE_PHASE5_DETAIL = {
+  prePhase5: true,
+  gates: [],
+  mergeReady: false,
+  reviews: [],
+  defectCounts: { open: 0, blockingOpen: 0, openBySeverity: { critical: 0, high: 0, medium: 0, low: 0 }, blockingOpenBySeverity: { critical: 0, high: 0, medium: 0, low: 0 } },
+  gatePolicy: null,
+  remediationRounds: 0,
+  reviewedHeadSha: null,
+  cost: { codingUsd: '0.020000', reviewUsd: '0.000000' },
+  pendingApprovalId: null,
+  acceptedGate: null,
+  acceptanceCriteria: ['A'],
+  testPlanArtifactId: null,
+};
+
 const codeChange = { summary: 'Added the API.', approach: 'One route.', testsAdded: ['api/src/briefs.test.ts'], followUps: [] };
 
 describe('Phase 4 vocabulary', () => {
   it('adds kinds, approval kind, blocked reason and run events', () => {
-    expect(ARTIFACT_KINDS).toEqual(['requirements', 'backlog', 'technical_plan', 'design_spec', 'code_change']);
-    expect(APPROVAL_KINDS).toEqual(['project_plan', 'technical_plan']);
+    expect(ARTIFACT_KINDS).toEqual(['requirements', 'backlog', 'technical_plan', 'test_plan', 'design_spec', 'code_change']);
+    expect(APPROVAL_KINDS).toEqual(['project_plan', 'technical_plan', 'quality_gate']);
     expect(TASK_BLOCKED_REASONS).toContain('dependency_not_runnable_until_phase_5');
     expect(LATER_PHASE_BLOCKED_REASONS).toContain('dependency_not_runnable_until_phase_5');
     expect(AGENT_EVENT_TYPES).toEqual(
@@ -168,18 +186,19 @@ describe('engineer.code_change v1', () => {
   });
 });
 
-describe('CEO plan rule (Phase 4)', () => {
-  it('refuses CEO delegations to UI_UX, FRONTEND or BACKEND: they come from the technical plan', () => {
+describe('CEO plan rule (Phase 4, Phase 5 REQ-13)', () => {
+  it('refuses CEO delegations to UI_UX, FRONTEND, BACKEND, SECURITY or QA: they come from the technical plan', () => {
     const delegation = (key: string, role: string) => ({ key, role, title: 'T', objective: 'O', acceptanceCriteria: ['A'], dependsOn: [] });
     const output = { summary: 'S', delegations: [delegation('ba', 'BUSINESS_ANALYST'), delegation('web', 'FRONTEND'), delegation('sec', 'SECURITY')] };
     const issues = findOutputAcceptanceIssues('ceo.delegation', output, {});
-    expect(issues).toHaveLength(1);
+    expect(issues).toHaveLength(2);
     expect(issues[0]).toMatch(/Do not delegate FRONTEND/);
+    expect(issues[1]).toMatch(/Do not delegate SECURITY/);
   });
 });
 
 describe('approvals by kind', () => {
-  const base = { id, subjectType: 'project', subjectId: id, project: { id, name: 'P', status: 'active' }, status: 'pending', createdAt: now, decidedBy: null, decidedAt: null, reason: null };
+  const base = { id, subjectType: 'project', subjectId: id, projectId: id, task: null, project: { id, name: 'P', status: 'active' }, status: 'pending', createdAt: now, decidedBy: null, decidedAt: null, reason: null };
   it('parses a technical_plan approval and lists its tasks', () => {
     const approval = approvalSchema.parse({
       ...base,
@@ -213,11 +232,12 @@ describe('approvals by kind', () => {
 
 describe('repositories, pull requests and checks', () => {
   it('summarizes checks per step, latest result wins', () => {
-    expect(summarizeChecks([])).toEqual({ state: 'pending', steps: [{ step: 'install', status: null }, { step: 'build', status: null }, { step: 'test', status: null }] });
+    const legacy = PHASE4_CHECK_STEPS;
+    expect(summarizeChecks([], 'open', legacy)).toEqual({ state: 'pending', steps: [{ step: 'install', status: null }, { step: 'build', status: null }, { step: 'test', status: null }] });
     const passed = (step: 'install' | 'build' | 'test', status: 'passed' | 'failed' = 'passed', at = now) => ({ id, step, status, createdAt: at });
-    expect(summarizeChecks([passed('install'), passed('build'), passed('test')]).state).toBe('passed');
-    expect(summarizeChecks([passed('install'), passed('build', 'failed')]).state).toBe('failed');
-    expect(summarizeChecks([passed('test', 'failed', now), passed('test', 'passed', '2026-10-10T12:00:01.000Z'), passed('install'), passed('build')]).state).toBe('passed');
+    expect(summarizeChecks([passed('install'), passed('build'), passed('test')], 'open', legacy).state).toBe('passed');
+    expect(summarizeChecks([passed('install'), passed('build', 'failed')], 'open', legacy).state).toBe('failed');
+    expect(summarizeChecks([passed('test', 'failed', now), passed('test', 'passed', '2026-10-10T12:00:01.000Z'), passed('install'), passed('build')], 'open', legacy).state).toBe('passed');
   });
 
   it('reports checks that never ran on a closed or merged pull request as not_run, not pending (QA-3)', () => {
@@ -241,7 +261,7 @@ describe('repositories, pull requests and checks', () => {
   });
 
   it('accepts only https external URLs', () => {
-    const pr = { id, repositoryId: id, number: 1, branch: 'b', status: 'open', closedReason: null, mergeState: 'checks_running', checkSummary: summarizeChecks([]), mergedAt: null };
+    const pr = { id, repositoryId: id, number: 1, branch: 'b', status: 'open', closedReason: null, mergeState: 'checks_running', checkSummary: summarizeChecks([]), mergedAt: null, gateState: 'pending', openDefectCount: 0 };
     expect(taskPullRequestSchema.safeParse({ ...pr, externalUrl: 'https://github.com/o/r/pull/1' }).success).toBe(true);
     for (const bad of ['http://github.com/o/r/pull/1', 'javascript:alert(1)', 'data:text/html,x']) {
       expect(taskPullRequestSchema.safeParse({ ...pr, externalUrl: bad }).success, bad).toBe(false);
@@ -267,6 +287,7 @@ describe('repositories, pull requests and checks', () => {
       codeChangeArtifactId: id, codeChangeArtifactVersion: 1, stepTimeoutSeconds: 300, baseSha: sha, body: 'Body', codeChange,
       diffStats: [{ path: 'a.ts', change: 'added', additions: 1, deletions: 0, bytes: 10, binary: false }],
       checkRuns: [{ id, step: 'install', status: 'passed', headSha: sha, durationMs: 10, exitCode: 0, summary: 'ok', trigger: 'initial', timeoutSeconds: 300, stepLimitSeconds: 300, logSizeBytes: 5, logTruncated: false, createdAt: now }],
+      ...PRE_PHASE5_DETAIL,
     };
     const parsed = pullRequestDetailSchema.parse(detail);
     expect(parsed.checkRuns).toHaveLength(1);
@@ -275,8 +296,9 @@ describe('repositories, pull requests and checks', () => {
   });
 
   it('carries failedStep on runs and createdAt on the pending approval', () => {
-    expect(engineeringRunFieldsSchema.parse({ failureDetail: 'checks_failed', guardrailReasons: [], runTimeoutSeconds: 3600, failedStep: 'test' }).failedStep).toBe('test');
-    expect(engineeringRunFieldsSchema.safeParse({ failureDetail: null, guardrailReasons: [], runTimeoutSeconds: null, failedStep: 'deploy' }).success).toBe(false);
+    const p5 = { purpose: 'task', parentRunId: null, round: 0, qualityGateApprovalId: null };
+    expect(engineeringRunFieldsSchema.parse({ failureDetail: 'checks_failed', guardrailReasons: [], runTimeoutSeconds: 3600, failedStep: 'test', ...p5 }).failedStep).toBe('test');
+    expect(engineeringRunFieldsSchema.safeParse({ failureDetail: null, guardrailReasons: [], runTimeoutSeconds: null, failedStep: 'deploy', ...p5 }).success).toBe(false);
     expect(pendingApprovalSchema.parse({ id, kind: 'project_plan', createdAt: now, payload: { summary: 's', tasks: [] } }).createdAt).toBe(now);
     expect(pendingApprovalSchema.safeParse({ id, kind: 'project_plan', payload: { summary: 's', tasks: [] } }).success).toBe(false);
   });

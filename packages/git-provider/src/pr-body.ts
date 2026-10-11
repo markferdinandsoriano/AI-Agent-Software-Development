@@ -15,17 +15,43 @@ export interface PullRequestBodyInput {
   testsAdded: readonly string[];
   followUps: readonly string[];
   checks: readonly { step: string; status: string; durationMs: number }[];
+  /**
+   * Phase 5 (REQ-31): the quality gate, replacing `checks` when present. Gate names, statuses, durations, review
+   * verdicts, defect counts and the round only: never finding or defect text, paths or secret previews (A-21).
+   */
+  quality?: {
+    gates: readonly { gate: string; status: string; durationMs: number | null }[];
+    reviews: readonly { kind: string; round: number; verdict: string }[];
+    openDefects: { critical: number; high: number; medium: number; low: number };
+    remediationRound: number;
+    maxRemediationRounds: number;
+  };
 }
+
+const seconds = (ms: number) => `${Math.round(ms / 100) / 10} s`;
 
 /** The body: task, trace ids, the agent's summary (marked as model-written) and the check results. No markup is rendered. */
 export function renderPullRequestBody(input: PullRequestBodyInput): string {
+  const quality = input.quality;
+  const checkLines = quality
+    ? [
+        'Quality gate (decided by the orchestrator):',
+        ...quality.gates.map((g) => `- ${g.gate}: ${g.status}${g.durationMs === null ? '' : ` (${seconds(g.durationMs)})`}`),
+        ...(quality.reviews.length > 0 ? ['', 'Reviews:', ...quality.reviews.map((r) => `- ${r.kind} review, round ${r.round}: ${r.verdict}`)] : []),
+        '',
+        `Open defects: ${quality.openDefects.critical} critical, ${quality.openDefects.high} high, ${quality.openDefects.medium} medium, ${quality.openDefects.low} low (details in AI Company only).`,
+        `Remediation round: ${quality.remediationRound} of ${quality.maxRemediationRounds}`,
+      ]
+    : [
+        'Checks (install, build and test in the isolated sandbox):',
+        ...(input.checks.length === 0 ? ['- not run yet'] : input.checks.map((c) => `- ${c.step}: ${c.status} (${seconds(c.durationMs)})`)),
+      ];
   const lines = [
     `Task: ${plainText(input.taskTitle, 200)} (${input.delegationKey}, ${input.taskId})`,
     `Traces to: ${input.traceIds.join(', ') || 'none'}`,
     `Run: ${input.runId} (trace ${input.traceId})`,
     '',
-    'Checks (install, build and test in the isolated sandbox):',
-    ...(input.checks.length === 0 ? ['- not run yet'] : input.checks.map((c) => `- ${c.step}: ${c.status} (${Math.round(c.durationMs / 100) / 10} s)`)),
+    ...checkLines,
     '',
     'Agent summary (written by an AI agent; review it as a claim):',
     plainText(input.summary, 4000),

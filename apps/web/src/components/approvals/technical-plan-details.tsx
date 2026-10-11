@@ -1,19 +1,64 @@
 import Link from 'next/link';
 import { AGENT_ROLE_LABELS, type TechnicalPlanPayload, type TechnicalPlanTask } from '@aico/shared';
 import { estimateLabel } from '@/lib/artifacts/format';
-import { dependsOnPhase5, notRunnableSuffix, whatWillRunLead } from '@/lib/approvals/technical-plan';
+import { isTestPlanTask, notRunnableSuffix, orderPlanTasks, whatWillRunLead } from '@/lib/approvals/technical-plan';
 
 const PROSE = 'whitespace-pre-wrap [overflow-wrap:anywhere]';
 const SUMMARY_ROW = 'cursor-pointer rounded-sm py-2 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring';
 
+/** "Estimate: M", or "Estimate: —" (sr "no estimate") for the orchestrator-added test plan (Phase 5 ux §8). */
+export function EstimateText({ estimate }: { estimate: TechnicalPlanTask['estimate'] }) {
+  if (estimate) return <>{estimateLabel(estimate)}</>;
+  return (
+    <>
+      Estimate: <span aria-hidden="true">—</span>
+      <span className="sr-only">no estimate</span>
+    </>
+  );
+}
+
+const TEST_PLAN_DOES =
+  'The QA agent writes test cases from the requirements, backlog and this technical plan. Every frontend, backend, security and QA task waits for it.';
+
+function TaskDisclosure({ task }: { task: TechnicalPlanTask }) {
+  if (isTestPlanTask(task)) {
+    return (
+      <details className="rounded-md px-1">
+        <summary className={SUMMARY_ROW}>What it does</summary>
+        <p className="max-w-prose pb-2">{TEST_PLAN_DOES}</p>
+      </details>
+    );
+  }
+  return (
+    <details className="rounded-md px-1">
+      <summary className={SUMMARY_ROW}>Objective and acceptance criteria</summary>
+      <div className="grid gap-1 pb-2">
+        <p className={PROSE}>{task.objective}</p>
+        {task.acceptanceCriteria.length > 0 ? (
+          <ul className="grid list-disc gap-1 pl-5">
+            {task.acceptanceCriteria.map((criterion, index) => (
+              <li key={index} className={PROSE}>
+                {criterion}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </div>
+    </details>
+  );
+}
+
 function RunnableTask({ task, titleByKey }: { task: TechnicalPlanTask; titleByKey: ReadonlyMap<string, string> }) {
+  const testPlan = isTestPlanTask(task);
   return (
     <li className="grid gap-1 rounded-md border border-border p-3 text-sm">
       <p className="flex flex-wrap gap-x-1.5">
         <span className={`font-medium ${PROSE}`}>{task.title}</span>
-        <span>· {AGENT_ROLE_LABELS[task.role]}</span>
+        <span>· {testPlan ? 'QA' : AGENT_ROLE_LABELS[task.role]}</span>
         {task.agentName ? <span className="[overflow-wrap:anywhere]">· {task.agentName}</span> : null}
-        <span>· {estimateLabel(task.estimate)}</span>
+        <span>
+          · <EstimateText estimate={task.estimate} />
+        </span>
       </p>
       {task.dependsOn.length > 0 ? (
         <p className="text-muted-foreground [overflow-wrap:anywhere]">
@@ -29,7 +74,7 @@ function RunnableTask({ task, titleByKey }: { task: TechnicalPlanTask; titleByKe
           })}
         </p>
       ) : null}
-      {task.traceIds.length > 0 ? (
+      {task.traceIds.length > 0 && !testPlan ? (
         <p className="text-muted-foreground">
           Traces to:{' '}
           {task.traceIds.map((id, index) => (
@@ -40,21 +85,7 @@ function RunnableTask({ task, titleByKey }: { task: TechnicalPlanTask; titleByKe
           ))}
         </p>
       ) : null}
-      <details className="rounded-md px-1">
-        <summary className={SUMMARY_ROW}>Objective and acceptance criteria</summary>
-        <div className="grid gap-1 pb-2">
-          <p className={PROSE}>{task.objective}</p>
-          {task.acceptanceCriteria.length > 0 ? (
-            <ul className="grid list-disc gap-1 pl-5">
-              {task.acceptanceCriteria.map((criterion, index) => (
-                <li key={index} className={PROSE}>
-                  {criterion}
-                </li>
-              ))}
-            </ul>
-          ) : null}
-        </div>
-      </details>
+      <TaskDisclosure task={task} />
     </li>
   );
 }
@@ -66,8 +97,9 @@ function RunnableTask({ task, titleByKey }: { task: TechnicalPlanTask; titleByKe
  */
 export function TechnicalPlanDetails({ plan, projectName, headingLevel = 'h4' }: { plan: TechnicalPlanPayload; projectName: string; headingLevel?: 'h3' | 'h4' }) {
   const Heading = headingLevel;
-  const runnable = plan.tasks.filter((task) => task.runnable);
-  const notRunnable = plan.tasks.filter((task) => !task.runnable);
+  const ordered = orderPlanTasks(plan.tasks);
+  const runnable = ordered.filter((task) => task.runnable);
+  const notRunnable = ordered.filter((task) => !task.runnable);
   const titleByKey = new Map(plan.tasks.map((task) => [task.key, task.title]));
   return (
     <div className="grid gap-3">
@@ -104,14 +136,12 @@ export function TechnicalPlanDetails({ plan, projectName, headingLevel = 'h4' }:
             <ol className="grid gap-1 pb-3 text-sm">
               {notRunnable.map((task) => (
                 <li key={task.taskId} className="[overflow-wrap:anywhere]">
-                  <span className={PROSE}>{task.title}</span> · {AGENT_ROLE_LABELS[task.role]} <span className="text-muted-foreground">{notRunnableSuffix(task)}</span>
+                  <span className={PROSE}>{task.title}</span> · {isTestPlanTask(task) ? 'QA' : AGENT_ROLE_LABELS[task.role]}{' '}
+                  <span className="text-muted-foreground">{notRunnableSuffix(task)}</span>
                 </li>
               ))}
             </ol>
           </details>
-        ) : null}
-        {dependsOnPhase5(plan.tasks) ? (
-          <p className="text-sm text-muted-foreground">Tasks that depend on a Phase 5 task wait for it and don’t run in this phase.</p>
         ) : null}
       </div>
     </div>

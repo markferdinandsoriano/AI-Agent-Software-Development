@@ -26,6 +26,7 @@ export function task(overrides: Partial<ProjectTask> = {}): ProjectTask {
     artifacts: [],
     traceIds: [],
     estimate: null,
+    parentRole: null,
     latestPullRequest: null,
     earlierPullRequests: [],
     approvalKind: null,
@@ -65,6 +66,12 @@ export function run(taskId: string, overrides: Partial<ProjectRun> = {}): Projec
     guardrailReasons: [],
     runTimeoutSeconds: null,
     failedStep: null,
+    purpose: 'task',
+    parentRunId: null,
+    round: 0,
+    qualityGateApprovalId: null,
+    reviewRunCount: 0,
+    reviewCostUsd: '0.000000',
     createdAt: at,
     ...overrides,
   };
@@ -252,6 +259,7 @@ export function planningProject(): ProjectDetail {
   const engineering = (overrides: Partial<ProjectTask>) =>
     task({
       parentTaskId: plan.id,
+      parentRole: 'ENGINEERING_LEAD',
       createdByAgentId: el.id,
       assignee: null,
       outputSchemaId: null,
@@ -299,7 +307,8 @@ export function engineeringProject(overrides: Partial<ProjectDetail> = {}): Proj
   const root = task({ status: 'succeeded', attempts: 1, hasOutput: true });
   const plan = task({ parentTaskId: root.id, title: 'Write the technical plan', assigneeRole: 'ENGINEERING_LEAD', assignee: el, status: 'succeeded', attempts: 1 });
   plan.artifacts = [{ id: uuid(), kind: 'technical_plan', version: 1, title: 'Write the technical plan' }];
-  const engineering = (overrides: Partial<ProjectTask>) => task({ parentTaskId: plan.id, createdByAgentId: el.id, acceptanceCriteria: ['Done.'], estimate: 'm', ...overrides });
+  const engineering = (overrides: Partial<ProjectTask>) =>
+    task({ parentTaskId: plan.id, parentRole: 'ENGINEERING_LEAD', createdByAgentId: el.id, acceptanceCriteria: ['Done.'], estimate: 'm', ...overrides });
   const design = engineering({ title: 'Design the pages', assigneeRole: 'UI_UX', assignee: ux, status: 'succeeded', attempts: 1, hasOutput: true, outputSchemaId: 'ui_ux.design_spec' });
   design.artifacts = [{ id: uuid(), kind: 'design_spec', version: 1, title: 'Design the pages' }];
   const repositoryId = uuid();
@@ -322,6 +331,8 @@ export function engineeringProject(overrides: Partial<ProjectDetail> = {}): Proj
       checkSummary: passedSummary,
       externalUrl: null,
       mergedAt: at,
+      gateState: 'not_applicable',
+      openDefectCount: 0,
     },
     earlierPullRequests: [{ id: uuid(), number: 1, status: 'closed', mergeState: 'closed_conflict' }],
   });
@@ -344,6 +355,8 @@ export function engineeringProject(overrides: Partial<ProjectDetail> = {}): Proj
       checkSummary: { state: 'pending', steps: [{ step: 'install', status: 'passed' }, { step: 'build', status: null }, { step: 'test', status: null }] },
       externalUrl: null,
       mergedAt: null,
+      gateState: 'not_applicable',
+      openDefectCount: 0,
     },
   });
   const security = engineering({ title: 'Review the API', assigneeRole: 'SECURITY', assignee: null, status: 'blocked', blockedReason: 'role_not_runnable_until_phase_5', outputSchemaId: null, dependsOnTaskIds: [api.id] });

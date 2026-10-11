@@ -156,9 +156,8 @@ describe('GET /projects/:id and task outputs', () => {
     expect(detail.status).toBe('completed');
     for (const task of detail.tasks) expect(task).not.toHaveProperty('output');
     const root = detail.tasks[0]!;
-    const pm = detail.tasks.find((t) => t.assigneeRole === 'SECURITY')!;
     expect(root.hasOutput).toBe(true);
-    expect(pm.hasOutput).toBe(false);
+    expect(detail.tasks.every((t) => t.hasOutput === (t.status === 'succeeded'))).toBe(true);
     expect(detail.runs.every((run) => run.costUnknown === false)).toBe(true);
     expect(detail.pendingApprovalId).toBeNull();
 
@@ -166,6 +165,8 @@ describe('GET /projects/:id and task outputs', () => {
     expect(output.statusCode).toBe(200);
     expect(taskOutputResponseSchema.parse(output.json())).toMatchObject({ taskId: root.id, outputSchemaId: 'ceo.delegation', output: { summary: expect.any(String) } });
 
+    // A task without an accepted output (Phase 5: every planning task of this project succeeded, so add a pending one).
+    const pm = await testPrisma.task.create({ data: { organizationId: owner.organizationId, projectId: project.id, title: 'Pending', objective: 'o', assigneeRole: 'QA' } });
     const none = await app.inject({ method: 'GET', url: `/api/v1/projects/${project.id}/tasks/${pm.id}/output`, headers: authed(viewer.cookie) });
     expect(none.statusCode).toBe(404);
 

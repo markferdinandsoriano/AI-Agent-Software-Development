@@ -3,10 +3,12 @@ import {
   approvalListQuerySchema,
   approvalListResponseSchema,
   approvalSchema,
+  approvalTaskIds,
   AUDIT_ACTIONS,
   AUDIT_TARGET_TYPES,
   boardTaskSchema,
   ERROR_CODES,
+  DEFAULT_QUALITY_POLICY,
   isRetryableTask,
   LIVE_EVENT_TYPES,
   liveEventSchema,
@@ -76,7 +78,7 @@ describe('Phase 2B vocabulary', () => {
     expect(isRetryableTask({ status: 'blocked', blockedReason: 'budget_exceeded' })).toBe(true);
     expect(isRetryableTask({ status: 'blocked', blockedReason: 'org_budget_exceeded' })).toBe(true);
     expect(isRetryableTask({ status: 'blocked', blockedReason: 'agent_unavailable' })).toBe(true);
-    expect(isRetryableTask({ status: 'blocked', blockedReason: 'no_eligible_agent' })).toBe(false);
+    expect(isRetryableTask({ status: 'blocked', blockedReason: 'no_eligible_agent' })).toBe(true);
     expect(isRetryableTask({ status: 'blocked', blockedReason: 'dependency_not_satisfiable' })).toBe(false);
     expect(isRetryableTask({ status: 'cancelled', blockedReason: 'plan_rejected' })).toBe(false);
     expect(isRetryableTask({ status: 'succeeded', blockedReason: null })).toBe(false);
@@ -157,6 +159,10 @@ describe('Agent Activity', () => {
       guardrailReasons: [],
       runTimeoutSeconds: null,
       failedStep: null,
+      purpose: 'task',
+      parentRunId: null,
+      round: 0,
+      qualityGateApprovalId: null,
       createdAt: now,
     };
     expect(runListResponseSchema.parse({ items: [run], nextCursor: null }).items[0]?.failureCategory).toBe('cancelled_by_owner');
@@ -184,6 +190,8 @@ describe('approvals', () => {
     kind: 'project_plan',
     subjectType: 'project',
     subjectId: id,
+    projectId: id,
+    task: null,
     project: { id, name: 'P', status: 'active' },
     status: 'pending',
     payload: {
@@ -208,7 +216,7 @@ describe('approvals', () => {
   };
 
   it('parses an approval and a list with the pending count', () => {
-    expect(approvalSchema.parse(approval).payload.tasks).toHaveLength(1);
+    expect(approvalTaskIds(approvalSchema.parse(approval).payload)).toHaveLength(1);
     expect(approvalListResponseSchema.parse({ items: [approval], nextCursor: null, pendingCount: 1 }).pendingCount).toBe(1);
     expect(approvalListQuerySchema.parse({ status: 'pending' }).status).toBe('pending');
   });
@@ -262,7 +270,7 @@ describe('usage and organization settings', () => {
     for (const bad of [{}, { dailyCostLimitUsd: '1.234' }, { dailyCostLimitUsd: '-1' }, { dailyCostLimitUsd: 5 }, { dailyCostLimitUsd: '123456789' }]) {
       expect(updateOrganizationSettingsBodySchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
     }
-    expect(organizationSettingsSchema.parse({ dailyCostLimitUsd: null, requirePlanApproval: true }).requirePlanApproval).toBe(true);
+    expect(organizationSettingsSchema.parse({ dailyCostLimitUsd: null, requirePlanApproval: true, qualityPolicy: DEFAULT_QUALITY_POLICY }).requirePlanApproval).toBe(true);
   });
 });
 
@@ -280,6 +288,8 @@ describe('live events', () => {
       'repository.status',
       'pull_request.status',
       'check_run.created',
+      'defect.status',
+      'review.created',
     ]);
     const event = liveEventSchema.parse({ v: 1, organizationId: id, type: 'task.status', projectId: id, taskId: id, status: 'running', at: now });
     expect(event.type).toBe('task.status');

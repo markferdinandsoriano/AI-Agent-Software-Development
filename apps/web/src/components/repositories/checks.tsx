@@ -1,4 +1,4 @@
-import type { CheckRun } from '@aico/shared';
+import { CHECK_STEPS, type CheckRun, type CheckStep, PHASE4_CHECK_STEPS } from '@aico/shared';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableRowHeader } from '@aico/ui';
 import { checkExplanation, checkGroupQualifier, checkStatusBadge, type CheckGroup, formatBytes, formatStepDuration, groupChecksByHead, notRunLine, runningLine, shortSha, stepLabel } from '@/lib/repositories/format';
 import { checkLogHref } from '@/lib/repositories/log-proxy';
@@ -11,7 +11,7 @@ const SUMMARY_ROW = 'cursor-pointer rounded-sm py-2 text-sm font-medium focus-vi
  * "Download log" (§5.4.1): a plain link to the same-origin route. Its name starts with the visible text (SC 2.5.3), then
  * names the step, result and commit. The log is never rendered inline.
  */
-function DownloadLog({ run, pullRequestId }: { run: CheckRun; pullRequestId: string }) {
+export function DownloadLog({ run, pullRequestId }: { run: CheckRun; pullRequestId: string }) {
   return (
     <span className="inline-flex flex-wrap items-baseline gap-x-1">
       <a
@@ -72,10 +72,10 @@ function GroupTable({ group, pullRequestId }: { group: CheckGroup; pullRequestId
   );
 }
 
-function GroupNotes({ group, running }: { group: CheckGroup; running: boolean }) {
-  const failures = group.runs.filter((run) => run.status !== 'passed');
-  const notRun = notRunLine(group.runs);
-  const next = runningLine(group.runs, running);
+function GroupNotes({ group, running, steps }: { group: CheckGroup; running: boolean; steps: readonly CheckStep[] }) {
+  const failures = group.runs.filter((run) => run.status !== 'passed' && run.status !== 'skipped');
+  const notRun = notRunLine(group.runs, steps);
+  const next = runningLine(group.runs, running, steps);
   if (failures.length === 0 && !notRun && !next) return null;
   return (
     <div className="grid gap-1 text-sm text-muted-foreground">
@@ -94,8 +94,24 @@ function GroupNotes({ group, running }: { group: CheckGroup; running: boolean })
   );
 }
 
-function Group({ group, pullRequestId, newest, prStatus, running }: { group: CheckGroup; pullRequestId: string; newest: boolean; prStatus: string; running: boolean }) {
-  const qualifier = checkGroupQualifier({ trigger: group.trigger, newest, prStatus });
+function Group({
+  group,
+  pullRequestId,
+  newest,
+  prStatus,
+  running,
+  steps = PHASE4_CHECK_STEPS,
+  round,
+}: {
+  group: CheckGroup;
+  pullRequestId: string;
+  newest: boolean;
+  prStatus: string;
+  running: boolean;
+  steps?: readonly CheckStep[];
+  round?: number;
+}) {
+  const qualifier = checkGroupQualifier({ trigger: group.trigger, newest, prStatus, ...(round !== undefined ? { round } : {}) });
   const headingId = `checks-${group.headSha}`;
   return (
     <section aria-labelledby={headingId} className="grid min-w-0 gap-2">
@@ -111,7 +127,58 @@ function Group({ group, pullRequestId, newest, prStatus, running }: { group: Che
       {/* The full SHA for readers who compare commits, outside the heading so headings stay short (§0.2). */}
       <p className="sr-only">Full commit SHA: {group.headSha}</p>
       <GroupTable group={group} pullRequestId={pullRequestId} />
-      <GroupNotes group={group} running={running} />
+      <GroupNotes group={group} running={running} steps={steps} />
+    </section>
+  );
+}
+
+/**
+ * Check history (Phase 5 ux §3.5): every check run grouped by commit, all groups in one closed disclosure, because the
+ * quality gate above already shows the results that count (U-1). Lint, audit and secret-scan rows appear in gate order.
+ */
+export function CheckHistorySection({
+  checkRuns,
+  pullRequestId,
+  prStatus,
+  roundsByHead,
+}: {
+  checkRuns: readonly CheckRun[];
+  pullRequestId: string;
+  prStatus: string;
+  roundsByHead: ReadonlyMap<string, number>;
+}) {
+  const groups = groupChecksByHead(checkRuns);
+  const truncated = checkRuns.some((run) => run.logTruncated);
+  return (
+    <section aria-labelledby="check-history-heading" className="grid min-w-0 gap-3">
+      <h2 id="check-history-heading" className="text-lg font-semibold">
+        Check history
+      </h2>
+      <p className="text-sm text-muted-foreground">Every check run on this pull request, grouped by commit. The quality gate above shows the results that count.</p>
+      {truncated ? <p className="text-sm text-muted-foreground">Logs over 256 KB keep their first and last parts; the file marks where text was removed.</p> : null}
+      {groups.length === 0 ? (
+        <p className="text-sm text-muted-foreground">No checks have run on this pull request yet.</p>
+      ) : (
+        <details className="rounded-md border border-border px-3">
+          <summary className={SUMMARY_ROW}>
+            Check runs by commit ({groups.length} {groups.length === 1 ? 'commit' : 'commits'})
+          </summary>
+          <div className="grid gap-6 pb-3">
+            {groups.map((group, index) => (
+              <Group
+                key={group.headSha}
+                group={group}
+                pullRequestId={pullRequestId}
+                newest={index === 0}
+                prStatus={prStatus}
+                running={false}
+                steps={CHECK_STEPS}
+                round={roundsByHead.get(group.headSha)}
+              />
+            ))}
+          </div>
+        </details>
+      )}
     </section>
   );
 }

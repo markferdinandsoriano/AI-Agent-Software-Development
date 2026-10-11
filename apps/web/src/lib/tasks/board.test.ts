@@ -34,8 +34,8 @@ describe('board columns', () => {
     expect(blockedShortLabel('org_budget_exceeded')).toBe('Organization daily limit reached');
     expect(blockedShortLabel('role_not_runnable_until_phase_3')).toBe('Recorded before its role could run');
     expect(blockedShortLabel('role_not_runnable_until_phase_4')).toBe('Recorded before its role could run');
-    expect(blockedShortLabel('dependency_not_runnable_until_phase_5')).toBe('Waits on a Phase 5 task');
-    expect(blockedShortLabel('role_not_runnable_until_phase_5')).toBe('Runs in Phase 5');
+    expect(blockedShortLabel('dependency_not_runnable_until_phase_5')).toBe('Waits on an earlier-recorded task');
+    expect(blockedShortLabel('role_not_runnable_until_phase_5')).toBe('Recorded before its role could run');
     expect(blockedShortLabel(null)).toBe('Can’t run');
     expect(blockedShortLabel('weird')).toBe('Can’t run');
   });

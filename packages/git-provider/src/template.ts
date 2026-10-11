@@ -3,8 +3,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isProtectedPath, PROTECTED_PATH_PATTERNS } from './guardrails.ts';
 
-/** Bump when the template changes; recorded on Repository.templateVersion (REQ-18). */
-export const TEMPLATE_VERSION = 1;
+/** Bump when the template changes; recorded on Repository.templateVersion (REQ-18). v2 (Phase 5): ESLint and the lint script. */
+export const TEMPLATE_VERSION = 2;
 
 /**
  * The file every repository created from the template carries (S-L5). Provisioning adopts an existing repository only
@@ -55,8 +55,8 @@ export interface ProjectTemplateSummary {
 
 const TEMPLATE_NOTE =
   'The repository is created from this template before any engineering task runs: the files, workspaces, scripts and ' +
-  'dependencies below already exist. Agents cannot change protected paths (dependency manifests, lockfile, CI, agent ' +
-  'configuration) or add dependencies; the checks run npm ci, npm run build and npm test.';
+  'dependencies below already exist. Agents cannot change protected paths (dependency manifests, lockfile, CI, lint and test configuration, agent ' +
+  'configuration) or add dependencies; the checks run npm ci, npm run build, npm run lint (ESLint with --no-inline-config: eslint-disable comments have no effect) and npm test, then a dependency audit, a secret scan and security and QA reviews.';
 
 interface PackageJson {
   workspaces?: string[];

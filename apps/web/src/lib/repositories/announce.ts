@@ -72,6 +72,50 @@ export interface PullRequestSnapshot {
   checks: { id: string; step: string; status: string; headSha: string }[];
   /** The number of the task's newest pull request when it is newer than this one; null otherwise. */
   newestAttempt: number | null;
+  // Phase 5 (ux §3.6); absent on pre-Phase-5 snapshots.
+  reviews?: { id: string; kind: string; round: number; verdict: string; blocking: number }[];
+  blockingOpen?: number;
+  remediationRounds?: number;
+  maxRounds?: number | null;
+  acceptedBy?: string | null;
+  rejectedBy?: string | null;
+}
+
+const kindWord = (kind: string) => (kind === 'security' ? 'security' : kind === 'qa' ? 'QA' : kind);
+const roundWord = (round: number) => (round === 0 ? 'first review' : `round ${round}`);
+
+function decisionSentence(previous: PullRequestSnapshot, next: PullRequestSnapshot): string | null {
+  if (next.mergeState === 'awaiting_decision' && previous.mergeState !== 'awaiting_decision') {
+    const n = next.blockingOpen ?? 0;
+    return `Waiting for an owner or admin decision: ${n} blocking ${n === 1 ? 'defect' : 'defects'}.`;
+  }
+  if (next.acceptedBy && !previous.acceptedBy) return `Quality gate accepted by ${next.acceptedBy}.`;
+  if (next.mergeState === 'closed_gate_rejected' && previous.mergeState !== 'closed_gate_rejected') {
+    return `Quality gate rejected by ${next.rejectedBy ?? 'an owner or admin'}. Pull request closed.`;
+  }
+  return null;
+}
+
+/** One sentence per round of new reviews (§3.6 item 2). */
+function reviewSentences(previous: PullRequestSnapshot, next: PullRequestSnapshot): string[] {
+  const seen = new Set((previous.reviews ?? []).map((review) => review.id));
+  const fresh = (next.reviews ?? []).filter((review) => !seen.has(review.id) && review.verdict !== 'skipped');
+  const rounds = [...new Set(fresh.map((review) => review.round))].sort((a, b) => a - b);
+  return rounds.map((round) => {
+    const inRound = fresh.filter((review) => review.round === round).sort((a, b) => (a.kind === 'security' ? -1 : b.kind === 'security' ? 1 : 0));
+    if (inRound.length === 1 && inRound[0]) {
+      const review = inRound[0];
+      const word = kindWord(review.kind);
+      const outcome = review.verdict === 'passed' ? 'passed' : review.verdict === 'error' ? 'output invalid' : `changes requested, ${review.blocking} blocking`;
+      const label = word === 'security' ? 'Security' : word;
+      return `${label} review, ${roundWord(round)}: ${outcome}.`;
+    }
+    const parts = inRound.map((review) => {
+      const outcome = review.verdict === 'passed' ? 'passed' : review.verdict === 'error' ? 'output invalid' : `requested changes (${review.blocking} blocking)`;
+      return `${kindWord(review.kind)} ${outcome}`;
+    });
+    return `Reviews, ${roundWord(round)}: ${parts.join(', ')}.`;
+  });
 }
 
 const CHECK_WORDS: Record<string, string> = { passed: 'passed', failed: 'failed', timed_out: 'timed out', error: 'couldn’t run' };
@@ -88,8 +132,19 @@ const MERGE_SENTENCES: Record<string, string> = {
   closed: 'Pull request closed.',
 };
 
-/** At most two sentences: the new check rows (one per commit), then the merge-state change, then a newer attempt. */
+/**
+ * At most two sentences, in order (Phase 5 ux §3.6): the decision, finished reviews, a fix round, the new check rows (one
+ * per commit), the merge-state change, then a newer attempt. Defect status changes are never spoken one by one.
+ */
 export function describePullRequestChanges(previous: PullRequestSnapshot, next: PullRequestSnapshot): string {
+  const first: string[] = [];
+  const decision = decisionSentence(previous, next);
+  if (decision) first.push(decision);
+  first.push(...reviewSentences(previous, next));
+  if ((next.remediationRounds ?? 0) > (previous.remediationRounds ?? 0)) {
+    const max = next.maxRounds;
+    first.push(`Fix round ${next.remediationRounds} ${max ? `of ${max} ` : ''}started.`);
+  }
   const seen = new Set(previous.checks.map((check) => check.id));
   const byHead = new Map<string, string[]>();
   for (const check of next.checks) {
@@ -97,8 +152,9 @@ export function describePullRequestChanges(previous: PullRequestSnapshot, next: 
     const word = Object.hasOwn(CHECK_WORDS, check.status) ? CHECK_WORDS[check.status] : check.status;
     byHead.set(check.headSha, [...(byHead.get(check.headSha) ?? []), `${stepLabel(check.step).toLowerCase()} ${word}`]);
   }
-  const sentences = [...byHead].map(([head, parts]) => `Checks on commit ${shortSha(head)}: ${parts.join(', ')}.`);
-  if (previous.mergeState !== next.mergeState && Object.hasOwn(MERGE_SENTENCES, next.mergeState)) {
+  const sentences = [...first, ...[...byHead].map(([head, parts]) => `Checks on commit ${shortSha(head)}: ${parts.join(', ')}.`)];
+  const decided = decision !== null && (next.mergeState === 'closed_gate_rejected' || next.mergeState === 'awaiting_decision');
+  if (!decided && previous.mergeState !== next.mergeState && Object.hasOwn(MERGE_SENTENCES, next.mergeState)) {
     sentences.push(MERGE_SENTENCES[next.mergeState] as string);
   }
   if (next.newestAttempt !== null && next.newestAttempt !== previous.newestAttempt) {

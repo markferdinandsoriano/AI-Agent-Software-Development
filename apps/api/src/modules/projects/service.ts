@@ -12,6 +12,8 @@ import {
   type ProjectDetail,
   projectPlanPayloadSchema,
   type ProjectSummary,
+  CODING_ROLES,
+  qualityGatePayloadSchema,
   ROLE_OUTPUT_SCHEMA_IDS,
   type TaskOutputResponse,
   TASK_MAX_ATTEMPTS,
@@ -26,6 +28,7 @@ import { toPage } from '../../lib/pagination.ts';
 import { readAll } from '../../lib/queries.ts';
 import type { OrgContext } from '../../plugins/auth.ts';
 import { pendingApprovalKinds, taskPullRequests } from '../repositories/pull-requests.ts';
+import { Prisma as PrismaNamespace } from '@aico/database';
 import {
   EMPTY_USAGE,
   formatUsd,
@@ -48,24 +51,27 @@ async function loadDetail(db: Prisma.TransactionClient, ctx: OrgContext, id: str
   if (!project) throw notFound('Project');
   const where = { projectId: id, organizationId: ctx.organizationId };
   // Run in order inside a transaction (one connection), concurrently otherwise.
-  const [tasks, runs, usage, pendingApproval, repository, pullRequests, approvalKinds] = await readAll(db, [
+  const [tasks, runs, usage, pendingApproval, repository, pullRequests, approvalKinds, nested, gateApprovals] = await readAll(db, [
     () => db.task.findMany({ where, include: taskInclude, omit: taskOmit, orderBy: { id: 'asc' } }),
-    () => db.agentRun.findMany({ where, include: runInclude, orderBy: { id: 'asc' } }),
+    // Top-level runs (one per attempt, REQ-55); review runs are counted on their coding run.
+    () => db.agentRun.findMany({ where: { ...where, parentRunId: null }, include: runInclude, orderBy: { id: 'asc' } }),
     () => db.costRecord.groupBy({
       by: ['runId'],
       where,
       _sum: { inputTokens: true, outputTokens: true, cacheReadTokens: true, cacheWriteTokens: true, costUsd: true },
     }),
     () => db.approval.findFirst({
-      where: { organizationId: ctx.organizationId, subjectType: 'project', subjectId: id, status: 'pending' },
+      where: { organizationId: ctx.organizationId, projectId: id, status: 'pending' },
       select: { id: true, kind: true, payload: true, createdAt: true },
       orderBy: { id: 'asc' },
     }),
     () => db.repository.findFirst({ where: { organizationId: ctx.organizationId, projectId: id }, select: { id: true, name: true, provider: true, status: true } }),
-    () => db.task.findMany({ where: { ...where, assigneeRole: { in: ['FRONTEND', 'BACKEND'] } }, select: { id: true } }).then((rows) =>
+    () => db.task.findMany({ where: { ...where, assigneeRole: { in: [...CODING_ROLES] } }, select: { id: true } }).then((rows) =>
       taskPullRequests(db, ctx.organizationId, rows.map((row) => row.id)),
     ),
     () => pendingApprovalKinds(db, ctx.organizationId, [id]),
+    () => db.agentRun.findMany({ where: { ...where, parentRunId: { not: null } }, select: { id: true, parentRunId: true } }),
+    () => db.approval.findMany({ where: { organizationId: ctx.organizationId, projectId: id, kind: 'quality_gate' }, select: { id: true, subjectId: true }, orderBy: { id: 'asc' } }),
   ] as const);
   const usageByRun = new Map<string, RunUsage>(
     usage.map((row) => [
@@ -83,8 +89,26 @@ async function loadDetail(db: Prisma.TransactionClient, ctx: OrgContext, id: str
     ? null
     : pendingApproval.kind === 'technical_plan'
       ? { id: pendingApproval.id, kind: 'technical_plan', createdAt: pendingApproval.createdAt.toISOString(), payload: technicalPlanPayloadSchema.parse(pendingApproval.payload) }
-      : { id: pendingApproval.id, kind: 'project_plan', createdAt: pendingApproval.createdAt.toISOString(), payload: projectPlanPayloadSchema.parse(pendingApproval.payload) };
-  return toProjectDetail(project, tasks, runs, usageByRun, pending, { pullRequests, approvalKinds }, repository);
+      : pendingApproval.kind === 'quality_gate'
+        ? { id: pendingApproval.id, kind: 'quality_gate', createdAt: pendingApproval.createdAt.toISOString(), payload: qualityGatePayloadSchema.parse(pendingApproval.payload) }
+        : { id: pendingApproval.id, kind: 'project_plan', createdAt: pendingApproval.createdAt.toISOString(), payload: projectPlanPayloadSchema.parse(pendingApproval.payload) };
+  const byId = new Map(tasks.map((task) => [task.id, task]));
+  const parentRoles = new Map(
+    tasks.flatMap((task) => {
+      const parent = task.parentTaskId ? byId.get(task.parentTaskId) : undefined;
+      return parent ? [[task.id, parent.assigneeRole] as const] : [];
+    }),
+  );
+  const reviewsByRun = new Map<string, { count: number; costUsd: PrismaNamespace.Decimal }>();
+  for (const review of nested) {
+    if (!review.parentRunId) continue;
+    const entry = reviewsByRun.get(review.parentRunId) ?? { count: 0, costUsd: new PrismaNamespace.Decimal(0) };
+    entry.count += 1;
+    entry.costUsd = entry.costUsd.plus(usageByRun.get(review.id)?.costUsd ?? 0);
+    reviewsByRun.set(review.parentRunId, entry);
+  }
+  const qualityGateApprovals = new Map(gateApprovals.map((a) => [a.subjectId, a.id]));
+  return toProjectDetail(project, tasks, runs, usageByRun, pending, { pullRequests, approvalKinds, parentRoles, qualityGateApprovals, reviewsByRun }, repository);
 }
 
 export function getProject(prisma: PrismaClient, ctx: OrgContext, id: string): Promise<ProjectDetail> {

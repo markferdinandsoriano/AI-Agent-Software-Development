@@ -16,6 +16,8 @@ export type LiveScope =
   | 'repositories'
   | 'repository'
   | 'pullRequest'
+  | 'defects'
+  | 'defect'
   | 'nav';
 
 /** The record a page follows. A `string` is a project id (project and conversations pages). */
@@ -23,19 +25,22 @@ export interface LiveTarget {
   projectId?: string;
   repositoryId?: string;
   pullRequestId?: string;
-  /** Pull request page: its task first, then the tasks it depends on. */
+  /** Pull request page: its task first, then the tasks it depends on. Defects list: the task filter. */
   taskIds?: readonly string[];
+  /** Defect detail page. */
+  defectId?: string;
 }
 
 /** Conversations follows one project (ux spec §1.2): these types, filtered to its `projectId`. */
 const CONVERSATION_TYPES: readonly LiveEventType[] = ['task.status', 'run.status', 'artifact.created', 'project.status'];
 
-const SCOPE_TYPES: Record<Exclude<LiveScope, 'project' | 'conversations' | 'repository' | 'pullRequest'>, readonly LiveEventType[]> = {
+const SCOPE_TYPES: Record<Exclude<LiveScope, 'project' | 'conversations' | 'repository' | 'pullRequest' | 'defects' | 'defect'>, readonly LiveEventType[]> = {
   artifacts: ['artifact.created'],
   tasks: ['task.status', 'project.status', 'approval.status', 'pull_request.status'],
   repositories: ['repository.status', 'pull_request.status'],
   activity: ['run.status', 'run.cost'],
-  approvals: ['approval.status', 'project.status'],
+  // Quality-gate cards also refresh when their pull request closes while waiting (Phase 5 ux §2.1).
+  approvals: ['approval.status', 'project.status', 'pull_request.status'],
   budget: ['run.cost', 'budget.org_limit', 'agent.status'],
   nav: ['approval.status'],
 };
@@ -49,7 +54,20 @@ const REPOSITORY_TYPES: readonly LiveEventType[] = ['repository.status', 'pull_r
 const sameOrMissing = (value: string | undefined, wanted: string | undefined) => value === undefined || value === wanted;
 
 export function liveFilter(scope: LiveScope, target: string | LiveTarget = {}): (event: LiveEvent) => boolean {
-  const { projectId, repositoryId, pullRequestId, taskIds = [] } = typeof target === 'string' ? { projectId: target } : target;
+  const { projectId, repositoryId, pullRequestId, taskIds = [], defectId } = typeof target === 'string' ? { projectId: target } : target;
+  if (scope === 'defects') {
+    // Phase 5 ux §2.1: defect changes matching the active project, pull request or task filter (any when unfiltered).
+    return (event) =>
+      event.type === 'defect.status' &&
+      (projectId === undefined || sameOrMissing(event.projectId, projectId)) &&
+      (pullRequestId === undefined || sameOrMissing(event.pullRequestId, pullRequestId)) &&
+      (taskIds[0] === undefined || sameOrMissing(event.taskId, taskIds[0]));
+  }
+  if (scope === 'defect') {
+    return (event) =>
+      (event.type === 'defect.status' && defectId !== undefined && sameOrMissing(event.defectId, defectId)) ||
+      (event.type === 'approval.status' && projectId !== undefined && sameOrMissing(event.projectId, projectId));
+  }
   if (scope === 'project') return (event) => event.type === 'budget.org_limit' || (projectId !== undefined && event.projectId === projectId);
   if (scope === 'repository') {
     return (event) => REPOSITORY_TYPES.includes(event.type) && repositoryId !== undefined && sameOrMissing(event.repositoryId, repositoryId);
@@ -62,7 +80,12 @@ export function liveFilter(scope: LiveScope, target: string | LiveTarget = {}): 
           // This pull request, or a newer attempt of the same task.
           return event.pullRequestId === undefined || event.pullRequestId === pullRequestId || (event.taskId !== undefined && event.taskId === taskIds[0]);
         case 'check_run.created':
+        case 'review.created':
+        case 'defect.status':
           return sameOrMissing(event.pullRequestId, pullRequestId);
+        case 'approval.status':
+          // A quality-gate decision on this pull request (the approval event names the project).
+          return projectId !== undefined && sameOrMissing(event.projectId, projectId);
         case 'task.status':
         case 'run.status':
           return event.taskId === undefined || taskIds.includes(event.taskId);
@@ -120,7 +143,8 @@ export function describeBoardChanges(previous: BoardSnapshot, next: BoardSnapsho
 // Agent Activity -----------------------------------------------------------------------------------------------
 
 export interface ActivitySnapshot {
-  running: { id: string; agent: string; task: string }[];
+  /** `purpose` (Phase 5): review runs are not announced when they start, and end with the review word. */
+  running: { id: string; agent: string; task: string; purpose?: string }[];
   /** Run statuses of the runs on the page (recent runs and running now). */
   statuses: Record<string, string>;
 }
@@ -129,9 +153,16 @@ export function describeActivityChanges(previous: ActivitySnapshot, next: Activi
   const wasRunning = new Set(previous.running.map((run) => run.id));
   const isRunning = new Set(next.running.map((run) => run.id));
   const changes: string[] = [];
-  for (const run of next.running) if (!wasRunning.has(run.id)) changes.push(`${run.agent} started “${run.task}”.`);
+  for (const run of next.running) {
+    // Two review runs start per round: announcing them would double the noise (Phase 5 ux §13.1).
+    if (!wasRunning.has(run.id) && (run.purpose ?? 'task') === 'task') changes.push(`${run.agent} started “${run.task}”.`);
+  }
   for (const run of previous.running) {
     if (isRunning.has(run.id)) continue;
+    if (run.purpose === 'security_review' || run.purpose === 'qa_review') {
+      changes.push(`${run.agent}’s ${run.purpose === 'security_review' ? 'security' : 'QA'} review of “${run.task}” finished.`);
+      continue;
+    }
     const status = next.statuses[run.id];
     changes.push(status ? `${run.agent} finished “${run.task}”: ${runStatusBadge(status).label.toLowerCase()}.` : `${run.agent} finished “${run.task}”.`);
   }
@@ -142,7 +173,17 @@ export function describeActivityChanges(previous: ActivitySnapshot, next: Activi
 
 export interface ApprovalsSnapshot {
   /** `kind` is absent on project plans recorded by older snapshots; it reads as a project plan. */
-  items: { id: string; project: string; status: string; kind?: string }[];
+  items: { id: string; project: string; status: string; kind?: string; task?: string | null }[];
+}
+
+function qualityGateSentence(item: ApprovalsSnapshot['items'][number], old: string | undefined): string | null {
+  const task = item.task ?? 'a task';
+  if (item.status === 'pending') return old === undefined ? `New quality gate waiting for a decision: “${task}” in “${item.project}”.` : null;
+  if (old !== 'pending') return null;
+  if (item.status === 'approved') return `Quality gate for “${task}” accepted.`;
+  if (item.status === 'rejected') return `Quality gate for “${task}” rejected.`;
+  if (item.status === 'cancelled') return `Quality gate for “${task}” was withdrawn because the project was cancelled.`;
+  return null;
 }
 
 /** The project-plan sentences are unchanged; technical plans say so (Phase 4 ux §6.7). */
@@ -153,6 +194,11 @@ export function describeApprovalChanges(previous: ApprovalsSnapshot, next: Appro
   for (const item of next.items) {
     const old = before.get(item.id);
     if (old === item.status) continue;
+    if (item.kind === 'quality_gate') {
+      const sentence = qualityGateSentence(item, old);
+      if (sentence) (item.status === 'pending' ? created : decided).push(sentence);
+      continue;
+    }
     const technical = item.kind === 'technical_plan';
     const plan = technical ? 'Technical plan' : 'Plan';
     if (item.status === 'pending') {
@@ -267,4 +313,45 @@ export function describeHandoffChanges(previous: ConversationsSnapshot, next: Co
   const outcome = projectSentence(previous.project, next.project);
   if (outcome) sentences.push(outcome);
   return sentences.join(' ');
+}
+
+// Defects (Phase 5 ux §6.3, §6.6) ------------------------------------------------------------------------------
+
+export interface DefectsSnapshot {
+  /** Only the first cursor page announces: rows never move on an older page. */
+  newest: boolean;
+  items: { id: string; status: string }[];
+}
+
+/** "{n} new defects." and "{n} defects changed status." (counts, one sentence each; first page only). */
+export function describeDefectListChanges(previous: DefectsSnapshot, next: DefectsSnapshot): string {
+  if (!next.newest) return '';
+  const before = new Map(previous.items.map((item) => [item.id, item.status]));
+  let created = 0;
+  let changed = 0;
+  for (const item of next.items) {
+    const old = before.get(item.id);
+    if (old === undefined) created += 1;
+    else if (old !== item.status) changed += 1;
+  }
+  const sentences: string[] = [];
+  if (created > 0) sentences.push(`${created} new ${created === 1 ? 'defect' : 'defects'}.`);
+  if (changed > 0) sentences.push(`${changed} ${changed === 1 ? 'defect' : 'defects'} changed status.`);
+  return sentences.join(' ');
+}
+
+export interface DefectSnapshot {
+  status: string;
+}
+
+const DEFECT_WORDS: Record<string, string> = { open: 'open', fixed: 'fixed', accepted: 'accepted', wont_fix: 'won’t fix', obsolete: 'obsolete' };
+
+/**
+ * "Defect marked accepted." / "Defect marked won’t fix." after a resolution (§6.5), "This defect is now {status word}."
+ * for other changes (§6.6). One region speaks both, so a decision made here is never announced twice.
+ */
+export function describeDefectChanges(previous: DefectSnapshot, next: DefectSnapshot): string {
+  if (previous.status === next.status) return '';
+  if (next.status === 'accepted' || next.status === 'wont_fix') return `Defect marked ${DEFECT_WORDS[next.status]}.`;
+  return `This defect is now ${DEFECT_WORDS[next.status] ?? next.status}.`;
 }

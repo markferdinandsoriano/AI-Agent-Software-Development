@@ -24,6 +24,8 @@ export function cliEnvironment(source: Record<string, string | undefined>): Reco
 
 /** The file tools a coding call gets (ADR 0010): no shell, no web, no MCP. */
 export const CODING_TOOLS = 'Read,Write,Edit,Glob,Grep';
+/** The read-only tools a reviewer gets (ADR 0013): no write tool, no shell, no web, no MCP. */
+export const REVIEW_TOOLS = 'Read,Glob,Grep';
 
 /**
  * The exact argv (ADR 0007): no tools (`--tools ""`), no MCP servers (`--strict-mcp-config`), no setting sources
@@ -33,9 +35,16 @@ export const CODING_TOOLS = 'Read,Write,Edit,Glob,Grep';
  * With a workspace (Phase 4 coding, ADR 0010): the file tools only, edits accepted without prompting, and still no
  * MCP, settings or session; never `--add-dir`, so the CLI's policy confines reads and writes to the working directory
  * (the workspace). Probed 2026-10-10: reads and writes outside are refused (`permission_denials`).
+ *
+ * With a read-mode workspace (Phase 5 reviewers, ADR 0013): `Read,Glob,Grep` only, no permission mode, no `--add-dir`;
+ * the export of the head commit is the working directory. The edit-mode and no-workspace argv are unchanged.
  */
 export function buildClaudeArgs(request: Pick<GenerateRequest, 'model' | 'system' | 'outputJsonSchema' | 'maxBudgetUsd' | 'workspace'>): string[] {
-  const tools = request.workspace ? ['--tools', CODING_TOOLS, '--permission-mode', 'acceptEdits'] : ['--tools', ''];
+  const tools = !request.workspace
+    ? ['--tools', '']
+    : request.workspace.mode === 'read'
+      ? ['--tools', REVIEW_TOOLS]
+      : ['--tools', CODING_TOOLS, '--permission-mode', 'acceptEdits'];
   return [
     '-p',
     '--output-format',

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { GUARDRAIL_LIMITS, RUN_FAILURE_DETAILS } from '@aico/shared';
 import {
   failureExplanation,
+  needsInputExplanation,
   formatDuration,
   formatTokens,
   formatUsd,
@@ -185,6 +186,56 @@ describe('failureExplanation: engineering runs (Phase 4 ux §9)', () => {
     expect(failureExplanation(run('provider_mismatch'), queued)).toBe(text);
     expect(failureExplanation(run('provider_mismatch'), failed)).toBe(text);
   });
+  it('words the Phase 5 failures (§13.2)', () => {
+    expect(failureExplanation(run('review_unavailable', { status: 'failed' }), { ...queued, taskStatus: 'blocked', blockedReason: 'agent_unavailable' })).toBe(
+      'Why it failed: No enabled Security or QA agent could review the change (missing, disabled, suspended or at its daily limit), so the run stopped. Nothing was merged. Register or enable one, then retry the task.',
+    );
+    expect(failureExplanation(run('review_unavailable'), { ...queued, taskStatus: 'blocked', blockedReason: 'agent_unavailable', manage: false })).toBe(
+      'Why it failed: No enabled Security or QA agent could review the change (missing, disabled, suspended or at its daily limit), so the run stopped. Nothing was merged.',
+    );
+    expect(failureExplanation(run('review_unavailable'), { ...queued, taskStatus: 'blocked', blockedReason: 'org_budget_exceeded' })).toBe(
+      'Why it failed: The organization reached its daily limit before a review could start. Nothing was merged. The task can be retried once the limit resets or is raised.',
+    );
+    expect(failureExplanation(run('review_unavailable'), queued)).toBe(
+      'Why it failed: A review agent didn’t respond or its model call failed. Nothing was merged. The task runs again automatically (attempt 2 of 3).',
+    );
+    expect(failureExplanation(run('review_invalid'))).toBe(
+      'Why it failed: A review agent’s output was invalid even after one correction, so the review couldn’t be used and the pull request was closed. Nothing was merged. Retrying runs the task again from the latest main.',
+    );
+    expect(failureExplanation(run('gate_rejected'))).toBe(
+      'Why it failed: An owner or admin rejected the quality gate. The pull request was closed and its open defects were marked obsolete. Retrying runs the task again from the latest main.',
+    );
+    expect(failureExplanation(run('check_infrastructure', { failedStep: 'audit' }))).toBe(
+      'Why it failed: The dependency audit couldn’t reach the package registry and no recent saved result exists. Nothing was merged.',
+    );
+  });
+  it('words the secret and role-scope guardrails without a value (§13.2)', () => {
+    const reasons = [{ code: 'secret_detected', path: 'src/config.ts', line: 12, ruleId: 'github_token' }, { code: 'secret_detected', path: 'agent:summary', ruleId: 'jwt' }, { code: 'outside_role_scope', path: 'src/app.ts' }];
+    expect(failureExplanation(run('guardrail_rejected', { failureCategory: 'validation_error', guardrailReasons: reasons }))).toContain(
+      'it contains what looks like a secret (GitHub token) in src/config.ts, line 12. The value isn’t stored or shown; it contains what looks like a secret (JSON Web Token) in the agent’s summary. The value isn’t stored or shown; a QA agent may change only test files and documentation, but it changed src/app.ts. Nothing was pushed',
+    );
+  });
+  it('words review-run outcomes: a sibling stop, too large to review, and the coding run after it', () => {
+    expect(failureExplanation({ status: 'cancelled', failureCategory: null, failureMessage: 'Stopped because the other review of this round failed.' })).toBe(
+      'Why it stopped: Stopped because the other review of this round failed.',
+    );
+    expect(failureExplanation({ status: 'failed', failureCategory: 'validation_error', failureMessage: null }, { purpose: 'security_review' })).toBe(
+      'Why it failed: The review couldn’t be used: the change was too large to review, or the agent’s output didn’t match the required format even after one correction.',
+    );
+    expect(failureExplanation(run('review_unavailable', { failureCategory: 'validation_error' }), failed)).toBe(
+      'Why it failed: The change couldn’t be reviewed: it was too large to review, or a review’s output was invalid. Nothing was merged. Retrying runs the task again from the latest main.',
+    );
+  });
+  it('words a binary file and a secret in a file name (path only)', () => {
+    expect(failureExplanation(run('guardrail_rejected', { failureCategory: 'validation_error', guardrailReasons: [{ code: 'binary_file', path: 'a.bin' }, { code: 'secret_detected', path: 'api/src/[redacted]****.ts', ruleId: 'github_token' }] }))).toContain(
+      'it added a binary file (a.bin); only png, jpg, jpeg, gif, webp or ico images may be binary; it contains what looks like a secret (GitHub token) in api/src/[redacted]****.ts. The value isn’t stored or shown',
+    );
+  });
+  it('explains a run waiting for a decision (§1.13)', () => {
+    expect(runStatusBadge('needs_input')).toEqual({ label: 'Waiting for decision', variant: 'warning' });
+    expect(needsInputExplanation()).toBe('The run stopped with blocking defects for an owner or admin to decide. It made no further model calls.');
+    expect(needsInputExplanation(3)).toBe('The run stopped with 3 blocking defects for an owner or admin to decide. It made no further model calls.');
+  });
   it('has its own text for every failure detail in the contract', () => {
     const fallback = failureExplanation(run(null));
     for (const detail of RUN_FAILURE_DETAILS) {
@@ -233,34 +284,39 @@ describe('outcomeNote', () => {
     });
     expect(outcomeNote('completed', [t('succeeded', null, doc)], true)?.artifactsLink).toBe(true);
   });
-  it('counts tasks waiting for Phase 5 roles, with the artifacts sentence and link when documents exist', () => {
+  it('words security and QA tasks recorded before those agents could run, with the artifacts sentence (Phase 5 ux §9.4)', () => {
     expect(
       outcomeNote('completed', [t('succeeded', null, doc), t('blocked', 'dependency_not_runnable_until_phase_5'), t('blocked', 'role_not_runnable_until_phase_5')], true),
     ).toEqual({
       tone: 'info',
-      text: 'Completed. The planning documents are saved, and 2 tasks are waiting for roles that run in Phase 5; they’re listed below as blocked.',
+      text: 'Completed. The planning documents are saved, and 2 security or QA tasks were recorded before those agents could run; an owner or admin can retry them now.',
       artifactsLink: true,
     });
-    expect(outcomeNote('completed', [t('succeeded'), t('blocked', 'role_not_runnable_until_phase_5')], false)).toEqual({
-      tone: 'info',
-      text: 'Completed. 1 task is waiting for roles that run in Phase 5; it’s listed below as blocked.',
-      artifactsLink: false,
-    });
-  });
-  it('words legacy Phase 4 rows as a record, never “Phase 4”', () => {
-    expect(outcomeNote('completed', [t('succeeded'), t('blocked', 'role_not_runnable_until_phase_4'), t('blocked', 'role_not_runnable_until_phase_5')], false)?.text).toBe(
-      'Completed. 2 tasks are kept as a record: recorded before their roles could run, or waiting for roles that run in Phase 5; they’re listed below as blocked.',
+    expect(outcomeNote('completed', [t('succeeded'), t('blocked', 'role_not_runnable_until_phase_5')], false)?.text).toBe(
+      'Completed. 1 security or QA task was recorded before those agents could run; an owner or admin can retry it now.',
     );
   });
-  it('counts merged pull requests and links the repository (Phase 4 ux §7.4)', () => {
+  it('words legacy Phase 4 rows as a record, never a phase', () => {
+    expect(outcomeNote('completed', [t('succeeded'), t('blocked', 'role_not_runnable_until_phase_4'), t('blocked', 'role_not_runnable_until_phase_5')], false)?.text).toBe(
+      'Completed. 2 tasks are kept as a record: recorded before their roles could run; they’re listed below as blocked.',
+    );
+  });
+  it('counts merged pull requests, links the repository, and adds accepted and open defects (Phase 4 ux §7.4, Phase 5 ux §9.4)', () => {
     const pr = (status: string) => ({ status: 'succeeded', blockedReason: null, latestPullRequest: { status } });
     expect(outcomeNote('completed', [t('succeeded', null, doc), pr('merged'), pr('merged'), t('blocked', 'role_not_runnable_until_phase_5')], true)).toEqual({
       tone: 'info',
-      text: 'Completed. 2 pull requests merged into main. 1 task is waiting for roles that run in Phase 5; it’s listed below as blocked.',
+      text: 'Completed. 2 pull requests merged into main. 1 security or QA task was recorded before those agents could run; an owner or admin can retry it now.',
       artifactsLink: true,
       repositoryLink: true,
     });
     expect(outcomeNote('completed', [pr('merged')], true)?.text).toBe('Completed. 1 pull request merged into main.');
+    expect(outcomeNote('completed', [pr('merged')], true, { accepted: 2, open: 1 })).toEqual({
+      tone: 'info',
+      text: 'Completed. 1 pull request merged into main. 2 defects were accepted by an owner or admin. 1 lower-severity defect remains open.',
+      artifactsLink: false,
+      repositoryLink: true,
+      defectLinks: { accepted: true, open: true },
+    });
   });
   it('explains a completed project whose technical plan was rejected', () => {
     const lead = { id: 'el', status: 'succeeded', blockedReason: null, parentTaskId: 'root', assigneeRole: 'ENGINEERING_LEAD', artifacts: doc };
@@ -278,7 +334,7 @@ describe('outcomeNote', () => {
     ).toBe('Completed. 2 delegated tasks were recorded for roles that couldn’t run yet; they’re listed below as blocked.');
     expect(
       outcomeNote('completed', [t('blocked', 'role_not_runnable_until_phase_3'), t('blocked', 'role_not_runnable_until_phase_5', [])], false)?.text,
-    ).toBe('Completed. 2 tasks are kept as a record: recorded before their roles could run, or waiting for roles that run in Phase 5; they’re listed below as blocked.');
+    ).toBe('Completed. 2 tasks are kept as a record: recorded before their roles could run; they’re listed below as blocked.');
   });
   it('explains a completed project whose plan was rejected', () => {
     expect(outcomeNote('completed', [t('succeeded'), t('cancelled', 'plan_rejected')], true)?.text).toBe(

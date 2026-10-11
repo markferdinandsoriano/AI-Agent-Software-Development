@@ -5,7 +5,7 @@ import { Badge } from '@aico/ui';
 import type { RefContext } from '@/components/artifacts/ref-list';
 import { artifactRefLabel, projectEngineeringIntro } from '@/lib/artifacts/format';
 import { formatUsd, sumUsd, taskAnchorId } from '@/lib/projects/format';
-import { BlockedNote } from './blocked-note';
+import { BlockedNote, isTestPlanProjectTask } from './blocked-note';
 import { EngineeringTaskBlock } from './engineering-task';
 import { RunHistory } from './run-history';
 import { TaskStatusBadge } from './status-badges';
@@ -200,10 +200,13 @@ function TaskBlock({ task, ctx }: { task: ProjectTask; ctx: TreeContext }) {
 function EngineeringGroup({ lead, tasks, ctx }: { lead: ProjectTask; tasks: ProjectTask[]; ctx: TreeContext }) {
   const name = lead.assignee?.name ?? AGENT_ROLE_LABELS[lead.assigneeRole];
   const plan = [...lead.artifacts].sort((a, b) => b.version - a.version)[0];
+  // The orchestrator-added test plan runs first, so it is listed first and isn't counted as proposed by the lead (§9.3).
+  const ordered = [...tasks.filter(isTestPlanProjectTask), ...tasks.filter((t) => !isTestPlanProjectTask(t))];
+  const proposed = tasks.filter((t) => !isTestPlanProjectTask(t));
   return (
     <>
       <p className="text-sm text-muted-foreground">
-        {projectEngineeringIntro(tasks.map((t) => ({ role: t.assigneeRole, blockedReason: t.blockedReason })))}
+        {projectEngineeringIntro(proposed.map((t) => ({ role: t.assigneeRole, blockedReason: t.blockedReason })))}
         {plan ? (
           <>
             {' '}
@@ -214,7 +217,7 @@ function EngineeringGroup({ lead, tasks, ctx }: { lead: ProjectTask; tasks: Proj
         ) : null}
       </p>
       <ol aria-label={`Engineering tasks from ${name}`} className="grid gap-3 border-l border-border pl-3 sm:pl-4">
-        {tasks.map((child) => (
+        {ordered.map((child) => (
           <li key={child.id}>
             <EngineeringTaskBlock task={child} ctx={ctx} />
           </li>

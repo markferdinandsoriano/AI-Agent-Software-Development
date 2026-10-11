@@ -1,5 +1,6 @@
 import 'server-only';
-import { type Agent, agentListResponseSchema, type Department, departmentListResponseSchema } from '@aico/shared';
+import { cache } from 'react';
+import { type Agent, agentListResponseSchema, type Department, departmentListResponseSchema, organizationSettingsSchema } from '@aico/shared';
 import { apiGet } from '../api/client';
 import type { ApiResult } from '../api/request';
 
@@ -37,3 +38,6 @@ export async function loadOrganization(): Promise<
     sessionToken: null,
   };
 }
+
+/** The organization's settings (limits, plan approval and, from Phase 5, the quality policy); every member may read them. */
+export const getOrganizationSettings = cache(() => apiGet('/api/v1/organization/settings', organizationSettingsSchema));

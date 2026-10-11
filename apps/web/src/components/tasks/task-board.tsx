@@ -33,7 +33,11 @@ function ColumnLine({ column, task }: { column: BoardColumnKey; task: BoardTask 
     case 'blocked':
       return <p className="text-sm">{blockedShortLabel(task.blockedReason)}</p>;
     case 'done':
-      return pr?.mergeState === 'merged' ? <p className="text-sm tabular-nums">Merged as PR #{pr.number}</p> : null;
+      if (pr?.mergeState === 'merged') return <p className="text-sm tabular-nums">Merged as PR #{pr.number}</p>;
+      // A SECURITY or QA result with no change (Phase 5 ux §14) succeeds without a pull request.
+      return (task.assigneeRole === 'SECURITY' || task.assigneeRole === 'QA') && !pr && task.attempts > 0 ? (
+        <p className="text-sm">Finished without a change</p>
+      ) : null;
     case 'failed':
       return (
         <p className="flex flex-wrap items-center gap-1.5 text-sm">
@@ -43,6 +47,7 @@ function ColumnLine({ column, task }: { column: BoardColumnKey; task: BoardTask 
         </p>
       );
     case 'awaiting':
+      if (task.approvalKind === 'quality_gate' || pr?.mergeState === 'awaiting_decision') return <p className="text-sm">Quality gate waiting for a decision</p>;
       return <p className="text-sm">{waitsForTechnicalPlan(task) ? 'Technical plan waiting for approval' : 'Plan waiting for approval'}</p>;
     default:
       return null;

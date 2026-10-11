@@ -15,6 +15,7 @@ import {
 import { FakeTransport } from '@aico/agent-runtime';
 import { planningOnly } from '@aico/orchestration/testing';
 import { runProjectWork } from '../../../test/orchestration.ts';
+import { gatedProject } from '../../../test/phase5.ts';
 
 let app: FastifyInstance;
 beforeAll(async () => {
@@ -55,7 +56,6 @@ describe('GET /approvals', () => {
           { role: 'ENGINEERING_LEAD', runnable: true, dependsOn: ['requirements', 'backlog'] },
           { role: 'PRODUCT_MANAGER', runnable: true, dependsOn: ['requirements'] },
           { role: 'BUSINESS_ANALYST', runnable: true, dependsOn: [] },
-          { role: 'SECURITY', runnable: false, dependsOn: ['technical-plan'] },
         ],
       },
     });
@@ -129,8 +129,14 @@ describe('POST /approvals/:id/approve and /reject', () => {
     });
     expect((await testPrisma.project.findUniqueOrThrow({ where: { id: project.id } })).status).toBe('completed');
 
-    // The rejection text is work content on /approvals (A-22) but never reaches viewers through the audit log.
+    // The rejection text never reaches viewers: not through the audit log, nor on /approvals (S5-9, every kind).
     const viewer = await createMemberSession(app, owner.organizationId, 'VIEWER');
+    const admin = await createMemberSession(app, owner.organizationId, 'ADMIN');
+    const listFor = async (session: TestSession) =>
+      approvalListResponseSchema.parse((await app.inject({ method: 'GET', url: '/api/v1/approvals', headers: authed(session.cookie) })).json()).items.find((a) => a.id === approvalId)!;
+    expect(await listFor(viewer)).toMatchObject({ status: 'rejected', reason: null });
+    expect(await listFor(admin)).toMatchObject({ reason: 'Too broad for a first release' });
+    expect(await listFor(owner)).toMatchObject({ reason: 'Too broad for a first release' });
     const audit = auditLogListResponseSchema.parse(
       (await app.inject({ method: 'GET', url: '/api/v1/audit-logs?limit=100', headers: authed(viewer.cookie) })).json(),
     );
@@ -156,5 +162,69 @@ describe('POST /approvals/:id/approve and /reject', () => {
     const response = await decide(owner, approvalId, 'approve');
     expect(response.statusCode).toBe(409);
     expect(errorResponseSchema.parse(response.json()).error.code).toBe('APPROVAL_ALREADY_DECIDED');
+  });
+});
+
+describe('quality_gate approvals (REQ-47, REQ-62, AC-37)', () => {
+  it('lists the gate approval with its project, task, blocking defects and their current statuses', async () => {
+    const { owner, project, apiTaskId, pullRequestId } = await gatedProject(app, { scenario: 'exhaust' });
+    const viewer = await createMemberSession(app, owner.organizationId, 'VIEWER');
+    const list = approvalListResponseSchema.parse((await app.inject({ method: 'GET', url: '/api/v1/approvals', headers: authed(viewer.cookie) })).json());
+    const gate = list.items.find((a) => a.kind === 'quality_gate')!;
+    expect(gate).toMatchObject({ status: 'pending', projectId: project.id, task: { id: apiTaskId }, payload: { pullRequest: { id: pullRequestId } } });
+    if (gate.kind !== 'quality_gate') throw new Error('expected a quality_gate approval');
+    expect(gate.payload.blockingDefects.length).toBeGreaterThan(0);
+    expect(gate.currentDefectStatuses).toEqual(gate.payload.blockingDefects.map((d) => ({ defectId: d.defectId, status: 'open' })));
+  });
+
+  it('needs a reason to accept; admins decide once, audited with the reason hidden from viewers; reject after approve is 409', async () => {
+    const { owner, apiTaskId } = await gatedProject(app, { scenario: 'exhaust' });
+    const approval = await testPrisma.approval.findFirstOrThrow({ where: { subjectId: apiTaskId, kind: 'quality_gate' } });
+    const viewer = await createMemberSession(app, owner.organizationId, 'VIEWER');
+    const admin = await createMemberSession(app, owner.organizationId, 'ADMIN');
+    const stranger = await signUp(app);
+    const noReason = await decide(admin, approval.id, 'approve');
+    expect(noReason.statusCode).toBe(400);
+    expect(errorResponseSchema.parse(noReason.json()).error.code).toBe('VALIDATION_FAILED');
+    expect((await decide(admin, approval.id, 'approve', { reason: '   ' })).statusCode).toBe(400);
+    expect((await decide(viewer, approval.id, 'approve', { reason: 'Accepted risk' })).statusCode).toBe(403);
+    expect((await decide(stranger, approval.id, 'approve', { reason: 'Accepted risk' })).statusCode).toBe(404);
+
+    const approved = await decide(admin, approval.id, 'approve', { reason: 'Accepted risk for the demo' });
+    expect(approved.statusCode, approved.body).toBe(200);
+    expect(approvalSchema.parse(approved.json())).toMatchObject({ status: 'approved', reason: 'Accepted risk for the demo', decidedBy: { id: admin.userId } });
+    const blocking = await testPrisma.defect.findMany({ where: { taskId: apiTaskId, blocking: true } });
+    expect(blocking.every((d) => d.status === 'accepted' && d.resolvedById === admin.userId && d.resolutionReason === 'Accepted risk for the demo')).toBe(true);
+    const audits = await testPrisma.auditLog.findMany({ where: { organizationId: owner.organizationId, action: 'approval.approved', targetId: approval.id } });
+    expect(audits).toHaveLength(1);
+    expect(audits[0]!.metadata).toMatchObject({ kind: 'quality_gate', decisionReason: 'Accepted risk for the demo' });
+
+    expect((await decide(admin, approval.id, 'approve', { reason: 'Again' })).statusCode).toBe(200);
+    expect(await testPrisma.auditLog.count({ where: { organizationId: owner.organizationId, action: 'approval.approved', targetId: approval.id } })).toBe(1);
+    const reject = await decide(admin, approval.id, 'reject', { reason: 'Changed my mind' });
+    expect(reject.statusCode).toBe(409);
+    expect(errorResponseSchema.parse(reject.json()).error.code).toBe('APPROVAL_ALREADY_DECIDED');
+
+    const viewerLog = auditLogListResponseSchema.parse((await app.inject({ method: 'GET', url: '/api/v1/audit-logs?limit=100', headers: authed(viewer.cookie) })).json());
+    expect(JSON.stringify(viewerLog.items.find((e) => e.action === 'approval.approved'))).not.toContain('Accepted risk');
+    // S5-9: the approval's reason and the accepted defects' resolution reason are hidden from viewers, shown to admins.
+    const list = (session: TestSession) => app.inject({ method: 'GET', url: '/api/v1/approvals?status=approved', headers: authed(session.cookie) });
+    const viewerList = approvalListResponseSchema.parse((await list(viewer)).json());
+    expect(viewerList.items.find((a) => a.id === approval.id)).toMatchObject({ status: 'approved', reason: null });
+    expect(JSON.stringify(viewerList)).not.toContain('Accepted risk');
+    expect(approvalListResponseSchema.parse((await list(admin)).json()).items.find((a) => a.id === approval.id)).toMatchObject({ reason: 'Accepted risk for the demo' });
+    const defect = await app.inject({ method: 'GET', url: `/api/v1/defects/${blocking[0]!.id}`, headers: authed(viewer.cookie) });
+    expect(defect.json()).toMatchObject({ status: 'accepted', resolutionReason: null });
+    const adminDefect = await app.inject({ method: 'GET', url: `/api/v1/defects/${blocking[0]!.id}`, headers: authed(admin.cookie) });
+    expect(adminDefect.json()).toMatchObject({ resolutionReason: 'Accepted risk for the demo' });
+  });
+
+  it('rejecting closes the pull request and fails the task', async () => {
+    const { owner, apiTaskId, pullRequestId } = await gatedProject(app, { scenario: 'exhaust' });
+    const approval = await testPrisma.approval.findFirstOrThrow({ where: { subjectId: apiTaskId, kind: 'quality_gate' } });
+    const rejected = await decide(owner, approval.id, 'reject', { reason: 'Not acceptable' });
+    expect(rejected.statusCode, rejected.body).toBe(200);
+    expect(await testPrisma.pullRequest.findUniqueOrThrow({ where: { id: pullRequestId } })).toMatchObject({ status: 'closed', closedReason: 'gate_rejected' });
+    expect(await testPrisma.task.findUniqueOrThrow({ where: { id: apiTaskId } })).toMatchObject({ status: 'failed' });
   });
 });

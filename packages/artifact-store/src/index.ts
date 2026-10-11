@@ -82,11 +82,14 @@ export interface ArtifactStoreMaintenance {
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const UUID_PATTERN = new RegExp(`^${UUID}$`);
 /**
- * Two key families: `artifact/<id>.json` (Artifact rows) and, from Phase 4, `check-log/<id>.log` (CheckRun rows: a
- * sandbox step's capped log, A-14). Both are built from ids only.
+ * Key families, all built from ids only: `artifact/<id>.json` (Artifact rows), from Phase 4 `check-log/<id>.log`
+ * (CheckRun rows: a step's capped log, A-14), and from Phase 5 `review/<id>.json` (PullRequestReview rows: the validated
+ * review document) and `audit/<id>.json` (DependencyAudit rows: the capped `npm audit` report, A-28).
  */
-const KEY_PATTERN = new RegExp(`^org/${UUID}/project/${UUID}/(?:artifact/${UUID}\\.json|check-log/${UUID}\\.log)$`);
-const TEMP_PATTERN = new RegExp(`^org/${UUID}/project/${UUID}/(?:artifact|check-log)/\\.tmp-${UUID}$`);
+const KEY_PATTERN = new RegExp(
+  `^org/${UUID}/project/${UUID}/(?:artifact/${UUID}\\.json|check-log/${UUID}\\.log|review/${UUID}\\.json|audit/${UUID}\\.json)$`,
+);
+const TEMP_PATTERN = new RegExp(`^org/${UUID}/project/${UUID}/(?:artifact|check-log|review|audit)/\\.tmp-${UUID}$`);
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
 
 export function sha256Hex(bytes: Uint8Array): string {
@@ -118,6 +121,22 @@ export function checkLogStorageKey(ids: { organizationId: string; projectId: str
     if (!UUID_PATTERN.test(value)) throw new ArtifactStoreError('invalid_key', 'Check log keys are built from lowercase uuids only.');
   }
   return `org/${ids.organizationId}/project/${ids.projectId}/check-log/${ids.checkRunId}.log`;
+}
+
+/** `org/<orgId>/project/<projectId>/review/<reviewId>.json` (Phase 5), from lowercase uuids only. */
+export function reviewStorageKey(ids: { organizationId: string; projectId: string; reviewId: string }): string {
+  for (const value of [ids.organizationId, ids.projectId, ids.reviewId]) {
+    if (!UUID_PATTERN.test(value)) throw new ArtifactStoreError('invalid_key', 'Review keys are built from lowercase uuids only.');
+  }
+  return `org/${ids.organizationId}/project/${ids.projectId}/review/${ids.reviewId}.json`;
+}
+
+/** `org/<orgId>/project/<projectId>/audit/<auditId>.json` (Phase 5, A-28), from lowercase uuids only. */
+export function auditLogStorageKey(ids: { organizationId: string; projectId: string; auditId: string }): string {
+  for (const value of [ids.organizationId, ids.projectId, ids.auditId]) {
+    if (!UUID_PATTERN.test(value)) throw new ArtifactStoreError('invalid_key', 'Audit keys are built from lowercase uuids only.');
+  }
+  return `org/${ids.organizationId}/project/${ids.projectId}/audit/${ids.auditId}.json`;
 }
 
 function errnoCode(error: unknown): string | undefined {

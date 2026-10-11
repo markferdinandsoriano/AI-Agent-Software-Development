@@ -27,6 +27,20 @@ describe('describeAuditEntry', () => {
     [A.APPROVAL_APPROVED, { projectName: 'Launch' }, 'Ada approved the plan for “Launch”'],
     [A.APPROVAL_APPROVED, { projectId: 'x' }, 'Ada approved a plan'],
     [A.APPROVAL_REJECTED, { projectId: 'x', reason: 'secret words' }, 'Ada rejected a plan'],
+    [A.APPROVAL_APPROVED, { projectName: 'Launch', kind: 'quality_gate', decisionReason: 'ok' }, 'Ada accepted a quality gate in “Launch”'],
+    [A.APPROVAL_REJECTED, { projectName: 'Launch', kind: 'quality_gate' }, 'Ada rejected a quality gate in “Launch”'],
+    [A.DEFECT_RESOLVED, { status: 'accepted', severity: 'medium', decisionReason: 'fine' }, 'Ada accepted a medium-severity defect'],
+    [A.DEFECT_RESOLVED, { status: 'wont_fix', severity: 'low' }, 'Ada marked a low-severity defect won’t fix'],
+    [A.DEFECT_RESOLVED, {}, 'Ada resolved a defect'],
+    [
+      A.ORGANIZATION_QUALITY_POLICY_UPDATED,
+      {
+        from: { v: 1, lint: true, audit: true, securityReview: true, qaReview: true, blockSeverity: 'high', maxRemediationRounds: 2 },
+        to: { v: 1, lint: true, audit: false, securityReview: true, qaReview: true, blockSeverity: 'critical', maxRemediationRounds: 0 },
+      },
+      'Ada changed the quality policy: dependency audit off, block at critical, fix rounds 2 → 0',
+    ],
+    [A.ORGANIZATION_QUALITY_POLICY_UPDATED, {}, 'Ada changed the quality policy'],
     [A.ORGANIZATION_SETTINGS_UPDATED, {}, 'Ada changed the organization’s limits'],
     [
       A.ORGANIZATION_SETTINGS_UPDATED,

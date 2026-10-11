@@ -35,6 +35,10 @@ interface CancelFacts {
   awaitingTechnicalPlan?: boolean;
   /** Pull requests still open (Phase 4 ux §7.1): they close without merging. */
   openPullRequests?: boolean;
+  /** Phase 5: the task waiting behind a quality gate, if any (its decision is withdrawn). */
+  qualityGateTask?: string | null;
+  /** Phase 5 (A-32): the repository is on GitHub, where a closed pull request stays open. */
+  github?: boolean;
 }
 
 function CancelProjectDialog({
@@ -44,6 +48,8 @@ function CancelProjectDialog({
   awaiting,
   awaitingTechnicalPlan = false,
   openPullRequests = false,
+  qualityGateTask = null,
+  github = false,
 }: { projectId: string; projectName: string } & CancelFacts) {
   const [open, setOpen] = useState(false);
   const [succeeded, setSucceeded] = useState(false);
@@ -90,6 +96,12 @@ function CancelProjectDialog({
             <p className="text-sm">The technical plan waiting for approval is withdrawn.</p>
           ) : awaiting ? (
             <p className="text-sm">The plan waiting for approval is withdrawn.</p>
+          ) : null}
+          {qualityGateTask ? (
+            <p className="text-sm [overflow-wrap:anywhere]">
+              The quality-gate decision waiting for “{qualityGateTask}” is withdrawn, and its pull request is closed without merging.
+              {github ? ' On GitHub the pull request stays open with a failed status; close it there if you like.' : null}
+            </p>
           ) : null}
           <DialogFooter>
             <DialogClose asChild>

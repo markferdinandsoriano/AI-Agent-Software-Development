@@ -12,6 +12,8 @@ export interface StatusSnapshot {
     assigneeName?: string | null;
     /** Coding tasks (Phase 4): the latest pull request's number and status. */
     pullRequest?: { number: number; status: string } | null;
+    /** Phase 5: which approval an awaiting task waits for (a quality gate gets its own sentence). */
+    approvalKind?: string | null;
   }[];
 }
 
@@ -105,12 +107,13 @@ export function describeStatusChanges(previous: StatusSnapshot, next: StatusSnap
     if (old === task.status) continue;
     const kind = isTechnical(task) ? 'The technical plan' : 'The plan';
     if (task.status === 'awaiting_approval') {
-      plan.waiting.add(kind);
+      if (task.approvalKind === 'quality_gate') changes.push(`“${task.title}” is waiting for a quality-gate decision.`);
+      else plan.waiting.add(kind);
       continue;
     }
     // A task that is new in this refresh never gets its own sentence (40 "is blocked" sentences can't happen).
     if (old === undefined) continue;
-    if (old === 'awaiting_approval') {
+    if (old === 'awaiting_approval' && beforeTasks.get(task.id)?.approvalKind !== 'quality_gate') {
       if (task.status === 'cancelled' && task.blockedReason === 'plan_rejected') {
         plan.rejected.add(kind);
         continue;

@@ -7,7 +7,7 @@ import type { Writable } from 'node:stream';
 import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 import { createPrismaClient, type PrismaClient } from '@aico/database';
 import { TEST_DATABASE_URL } from '@aico/database/testing';
-import { CLIENT_HEADER_NAME, CLIENT_HEADER_VALUE, meResponseSchema, type MemberRole } from '@aico/shared';
+import { CLIENT_HEADER_NAME, CLIENT_HEADER_VALUE, meResponseSchema, type MemberRole, type QualityPolicyDto } from '@aico/shared';
 import { buildApp } from '../src/app.ts';
 import type { EventHub } from '../src/modules/events/hub.ts';
 import { type Env, loadEnv } from '../src/env.ts';
@@ -158,7 +158,7 @@ const agentConfig = {
 export async function createAgentViaApi(
   app: FastifyInstance,
   session: TestSession,
-  role: 'CEO' | 'BUSINESS_ANALYST' | 'PRODUCT_MANAGER' | 'ENGINEERING_LEAD' | 'UI_UX' | 'FRONTEND' | 'BACKEND' | 'QA',
+  role: 'CEO' | 'BUSINESS_ANALYST' | 'PRODUCT_MANAGER' | 'ENGINEERING_LEAD' | 'UI_UX' | 'FRONTEND' | 'BACKEND' | 'SECURITY' | 'QA',
   overrides: { name?: string; dailyCostLimitUsd?: string | null; maxTokensPerRun?: number | null } = {},
 ): Promise<{ id: string; departmentId: string }> {
   const departments = (await app.inject({ method: 'GET', url: '/api/v1/departments', headers: authed(session.cookie) })).json() as {
@@ -172,6 +172,7 @@ export async function createAgentViaApi(
     UI_UX: 'UI/UX',
     FRONTEND: 'Frontend Development',
     BACKEND: 'Backend Development',
+    SECURITY: 'Security Engineering',
     QA: 'Quality Assurance',
   }[role];
   const department = departments.items.find((d) => d.name === departmentName) ?? departments.items[0]!;
@@ -191,15 +192,18 @@ export async function registerPlanningTeam(app: FastifyInstance, session: TestSe
   for (const role of ['CEO', 'BUSINESS_ANALYST', 'PRODUCT_MANAGER', 'ENGINEERING_LEAD'] as const) await createAgentViaApi(app, session, role);
 }
 
-/** The Phase 4 engineering team: UI/UX, frontend and backend agents. */
+/**
+ * The engineering team: UI/UX, frontend and backend agents, and from Phase 5 the security and QA agents (QA writes the
+ * test plan every coding task depends on; both review every pull request).
+ */
 export async function registerEngineeringTeam(app: FastifyInstance, session: TestSession): Promise<void> {
-  for (const role of ['UI_UX', 'FRONTEND', 'BACKEND'] as const) await createAgentViaApi(app, session, role);
+  for (const role of ['UI_UX', 'FRONTEND', 'BACKEND', 'SECURITY', 'QA'] as const) await createAgentViaApi(app, session, role);
 }
 
 /** Sets organization settings directly (tests that predate or bypass PATCH /organization/settings). */
 export async function setOrganization(
   organizationId: string,
-  data: { requirePlanApproval?: boolean; dailyCostLimitUsd?: string | null },
+  data: { requirePlanApproval?: boolean; dailyCostLimitUsd?: string | null; qualityPolicy?: QualityPolicyDto },
 ): Promise<void> {
   await testPrisma.organization.update({ where: { id: organizationId }, data });
 }

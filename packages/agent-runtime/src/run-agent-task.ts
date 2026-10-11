@@ -109,8 +109,10 @@ export async function runAgentTask(input: RunAgentTaskInput): Promise<AgentRunRe
 async function run(input: RunAgentTaskInput, state: { costUnknown: boolean }): Promise<Omit<AgentRunResult, 'costUnknown'>> {
   const { handoff, transport } = input;
   const schemaId = handoff.expectedOutput.schemaId;
-  const system = systemPromptFor(input.role, input.systemInstructions);
-  const jsonSchema = outputJsonSchema(schemaId);
+  const system = systemPromptFor(input.role, input.systemInstructions, schemaId);
+  const jsonSchema = outputJsonSchema(schemaId, input.role);
+  // The role is part of the acceptance checks (noChangeRationale is for SECURITY and QA only, A-22).
+  const acceptanceContext = { ...input.acceptanceContext, role: input.role };
   const deadline = Date.now() + input.timeoutMs;
   const calls: CallRecord[] = [];
   const events: RuntimeEvent[] = [];
@@ -171,7 +173,7 @@ async function run(input: RunAgentTaskInput, state: { costUnknown: boolean }): P
         ...(result.permissionDenials ? { permissionDenials: result.permissionDenials.count, permissionDeniedTools: result.permissionDenials.tools } : {}),
       });
 
-      const validation = validateAgentOutput(schemaId, result.output, input.acceptanceContext);
+      const validation = validateAgentOutput(schemaId, result.output, acceptanceContext);
       if (validation.ok) {
         emit('output.validated', { callIndex, schemaId, outputSha256: sha256(JSON.stringify(validation.value)) });
         if (!input.postValidate) return { status: 'succeeded', output: validation.value, calls, events };
@@ -191,7 +193,8 @@ async function run(input: RunAgentTaskInput, state: { costUnknown: boolean }): P
         lastHookFailure = checked.failure;
         lastIssues = [];
         if (remainingMicros <= 0n || callIndex + 1 >= MAX_MODEL_CALLS) break;
-        prompt = correctivePrompt(assemblePrompt(handoff), checked.issues, 'workspace');
+        // Only a run that edits a workspace is told to fix its files; a read-only reviewer corrects its output (S5-4).
+        prompt = correctivePrompt(assemblePrompt(handoff), checked.issues, input.workspace && input.workspace.mode !== 'read' ? 'workspace' : 'schema');
         continue;
       }
       lastIssues = validation.issues;

@@ -9,6 +9,8 @@ import {
   mainNav,
   registerEngineeringTeam,
   registerPlanningTeam,
+  REVIEWS_OFF,
+  setQualityPolicy,
   signUp,
   submitProject,
   uniqueEmail,
@@ -50,6 +52,7 @@ test('approving the plan runs the planning team; artifacts appear live, cross-li
 
   await registerPlanningTeam(page);
   await registerEngineeringTeam(page);
+  await setQualityPolicy(page, REVIEWS_OFF);
   await page.goto('/projects/new');
   await expect(page.getByText('Chief Executive (CEO) will receive this brief.', { exact: false })).toBeVisible();
   await submitProject(page, { name: 'Spring plan', brief: 'Plan a booking app for spring.' });
@@ -60,7 +63,8 @@ test('approving the plan runs the planning team; artifacts appear live, cross-li
   const card = page.getByRole('article', { name: 'Plan for “Spring plan”' });
   await expect(card).toContainText('3 tasks will run when the plan is approved.');
   await expect(card).toContainText('After: “Specify requirements”, “Plan the backlog”');
-  await expect(card).toContainText('Audit the release · Security Engineer · runs in Phase 5');
+  // Phase 5: the CEO delegates no security work any more (it comes from the technical plan).
+  await expect(card).not.toContainText('Audit the release');
   await expect(card).toContainText('Planning tasks always run in this order: Business Analyst, then Product Manager, then Engineering Team Lead.');
   await expectAccessible(page);
   await card.getByRole('button', { name: 'Approve plan for “Spring plan”' }).click();
@@ -146,12 +150,14 @@ test('approving the plan runs the planning team; artifacts appear live, cross-li
   await mainNav(page).getByRole('link', { name: 'Agent Conversations', exact: true }).click();
   await expect(page.getByRole('heading', { level: 2, name: 'Spring plan' })).toBeVisible();
   const timeline = page.getByRole('list', { name: 'Handoffs for Spring plan' });
+  // Owner → CEO, the CEO's three planning delegations (Phase 5: no security delegation) and the orchestrator's test plan.
   await expect(timeline.getByRole('article')).toHaveCount(5);
+  await expect(timeline.getByRole('article', { name: 'Plan the tests' })).toBeVisible();
   await expect(timeline.getByRole('article').first()).toContainText('Olive Owner');
   const baEntry = timeline.getByRole('article', { name: 'Specify requirements' });
   await expect(baEntry.getByRole('link', { name: 'Requirements, version 1' })).toBeVisible();
   await expect(timeline.getByRole('article', { name: 'Write the technical plan' })).toContainText('Received:');
-  await timeline.getByText('5 engineering tasks handed off, 2 for roles that run in Phase 5').click();
+  await timeline.getByText('5 engineering tasks handed off').click();
   await expect(page.getByRole('list', { name: 'Engineering tasks from Eli Lead' }).getByRole('listitem')).toHaveCount(5);
   await expectAccessible(page);
   await switchTheme(page, 'Dark');
@@ -165,17 +171,20 @@ test('approving the plan runs the planning team; artifacts appear live, cross-li
   await approveTechnicalPlan(page, 'Spring plan');
   await waitForProjectToFinish(page);
   const engineering = page.getByRole('list', { name: 'Engineering tasks from Eli Lead' });
-  await expect(engineering.getByRole('article')).toHaveCount(5);
-  await expect(engineering.getByRole('article', { name: 'Test the release' })).toContainText('Runs in Phase 5. QA Engineer agents don’t run yet.');
+  await expect(engineering.getByRole('article')).toHaveCount(6);
+  // The test plan runs first and has no estimate; QA tasks run now.
+  await expect(engineering.getByRole('article').first()).toHaveAccessibleName('Plan the tests');
+  await expect(engineering.getByRole('article', { name: 'Plan the tests' })).toContainText('Estimate: —');
+  await expect(engineering.getByRole('article', { name: 'Test the release' })).toContainText('Merged into main.');
   await expect(page.getByRole('article', { name: 'Specify requirements' }).getByRole('link', { name: 'Requirements, version 1, for “Specify requirements”' })).toBeVisible();
   await expectAccessible(page);
 
-  // Task Board role filter: counts follow it.
+  // Task Board role filter: counts follow it (the test plan and the QA task are both QA work).
   await page.goto('/tasks');
-  await expect(page.getByRole('heading', { level: 2, name: /^Blocked, 3 tasks$/ })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 2, name: /^Blocked, 0 tasks$/ })).toBeVisible();
   await page.getByLabel('Role').selectOption('QA');
-  await expect(page.getByRole('heading', { level: 2, name: /^Blocked, 1 task$/ })).toBeVisible();
-  await expect(page.getByRole('article', { name: 'Test the release' })).toContainText('Runs in Phase 5');
+  await expect(page.getByRole('heading', { level: 2, name: /^Done, 2 tasks$/ })).toBeVisible();
+  await expect(page.getByRole('article', { name: 'Test the release' })).toContainText(/Merged as PR #\d+/);
   await expectAccessible(page);
 
   // A tampered document is never shown or offered for download.

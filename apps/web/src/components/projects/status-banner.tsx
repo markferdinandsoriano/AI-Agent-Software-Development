@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import type { ReactNode } from 'react';
-import type { ProjectDetail } from '@aico/shared';
+import type { ApprovalKind, ProjectDetail } from '@aico/shared';
 import { Alert } from '@aico/ui';
 import { formatDateTime } from '@/lib/format';
 
@@ -33,13 +33,19 @@ function planLink(project: ProjectDetail, manage: boolean) {
   );
 }
 
+/**
+ * A plan (not a quality gate) is waiting. Quality gates are shown on their task's status line and on the pull request
+ * page, never in this banner (Phase 5 ux §7.1, U-3).
+ */
 function hasPendingPlan(project: ProjectDetail): boolean {
-  return project.pendingApprovalId !== null || project.tasks.some((task) => task.status === 'awaiting_approval');
+  if (pendingKind(project) === 'quality_gate') return false;
+  return project.pendingApprovalId !== null || project.tasks.some((task) => task.status === 'awaiting_approval' && task.approvalKind !== 'quality_gate');
 }
 
-/** Which plan is waiting: from the embedded approval, or (fallback) the awaiting tasks' approval kind. */
-export function pendingKind(project: ProjectDetail): 'project_plan' | 'technical_plan' {
-  return project.pendingApproval?.kind ?? project.tasks.find((task) => task.status === 'awaiting_approval')?.approvalKind ?? 'project_plan';
+/** Which approval is waiting: from the embedded approval, or (fallback) the awaiting tasks' approval kind. */
+export function pendingKind(project: ProjectDetail): ApprovalKind {
+  const awaiting = project.tasks.filter((task) => task.status === 'awaiting_approval');
+  return project.pendingApproval?.kind ?? awaiting.find((task) => task.approvalKind !== 'quality_gate')?.approvalKind ?? awaiting[0]?.approvalKind ?? 'project_plan';
 }
 
 /** The technical-plan card renders on the page itself (Phase 4 ux §6.1); the banner is only its fallback. */
@@ -125,7 +131,7 @@ function bannerFor(project: ProjectDetail, manage: boolean): Banner | null {
     }
     case 'active': {
       if (!hasPendingPlan(project)) return null;
-      const count = project.tasks.filter((task) => task.status === 'awaiting_approval').length;
+      const count = project.tasks.filter((task) => task.status === 'awaiting_approval' && task.approvalKind !== 'quality_gate').length;
       if (pendingKind(project) === 'technical_plan') {
         if (showsTechnicalPlanCard(project)) return null;
         return {

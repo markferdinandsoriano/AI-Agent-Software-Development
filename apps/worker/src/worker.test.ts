@@ -36,7 +36,7 @@ async function waitFor<T>(read: () => Promise<T>, done: (value: T) => boolean, t
 }
 
 describe('worker end to end (fake transport)', () => {
-  it('takes a project from brief to completed: planning, design, two merged pull requests (Phase 4)', async () => {
+  it('takes a project from brief to completed: planning, test plan, design, four reviewed and merged pull requests (Phase 5)', async () => {
     const workspaceRoot = path.join(scratch, 'work');
     const orchestrator = new Orchestrator({
       prisma,
@@ -50,7 +50,7 @@ describe('worker end to end (fake transport)', () => {
     const w = new Worker({ orchestrator, concurrency: 2, pollIntervalMs: 50, logger });
     const company = await createCompany(prisma);
     const ctx = { organizationId: company.organizationId, userId: company.userId, departmentId: company.departmentId };
-    for (const role of ['UI_UX', 'FRONTEND', 'BACKEND'] as const) await createAgent(prisma, ctx, { role });
+    for (const role of ['UI_UX', 'FRONTEND', 'BACKEND', 'SECURITY', 'QA'] as const) await createAgent(prisma, ctx, { role });
     const { project } = await createProject(prisma, { ...company, ceoId: company.ceo.id, queue: orchestrator.queue });
     w.start();
     try {
@@ -63,28 +63,28 @@ describe('worker end to end (fake transport)', () => {
       await w.stop();
     }
     const tasks = await prisma.task.findMany({ where: { projectId: project.id }, orderBy: { id: 'asc' } });
-    expect(tasks.filter((t) => t.status === 'succeeded').map((t) => t.assigneeRole)).toEqual([
-      'CEO',
-      'ENGINEERING_LEAD',
-      'PRODUCT_MANAGER',
-      'BUSINESS_ANALYST',
-      'UI_UX',
-      'BACKEND',
-      'FRONTEND',
-    ]);
+    expect(tasks.every((t) => t.status === 'succeeded')).toBe(true);
+    expect(tasks.map((t) => t.assigneeRole)).toEqual(['CEO', 'ENGINEERING_LEAD', 'PRODUCT_MANAGER', 'BUSINESS_ANALYST', 'QA', 'UI_UX', 'BACKEND', 'FRONTEND', 'SECURITY', 'QA']);
     const runs = await prisma.agentRun.findMany({ where: { projectId: project.id } });
-    expect(runs).toHaveLength(7);
-    expect(await prisma.costRecord.count({ where: { projectId: project.id } })).toBe(7);
+    // One top-level run per task, and two review runs per coding run (ADR 0013).
+    expect(runs.filter((r) => r.parentRunId === null)).toHaveLength(10);
+    expect(runs.filter((r) => r.parentRunId !== null)).toHaveLength(8);
+    expect(await prisma.costRecord.count({ where: { projectId: project.id } })).toBe(18);
     expect((await prisma.artifact.findMany({ where: { projectId: project.id } })).map((a) => a.kind).sort()).toEqual([
       'backlog',
+      'code_change',
+      'code_change',
       'code_change',
       'code_change',
       'design_spec',
       'requirements',
       'technical_plan',
+      'test_plan',
     ]);
-    expect(await prisma.pullRequest.count({ where: { projectId: project.id, status: 'merged' } })).toBe(2);
+    expect(await prisma.pullRequest.count({ where: { projectId: project.id, status: 'merged' } })).toBe(4);
+    expect(await prisma.pullRequestReview.count({ where: { projectId: project.id } })).toBe(8);
     expect(readdirSync(path.join(workspaceRoot, 'ws'))).toEqual([]);
+    expect(readdirSync(path.join(workspaceRoot, 'rv'))).toEqual([]);
   });
 
   it('runs several projects concurrently without double-processing', async () => {

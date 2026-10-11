@@ -7,10 +7,12 @@ import {
   type ApprovalStatus,
   AUDIT_ACTIONS,
   projectPlanPayloadSchema,
+  qualityGatePayloadSchema,
   technicalPlanPayloadSchema,
 } from '@aico/shared';
 import { recordAudit } from '../../lib/audit.ts';
 import { runControl } from '../../lib/control.ts';
+import { badRequest, notFound } from '../../lib/errors.ts';
 import { toPage } from '../../lib/pagination.ts';
 import type { OrgContext } from '../../plugins/auth.ts';
 
@@ -20,25 +22,52 @@ type Db = PrismaClient | Prisma.TransactionClient;
 
 async function toApprovals(db: Db, ctx: OrgContext, rows: ApprovalRow[]): Promise<Approval[]> {
   const projects = await db.project.findMany({
-    where: { organizationId: ctx.organizationId, id: { in: [...new Set(rows.map((row) => row.subjectId))] } },
+    where: { organizationId: ctx.organizationId, id: { in: [...new Set(rows.map((row) => row.projectId))] } },
     select: { id: true, name: true, status: true },
   });
   const byId = new Map(projects.map((project) => [project.id, project]));
-  return rows.map((row) => {
-    const project = byId.get(row.subjectId);
+  const taskSubjects = rows.filter((row) => row.subjectType === 'task').map((row) => row.subjectId);
+  const tasks =
+    taskSubjects.length === 0
+      ? []
+      : await db.task.findMany({ where: { organizationId: ctx.organizationId, id: { in: taskSubjects } }, select: { id: true, title: true } });
+  const taskById = new Map(tasks.map((task) => [task.id, task]));
+  // Quality gates (Phase 5): the current status of each listed defect, for the decided view.
+  const gatePayloads = new Map(rows.filter((row) => row.kind === 'quality_gate').map((row) => [row.id, qualityGatePayloadSchema.parse(row.payload)]));
+  const listed = [...gatePayloads.values()].flatMap((payload) => payload.blockingDefects.map((d) => d.defectId));
+  const defects =
+    listed.length === 0 ? [] : await db.defect.findMany({ where: { organizationId: ctx.organizationId, id: { in: listed } }, select: { id: true, status: true } });
+  const defectStatus = new Map(defects.map((d) => [d.id, d.status]));
+  return rows.map((row): Approval => {
+    const project = byId.get(row.projectId);
     if (!project) throw new Error(`Approval ${row.id} has no project in its organization`);
     // The payload is a snapshot written by the orchestrator; parse it by kind so a malformed row can never leak extra keys.
     const base = {
       id: row.id,
       subjectType: row.subjectType,
       subjectId: row.subjectId,
+      projectId: row.projectId,
       project,
+      task: row.subjectType === 'task' ? (taskById.get(row.subjectId) ?? null) : null,
       status: row.status,
       createdAt: row.createdAt.toISOString(),
       decidedBy: row.decidedBy,
       decidedAt: row.decidedAt?.toISOString() ?? null,
-      reason: row.reason,
+      // S5-9: decision reasons are hidden from viewers (every kind), as in the audit log (decisionReason).
+      reason: ctx.role === 'VIEWER' ? null : row.reason,
     };
+    if (row.kind === 'quality_gate') {
+      const payload = gatePayloads.get(row.id) ?? qualityGatePayloadSchema.parse(row.payload);
+      return {
+        ...base,
+        kind: 'quality_gate',
+        payload,
+        currentDefectStatuses: payload.blockingDefects.flatMap((d) => {
+          const status = defectStatus.get(d.defectId);
+          return status ? [{ defectId: d.defectId, status }] : [];
+        }),
+      };
+    }
     return row.kind === 'technical_plan'
       ? { ...base, kind: 'technical_plan' as const, payload: technicalPlanPayloadSchema.parse(row.payload) }
       : { ...base, kind: 'project_plan' as const, payload: projectPlanPayloadSchema.parse(row.payload) };
@@ -89,24 +118,31 @@ export async function listApprovals(prisma: PrismaClient, ctx: OrgContext, query
 }
 
 /**
- * Approve or reject a plan (REQ-15) through the orchestration control, audited when it changed. The rejection
- * text is stored as `rejectionReason` in the audit metadata, which the viewer allowlist excludes.
+ * Approve or reject an approval (REQ-15; Phase 5 REQ-47, REQ-62) through the orchestration control, audited when it
+ * changed. A `quality_gate` approve needs a reason (400 VALIDATION_FAILED without one); a reason given for another kind
+ * is stored (A-24). The reason is recorded in the audit metadata as `decisionReason`, which the viewer allowlist
+ * excludes.
  */
 export async function decide(
   prisma: PrismaClient,
   ctx: OrgContext,
   approvalId: string,
-  decision: { decision: 'approve' } | { decision: 'reject'; reason: string },
+  decision: { decision: 'approve'; reason?: string } | { decision: 'reject'; reason: string },
   ip: string | null,
 ): Promise<Approval> {
   return prisma.$transaction(async (tx) => {
+    const ref = await tx.approval.findFirst({ where: { id: approvalId, organizationId: ctx.organizationId }, select: { kind: true, status: true } });
+    if (!ref) throw notFound('Approval');
+    if (decision.decision === 'approve' && ref.kind === 'quality_gate' && ref.status === 'pending' && !decision.reason) {
+      throw badRequest('Give a reason for accepting the remaining blocking defects.', { fieldErrors: { reason: ['Required'] } });
+    }
     const result = await runControl(() =>
       decideApproval(tx, {
         organizationId: ctx.organizationId,
         approvalId,
         userId: ctx.userId,
         decision: decision.decision,
-        reason: decision.decision === 'reject' ? decision.reason : undefined,
+        reason: decision.reason,
       }),
     );
     if (result.changed) {
@@ -117,7 +153,7 @@ export async function decide(
         action: decision.decision === 'approve' ? AUDIT_ACTIONS.APPROVAL_APPROVED : AUDIT_ACTIONS.APPROVAL_REJECTED,
         targetType: 'approval',
         targetId: approvalId,
-        metadata: { projectId: result.projectId, projectName: project.name, ...(decision.decision === 'reject' ? { rejectionReason: decision.reason } : {}) },
+        metadata: { projectId: result.projectId, projectName: project.name, kind: result.kind, ...(decision.reason ? { decisionReason: decision.reason } : {}) },
         ip,
       });
     }

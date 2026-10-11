@@ -186,7 +186,7 @@ export async function setQueuedJobsRunAfter(
 const TODAY = Prisma.sql`(date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')`;
 
 /** Today's (UTC, database clock) spend for the whole organization (the organization daily limit). */
-export async function orgSpentTodayUsd(tx: Prisma.TransactionClient, organizationId: string): Promise<Prisma.Decimal> {
+export async function orgSpentTodayUsd(tx: PrismaClient | Prisma.TransactionClient, organizationId: string): Promise<Prisma.Decimal> {
   const rows = await tx.$queryRaw<{ total: string }[]>`
     SELECT COALESCE(SUM("costUsd"), 0)::text AS total FROM "CostRecord"
     WHERE "organizationId" = ${organizationId}::uuid AND "createdAt" >= ${TODAY}`;
@@ -194,7 +194,7 @@ export async function orgSpentTodayUsd(tx: Prisma.TransactionClient, organizatio
 }
 
 /** Today's (UTC, database clock) spend for an agent across all its configuration versions. */
-export async function spentTodayUsd(tx: Prisma.TransactionClient, organizationId: string, agentId: string): Promise<Prisma.Decimal> {
+export async function spentTodayUsd(tx: PrismaClient | Prisma.TransactionClient, organizationId: string, agentId: string): Promise<Prisma.Decimal> {
   const rows = await tx.$queryRaw<{ total: string }[]>`
     SELECT COALESCE(SUM("costUsd"), 0)::text AS total FROM "CostRecord"
     WHERE "organizationId" = ${organizationId}::uuid AND "agentId" = ${agentId}::uuid

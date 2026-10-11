@@ -1,5 +1,6 @@
 import {
   CHECK_STEPS,
+  PHASE4_CHECK_STEPS,
   type CheckRun,
   type CheckRunStatus,
   type CheckRunTrigger,
@@ -44,7 +45,14 @@ export const pullRequestStatusBadge = (status: string): StatusBadge => lookup(PU
 /** "open", "merged", "closed" inside a sentence or a branch row. */
 export const pullRequestStatusWord = (status: string): string => pullRequestStatusBadge(status).label.toLowerCase();
 
-const STEP_LABELS: Record<CheckStep, string> = { install: 'Install', build: 'Build', test: 'Test' };
+const STEP_LABELS: Record<CheckStep, string> = {
+  install: 'Install',
+  build: 'Build',
+  lint: 'Lint',
+  test: 'Test',
+  audit: 'Dependency audit',
+  secrets: 'Secret scan',
+};
 export const stepLabel = (step: string): string => lookup(STEP_LABELS, step) ?? step;
 
 const CHECK_STATUS: Record<CheckRunStatus, StatusBadge> = {
@@ -52,6 +60,7 @@ const CHECK_STATUS: Record<CheckRunStatus, StatusBadge> = {
   failed: { label: 'Failed', variant: 'destructive' },
   timed_out: { label: 'Timed out', variant: 'destructive' },
   error: { label: 'Couldn’t run', variant: 'warning' },
+  skipped: { label: 'Skipped', variant: 'neutral' },
 };
 export const checkStatusBadge = (status: string): StatusBadge => lookup(CHECK_STATUS, status) ?? { label: status, variant: 'neutral' };
 
@@ -122,12 +131,13 @@ export function checkSummaryText(summary: CheckSummary, running: boolean): strin
   if (failing) return `Checks failed: ${stepLabel(failing.step)}`;
   const broken = summary.steps.find((s) => s.status === 'error');
   if (broken) return `Checks couldn’t run: ${stepLabel(broken.step)}`;
+  const total = summary.steps.length;
   const done = summary.steps.filter((s) => s.status !== null).length;
-  if (done === CHECK_STEPS.length && summary.steps.every((s) => s.status === 'passed')) return 'Checks passed';
+  if (done === total && summary.steps.every((s) => s.status === 'passed' || s.status === 'skipped')) return 'Checks passed';
   if (summary.state === 'not_run') return CHECKS_NOT_RUN.label;
-  if (running && done < CHECK_STEPS.length) return `Checks running (${done} of 3 done)`;
+  if (running && done < total) return `Checks running (${done} of ${total} done)`;
   if (done === 0) return 'No checks yet';
-  return `Checks incomplete (${done} of 3)`;
+  return `Checks incomplete (${done} of ${total})`;
 }
 
 /** The muted reason shown with the summary text; null except for `not_run`. */
@@ -147,6 +157,11 @@ const MERGE_SHORT: Record<MergeState, string> = {
   closed_cancelled: 'Closed: project cancelled',
   closed_failed: 'Closed: run failed',
   closed: 'Closed',
+  scanning: 'Scanning',
+  reviewing: 'In review',
+  remediating: 'Fixing review findings',
+  awaiting_decision: 'Waiting for a decision',
+  closed_gate_rejected: 'Closed: quality gate rejected',
 };
 /** The short merge-state word used in lists, the board and the project page (§1.6). */
 export const mergeShort = (state: string): string => lookup(MERGE_SHORT, state) ?? state;
@@ -179,12 +194,17 @@ export function groupChecksByHead(runs: readonly CheckRun[]): CheckGroup[] {
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
-/** "(current)", "(after updating with main)", "(after the agent’s fix)", combined for the newest group; null for none. */
-export function checkGroupQualifier(input: { trigger: string; newest: boolean; prStatus: string }): string | null {
+/**
+ * "(current)", "(after updating with main)", "(after the agent’s fix)", "(after fix round r)", "(after the quality gate
+ * was accepted)", combined for the newest group; null for none.
+ */
+export function checkGroupQualifier(input: { trigger: string; newest: boolean; prStatus: string; round?: number }): string | null {
   const parts: string[] = [];
   if (input.newest && input.prStatus !== 'closed') parts.push('current');
   if (input.trigger === 'rebased') parts.push('after updating with main');
   else if (input.trigger === 'corrected') parts.push('after the agent’s fix');
+  else if (input.trigger === 'remediation') parts.push(input.round ? `after fix round ${input.round}` : 'after a fix round');
+  else if (input.trigger === 'resumed') parts.push('after the quality gate was accepted');
   return parts.length > 0 ? `(${parts.join(', ')})` : null;
 }
 
@@ -194,21 +214,26 @@ const lowerSteps = (steps: readonly string[]) => {
   return sentence.charAt(0).toUpperCase() + sentence.slice(1);
 };
 
-/** "Build and test didn’t run because install failed." when a step stopped the group; null otherwise. */
-export function notRunLine(groupRuns: readonly CheckRun[]): string | null {
-  const stopped = groupRuns.find((run) => run.status !== 'passed');
+const notPassed = (status: string) => status !== 'passed' && status !== 'skipped';
+
+/**
+ * "Build and test didn’t run because install failed." when a step stopped the group; null otherwise. `steps` is the
+ * pull request's step list (Phase 4 pull requests: install, build, test).
+ */
+export function notRunLine(groupRuns: readonly CheckRun[], steps: readonly CheckStep[] = PHASE4_CHECK_STEPS): string | null {
+  const stopped = groupRuns.find((run) => notPassed(run.status));
   if (!stopped) return null;
   const recorded = new Set(groupRuns.map((run) => run.step));
-  const missing = CHECK_STEPS.filter((step) => stepRank(step) > stepRank(stopped.step) && !recorded.has(step));
+  const missing = steps.filter((step) => stepRank(step) > stepRank(stopped.step) && !recorded.has(step));
   if (missing.length === 0) return null;
   return `${lowerSteps(missing)} didn’t run because ${stepLabel(stopped.step).toLowerCase()} ${failureVerb(stopped.status)}.`;
 }
 
 /** "{Next step} is running." / "Checks are starting." while the task's run is running and the group is incomplete. */
-export function runningLine(groupRuns: readonly CheckRun[], running: boolean): string | null {
-  if (!running || groupRuns.some((run) => run.status !== 'passed')) return null;
+export function runningLine(groupRuns: readonly CheckRun[], running: boolean, steps: readonly CheckStep[] = PHASE4_CHECK_STEPS): string | null {
+  if (!running || groupRuns.some((run) => notPassed(run.status))) return null;
   const recorded = new Set(groupRuns.map((run) => run.step));
-  const next = CHECK_STEPS.find((step) => !recorded.has(step));
+  const next = steps.find((step) => !recorded.has(step));
   if (!next) return null;
   return groupRuns.length === 0 ? 'Checks are starting.' : `${stepLabel(next)} is running.`;
 }
@@ -232,32 +257,63 @@ export interface MergeStep {
   current: boolean;
 }
 
-/**
- * The four steps to merge (§5.3), derived from recorded data only: checks, dependency tasks, the update with main,
- * the merge. Closed pull requests show the steps they reached and "Not merged".
- */
-export function mergePath(input: {
+export interface MergePathInput {
   status: string;
   mergeState: string;
   checkRuns: readonly CheckRun[];
   dependencies: readonly { status: string }[];
-}): MergeStep[] {
+  /** Phase 5 (absent or true: the Phase 4 checks step). */
+  prePhase5?: boolean;
+  mergeReady?: boolean;
+  acceptedGate?: { defectCount: number } | null;
+  remediationRounds?: number;
+  maxRounds?: number | null;
+  /** Any required gate failed, timed out or couldn’t run (Phase 5). */
+  gateStopped?: boolean;
+}
+
+/** Step 1 for a Phase 5 pull request (§1.10): "Quality gate passes". */
+function qualityGateStep(input: MergePathInput): string {
+  const accepted = input.acceptedGate ? 'Done — accepted by an owner or admin' : 'Done';
+  if (input.status === 'merged') return accepted;
+  if (input.mergeState === 'closed_gate_rejected') return 'Rejected';
+  if (input.mergeState === 'awaiting_decision') return 'Waiting for a decision';
+  if (input.mergeState === 'remediating') {
+    const round = Math.max(input.remediationRounds ?? 0, 1);
+    return input.maxRounds ? `Fixing (round ${round} of ${input.maxRounds})` : `Fixing (round ${round})`;
+  }
+  if (input.mergeReady) return accepted;
+  if (input.status === 'closed') return input.gateStopped ? 'Failed' : 'Not started';
+  return 'In progress';
+}
+
+/**
+ * The four steps to merge (§5.3), derived from recorded data only: checks (Phase 5: the quality gate), dependency
+ * tasks, the update with main, the merge. Closed pull requests show the steps they reached and "Not merged".
+ */
+export function mergePath(input: MergePathInput): MergeStep[] {
   const merged = input.status === 'merged';
   const closed = input.status === 'closed';
-  const groups = groupChecksByHead(input.checkRuns);
-  const anyPassed = groups.some((g) => CHECK_STEPS.every((step) => g.runs.some((run) => run.step === step && run.status === 'passed')));
-  const currentFailed = groups[0]?.runs.some((run) => run.status !== 'passed') ?? false;
+  const phase5 = input.prePhase5 === false;
 
   let checks: string;
-  if (merged || anyPassed) checks = 'Done';
-  else if (closed) checks = input.checkRuns.some((run) => run.status !== 'passed') ? 'Failed' : 'Not started';
-  else if (input.checkRuns.length === 0) checks = input.mergeState === 'checks_running' || input.mergeState === 'fixing' ? 'In progress' : 'Not started';
-  else checks = currentFailed && input.mergeState !== 'fixing' && input.mergeState !== 'checks_running' ? 'Failed' : 'In progress';
+  if (phase5) {
+    checks = qualityGateStep(input);
+  } else {
+    const groups = groupChecksByHead(input.checkRuns);
+    const anyPassed = groups.some((g) => PHASE4_CHECK_STEPS.every((step) => g.runs.some((run) => run.step === step && run.status === 'passed')));
+    const currentFailed = groups[0]?.runs.some((run) => notPassed(run.status)) ?? false;
+    if (merged || anyPassed) checks = 'Done';
+    else if (closed) checks = input.checkRuns.some((run) => notPassed(run.status)) ? 'Failed' : 'Not started';
+    else if (input.checkRuns.length === 0) checks = input.mergeState === 'checks_running' || input.mergeState === 'fixing' ? 'In progress' : 'Not started';
+    else checks = currentFailed && input.mergeState !== 'fixing' && input.mergeState !== 'checks_running' ? 'Failed' : 'In progress';
+  }
+  const checksDone = checks.startsWith('Done');
 
   let dependencies: string;
   if (input.dependencies.length === 0) dependencies = 'Done — no dependencies';
   else if (merged || input.dependencies.every((d) => d.status === 'succeeded')) dependencies = 'Done';
-  else dependencies = checks === 'Done' && !closed ? 'Waiting' : 'Not started';
+  else dependencies = checksDone && !closed ? 'Waiting' : 'Not started';
 
   let upToDate: string;
   if (merged) upToDate = 'Done';
@@ -266,12 +322,13 @@ export function mergePath(input: {
 
   const merge = merged ? 'Done' : closed ? 'Not merged' : 'Not yet';
   const steps: [string, string][] = [
-    ['Checks pass on the branch', checks],
+    [phase5 ? 'Quality gate passes' : 'Checks pass on the branch', checks],
     ['Tasks it depends on are merged', dependencies],
     ['Branch is up to date with main', upToDate],
     ['Merged into main', merge],
   ];
-  return steps.map(([label, state]) => ({ label, state, current: state === 'In progress' || state === 'Waiting' }));
+  const current = (state: string) => state === 'In progress' || state === 'Waiting' || state.startsWith('Fixing') || state === 'Waiting for a decision';
+  return steps.map(([label, state]) => ({ label, state, current: current(state) }));
 }
 
 const REPOSITORY_FAILURES: Record<string, string> = {

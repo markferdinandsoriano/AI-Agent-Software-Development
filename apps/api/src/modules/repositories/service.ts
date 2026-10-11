@@ -16,14 +16,18 @@ import {
   type RepositoryListResponse,
   type RepositorySummary,
   type RunFailureDetail,
+  SEVERITIES,
   summarizeChecks,
   TASK_MAX_ATTEMPTS,
 } from '@aico/shared';
+import { Prisma } from '@aico/database';
+import { formatUsd } from '../projects/mappers.ts';
+import { pullRequestGates } from './gates.ts';
 import type { FastifyBaseLogger } from 'fastify';
 import { AppError, notFound } from '../../lib/errors.ts';
 import { toPage } from '../../lib/pagination.ts';
 import type { OrgContext } from '../../plugins/auth.ts';
-import { checkSummaries, mergeStateOf } from './pull-requests.ts';
+import { checkSummaries, mergeStateOf, summaryStepsFor } from './pull-requests.ts';
 
 /**
  * Repositories, pull requests and check logs (Phase 4): read-only, organization-scoped, from the database and the
@@ -98,6 +102,8 @@ const prListSelect = {
   updatedAt: true,
   mergedAt: true,
   closedAt: true,
+  gatePolicy: true,
+  reviewedHeadSha: true,
   task: { select: { id: true, title: true, assigneeRole: true, status: true, delegationKey: true } },
 } as const;
 
@@ -149,7 +155,7 @@ export async function getRepository(prisma: PrismaClient, ctx: OrgContext, id: s
   return {
     ...toSummary(row, prCounts.get(id) ?? { open: 0, merged: 0, closed: 0 }),
     branches: page.items.map((pr) => ({ name: pr.branch, pullRequestId: pr.id, pullRequestNumber: pr.number, status: pr.status, headSha: pr.headSha })),
-    pullRequests: page.items.map((pr) => toPullRequestSummary(pr, summaries.get(pr.id) ?? summarizeChecks([], pr.status))),
+    pullRequests: page.items.map((pr) => toPullRequestSummary(pr, summaries.get(pr.id) ?? summarizeChecks([], pr.status, summaryStepsFor(pr.gatePolicy)))),
     nextCursor: page.nextCursor,
   };
 }
@@ -161,6 +167,9 @@ export async function getPullRequest(prisma: PrismaClient, ctx: OrgContext, id: 
     select: {
       ...prListSelect,
       runId: true,
+      taskId: true,
+      phase: true,
+      remediationRounds: true,
       baseSha: true,
       body: true,
       codeChange: true,
@@ -188,8 +197,8 @@ export async function getPullRequest(prisma: PrismaClient, ctx: OrgContext, id: 
     },
   });
   if (!row) throw notFound('Pull request');
-  const [task, dependencies, others, artifact] = await Promise.all([
-    prisma.task.findUniqueOrThrow({ where: { id: row.task.id }, select: { maxAttempts: true, traceIds: true } }),
+  const [task, dependencies, others, artifact, reviews, gates, defects, reviewRuns, approvals] = await Promise.all([
+    prisma.task.findUniqueOrThrow({ where: { id: row.task.id }, select: { maxAttempts: true, traceIds: true, acceptanceCriteria: true } }),
     prisma.taskDependency.findMany({
       where: { organizationId: ctx.organizationId, taskId: row.task.id },
       select: { dependsOn: { select: { id: true, title: true, status: true, assigneeRole: true } } },
@@ -203,10 +212,68 @@ export async function getPullRequest(prisma: PrismaClient, ctx: OrgContext, id: 
     row.status === 'merged'
       ? prisma.artifact.findFirst({ where: { organizationId: ctx.organizationId, taskId: row.task.id, kind: 'code_change' }, orderBy: { version: 'desc' }, select: { id: true, version: true } })
       : Promise.resolve(null),
+    // Phase 5 (REQ-61).
+    prisma.pullRequestReview.findMany({
+      where: { organizationId: ctx.organizationId, pullRequestId: row.id },
+      orderBy: { id: 'asc' },
+      select: {
+        id: true,
+        pullRequestId: true,
+        kind: true,
+        round: true,
+        headSha: true,
+        verdict: true,
+        counts: true,
+        summary: true,
+        skipReason: true,
+        runId: true,
+        documentKey: true,
+        createdAt: true,
+        run: { select: { agent: { select: { id: true, name: true } } } },
+      },
+    }),
+    pullRequestGates(prisma, ctx.organizationId, [{ ...row, repositoryId: row.repositoryId, taskId: row.taskId }]),
+    prisma.defect.groupBy({ by: ['blocking', 'severity'], where: { organizationId: ctx.organizationId, pullRequestId: row.id, status: 'open' }, _count: { _all: true } }),
+    prisma.agentRun.findMany({ where: { organizationId: ctx.organizationId, parentRunId: row.runId }, select: { id: true } }),
+    prisma.approval.findMany({
+      where: { organizationId: ctx.organizationId, kind: 'quality_gate', subjectId: row.taskId, status: { in: ['pending', 'approved'] } },
+      orderBy: { id: 'desc' },
+      select: { id: true, status: true, payload: true, decidedAt: true, decidedBy: { select: { id: true, name: true } } },
+    }),
   ]);
+  // Cost of this attempt by run purpose: one grouped query over the coding run and its review runs.
+  const costs = await prisma.costRecord.groupBy({
+    by: ['runId'],
+    where: { organizationId: ctx.organizationId, runId: { in: [row.runId, ...reviewRuns.map((r) => r.id)] } },
+    _sum: { costUsd: true },
+  });
+  const coding = costs.find((c) => c.runId === row.runId)?._sum.costUsd ?? new Prisma.Decimal(0);
+  const reviewCost = costs.filter((c) => c.runId !== row.runId).reduce((sum, c) => sum.plus(c._sum.costUsd ?? 0), new Prisma.Decimal(0));
+  const gate = gates.get(row.id);
+  const ofThisPr = (payload: unknown) => (payload as { pullRequest?: { id?: unknown } } | null)?.pullRequest?.id === row.id;
+  const pendingGate = approvals.find((a) => a.status === 'pending' && ofThisPr(a.payload));
+  const acceptedGate = approvals.find((a) => a.status === 'approved' && ofThisPr(a.payload));
+  const bySeverity = (blockingOnly: boolean) =>
+    Object.fromEntries(
+      SEVERITIES.map((severity) => [severity, defects.filter((d) => d.severity === severity && (!blockingOnly || d.blocking)).reduce((sum, d) => sum + d._count._all, 0)]),
+    ) as Record<(typeof SEVERITIES)[number], number>;
+  // The test plan the task's run was given (its qa-test-plan dependency's latest artifact, REQ-12); none before Phase 5.
+  const testPlan =
+    dependencies.length === 0
+      ? null
+      : await prisma.artifact.findFirst({
+          where: { organizationId: ctx.organizationId, kind: 'test_plan', taskId: { in: dependencies.map((d) => d.dependsOn.id) } },
+          orderBy: { id: 'desc' },
+          select: { id: true },
+        });
   const codeChange = engineerCodeChangeOutputSchema.safeParse(row.codeChange);
   const fallback: EngineerCodeChangeOutput = { summary: '', approach: '', testsAdded: [], followUps: [] };
-  const checks = summarizeChecks(row.checkRuns.filter((c) => c.headSha === row.headSha), row.status);
+  const reviewed = row.reviewedHeadSha ?? row.headSha;
+  const checks = summarizeChecks(
+    row.checkRuns.filter((c) => c.headSha === row.headSha || ((c.step === 'audit' || c.step === 'secrets') && c.headSha === reviewed)),
+    row.status,
+    summaryStepsFor(row.gatePolicy),
+  );
   return {
     ...toPullRequestSummary(row, checks),
     repository: row.repository,
@@ -220,7 +287,7 @@ export async function getPullRequest(prisma: PrismaClient, ctx: OrgContext, id: 
     codeChangeArtifactId: artifact?.id ?? null,
     codeChangeArtifactVersion: artifact?.version ?? null,
     // The configured limit, never the shortened time a step got near the run deadline (CR-8).
-    stepTimeoutSeconds: row.checkRuns.at(-1)?.stepLimitSeconds ?? null,
+    stepTimeoutSeconds: row.checkRuns.filter((c) => c.stepLimitSeconds !== null).at(-1)?.stepLimitSeconds ?? null,
     baseSha: row.baseSha,
     body: row.body,
     codeChange: codeChange.success ? codeChange.data : fallback,
@@ -240,6 +307,45 @@ export async function getPullRequest(prisma: PrismaClient, ctx: OrgContext, id: 
       logTruncated: c.logTruncated,
       createdAt: c.createdAt.toISOString(),
     })),
+    prePhase5: gate?.policy === null || gate === undefined,
+    gates: gate?.derived?.gates ?? [],
+    mergeReady: gate?.derived?.mergeReady ?? false,
+    reviews: reviews.map((r) => ({
+      id: r.id,
+      pullRequestId: r.pullRequestId,
+      kind: r.kind,
+      round: r.round,
+      headSha: r.headSha,
+      verdict: r.verdict,
+      counts: r.counts as { critical: number; high: number; medium: number; low: number },
+      summary: r.summary,
+      skipReason: r.skipReason,
+      runId: r.runId,
+      agent: r.run?.agent ?? null,
+      hasDocument: r.documentKey !== null,
+      createdAt: r.createdAt.toISOString(),
+    })),
+    defectCounts: {
+      open: defects.reduce((sum, d) => sum + d._count._all, 0),
+      blockingOpen: defects.filter((d) => d.blocking).reduce((sum, d) => sum + d._count._all, 0),
+      openBySeverity: bySeverity(false),
+      blockingOpenBySeverity: bySeverity(true),
+    },
+    gatePolicy: gate?.policy ?? null,
+    remediationRounds: row.remediationRounds,
+    reviewedHeadSha: row.reviewedHeadSha,
+    cost: { codingUsd: formatUsd(coding), reviewUsd: formatUsd(reviewCost) },
+    pendingApprovalId: pendingGate?.id ?? null,
+    acceptedGate: acceptedGate
+      ? {
+          approvalId: acceptedGate.id,
+          by: acceptedGate.decidedBy,
+          at: (acceptedGate.decidedAt ?? new Date(0)).toISOString(),
+          defectCount: (acceptedGate.payload as { blockingDefectCount?: number }).blockingDefectCount ?? 0,
+        }
+      : null,
+    acceptanceCriteria: task.acceptanceCriteria,
+    testPlanArtifactId: testPlan?.id ?? null,
   };
 }
 

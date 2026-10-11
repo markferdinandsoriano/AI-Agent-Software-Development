@@ -13,7 +13,7 @@ describe('Engineering tasks on the project page (Phase 4 ux §7.2)', () => {
   it('counts what runs in this phase and links the repository', () => {
     const detail = engineeringProject();
     render(<TaskTree project={detail} manage />);
-    expect(screen.getByText(/^6 engineering tasks proposed in the technical plan: 4 run in this phase and 2 in Phase 5\./)).toBeInTheDocument();
+    expect(screen.getByText(/^6 engineering tasks proposed in the technical plan: 2 recorded before their roles could run\./)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Repository' })).toHaveAttribute('href', `/repositories/${detail.repositoryId}`);
     expect(screen.getByRole('heading', { level: 2, name: 'Tasks' })).toHaveAttribute('tabindex', '-1');
   });
@@ -67,16 +67,20 @@ describe('Engineering tasks on the project page (Phase 4 ux §7.2)', () => {
     expect(design).not.toHaveTextContent('Merged into main.');
   });
 
-  it('keeps Phase 5 roles compact, and explains a task that waits on a Phase 5 task', () => {
+  it('offers Retry to tasks recorded before their roles could run, and explains a task that waits on one (Phase 5 ux §10)', () => {
     const detail = engineeringProject();
     render(<TaskTree project={detail} manage />);
     const list = engineering(detail);
-    expect(within(list).getByRole('article', { name: 'Test the release' })).toHaveTextContent('Runs in Phase 5. QA Engineer agents don’t run yet.');
+    const qa = within(list).getByRole('article', { name: 'Test the release' });
+    expect(qa).toHaveTextContent(
+      'This task was recorded before QA Engineer agents could run. They run now: retry it to run it with an available QA Engineer agent. Tasks waiting on it reopen when it’s retried.',
+    );
+    expect(within(qa).getByRole('button', { name: 'Retry “Test the release”' })).toBeInTheDocument();
+    expect(qa).not.toHaveTextContent('Phase 5');
     const docs = within(list).getByRole('article', { name: 'Write the docs' });
     expect(docs).toHaveTextContent(
-      'This task depends on “Test the release”, a QA task that runs in Phase 5, so it can’t start in this phase. It’s kept so you can see the full plan, and it doesn’t stop the project from completing.',
+      'This task waits on “Test the release”, recorded before QA Engineer agents could run. Retry “Test the release” first; this task reopens when you do.',
     );
-    expect(within(docs).getAllByRole('link', { name: '“Test the release”' })).toHaveLength(2);
     expect(within(docs).queryByRole('button', { name: /^Retry/ })).not.toBeInTheDocument();
   });
 
@@ -97,6 +101,84 @@ describe('Engineering tasks on the project page (Phase 4 ux §7.2)', () => {
     const tasks = base.tasks.map((t) => (t.title === 'Build the web pages' ? { ...t, status: 'cancelled' as const, blockedReason: 'plan_rejected' as const, latestPullRequest: null } : t));
     render(<TaskTree project={{ ...base, tasks }} manage />);
     expect(screen.getByRole('article', { name: 'Build the web pages' })).toHaveTextContent('Not run: the technical plan was rejected. See the decision');
+  });
+});
+
+describe('Engineering tasks: the quality gate (Phase 5 ux §9)', () => {
+  const withWeb = (overrides: Partial<ProjectDetail['tasks'][number]>, prOverrides: Record<string, unknown> = {}) => {
+    const base = engineeringProject();
+    const tasks = base.tasks.map((t) =>
+      t.title === 'Build the web pages' && t.latestPullRequest ? { ...t, ...overrides, latestPullRequest: { ...t.latestPullRequest, ...prOverrides } } : t,
+    );
+    return { ...base, tasks };
+  };
+
+  it('adds the gate state and the open defects to the code line', () => {
+    const detail = withWeb({}, { mergeState: 'reviewing', gateState: 'pending', openDefectCount: 0 });
+    const { rerender } = render(<TaskTree project={detail} manage />);
+    let web = screen.getByRole('article', { name: 'Build the web pages' });
+    expect(web).toHaveTextContent('Running — attempt 1 of 3. The pull request is being reviewed.');
+    expect(web).toHaveTextContent('Merge: In review·Quality gate: in progress');
+    expect(web).not.toHaveTextContent('open defects');
+    const awaiting = withWeb({ status: 'awaiting_approval', approvalKind: 'quality_gate' }, { mergeState: 'awaiting_decision', gateState: 'awaiting_decision', openDefectCount: 3 });
+    rerender(<TaskTree project={awaiting} manage />);
+    web = screen.getByRole('article', { name: 'Build the web pages' });
+    const pr = awaiting.tasks[4]!.latestPullRequest!;
+    expect(web).toHaveTextContent('Waiting for an owner or admin to accept or reject the quality gate of pull request #3: blocking defects remain.');
+    expect(within(web).getByRole('link', { name: 'Review the decision' })).toHaveAttribute('href', `/pull-requests/${pr.id}#decision-heading`);
+    expect(within(web).getByRole('link', { name: 'Quality gate: waiting for a decision' })).toHaveAttribute('href', `/pull-requests/${pr.id}#decision-heading`);
+    expect(within(web).getByRole('link', { name: '3 open defects for “Build the web pages”' })).toHaveAttribute(
+      'href',
+      `/defects?taskId=${awaiting.tasks[4]!.id}&status=open`,
+    );
+    rerender(<TaskTree project={withWeb({ status: 'succeeded' }, { status: 'merged', mergeState: 'merged', gateState: 'passed', openDefectCount: 0 })} manage={false} />);
+    expect(screen.getByRole('article', { name: 'Build the web pages' })).toHaveTextContent('Quality gate: passed·No open defects');
+  });
+
+  it('says a rejected quality gate failed the task, and a no-change result needs no pull request', () => {
+    const rejected = withWeb({ status: 'failed', attempts: 1 }, { status: 'closed', closedReason: 'gate_rejected', mergeState: 'closed_gate_rejected', gateState: 'failed' });
+    const { rerender } = render(<TaskTree project={rejected} manage />);
+    expect(screen.getByRole('article', { name: 'Build the web pages' })).toHaveTextContent('An owner or admin rejected the quality gate. View the decision Failed after 1 attempt.');
+    const base = engineeringProject();
+    const artifactId = '0190a000-0000-7000-8000-00000000abcd';
+    const tasks = base.tasks.map((t) =>
+      t.title === 'Test the release'
+        ? { ...t, status: 'succeeded' as const, blockedReason: null, latestPullRequest: null, artifacts: [{ id: artifactId, kind: 'code_change' as const, version: 1, title: t.title }] }
+        : t,
+    );
+    rerender(<TaskTree project={{ ...base, tasks }} manage />);
+    const qa = screen.getByRole('article', { name: 'Test the release' });
+    expect(qa).toHaveTextContent('Finished without a change: the agent explained why none was needed.');
+    expect(within(qa).getByRole('link', { name: 'Read why “Test the release” needed no change' })).toHaveAttribute('href', `/artifacts/${artifactId}#no-change`);
+  });
+
+  it('lists the test plan first with no estimate and no code line, and explains a missing QA agent', () => {
+    const base = engineeringProject();
+    const plan = base.tasks[1]!;
+    const testPlan = task({
+      parentTaskId: plan.id,
+      parentRole: 'ENGINEERING_LEAD',
+      title: 'Plan the tests',
+      assigneeRole: 'QA',
+      assignee: null,
+      delegationKey: 'qa-test-plan',
+      outputSchemaId: 'qa.test_plan',
+      status: 'blocked',
+      blockedReason: 'no_eligible_agent',
+      estimate: null,
+    });
+    const detail = { ...base, tasks: [...base.tasks, testPlan] };
+    render(<TaskTree project={detail} manage />);
+    const first = within(engineering(detail)).getAllByRole('article')[0]!;
+    expect(first).toHaveAccessibleName('Plan the tests');
+    expect(first).toHaveTextContent('QA·No agent yet·Blocked·Estimate: —no estimate');
+    expect(first).toHaveTextContent(
+      'No QA agent was available, so the test plan couldn’t be written, and every frontend, backend, security and QA task waits on it. Register a QA agent, then retry this task: the tasks waiting on it reopen.',
+    );
+    expect(within(first).getByRole('link', { name: 'Register a QA agent' })).toHaveAttribute('href', '/organization/agents/new');
+    expect(within(first).getByRole('button', { name: 'Retry “Plan the tests”' })).toBeInTheDocument();
+    expect(first).not.toHaveTextContent('Traces to');
+    expect(screen.getByText(/^6 engineering tasks proposed in the technical plan/)).toBeInTheDocument();
   });
 });
 

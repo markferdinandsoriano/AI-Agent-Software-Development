@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { z } from 'zod';
 import { ARTIFACT_STORE_DRIVERS } from '@aico/artifact-store';
+import { parseFakeScenarios } from '@aico/agent-runtime';
 import { DEFAULT_DAILY_LIMIT_USD, DEFAULT_RUN_BUDGET_USD, MODEL_TRANSPORTS, ORCHESTRATION_QUEUE } from '@aico/shared';
 
 const int = (min: number, max: number) => z.coerce.number().int().min(min).max(max);
@@ -96,10 +97,22 @@ export const workerEnvSchema = z
     WORKER_GIT_REPOS_DIR: absolutePath.optional(),
     /** Absolute directory of run workspaces and their git dirs; default `<repo>/.data/workspaces`. */
     WORKER_WORKSPACE_DIR: absolutePath.optional(),
-    /** Whole-run deadline of a coding run (model calls, checks and merge). */
-    WORKER_CODING_RUN_TIMEOUT_SECONDS: int(60, 3600).default(3600),
+    /**
+     * Whole-run deadline of a coding run (model calls, checks, reviews, remediation and merge). Phase 5: default 7200 s,
+     * at most 14400 s (REQ-52); one deadline covers everything.
+     */
+    WORKER_CODING_RUN_TIMEOUT_SECONDS: int(60, 14_400).default(7200),
     /** Cap of one coding model call within that deadline. */
     WORKER_CODING_CALL_TIMEOUT_SECONDS: int(30, 3600).default(900),
+    /** Phase 5: cap of one review call (security or QA), within the coding run's deadline (REQ-52). */
+    WORKER_REVIEW_CALL_TIMEOUT_SECONDS: int(30, 3600).default(600),
+    /**
+     * Test-only (REQ-73): scripted fake-transport behaviours per fake task key, `api:security_fixed_round1,web:exhaust`.
+     * Requires the fake transport; refused in production.
+     */
+    WORKER_FAKE_SCENARIOS: z.string().max(1000).default(''),
+    /** Test-only: the fake sandbox's dependency audit result (`clean`, `high` advisory, or `error`). Refused in production. */
+    WORKER_FAKE_AUDIT: z.enum(['clean', 'high', 'error']).default('clean'),
   })
   .transform((env) => ({
     ...env,
@@ -130,6 +143,20 @@ export const workerEnvSchema = z
       }
       if (!env.GITHUB_TOKEN) ctx.addIssue({ code: 'custom', path: ['GITHUB_TOKEN'], message: 'Required when WORKER_GIT_PROVIDER=github' });
       if (!env.GITHUB_OWNER) ctx.addIssue({ code: 'custom', path: ['GITHUB_OWNER'], message: 'Required when WORKER_GIT_PROVIDER=github' });
+    }
+    if (env.WORKER_FAKE_SCENARIOS !== '') {
+      if (env.WORKER_MODEL_TRANSPORT !== 'fake' || env.NODE_ENV === 'production') {
+        ctx.addIssue({ code: 'custom', path: ['WORKER_FAKE_SCENARIOS'], message: 'is a test knob of the fake transport and is refused otherwise and in production' });
+      } else {
+        try {
+          parseFakeScenarios(env.WORKER_FAKE_SCENARIOS);
+        } catch (error) {
+          ctx.addIssue({ code: 'custom', path: ['WORKER_FAKE_SCENARIOS'], message: error instanceof Error ? error.message : 'invalid' });
+        }
+      }
+    }
+    if (env.WORKER_FAKE_AUDIT !== 'clean' && (env.WORKER_SANDBOX_DRIVER !== 'fake' || env.NODE_ENV === 'production')) {
+      ctx.addIssue({ code: 'custom', path: ['WORKER_FAKE_AUDIT'], message: 'is a test knob of the fake sandbox and is refused otherwise and in production' });
     }
     if (env.WORKER_MODEL_TRANSPORT === 'fake' && env.NODE_ENV === 'production') {
       ctx.addIssue({

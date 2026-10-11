@@ -81,6 +81,7 @@ describe('project response schemas', () => {
           artifacts: [],
           traceIds: [],
           estimate: null,
+          parentRole: null,
           attempts: 0,
           maxAttempts: 3,
           createdAt: now,

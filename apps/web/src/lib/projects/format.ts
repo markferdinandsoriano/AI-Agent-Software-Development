@@ -1,6 +1,6 @@
 import { isCodingRole, LATER_PHASE_BLOCKED_REASONS, type AgentRole, type ProjectStatus, type RunFailureCategory, type RunStatus, type TaskStatus } from '@aico/shared';
 import { formatLimit, stepLabel } from '../repositories/format';
-import { guardrailReasonText } from '../runs/engineering';
+import { type GuardrailReasonInput, guardrailReasonText } from '../runs/engineering';
 
 export type StatusVariant = 'neutral' | 'outline' | 'success' | 'warning' | 'destructive';
 export interface StatusBadge {
@@ -36,6 +36,7 @@ const RUN_STATUS: Record<RunStatus, StatusBadge> = {
   timed_out: { label: 'Timed out', variant: 'destructive' },
   budget_exceeded: { label: 'Budget limit reached', variant: 'warning' },
   cancelled: { label: 'Cancelled', variant: 'neutral' },
+  needs_input: { label: 'Waiting for decision', variant: 'warning' },
 };
 
 /** Unknown values (a newer API) render as a neutral badge with the raw value instead of crashing. */
@@ -107,6 +108,10 @@ export interface FailureContext {
   /** Only the task's latest run says what happens next. */
   latest?: boolean;
   taskStatus?: string;
+  /** Phase 5: a nested review run (`security_review`, `qa_review`) words its failures as a review's. */
+  purpose?: string;
+  /** The task's blocked reason, when it is blocked (Phase 5 `review_unavailable` wording). */
+  blockedReason?: string | null;
   /** Attempts the task has made so far, and its limit. */
   attempts?: number;
   maxAttempts?: number;
@@ -133,8 +138,9 @@ function retryTail(context: FailureContext | undefined, conflict = false): strin
 function engineeringFailureText(
   run: {
     failureDetail?: string | null;
+    failureCategory?: string | null;
     failureMessage: string | null;
-    guardrailReasons?: readonly { code: string; path?: string | undefined }[];
+    guardrailReasons?: readonly GuardrailReasonInput[];
     failedStep?: string | null;
   },
   context: FailureContext | undefined,
@@ -149,6 +155,7 @@ function engineeringFailureText(
       return `${lead} on the agent’s change, and failed again after one correction. Nothing was merged.${retryTail(context)}`;
     }
     case 'check_infrastructure':
+      if (run.failedStep === 'audit') return `The dependency audit couldn’t reach the package registry and no recent saved result exists. Nothing was merged.${retryTail(context)}`;
       return `${step ?? 'A check'} couldn’t run (the package registry or container runtime was unavailable). Nothing was merged.${retryTail(context)}`;
     case 'merge_conflict':
       return `The change conflicted with work merged into main while this task ran, so its pull request was closed.${retryTail(context, true)}`;
@@ -166,6 +173,22 @@ function engineeringFailureText(
       return 'This project’s repository was created with a different Git provider than the worker now uses. Switch the worker back to that provider, or ask an admin to move the repository.';
     case 'sandbox_unavailable':
       return `The isolated container for checks couldn’t start on the worker. Nothing was merged.${retryTail(context)}`;
+    case 'review_unavailable':
+      if (context?.taskStatus === 'blocked' && context.blockedReason === 'org_budget_exceeded') {
+        return 'The organization reached its daily limit before a review could start. Nothing was merged. The task can be retried once the limit resets or is raised.';
+      }
+      if (context?.taskStatus === 'blocked') {
+        const lead = 'No enabled Security or QA agent could review the change (missing, disabled, suspended or at its daily limit), so the run stopped. Nothing was merged.';
+        return context.manage ? `${lead} Register or enable one, then retry the task.` : lead;
+      }
+      if (run.failureCategory === 'validation_error') {
+        return 'The change couldn’t be reviewed: it was too large to review, or a review’s output was invalid. Nothing was merged. Retrying runs the task again from the latest main.';
+      }
+      return `A review agent didn’t respond or its model call failed. Nothing was merged.${retryTail(context)}`;
+    case 'review_invalid':
+      return 'A review agent’s output was invalid even after one correction, so the review couldn’t be used and the pull request was closed. Nothing was merged. Retrying runs the task again from the latest main.';
+    case 'gate_rejected':
+      return 'An owner or admin rejected the quality gate. The pull request was closed and its open defects were marked obsolete. Retrying runs the task again from the latest main.';
     default:
       return null;
   }
@@ -192,13 +215,18 @@ export function failureExplanation(
     costUnknown?: boolean;
     storageFailure?: string | null;
     failureDetail?: string | null;
-    guardrailReasons?: readonly { code: string; path?: string | undefined }[];
+    guardrailReasons?: readonly GuardrailReasonInput[];
     runTimeoutSeconds?: number | null;
     failedStep?: string | null;
   },
   context?: FailureContext,
 ): string | null {
   if (run.failureCategory === 'cancelled_by_owner') return run.costUnknown ? `${STOPPED_BY_CANCEL} ${STOPPED_CALL_COST}` : STOPPED_BY_CANCEL;
+  // A review run stopped by the system (its sibling review failed): the API's user-safe message says why.
+  if (run.status === 'cancelled' && run.failureCategory === null && run.failureMessage) return `Why it stopped: ${run.failureMessage}`;
+  if (isReviewPurpose(context?.purpose) && run.status === 'failed' && run.failureCategory === 'validation_error') {
+    return `Why it failed: The review couldn’t be used: the change was too large to review, or the agent’s output didn’t match the required format even after one correction.${run.failureMessage ? ` Details: ${run.failureMessage}` : ''}`;
+  }
   if (run.status === 'budget_exceeded') return 'Stopped by a budget limit. The output was not used.';
   if (run.status !== 'failed' && run.status !== 'timed_out') return null;
   const category = run.failureCategory;
@@ -210,6 +238,14 @@ export function failureExplanation(
     (category !== null && Object.hasOwn(FAILURE_TEXT, category) ? FAILURE_TEXT[category as RunFailureCategory] : 'The run failed.');
   return `Why it failed: ${text}${run.failureMessage ? ` Details: ${run.failureMessage}` : ''}`;
 }
+
+/** The explanation row of a `needs_input` run (§1.13); the count when known. */
+export function needsInputExplanation(blocking?: number): string {
+  const what = blocking === undefined ? 'blocking defects' : `${blocking} blocking ${blocking === 1 ? 'defect' : 'defects'}`;
+  return `The run stopped with ${what} for an owner or admin to decide. It made no further model calls.`;
+}
+
+const isReviewPurpose = (purpose: string | undefined) => purpose === 'security_review' || purpose === 'qa_review';
 
 const LATER_PHASE = new Set<string>(LATER_PHASE_BLOCKED_REASONS);
 const LEGACY_PHASE_3 = 'role_not_runnable_until_phase_3';
@@ -224,6 +260,24 @@ export interface OutcomeNote {
   artifactsLink: boolean;
   /** Show "Open the repository" (pull requests merged into main). */
   repositoryLink?: boolean;
+  /** Phase 5: links to the project's accepted and open defects. */
+  defectLinks?: { accepted: boolean; open: boolean };
+}
+
+/** Phase 5 rows recorded before security and QA agents could run: retryable now (§9.4, REQ-17). */
+const LEGACY_PHASE_5 = new Set(['role_not_runnable_until_phase_5', 'dependency_not_runnable_until_phase_5']);
+
+function legacyPhase5Sentence(n: number): string {
+  return `${plural(n, 'security or QA task was', 'security or QA tasks were')} recorded before those agents could run; an owner or admin can retry ${n === 1 ? 'it' : 'them'} now.`;
+}
+
+/** " {a} defects were accepted by an owner or admin. {o} lower-severity defects remain open." (§9.4). */
+function defectSentences(defects: { accepted: number; open: number } | undefined): string {
+  if (!defects) return '';
+  const parts: string[] = [];
+  if (defects.accepted > 0) parts.push(`${plural(defects.accepted, 'defect was', 'defects were')} accepted by an owner or admin.`);
+  if (defects.open > 0) parts.push(`${plural(defects.open, 'lower-severity defect remains', 'lower-severity defects remain')} open.`);
+  return parts.length > 0 ? ` ${parts.join(' ')}` : '';
 }
 
 interface OutcomeTask {
@@ -237,9 +291,11 @@ interface OutcomeTask {
 }
 
 /** The static note shown once a project is completed or failed; null otherwise (the status banner covers the rest). */
-export function outcomeNote(status: string, tasks: readonly OutcomeTask[], manage: boolean): OutcomeNote | null {
+export function outcomeNote(status: string, tasks: readonly OutcomeTask[], manage: boolean, defects?: { accepted: number; open: number }): OutcomeNote | null {
   const artifactsLink = tasks.some((t) => (t.artifacts?.length ?? 0) > 0);
   if (status === 'completed') {
+    const defectText = defectSentences(defects);
+    const defectLinks = defects && (defects.accepted > 0 || defects.open > 0) ? { defectLinks: { accepted: defects.accepted > 0, open: defects.open > 0 } } : {};
     const roleOf = new Map(tasks.filter((t) => t.id !== undefined).map((t) => [t.id, t.assigneeRole]));
     const rejected = tasks.filter((t) => t.status === 'cancelled' && t.blockedReason === 'plan_rejected');
     const technical = rejected.filter((t) => t.parentTaskId !== undefined && t.parentTaskId !== null && roleOf.get(t.parentTaskId) === 'ENGINEERING_LEAD');
@@ -261,16 +317,18 @@ export function outcomeNote(status: string, tasks: readonly OutcomeTask[], manag
     const n = waiting.length;
     const listed = n === 1 ? 'it’s' : 'they’re';
     const merged = tasks.filter((t) => t.latestPullRequest?.status === 'merged').length;
+    const legacy5 = waiting.filter((t) => t.blockedReason !== null && LEGACY_PHASE_5.has(t.blockedReason)).length;
     if (merged > 0) {
-      const phase5 = n > 0 ? ` ${plural(n, 'task is', 'tasks are')} waiting for roles that run in Phase 5; ${listed} listed below as blocked.` : '';
+      const phase5 = legacy5 > 0 ? ` ${legacyPhase5Sentence(legacy5)}` : '';
       return {
         tone: 'info',
-        text: `Completed. ${plural(merged, 'pull request', 'pull requests')} merged into main.${phase5}`,
+        text: `Completed. ${plural(merged, 'pull request', 'pull requests')} merged into main.${phase5}${defectText}`,
         artifactsLink,
         repositoryLink: true,
+        ...defectLinks,
       };
     }
-    if (n === 0) return { tone: 'info', text: 'Completed. Every task finished and its output was accepted.', artifactsLink };
+    if (n === 0) return { tone: 'info', text: `Completed. Every task finished and its output was accepted.${defectText}`, artifactsLink, ...defectLinks };
     if (waiting.every((t) => t.blockedReason === LEGACY_PHASE_3)) {
       return {
         tone: 'info',
@@ -282,14 +340,15 @@ export function outcomeNote(status: string, tasks: readonly OutcomeTask[], manag
     if (waiting.some((t) => t.blockedReason === LEGACY_PHASE_3 || t.blockedReason === LEGACY_PHASE_4)) {
       return {
         tone: 'info',
-        text: `Completed. ${saved}${plural(n, 'task is', 'tasks are')} kept as a record: recorded before ${n === 1 ? 'its role' : 'their roles'} could run, or waiting for roles that run in Phase 5; ${listed} listed below as blocked.`,
+        text: `Completed. ${saved}${plural(n, 'task is', 'tasks are')} kept as a record: recorded before ${n === 1 ? 'its role' : 'their roles'} could run; ${listed} listed below as blocked.`,
         artifactsLink,
       };
     }
     return {
       tone: 'info',
-      text: `Completed. ${saved}${plural(n, 'task is', 'tasks are')} waiting for roles that run in Phase 5; ${listed} listed below as blocked.`,
+      text: `Completed. ${saved}${legacyPhase5Sentence(n)}${defectText}`,
       artifactsLink,
+      ...defectLinks,
     };
   }
   if (status === 'failed') {

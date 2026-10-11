@@ -37,9 +37,10 @@ export interface GenerateRequest {
   /**
    * Coding runs (Phase 4, ADR 0010): the model gets file tools (Read, Write, Edit, Glob, Grep) confined to this
    * directory, which is its working directory. The caller owns it: the transport neither creates nor deletes it.
+   * `mode: 'read'` (Phase 5 reviewers, ADR 0013): Read, Glob and Grep only, no permission mode. Default `edit`.
    * Without it the call has no tools at all.
    */
-  workspace?: { dir: string };
+  workspace?: { dir: string; mode?: 'edit' | 'read' };
   /** Lets the fake transport pick a role's fixture (frontend vs backend files); real transports ignore it. */
   agentRole?: AgentRole;
 }
@@ -106,6 +107,7 @@ export interface ArtifactRef {
     | 'design_spec'
     | 'architecture'
     | 'code_change'
+    | 'test_plan'
     | 'test_report'
     | 'security_report'
     | 'release_report';

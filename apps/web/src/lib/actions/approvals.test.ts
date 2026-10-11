@@ -92,3 +92,34 @@ describe('rejectPlanAction', () => {
     });
   });
 });
+
+describe('quality-gate decisions (Phase 5 ux §7.3–7.4)', () => {
+  const pullRequestId = '0190a000-0000-7000-8000-0000000000cc';
+  const gate = (fields: Record<string, string> = {}) => form({ approvalId, projectId, pullRequestId, kind: 'quality_gate', ...fields });
+
+  it('requires a reason to accept, and sends it', async () => {
+    expect(await approvePlanAction(idleState, gate({ reason: ' ' }))).toMatchObject({ status: 'error', fieldErrors: { reason: ['Required'] } });
+    expect(apiSend).not.toHaveBeenCalled();
+    vi.mocked(apiSend).mockResolvedValue({ ok: true, data: {} } as never);
+    expect(await approvePlanAction(idleState, gate({ reason: ' Known risk. ' }))).toMatchObject({ status: 'success' });
+    expect(apiSend).toHaveBeenCalledWith('POST', `/api/v1/approvals/${approvalId}/approve`, { reason: 'Known risk.' }, expect.anything());
+    expect(revalidatePath).toHaveBeenCalledWith(`/pull-requests/${pullRequestId}`);
+    expect(revalidatePath).toHaveBeenCalledWith('/defects', 'layout');
+  });
+
+  it.each([
+    ['APPROVAL_ALREADY_DECIDED', 409, 'This quality gate was already decided, or its project was cancelled. The page has been refreshed.'],
+    ['FORBIDDEN', 403, 'Only owners and admins can decide quality gates. Your role may have changed; reload the page.'],
+    ['API_UNREACHABLE', 0, 'Can’t reach the API. Nothing was decided; your reason is still here.'],
+    ['NOT_FOUND', 404, 'This approval no longer exists. The page has been refreshed.'],
+  ])('words %s and keeps the reason', async (code, status, message) => {
+    failWith(code, status);
+    expect(await approvePlanAction(idleState, gate({ reason: 'Fine.' }))).toMatchObject({ status: 'error', message, values: { reason: 'Fine.' } });
+    expect(await rejectPlanAction(idleState, gate({ reason: 'No.' }))).toMatchObject({ status: 'error', message, values: { reason: 'No.' } });
+  });
+
+  it('shows a 400 for a missing reason as a field error on Reason', async () => {
+    vi.mocked(apiSend).mockResolvedValue({ ok: false, error: { status: 400, code: 'VALIDATION_FAILED', message: 'A reason is required.' } } as never);
+    expect(await approvePlanAction(idleState, gate({ reason: 'ok' }))).toMatchObject({ status: 'error', fieldErrors: { reason: ['Required'] } });
+  });
+});

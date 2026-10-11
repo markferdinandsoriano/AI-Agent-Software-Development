@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { GUARDRAIL_LIMITS, type CheckRun, type CheckSummary } from '@aico/shared';
+import { CHECK_STEPS, GUARDRAIL_LIMITS, type CheckRun, type CheckSummary } from '@aico/shared';
 import {
   checkExplanation,
   checkGroupQualifier,
@@ -66,7 +66,7 @@ describe('vocabulary (ux §1)', () => {
     expect(checkStatusBadge('failed')).toEqual({ label: 'Failed', variant: 'destructive' });
     expect(checkStatusBadge('timed_out')).toEqual({ label: 'Timed out', variant: 'destructive' });
     expect(checkStatusBadge('error')).toEqual({ label: 'Couldn’t run', variant: 'warning' });
-    expect(checkStatusBadge('skipped')).toEqual({ label: 'skipped', variant: 'neutral' });
+    expect(checkStatusBadge('mystery')).toEqual({ label: 'mystery', variant: 'neutral' });
   });
 
   it('explains non-passed steps', () => {
@@ -250,6 +250,55 @@ describe('mergePath (ux §5.3)', () => {
 
   it('marks the step in progress as current', () => {
     expect(mergePath({ ...base, checkRuns: [check()] }).map((s) => s.current)).toEqual([true, false, false, false]);
+  });
+});
+
+describe('Phase 5 vocabulary (ux §1.1, §1.3, §1.9, §3.5)', () => {
+  it('words the new steps, skipped checks and merge states', () => {
+    expect(stepLabel('lint')).toBe('Lint');
+    expect(stepLabel('audit')).toBe('Dependency audit');
+    expect(stepLabel('secrets')).toBe('Secret scan');
+    expect(checkStatusBadge('skipped')).toEqual({ label: 'Skipped', variant: 'neutral' });
+    expect(mergeShort('scanning')).toBe('Scanning');
+    expect(mergeShort('reviewing')).toBe('In review');
+    expect(mergeShort('remediating')).toBe('Fixing review findings');
+    expect(mergeShort('awaiting_decision')).toBe('Waiting for a decision');
+    expect(mergeShort('closed_gate_rejected')).toBe('Closed: quality gate rejected');
+  });
+
+  it('qualifies check groups after a fix round and after an accepted gate', () => {
+    expect(checkGroupQualifier({ trigger: 'remediation', newest: false, prStatus: 'open', round: 2 })).toBe('(after fix round 2)');
+    expect(checkGroupQualifier({ trigger: 'resumed', newest: true, prStatus: 'merged' })).toBe('(current, after the quality gate was accepted)');
+  });
+
+  it('counts a six-step summary and treats skipped as passed', () => {
+    const six = (statuses: (CheckRun['status'] | null)[]): CheckSummary => ({
+      state: 'pending',
+      steps: (['install', 'build', 'lint', 'test', 'audit', 'secrets'] as const).map((step, i) => ({ step, status: statuses[i] ?? null })),
+    });
+    expect(checkSummaryText(six(['passed', 'passed', 'skipped', 'passed', 'passed', 'passed']), false)).toBe('Checks passed');
+    expect(checkSummaryText(six(['passed', 'passed', null, null, null, null]), true)).toBe('Checks running (2 of 6 done)');
+  });
+
+  it('lists the steps after a stopped one over the Phase 5 step list', () => {
+    expect(notRunLine([check({ step: 'install' }), check({ step: 'build', status: 'failed' })], CHECK_STEPS)).toBe(
+      'Lint, test, dependency audit and secret scan didn’t run because build failed.',
+    );
+  });
+
+  it('shows the quality-gate step for Phase 5 pull requests (§1.10)', () => {
+    const base = { status: 'open' as const, checkRuns: [] as CheckRun[], dependencies: [] as { status: string }[], prePhase5: false, mergeReady: false, acceptedGate: null, remediationRounds: 0, maxRounds: 2 };
+    expect(mergePath({ ...base, mergeState: 'reviewing' })[0]).toEqual({ label: 'Quality gate passes', state: 'In progress', current: true });
+    expect(mergePath({ ...base, mergeState: 'remediating', remediationRounds: 1 })[0]?.state).toBe('Fixing (round 1 of 2)');
+    expect(mergePath({ ...base, mergeState: 'awaiting_decision' })[0]?.state).toBe('Waiting for a decision');
+    expect(mergePath({ ...base, status: 'closed', mergeState: 'closed_gate_rejected' })[0]?.state).toBe('Rejected');
+    expect(mergePath({ ...base, mergeState: 'waiting_for_dependencies', mergeReady: true, dependencies: [{ status: 'running' }] }).map((s) => s.state)).toEqual([
+      'Done',
+      'Waiting',
+      'Not started',
+      'Not yet',
+    ]);
+    expect(mergePath({ ...base, status: 'merged', mergeState: 'merged', acceptedGate: { defectCount: 2 } })[0]?.state).toBe('Done — accepted by an owner or admin');
   });
 });
 

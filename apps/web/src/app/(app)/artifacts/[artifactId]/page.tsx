@@ -8,6 +8,8 @@ import { ArtifactDetailView } from '@/components/artifacts/artifact-detail';
 import { ApiErrorState } from '@/components/states/api-error-state';
 import { PageHeader } from '@/components/states/page-header';
 import { RefreshButton } from '@/components/states/refresh-button';
+import { parseAgentOutput } from '@aico/shared';
+import type { PlanTaskRef } from '@/components/artifacts/test-plan-document';
 import { getArtifact } from '@/lib/data/artifacts';
 
 type Props = { params: Promise<{ artifactId: string }> };
@@ -50,7 +52,21 @@ export default async function ArtifactPage({ params }: Props) {
   return (
     <>
       <HashFocus />
-      <ArtifactDetailView artifact={result.data} />
+      <ArtifactDetailView artifact={result.data} planTasks={await planTasksFor(result.data)} />
     </>
   );
+}
+
+/**
+ * A test plan's groups follow the technical plan it was written from (Phase 5 ux §12.2): its newest technical-plan
+ * input, read and verified like any artifact. Without it the groups fall back to the order of first appearance.
+ */
+async function planTasksFor(artifact: { kind: string; inputArtifacts: readonly { id: string; kind: string; version: number }[] }): Promise<PlanTaskRef[]> {
+  if (artifact.kind !== 'test_plan') return [];
+  const plan = artifact.inputArtifacts.filter((input) => input.kind === 'technical_plan').sort((a, b) => b.version - a.version)[0];
+  if (!plan) return [];
+  const result = await getArtifact(plan.id);
+  if (!result.ok) return [];
+  const parsed = parseAgentOutput(result.data.schemaId, result.data.content);
+  return parsed?.schemaId === 'engineering_lead.technical_plan' ? parsed.data.engineeringTasks.map((task) => ({ key: task.key, title: task.title })) : [];
 }

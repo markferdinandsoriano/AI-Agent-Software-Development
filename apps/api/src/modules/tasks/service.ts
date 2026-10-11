@@ -1,6 +1,16 @@
 import type { Prisma, PrismaClient } from '@aico/database';
 import { retryTask } from '@aico/orchestration/control';
-import { type ApprovalKind, AUDIT_ACTIONS, type BoardTask, TASK_STATUSES, type TaskListQuery, type TaskListResponse, type TaskStatusCounts } from '@aico/shared';
+import {
+  type ApprovalKind,
+  AUDIT_ACTIONS,
+  type BoardTask,
+  isCodingRole,
+  type RetryTaskResponse,
+  TASK_STATUSES,
+  type TaskListQuery,
+  type TaskListResponse,
+  type TaskStatusCounts,
+} from '@aico/shared';
 import { recordAudit } from '../../lib/audit.ts';
 import { runControl } from '../../lib/control.ts';
 import { toPage } from '../../lib/pagination.ts';
@@ -31,7 +41,7 @@ type Db = PrismaClient | Prisma.TransactionClient;
 
 /** Board extras (Phase 4): the latest pull request of coding tasks and the approval awaiting tasks wait for. */
 async function boardExtras(db: Db, organizationId: string, rows: BoardRow[]) {
-  const coding = rows.filter((r) => r.assigneeRole === 'FRONTEND' || r.assigneeRole === 'BACKEND').map((r) => r.id);
+  const coding = rows.filter((r) => isCodingRole(r.assigneeRole)).map((r) => r.id);
   const awaiting = [...new Set(rows.filter((r) => r.status === 'awaiting_approval').map((r) => r.projectId))];
   const [pullRequests, approvalKinds] = await readAll(db, [
     () => taskPullRequests(db, organizationId, coding),
@@ -97,7 +107,7 @@ export async function retry(
   ctx: OrgContext,
   taskId: string,
   options: { defaultDailyLimitUsd: string; ip: string | null },
-): Promise<BoardTask> {
+): Promise<RetryTaskResponse> {
   return prisma.$transaction(async (tx) => {
     const result = await runControl(() =>
       retryTask(tx, { organizationId: ctx.organizationId, taskId, defaultDailyLimitUsd: options.defaultDailyLimitUsd }),
@@ -122,6 +132,6 @@ export async function retry(
         ip: options.ip,
       });
     }
-    return toBoardTask(task, await boardExtras(tx, ctx.organizationId, [task]));
+    return { ...toBoardTask(task, await boardExtras(tx, ctx.organizationId, [task])), reopenedTaskIds: result.reopenedTaskIds };
   });
 }

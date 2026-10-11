@@ -114,8 +114,12 @@ describe('output JSON schemas', () => {
       'business_analyst.requirements',
       'ceo.delegation',
       'engineer.code_change',
+      'engineer.remediation',
       'engineering_lead.technical_plan',
       'product_manager.backlog',
+      'qa.review',
+      'qa.test_plan',
+      'security.review',
       'ui_ux.design_spec',
     ]);
     expect(AGENT_OUTPUT_SCHEMAS['ceo.delegation'].version).toBe(1);

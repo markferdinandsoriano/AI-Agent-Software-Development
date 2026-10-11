@@ -18,6 +18,7 @@ import { getUsage } from '@/lib/data/live-pages';
 import { getProject } from '@/lib/data/projects';
 import { formatDateTime } from '@/lib/format';
 import { canManage, getActiveRole } from '@/lib/permissions';
+import { loadDefects } from '@/lib/data/defects';
 import { outcomeNote } from '@/lib/projects/format';
 import { getMe } from '@/lib/session';
 
@@ -51,7 +52,14 @@ export default async function ProjectPage({ params }: Props) {
   const project = result.data;
   const role = getActiveRole(me);
   const manage = role !== undefined && canManage(role);
-  const outcome = outcomeNote(project.status, project.tasks, manage);
+  // A completed project names the defects accepted and still open (Phase 5 ux §9.4): one facet read, no rows needed.
+  const defects = project.status === 'completed' && project.repositoryId ? await loadDefects({ projectId: project.id }, 1) : null;
+  const outcome = outcomeNote(
+    project.status,
+    project.tasks,
+    manage,
+    defects?.ok ? { accepted: defects.data.counts.byStatus.accepted, open: defects.data.counts.byStatus.open } : undefined,
+  );
   const technicalPlan = showsTechnicalPlanCard(project) && project.pendingApproval?.kind === 'technical_plan' ? project.pendingApproval : null;
   // Today's spend for the card's cost note, only when the card shows (2B spend line; never estimated).
   const usage = technicalPlan ? await getUsage('today') : null;
@@ -67,9 +75,11 @@ export default async function ProjectPage({ params }: Props) {
       assigneeRole: task.assigneeRole,
       assigneeName: task.assignee?.name ?? null,
       pullRequest: task.latestPullRequest ? { number: task.latestPullRequest.number, status: task.latestPullRequest.status } : null,
+      approvalKind: task.approvalKind,
     })),
   };
-  const awaiting = project.tasks.some((task) => task.status === 'awaiting_approval');
+  const awaiting = project.tasks.some((task) => task.status === 'awaiting_approval' && task.approvalKind !== 'quality_gate');
+  const qualityGateTask = project.tasks.find((task) => task.status === 'awaiting_approval' && task.approvalKind === 'quality_gate')?.title ?? null;
 
   return (
     <>
@@ -97,6 +107,8 @@ export default async function ProjectPage({ params }: Props) {
               awaiting={awaiting}
               awaitingTechnicalPlan={awaiting && (project.pendingApproval?.kind ?? project.tasks.find((t) => t.status === 'awaiting_approval')?.approvalKind) === 'technical_plan'}
               openPullRequests={project.tasks.some((task) => task.latestPullRequest?.status === 'open')}
+              qualityGateTask={qualityGateTask}
+              github={project.repository?.provider === 'github'}
             />
           ) : null
         }
@@ -127,6 +139,22 @@ export default async function ProjectPage({ params }: Props) {
                 {' '}
                 <Link href={`/repositories/${project.repositoryId}`} className="inline-block py-0.5 underline underline-offset-4">
                   Open the repository
+                </Link>
+              </>
+            ) : null}
+            {outcome.defectLinks?.accepted ? (
+              <>
+                {' '}
+                <Link href={`/defects?projectId=${project.id}&status=accepted`} className="inline-block py-0.5 underline underline-offset-4">
+                  View accepted defects
+                </Link>
+              </>
+            ) : null}
+            {outcome.defectLinks?.open ? (
+              <>
+                {' '}
+                <Link href={`/defects?projectId=${project.id}&status=open`} className="inline-block py-0.5 underline underline-offset-4">
+                  View open defects
                 </Link>
               </>
             ) : null}

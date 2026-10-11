@@ -190,15 +190,10 @@ export async function seedSpend(
 }
 
 /**
- * The fake Eng Lead plan without the Phase 4 engineering roles: only its SECURITY and QA tasks (Phase 5, blocked), so a
- * planning-only project completes. For tests whose subject is planning, not engineering.
+ * The fake Eng Lead plan without engineering tasks, so a planning-only project completes (from Phase 5 every role runs,
+ * and a plan with no engineering task gets no test plan task either). For tests whose subject is planning.
  */
-export const PLANNING_ONLY_TECHNICAL_PLAN = (() => {
-  const plan = FAKE_OUTPUTS['engineering_lead.technical_plan'];
-  const kept = plan.engineeringTasks.filter((t) => t.role === 'SECURITY' || t.role === 'QA');
-  const keys = new Set(kept.map((t) => t.key));
-  return { ...plan, engineeringTasks: kept.map((t) => ({ ...t, dependsOn: t.dependsOn.filter((k) => keys.has(k)) })) };
-})();
+export const PLANNING_ONLY_TECHNICAL_PLAN = { ...FAKE_OUTPUTS['engineering_lead.technical_plan'], engineeringTasks: [] };
 
 /** Wraps a responder: the Eng Lead's fixture reply becomes PLANNING_ONLY_TECHNICAL_PLAN. */
 export function planningOnly(respond: FakeResponder = () => ({ kind: 'fixture' })): FakeResponder {

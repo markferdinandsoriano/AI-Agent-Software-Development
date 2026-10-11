@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { FakeSandboxRunner } from './fake.ts';
 import { limitSandboxConcurrency } from './limit.ts';
 import { CappedLog, logTail } from './log.ts';
-import { buildPodmanArgs, podmanEnvironment } from './podman.ts';
+import { buildAuditPodmanArgs, buildPodmanArgs, podmanEnvironment } from './podman.ts';
+import { AUDIT_COMMAND } from './types.ts';
 import type { SandboxRunRequest } from './types.ts';
 
 const runId = '01920000-0000-7000-8000-000000000001';
@@ -10,7 +11,7 @@ const base = { workspaceDir: '/data/ws/abc', runId, containerName: 'aico-x', ima
 
 describe('buildPodmanArgs (AC-8)', () => {
   it('includes every isolation flag; build and test have no network', () => {
-    for (const step of ['build', 'test'] as const) {
+    for (const step of ['build', 'lint', 'test'] as const) {
       const args = buildPodmanArgs({ ...base, step });
       const joined = args.join(' ');
       for (const flag of [
@@ -40,7 +41,7 @@ describe('buildPodmanArgs (AC-8)', () => {
       ]) {
         expect(joined, `${step}: ${flag}`).toContain(flag);
       }
-      expect(args.at(-1)).toBe(step === 'build' ? 'build' : 'test');
+      expect(args.at(-1)).toBe(step === 'test' ? 'test' : step);
       expect(args).not.toContain('--privileged');
       expect(joined).not.toMatch(/--env-host|--env-file|GITHUB_TOKEN|-e [A-Z_]*TOKEN/);
     }
@@ -216,5 +217,50 @@ describe('limitSandboxConcurrency (P3, CR-2, CR-7)', () => {
     expect(await second).toMatchObject({ aborted: true });
     expect((await first).status).toBe('passed');
     expect(limited.active).toBe(0);
+  });
+});
+
+describe('Phase 5 sandbox steps (REQ-23, REQ-26, AC-18, AC-20)', () => {
+  it('runs lint as npm run lint with no network and every isolation flag', () => {
+    const args = buildPodmanArgs({ ...base, step: 'lint' });
+    expect(args.slice(-3)).toEqual(['npm', 'run', 'lint']);
+    expect(args).toContain('--network=none');
+    for (const flag of ['--read-only', '--cap-drop=all', 'no-new-privileges', '--pids-limit=512', '--user']) expect(args).toContain(flag);
+  });
+
+  it('runs the audit with the default network, a read-only manifest-only mount, no workspace and no extra environment', () => {
+    const args = buildAuditPodmanArgs({ manifestDir: '/data/scratch/manifests', runId, containerName: 'aico-x-audit', image: base.image, timeoutSeconds: 125, instanceId: 'abcdef0123456789' });
+    const joined = args.join(' ');
+    expect(joined).not.toContain('--network');
+    const mounts = args.flatMap((arg, i) => (arg === '-v' ? [args[i + 1]] : []));
+    expect(mounts).toEqual(['/data/scratch/manifests:/audit:ro,nosuid,nodev,noexec']);
+    expect(joined).not.toContain('/workspace');
+    const env = args.flatMap((arg, i) => (arg === '-e' ? [args[i + 1]!.split('=')[0]] : []));
+    expect(env).toEqual(['HOME', 'npm_config_cache', 'npm_config_logs_dir', 'npm_config_update_notifier', 'npm_config_ignore_scripts', 'NO_COLOR']);
+    for (const flag of ['--rm', '--read-only', '--cap-drop=all', '--userns=keep-id:uid=1000,gid=1000', '--memory=1g', '--pids-limit=512', '--pull=never', '--label aico.managed=1', `--label aico.run=${runId}`, '--label aico.instance=abcdef0123456789']) {
+      expect(joined).toContain(flag);
+    }
+    expect(args.slice(-AUDIT_COMMAND.length)).toEqual([...AUDIT_COMMAND]);
+    expect(AUDIT_COMMAND).toEqual(['npm', 'audit', '--json', '--package-lock-only', '--ignore-scripts', '--fetch-retries=1', '--fetch-timeout=10000']);
+    expect(joined).not.toMatch(/TOKEN|--env-host|--privileged/);
+    expect(() => buildAuditPodmanArgs({ manifestDir: '/a:/etc', runId, containerName: 'x', image: base.image, timeoutSeconds: 1 })).toThrow(/absolute path/);
+  });
+
+  it('the fake audit records the mounted files and scripts clean, failing and erroring reports', async () => {
+    const { mkdtempSync, writeFileSync, mkdirSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const path = await import('node:path');
+    const dir = mkdtempSync(path.join(tmpdir(), 'aico-fake-audit-'));
+    writeFileSync(path.join(dir, 'package.json'), '{}');
+    mkdirSync(path.join(dir, 'api'));
+    writeFileSync(path.join(dir, 'api', 'package.json'), '{}');
+    const fake = new FakeSandboxRunner({ audit: (_r, i) => (i === 0 ? { status: 'completed' } : { status: 'error' }) });
+    const ok = await fake.audit({ manifestDir: dir, runId, signal: new AbortController().signal, timeoutMs: 1000 });
+    expect(ok.status).toBe('completed');
+    expect(JSON.parse(ok.report.toString())).toMatchObject({ vulnerabilities: {} });
+    expect(fake.audits[0]!.files).toEqual(['api/package.json', 'package.json']);
+    expect((await fake.audit({ manifestDir: dir, runId, signal: new AbortController().signal, timeoutMs: 1000 })).status).toBe('error');
+    const limited = limitSandboxConcurrency(new FakeSandboxRunner(), 1);
+    expect((await limited.audit({ manifestDir: dir, runId, signal: new AbortController().signal, timeoutMs: 1000 })).status).toBe('completed');
   });
 });

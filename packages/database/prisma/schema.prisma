@@ -82,6 +82,15 @@ enum AgentRunStatus {
   timed_out
   budget_exceeded
   cancelled
+  /// Phase 5: the run ended waiting for an owner decision on its quality gate (terminal for this run).
+  needs_input
+}
+
+/// Phase 5 (ADR 0013): a top-level run, or a nested review run of a coding run.
+enum AgentRunPurpose {
+  task
+  security_review
+  qa_review
 }
 
 enum RunFailureCategory {
@@ -99,6 +108,7 @@ enum ArtifactKind {
   requirements
   backlog
   technical_plan
+  test_plan
   design_spec
   code_change
 }
@@ -111,6 +121,7 @@ enum CostSource {
 enum ApprovalKind {
   project_plan
   technical_plan
+  quality_gate
 }
 
 /// Phase 4 (ADR 0011).
@@ -134,7 +145,10 @@ enum PullRequestStatus {
 enum CheckStep {
   install
   build
+  lint
   test
+  audit
+  secrets
 }
 
 enum CheckRunStatus {
@@ -142,10 +156,58 @@ enum CheckRunStatus {
   failed
   timed_out
   error
+  skipped
 }
 
 enum ApprovalSubjectType {
   project
+  task
+}
+
+/// Phase 5 reviews and defects (ADRs 0012, 0013).
+enum ReviewKind {
+  security
+  qa
+}
+
+enum ReviewVerdict {
+  passed
+  changes_requested
+  skipped
+  error
+}
+
+enum ReviewSkipReason {
+  docs_only
+  policy_off
+}
+
+enum DefectSource {
+  security_review
+  qa_review
+  secrets
+  audit
+}
+
+enum DefectSeverity {
+  critical
+  high
+  medium
+  low
+}
+
+enum DefectStatus {
+  open
+  fixed
+  accepted
+  wont_fix
+  obsolete
+}
+
+enum DependencyAuditStatus {
+  passed
+  failed
+  error
 }
 
 enum ApprovalStatus {
@@ -176,6 +238,8 @@ model Organization {
   dailyCostLimitUsd   Decimal?        @db.Decimal(10, 2)
   /// When true, a CEO plan's delegated tasks wait for an owner/admin approval before running (Phase 2B).
   requirePlanApproval Boolean         @default(true)
+  /// Phase 5 quality policy (REQ-8, Zod-validated by qualityPolicySchema); snapshotted per pull request.
+  qualityPolicy  Json                 @default("{\"v\": 1, \"lint\": true, \"audit\": true, \"qaReview\": true, \"blockSeverity\": \"high\", \"securityReview\": true, \"maxRemediationRounds\": 2}")
   memberships    Membership[]
   sessions       Session[]
   invitations    Invitation[]
@@ -195,6 +259,9 @@ model Organization {
   repositories   Repository[]
   pullRequests   PullRequest[]
   checkRuns      CheckRun[]
+  reviews        PullRequestReview[]
+  defects        Defect[]
+  dependencyAudits DependencyAudit[]
 }
 
 model User {
@@ -214,6 +281,7 @@ model User {
   projectsCancelled     Project[]            @relation("ProjectCancelledBy")
   projectsPaused        Project[]            @relation("ProjectPausedBy")
   approvalsDecided      Approval[]
+  defectsResolved       Defect[]
 }
 
 model Membership {
@@ -378,6 +446,9 @@ model Project {
   artifacts      Artifact[]
   repository     Repository?
   pullRequests   PullRequest[]
+  approvals      Approval[]
+  reviews        PullRequestReview[]
+  defects        Defect[]
 
   @@index([organizationId, id])
   @@index([organizationId, status])
@@ -425,6 +496,7 @@ model Task {
   costRecords        CostRecord[]
   artifacts          Artifact[]
   pullRequests       PullRequest[]
+  defects            Defect[]
 
   @@index([projectId])
   @@index([organizationId])
@@ -476,6 +548,11 @@ model AgentRun {
   runTimeoutSeconds    Int?
   /// The check step whose failure ended an engineering run (Phase 4).
   failedStep           CheckStep?
+  /// Phase 5 (ADR 0013): the coding run a review run belongs to; null for top-level runs.
+  parentRunId          String?             @db.Uuid
+  purpose              AgentRunPurpose     @default(task)
+  /// Review runs: 0 for the first review, n after remediation round n.
+  round                Int                 @default(0)
   createdAt            DateTime            @default(now()) @db.Timestamptz(3)
   updatedAt            DateTime            @updatedAt @db.Timestamptz(3)
   organization         Organization        @relation(fields: [organizationId], references: [id], onDelete: Restrict)
@@ -488,8 +565,16 @@ model AgentRun {
   artifacts            Artifact[]
   pullRequests         PullRequest[]
   checkRuns            CheckRun[]
+  parentRun            AgentRun?           @relation("AgentRunNested", fields: [parentRunId], references: [id], onDelete: Restrict)
+  reviewRuns           AgentRun[]          @relation("AgentRunNested")
+  reviews              PullRequestReview[] @relation("ReviewRun")
+  reviewsAsParent      PullRequestReview[] @relation("ReviewParentRun")
+  defectsFound         Defect[]            @relation("DefectRun")
+  defectsResolved      Defect[]            @relation("DefectResolvedByRun")
 
-  @@unique([taskId, attempt])
+  /// One top-level run per attempt; review runs share their coding run's (taskId, attempt) (ADR 0013).
+  @@unique([taskId, attempt], where: raw("(\"parentRunId\" IS NULL)"), map: "AgentRun_taskId_attempt_key")
+  @@unique([parentRunId, purpose, round])
   @@index([projectId])
   @@index([organizationId, id])
   @@index([organizationId, status])
@@ -554,6 +639,8 @@ model Approval {
   subjectType    ApprovalSubjectType
   subjectId      String              @db.Uuid
   status         ApprovalStatus      @default(pending)
+  /// Phase 5: the approval's project (backfilled from subjectId for project subjects; task subjects need it).
+  projectId      String              @db.Uuid
   /// Snapshot taken at creation (A-24): `{ summary, tasks: [...] }` for project_plan.
   payload        Json
   decidedById    String?             @db.Uuid
@@ -563,10 +650,12 @@ model Approval {
   updatedAt      DateTime            @updatedAt @db.Timestamptz(3)
   organization   Organization        @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   decidedBy      User?               @relation(fields: [decidedById], references: [id], onDelete: Restrict)
+  project        Project             @relation(fields: [projectId], references: [id], onDelete: Restrict)
 
   @@unique([subjectType, subjectId, kind], where: raw("status = 'pending'::\"ApprovalStatus\""), map: "Approval_pending_subject_key")
   @@index([organizationId, status, id])
   @@index([subjectType, subjectId])
+  @@index([projectId, status])
 }
 
 /// Durable work queue (ADR 0005). Claimed with FOR UPDATE SKIP LOCKED under a renewable lease.
@@ -651,11 +740,15 @@ model Repository {
   mainSha             String?
   mergeLeaseToken     String?            @db.Uuid
   mergeLeaseExpiresAt DateTime?          @db.Timestamptz(3)
+  /// S5-6: the HMAC key of this repository's secret fingerprints (64 hex, random). Worker-only: never in an API response.
+  secretSalt          String             @default(dbgenerated("encode(sha256((((gen_random_uuid())::text || (gen_random_uuid())::text))::bytea), 'hex'::text)"))
   createdAt           DateTime           @default(now()) @db.Timestamptz(3)
   updatedAt           DateTime           @updatedAt @db.Timestamptz(3)
   organization        Organization       @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   project             Project            @relation(fields: [projectId], references: [id], onDelete: Restrict)
   pullRequests        PullRequest[]
+  defects             Defect[]
+  dependencyAudits    DependencyAudit[]
 
   @@index([organizationId, id])
 }
@@ -694,12 +787,19 @@ model PullRequest {
   closedAt       DateTime?         @db.Timestamptz(3)
   /// When its run started waiting for the repository's merge lease: the oldest waiter wins (FIFO, P2).
   mergeQueuedAt  DateTime?         @db.Timestamptz(3)
+  /// Phase 5: the quality policy snapshot of its run (null for pull requests opened before Phase 5, A-14).
+  gatePolicy     Json?
+  remediationRounds Int            @default(0)
+  /// Phase 5: the agent-authored head the audit, the secret scan and the reviews ran on (a rebase keeps it).
+  reviewedHeadSha String?
   organization   Organization      @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   project        Project           @relation(fields: [projectId], references: [id], onDelete: Restrict)
   repository     Repository        @relation(fields: [repositoryId], references: [id], onDelete: Restrict)
   task           Task              @relation(fields: [taskId], references: [id], onDelete: Restrict)
   run            AgentRun          @relation(fields: [runId], references: [id], onDelete: Restrict)
   checkRuns      CheckRun[]
+  reviews        PullRequestReview[]
+  defects        Defect[]
 
   @@unique([repositoryId, number])
   @@index([organizationId, id])
@@ -721,10 +821,11 @@ model CheckRun {
   trigger        String
   durationMs     Int
   exitCode       Int?
-  /// The time the step was actually given (the configured limit, or less near the run deadline).
-  timeoutSeconds Int
+  /// The time the step was actually given (the configured limit, or less near the run deadline). Null for the
+  /// orchestrator-run secrets step and skipped steps (Phase 5).
+  timeoutSeconds Int?
   /// The configured step limit (WORKER_SANDBOX_STEP_TIMEOUT_SECONDS) when the step ran.
-  stepLimitSeconds Int
+  stepLimitSeconds Int?
   logKey         String         @unique
   logSha256      String
   logSizeBytes   Int
@@ -737,5 +838,118 @@ model CheckRun {
   run            AgentRun       @relation(fields: [runId], references: [id], onDelete: Restrict)
 
   @@index([pullRequestId, id])
+  @@index([organizationId, id])
+}
+
+/// One review of a pull request head (Phase 5, ADR 0013). Append-only. The validated document lives in the store under
+/// `org/<o>/project/<p>/review/<id>.json`, verified by `documentSha256` on read. `runId` and the document are null
+/// exactly when skipped; the document is null when the review errored (A-15).
+model PullRequestReview {
+  id                String            @id @db.Uuid
+  organizationId    String            @db.Uuid
+  projectId         String            @db.Uuid
+  pullRequestId     String            @db.Uuid
+  runId             String?           @db.Uuid
+  parentRunId       String            @db.Uuid
+  kind              ReviewKind
+  round             Int
+  headSha           String
+  verdict           ReviewVerdict
+  /// `{ critical, high, medium, low }` of the new findings.
+  counts            Json
+  documentKey       String?           @unique
+  documentSha256    String?
+  documentSizeBytes Int?
+  summary           String
+  skipReason        ReviewSkipReason?
+  createdAt         DateTime          @default(now()) @db.Timestamptz(3)
+  organization      Organization      @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  project           Project           @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  pullRequest       PullRequest       @relation(fields: [pullRequestId], references: [id], onDelete: Restrict)
+  run               AgentRun?         @relation("ReviewRun", fields: [runId], references: [id], onDelete: Restrict)
+  parentRun         AgentRun          @relation("ReviewParentRun", fields: [parentRunId], references: [id], onDelete: Restrict)
+  defects           Defect[]
+
+  @@index([organizationId, id])
+  @@index([pullRequestId, id])
+}
+
+/// A tracked finding, advisory or secret hit (Phase 5, REQ-42). `open -> fixed | accepted | wont_fix | obsolete`
+/// (terminal; a trigger refuses any other change). Audit defects are repository-scoped and unique per fingerprint.
+model Defect {
+  id               String         @id @default(uuid(7)) @db.Uuid
+  organizationId   String         @db.Uuid
+  projectId        String         @db.Uuid
+  repositoryId     String         @db.Uuid
+  taskId           String         @db.Uuid
+  pullRequestId    String?        @db.Uuid
+  runId            String         @db.Uuid
+  reviewId         String?        @db.Uuid
+  source           DefectSource
+  severity         DefectSeverity
+  category         String
+  cwe              String?
+  title            String
+  description      String
+  recommendation   String
+  path             String?
+  line             Int?
+  /// sha256 hex (A-16): never contains a secret value.
+  fingerprint      String
+  /// Severity at or above the policy snapshot's blockSeverity when created; never recomputed.
+  blocking         Boolean
+  remediable       Boolean
+  status           DefectStatus   @default(open)
+  round            Int            @default(0)
+  /// The review finding id (`SF-n`, `QF-n`, `AC-n` for a synthesized missing test), the advisory id, or null.
+  findingId        String?
+  /// Secrets: the scanner rule and the masked preview (never the value, A-19).
+  ruleId           String?
+  preview          String?
+  /// Audit: the advisory link (https).
+  advisoryUrl      String?
+  resolvedAt       DateTime?      @db.Timestamptz(3)
+  resolvedById     String?        @db.Uuid
+  resolvedByRunId  String?        @db.Uuid
+  resolutionReason String?
+  createdAt        DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime       @updatedAt @db.Timestamptz(3)
+  organization     Organization   @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  project          Project        @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  repository       Repository     @relation(fields: [repositoryId], references: [id], onDelete: Restrict)
+  task             Task           @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  pullRequest      PullRequest?   @relation(fields: [pullRequestId], references: [id], onDelete: Restrict)
+  run              AgentRun       @relation("DefectRun", fields: [runId], references: [id], onDelete: Restrict)
+  review           PullRequestReview? @relation(fields: [reviewId], references: [id], onDelete: Restrict)
+  resolvedBy       User?          @relation(fields: [resolvedById], references: [id], onDelete: Restrict)
+  resolvedByRun    AgentRun?      @relation("DefectResolvedByRun", fields: [resolvedByRunId], references: [id], onDelete: Restrict)
+
+  /// S5-3: one live (open, accepted or won't-fix) audit defect per advisory; a fixed or obsolete one may reappear.
+  @@unique([repositoryId, fingerprint], where: raw("((source = 'audit'::\"DefectSource\") AND (status = ANY (ARRAY['open'::\"DefectStatus\", 'accepted'::\"DefectStatus\", 'wont_fix'::\"DefectStatus\"])))"), map: "Defect_audit_fingerprint_key")
+  @@index([organizationId, projectId, status, id])
+  @@index([organizationId, id])
+  @@index([pullRequestId, status])
+  @@index([taskId])
+}
+
+/// A dependency audit result (Phase 5, ADR 0012): cached per repository and lockfile sha256 for 24 h. Append-only;
+/// readers take the newest. The capped `npm audit` JSON lives in the store (`org/<o>/project/<p>/audit/<id>.json`).
+model DependencyAudit {
+  id             String                @id @db.Uuid
+  organizationId String                @db.Uuid
+  repositoryId   String                @db.Uuid
+  lockfileSha256 String
+  status         DependencyAuditStatus
+  /// `[{ id, package, severity, title, url, range, fixAvailable }]`, at most 200.
+  advisories     Json
+  counts         Json
+  logKey         String                @unique
+  logSha256      String
+  logSizeBytes   Int
+  ranAt          DateTime              @default(now()) @db.Timestamptz(3)
+  organization   Organization          @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  repository     Repository            @relation(fields: [repositoryId], references: [id], onDelete: Restrict)
+
+  @@index([repositoryId, lockfileSha256, ranAt(sort: Desc)])
   @@index([organizationId, id])
 }

@@ -61,6 +61,12 @@ export default defineConfig({
         WORKER_GIT_PROVIDER: 'local',
         WORKER_GIT_REPOS_DIR: E2E_GIT_REPOS_DIR,
         WORKER_WORKSPACE_DIR: E2E_WORKSPACE_DIR,
+        // Phase 5 test knobs of the fake transport and sandbox (refused outside tests). Scenarios are keyed by the fake
+        // Eng Lead plan's task keys: the API's security finding is fixed after one round, the web task's finding never
+        // is (the gate goes to the owner), and the security task needs no change. They act through the security review
+        // only, so flows that aren't about the quality gate turn reviews off (helpers.ts REVIEWS_OFF).
+        WORKER_FAKE_SCENARIOS: 'api:security_fixed_round1,web:exhaust,security-review:no_change',
+        WORKER_FAKE_AUDIT: 'clean',
         LOG_LEVEL: 'warn',
       },
     },

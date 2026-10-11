@@ -126,7 +126,7 @@ describe('database integrity', () => {
 
   it('allows at most one pending approval per subject and kind', async () => {
     const { organization, project } = await createRunGraph();
-    const approval = { organizationId: organization.id, kind: 'project_plan' as const, subjectType: 'project' as const, subjectId: project.id, payload: {} };
+    const approval = { organizationId: organization.id, kind: 'project_plan' as const, subjectType: 'project' as const, subjectId: project.id, projectId: project.id, payload: {} };
     const first = await prisma.approval.create({ data: approval });
     await expect(prisma.approval.create({ data: approval })).rejects.toMatchObject({ code: 'P2002' });
     await prisma.approval.update({ where: { id: first.id }, data: { status: 'rejected' } });

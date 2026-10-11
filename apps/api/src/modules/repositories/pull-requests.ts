@@ -1,8 +1,11 @@
 import type { Prisma, PrismaClient } from '@aico/database';
+import { pullRequestGates } from './gates.ts';
 import {
   type ApprovalKind,
   type CheckSummary,
+  CHECK_STEPS,
   mergeStateFor,
+  PHASE4_CHECK_STEPS,
   type PullRequestClosedReason,
   type PullRequestPhase,
   summarizeChecks,
@@ -25,6 +28,9 @@ export const pullRequestSelect = {
   externalUrl: true,
   mergedAt: true,
   createdAt: true,
+  reviewedHeadSha: true,
+  gatePolicy: true,
+  diffStats: true,
 } as const;
 export type PullRequestRow = Prisma.PullRequestGetPayload<{ select: typeof pullRequestSelect }>;
 
@@ -36,15 +42,31 @@ export function mergeStateOf(row: { status: PullRequestRow['status']; closedReas
   });
 }
 
-/** Check summaries of pull requests' current heads (one query for all of them). */
-export async function checkSummaries(db: Db, organizationId: string, prs: readonly { id: string; headSha: string; status: PullRequestRow['status'] }[]): Promise<Map<string, CheckSummary>> {
+/** The steps a pull request's summary covers: the six Phase 5 steps, or install, build and test before Phase 5. */
+export function summaryStepsFor(gatePolicy: unknown) {
+  return gatePolicy === null || gatePolicy === undefined ? PHASE4_CHECK_STEPS : CHECK_STEPS;
+}
+
+/**
+ * Check summaries of pull requests' current heads (one query for all of them). Phase 5: the audit and secrets results
+ * count on the reviewed head (a rebase reruns only the sandbox steps).
+ */
+export async function checkSummaries(
+  db: Db,
+  organizationId: string,
+  prs: readonly { id: string; headSha: string; status: PullRequestRow['status']; gatePolicy?: unknown; reviewedHeadSha?: string | null }[],
+): Promise<Map<string, CheckSummary>> {
   const result = new Map<string, CheckSummary>();
   if (prs.length === 0) return result;
   const runs = await db.checkRun.findMany({
     where: { organizationId, pullRequestId: { in: prs.map((pr) => pr.id) } },
     select: { id: true, pullRequestId: true, headSha: true, step: true, status: true, createdAt: true },
   });
-  for (const pr of prs) result.set(pr.id, summarizeChecks(runs.filter((r) => r.pullRequestId === pr.id && r.headSha === pr.headSha), pr.status));
+  for (const pr of prs) {
+    const reviewed = pr.reviewedHeadSha ?? pr.headSha;
+    const mine = runs.filter((r) => r.pullRequestId === pr.id && (r.headSha === pr.headSha || ((r.step === 'audit' || r.step === 'secrets') && r.headSha === reviewed)));
+    result.set(pr.id, summarizeChecks(mine, pr.status, summaryStepsFor(pr.gatePolicy)));
+  }
   return result;
 }
 
@@ -67,6 +89,11 @@ export async function taskPullRequests(
   const latestRows = new Map<string, PullRequestRow>();
   for (const row of rows) if (!latestRows.has(row.taskId)) latestRows.set(row.taskId, row);
   const summaries = await checkSummaries(db, organizationId, [...latestRows.values()]);
+  const gates = await pullRequestGates(
+    db,
+    organizationId,
+    [...latestRows.values()].map((row) => ({ ...row, phase: row.phase })),
+  );
   for (const [taskId, latest] of latestRows) {
     map.set(taskId, {
       latest: {
@@ -77,9 +104,11 @@ export async function taskPullRequests(
         status: latest.status,
         closedReason: latest.closedReason as PullRequestClosedReason | null,
         mergeState: mergeStateOf(latest),
-        checkSummary: summaries.get(latest.id) ?? summarizeChecks([], latest.status),
+        checkSummary: summaries.get(latest.id) ?? summarizeChecks([], latest.status, summaryStepsFor(latest.gatePolicy)),
         externalUrl: latest.externalUrl,
         mergedAt: latest.mergedAt?.toISOString() ?? null,
+        gateState: gates.get(latest.id)?.gateState ?? 'not_applicable',
+        openDefectCount: gates.get(latest.id)?.openDefectCount ?? 0,
       },
       earlier: rows
         .filter((row) => row.taskId === taskId && row.id !== latest.id)
@@ -89,15 +118,19 @@ export async function taskPullRequests(
   return map;
 }
 
-/** Which pending approval each listed task waits for (from the approvals' payload task ids). */
+/** Which pending approval each listed task waits for (a plan's payload task ids, or a quality gate's task subject). */
 export async function pendingApprovalKinds(db: Db, organizationId: string, projectIds: readonly string[]): Promise<Map<string, ApprovalKind>> {
   const map = new Map<string, ApprovalKind>();
   if (projectIds.length === 0) return map;
   const approvals = await db.approval.findMany({
-    where: { organizationId, subjectType: 'project', subjectId: { in: [...projectIds] }, status: 'pending' },
-    select: { kind: true, payload: true },
+    where: { organizationId, projectId: { in: [...projectIds] }, status: 'pending' },
+    select: { kind: true, payload: true, subjectType: true, subjectId: true },
   });
   for (const approval of approvals) {
+    if (approval.subjectType === 'task') {
+      map.set(approval.subjectId, approval.kind);
+      continue;
+    }
     const tasks = (approval.payload as { tasks?: { taskId?: unknown }[] } | null)?.tasks ?? [];
     for (const task of tasks) if (typeof task.taskId === 'string') map.set(task.taskId, approval.kind);
   }

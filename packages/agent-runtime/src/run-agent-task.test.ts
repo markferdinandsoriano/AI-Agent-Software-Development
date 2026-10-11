@@ -112,9 +112,9 @@ describe('Phase 3 prompts and fixtures', () => {
     }
   });
 
-  it('delegates EL, PM and BA out of order plus one SECURITY task, with mutually consistent references (REQ-33)', () => {
+  it('delegates EL, PM and BA out of order (no SECURITY task from Phase 5, REQ-13), with mutually consistent references (REQ-33)', () => {
     const ceo = FAKE_OUTPUTS['ceo.delegation'];
-    expect(ceo.delegations.map((d) => d.role)).toEqual(['ENGINEERING_LEAD', 'PRODUCT_MANAGER', 'BUSINESS_ANALYST', 'SECURITY']);
+    expect(ceo.delegations.map((d) => d.role)).toEqual(['ENGINEERING_LEAD', 'PRODUCT_MANAGER', 'BUSINESS_ANALYST']);
     expect(findOutputAcceptanceIssues('ceo.delegation', ceo, {})).toEqual([]);
     const requirementIds = artifactStableIds('business_analyst.requirements', FAKE_OUTPUTS['business_analyst.requirements']);
     const backlogIds = artifactStableIds('product_manager.backlog', FAKE_OUTPUTS['product_manager.backlog']);

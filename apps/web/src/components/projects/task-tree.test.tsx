@@ -308,7 +308,7 @@ describe('TaskTree', () => {
     expect(within(screen.getByRole('article', { name: 'FE' })).getByRole('note')).toHaveTextContent(
       'This task was recorded when Frontend Developer agents couldn’t run yet. It won’t start on its own. Frontend Developer agents run now, so a new project can include this work.',
     );
-    expect(within(screen.getByRole('article', { name: 'QA' })).getByRole('note')).toHaveTextContent('QA Engineer tasks start in Phase 5.');
+    expect(within(screen.getByRole('article', { name: 'QA' })).getByRole('note')).toHaveTextContent('QA Engineer agents run now, so a new project can include this work.');
   });
 
   it('names the task’s role when no agent was available', () => {
@@ -354,14 +354,13 @@ describe('TaskTree: Phase 3 planning', () => {
     const list = screen.getByRole('list', { name: 'Engineering tasks from Eli Lead' });
     expect(within(list).getAllByRole('article')).toHaveLength(2);
     const leadItem = list.closest('li')!;
-    expect(within(leadItem).getByText(/^2 engineering tasks proposed in the technical plan: 1 recorded before their roles could run and 1 in Phase 5\./)).toBeInTheDocument();
+    expect(within(leadItem).getByText(/^2 engineering tasks proposed in the technical plan: 2 recorded before their roles could run\./)).toBeInTheDocument();
     expect(within(list).getByRole('article', { name: 'Build the API' })).toHaveTextContent('Recorded before Backend Developer agents could run.');
     expect(within(leadItem).getByRole('link', { name: 'Read the technical plan' })).toHaveAttribute('href', `/artifacts/${plan!.artifacts[0]!.id}`);
 
     const qa = within(list).getByRole('article', { name: 'Test the release' });
     expect(qa).toHaveAttribute('id', `task-${detail.tasks[6]!.id}`);
-    expect(within(qa).queryByRole('note')).not.toBeInTheDocument();
-    expect(qa).toHaveTextContent('Runs in Phase 5. QA Engineer agents don’t run yet.');
+    expect(within(qa).getByRole('note')).toHaveTextContent('This task was recorded before QA Engineer agents could run. They run now: retry it');
     expect(within(qa).getByText('No agent yet')).toBeInTheDocument();
     expect(within(qa).getByText('Estimate: S')).toBeInTheDocument();
     expect(within(qa).getByText('Blocked')).toBeInTheDocument();
@@ -373,7 +372,7 @@ describe('TaskTree: Phase 3 planning', () => {
     const details = within(qa).getByText('Objective and acceptance criteria').closest('details');
     expect(details).not.toHaveAttribute('open');
     expect(within(details!).getByText('Cover it.')).toBeInTheDocument();
-    expect(within(qa).queryByRole('button')).not.toBeInTheDocument();
+    expect(within(qa).getByRole('button', { name: 'Retry “Test the release”' })).toBeInTheDocument();
   });
 
   it('renders BA v2 ids, and the PM and Eng Lead summaries with links to their documents', async () => {

@@ -6,6 +6,7 @@ import type { ActivityRun } from '@aico/shared';
 import { Badge, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableRowHeader } from '@aico/ui';
 import { formatDateTime } from '@/lib/format';
 import { taskAnchorId } from '@/lib/projects/format';
+import { roundWord } from '@/lib/quality/format';
 import { formatElapsed } from '@/lib/runs/format';
 
 export const ELAPSED_TICK_MS = 30_000;
@@ -50,6 +51,11 @@ export function RunningNow({ runs, renderedAt }: { runs: ActivityRun[]; rendered
                 {run.taskTitle}
               </Link>
               <span className="block text-xs text-muted-foreground [overflow-wrap:anywhere]">{run.projectName}</span>
+              {run.purpose === 'security_review' || run.purpose === 'qa_review' ? (
+                <span className="block text-xs text-muted-foreground">
+                  {run.agent.name} is reviewing “{run.taskTitle}” ({run.purpose === 'security_review' ? 'Security' : 'QA'}, {roundWord(run.round)}).
+                </span>
+              ) : null}
             </TableCell>
             <TableCell className="hidden tabular-nums sm:table-cell">Attempt {run.attempt}</TableCell>
             <TableCell className="whitespace-nowrap tabular-nums">

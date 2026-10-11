@@ -1,7 +1,8 @@
 import type { ProjectRun, ProjectTask } from '@aico/shared';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableRowHeader } from '@aico/ui';
 import { formatDateTime } from '@/lib/format';
-import { failureExplanation, formatDuration, formatTokens, formatUsd } from '@/lib/projects/format';
+import Link from 'next/link';
+import { failureExplanation, formatDuration, formatTokens, formatUsd, needsInputExplanation } from '@/lib/projects/format';
 import { RunStatusBadge, TestTransportBadge } from './status-badges';
 
 const NARROW_HIDDEN = 'hidden sm:table-cell';
@@ -39,14 +40,16 @@ export function RunHistory({ task, runs, manage = false }: { task: ProjectTask; 
           <TableBody>
             {ordered.map((run) => {
               const duration = formatDuration(run);
-              const explanation = failureExplanation(run, {
-                role: task.assigneeRole,
-                latest: run.id === latestId,
-                taskStatus: task.status,
-                attempts: task.attempts,
-                maxAttempts: task.maxAttempts,
-                manage,
-              });
+              const explanation =
+                failureExplanation(run, {
+                  role: task.assigneeRole,
+                  latest: run.id === latestId,
+                  taskStatus: task.status,
+                  blockedReason: task.blockedReason,
+                  attempts: task.attempts,
+                  maxAttempts: task.maxAttempts,
+                  manage,
+                }) ?? (run.status === 'needs_input' ? needsInputExplanation() : null);
               const otherAgent = task.assignee !== null && run.agent.id !== task.assignee.id;
               const explanationId = `run-${run.id}-why`;
               return [
@@ -59,6 +62,11 @@ export function RunHistory({ task, runs, manage = false }: { task: ProjectTask; 
                       <time dateTime={run.startedAt} className="block text-xs text-muted-foreground sm:hidden">
                         {formatDateTime(run.startedAt)}
                       </time>
+                    ) : null}
+                    {run.reviewRunCount > 0 ? (
+                      <span className="block text-xs text-muted-foreground tabular-nums">
+                        Includes {run.reviewRunCount} review {run.reviewRunCount === 1 ? 'run' : 'runs'} ({formatUsd(run.reviewCostUsd)})
+                      </span>
                     ) : null}
                   </TableRowHeader>
                   <TableCell>
@@ -89,6 +97,17 @@ export function RunHistory({ task, runs, manage = false }: { task: ProjectTask; 
                   <TableRow key={`${run.id}-why`}>
                     <TableCell id={explanationId} colSpan={6} className="pt-0 text-xs whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">
                       {explanation}
+                      {run.status === 'needs_input' ? (
+                        <>
+                          {' '}
+                          <Link
+                            href={run.qualityGateApprovalId ? `/approvals#approval-${run.qualityGateApprovalId}` : '/approvals'}
+                            className="inline-block py-0.5 underline underline-offset-4"
+                          >
+                            {manage ? 'Review the decision' : 'View the decision'}
+                          </Link>
+                        </>
+                      ) : null}
                     </TableCell>
                   </TableRow>
                 ) : null,

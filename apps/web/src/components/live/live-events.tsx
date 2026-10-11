@@ -58,7 +58,7 @@ export function useLiveConnection(): LiveSnapshot {
  */
 export function useLiveEvents(scope: LiveScope, options: LiveTarget & { poll?: boolean } = {}): void {
   const controller = useContext(LiveContext);
-  const { projectId, repositoryId, pullRequestId, taskIds, poll = true } = options;
+  const { projectId, repositoryId, pullRequestId, taskIds, defectId, poll = true } = options;
   // The task ids arrive as a new array on each render; subscribe again only when their values change.
   const taskKey = taskIds?.join(',') ?? '';
   useEffect(() => {
@@ -68,9 +68,10 @@ export function useLiveEvents(scope: LiveScope, options: LiveTarget & { poll?: b
       ...(repositoryId ? { repositoryId } : {}),
       ...(pullRequestId ? { pullRequestId } : {}),
       ...(taskKey ? { taskIds: taskKey.split(',') } : {}),
+      ...(defectId ? { defectId } : {}),
     };
     return controller.subscribe({ matches: liveFilter(scope, target), poll });
-  }, [controller, scope, projectId, repositoryId, pullRequestId, taskKey, poll]);
+  }, [controller, scope, projectId, repositoryId, pullRequestId, taskKey, defectId, poll]);
 }
 
 /** Renders nothing; keeps the layout (the Approvals nav badge) current on `approval.status`. */

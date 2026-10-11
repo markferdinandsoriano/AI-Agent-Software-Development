@@ -34,3 +34,50 @@ export async function updateLimitsAction(_previous: ActionState, formData: FormD
   revalidatePath('/');
   return { status: 'success', message: 'Limits saved.' };
 }
+
+const CHOOSE = 'Choose one of the listed options.';
+
+/**
+ * PATCH /organization/settings with the whole `qualityPolicy` (OWNER, A-23): the four switches, the block severity and
+ * the fix rounds. Native selects make wrong values impossible except by tampering, which gets one plain message.
+ */
+export async function updateQualityPolicyAction(_previous: ActionState, formData: FormData): Promise<ActionState> {
+  if (!(formData instanceof FormData)) return formErrorState(BAD_SUBMISSION, {});
+  const values = formValues(formData);
+  const rounds = formText(formData, 'maxRemediationRounds');
+  const parsed = updateOrganizationSettingsBodySchema.safeParse({
+    qualityPolicy: {
+      v: 1,
+      lint: formText(formData, 'lint') === 'on',
+      audit: formText(formData, 'audit') === 'on',
+      securityReview: formText(formData, 'securityReview') === 'on',
+      qaReview: formText(formData, 'qaReview') === 'on',
+      blockSeverity: formText(formData, 'blockSeverity'),
+      maxRemediationRounds: /^\d$/.test(rounds) ? Number(rounds) : rounds,
+    },
+  });
+  if (!parsed.success) {
+    const state = zodErrorState(parsed.error, values);
+    if (state.status === 'error') {
+      const fields: Record<string, string[]> = {};
+      for (const key of Object.keys(state.fieldErrors)) fields[key.replace(/^qualityPolicy\./, '')] = [CHOOSE];
+      state.fieldErrors = fields;
+    }
+    return state;
+  }
+  const result = await apiSend('PATCH', '/api/v1/organization/settings', parsed.data, organizationSettingsSchema);
+  if (!result.ok) {
+    if (result.error.code === 'FORBIDDEN') return formErrorState('Only the owner can change the quality policy. Your role may have changed; reload the page.', values);
+    if (result.error.code === 'API_UNREACHABLE') return formErrorState('Can’t reach the API. Your changes are still here; try again.', values);
+    const state = apiErrorState(result.error, values);
+    if (state.status === 'error') {
+      const fields: Record<string, string[]> = {};
+      for (const [key, messages] of Object.entries(state.fieldErrors)) fields[key.replace(/^qualityPolicy\./, '')] = messages;
+      state.fieldErrors = fields;
+    }
+    return state;
+  }
+  revalidatePath('/settings/quality');
+  revalidatePath('/approvals');
+  return { status: 'success', message: 'Quality policy saved.' };
+}

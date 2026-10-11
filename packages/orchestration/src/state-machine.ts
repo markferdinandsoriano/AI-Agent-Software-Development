@@ -6,11 +6,13 @@ import type { TaskStatus } from '@aico/shared';
  */
 const TASK_TRANSITIONS: Record<TaskStatus, readonly TaskStatus[]> = {
   pending: ['queued', 'blocked', 'cancelled'],
-  // A delegated task waiting for its plan's approval: approve → pending, reject or cancel → cancelled.
-  awaiting_approval: ['pending', 'cancelled'],
+  // A delegated task waiting for its plan's approval: approve → pending, reject or cancel → cancelled. Phase 5: a task
+  // waiting for its quality-gate decision: accept → pending, reject → failed (REQ-47).
+  awaiting_approval: ['pending', 'cancelled', 'failed'],
   queued: ['running', 'blocked', 'failed', 'cancelled'],
-  // running → queued: a retryable failure, or a worker shutdown, puts the task back in line.
-  running: ['succeeded', 'failed', 'blocked', 'queued', 'cancelled'],
+  // running → queued: a retryable failure, or a worker shutdown, puts the task back in line. running →
+  // awaiting_approval: the quality gate stopped for an owner decision (Phase 5, A-3).
+  running: ['succeeded', 'failed', 'blocked', 'queued', 'cancelled', 'awaiting_approval'],
   succeeded: [],
   // Retry.
   failed: ['queued'],

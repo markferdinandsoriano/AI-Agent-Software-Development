@@ -193,7 +193,8 @@ describe('GET /projects/:id/handoffs (REQ-24, AC-16)', () => {
       ['agent', 'CEO', 'BUSINESS_ANALYST', 'succeeded'],
       ['agent', 'CEO', 'PRODUCT_MANAGER', 'succeeded'],
       ['agent', 'CEO', 'ENGINEERING_LEAD', 'succeeded'],
-      ['agent', 'CEO', 'SECURITY', 'blocked'],
+      // Phase 5: the orchestrator's test plan task (no creating agent), then the Eng Lead's tasks.
+      ['owner', null, 'QA', 'blocked'],
       ...['UI_UX', 'BACKEND', 'FRONTEND', 'SECURITY', 'QA'].map((role) => ['agent', 'ENGINEERING_LEAD', role, 'blocked']),
     ]);
     const [root, ba, pm, el, fe] = timeline.items;
@@ -202,10 +203,10 @@ describe('GET /projects/:id/handoffs (REQ-24, AC-16)', () => {
     expect(ba).toMatchObject({ artifactsIn: [], artifactsOut: [ref(requirements)] });
     expect(pm).toMatchObject({ artifactsIn: [ref(requirements)], artifactsOut: [ref(backlog)] });
     expect(el).toMatchObject({ artifactsIn: [ref(requirements), ref(backlog)], artifactsOut: [ref(plan)] });
-    expect(fe).toMatchObject({ to: { role: 'SECURITY', agent: null }, latestRun: null, task: { blockedReason: 'role_not_runnable_until_phase_5' } });
+    expect(fe).toMatchObject({ to: { role: 'QA', agent: null }, latestRun: null, task: { delegationKey: 'qa-test-plan', blockedReason: 'no_eligible_agent' } });
     // Engineering tasks follow the Eng Lead entry, each after the tasks it depends on.
-    const keys = timeline.items.slice(5).map((h) => h.task.delegationKey);
-    expect(keys).toEqual(['design-ui', 'api', 'web', 'security-review', 'qa']);
+    const keys = timeline.items.slice(4).map((h) => h.task.delegationKey);
+    expect(keys).toEqual(['qa-test-plan', 'design-ui', 'api', 'web', 'security-review', 'qa']);
   });
 });
 
@@ -217,7 +218,9 @@ describe('project detail and board fields (REQ-25, AC-18)', () => {
     expect(ba.artifacts).toEqual([{ id: requirements.id, kind: 'requirements', version: 1, title: requirements.title }]);
     const el = detail.tasks.find((t) => t.assigneeRole === 'ENGINEERING_LEAD')!;
     const engineering = detail.tasks.filter((t) => t.parentTaskId === el.id);
-    expect(engineering).toHaveLength(5);
+    // The five Eng Lead tasks and the orchestrator's test plan task (Phase 5, REQ-10).
+    expect(engineering).toHaveLength(6);
+    expect(engineering.find((t) => t.delegationKey === 'qa-test-plan')).toMatchObject({ estimate: null, traceIds: [], parentRole: 'ENGINEERING_LEAD', createdByAgentId: null });
     expect(engineering.find((t) => t.delegationKey === 'web')).toMatchObject({
       traceIds: ['ST-1', 'ST-2'],
       estimate: 'm',

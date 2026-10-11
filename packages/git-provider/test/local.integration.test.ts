@@ -8,7 +8,7 @@ import { checkGuardrails } from '../src/guardrails.ts';
 import { LocalGitProvider } from '../src/local.ts';
 import { GitProviderError } from '../src/provider.ts';
 import { templateFiles } from '../src/template.ts';
-import { branchNameFor, GitWorkspace, squashMessage } from '../src/workspace.ts';
+import { branchNameFor, EXPORT_BATCH_BYTES, EXPORT_MAX_FILE_BYTES, GitWorkspace, squashMessage, UNREADABLE_LINE_COUNT } from '../src/workspace.ts';
 
 const scratch = mkdtempSync(path.join(tmpdir(), 'aico-git-it-'));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
@@ -227,6 +227,84 @@ describe('local git provider end to end (AC-10)', () => {
     expect(existsSync(marker)).toBe(false);
     // resetTo removes everything outside the commit, .git included.
     expect(existsSync(path.join(workspace.dir, '.git'))).toBe(false);
+    await workspace.remove();
+  });
+});
+
+describe('Phase 5 workspace helpers (REQ-18, REQ-26, REQ-35, REQ-48)', () => {
+  it('lists added lines for the scanner, exports the head’s tracked files only (no .git, node_modules or symlinks), reads blobs and fetches a branch', async () => {
+    const projectId = randomUUID();
+    await provider.ensureRepository({ projectId });
+    const { workspace, base } = await open(projectId);
+    const branch = branchNameFor('qa', 1);
+    await workspace.checkoutBranch(branch, base);
+    writeFileSync(path.join(workspace.dir, 'api/src/briefs.ts'), 'export const a = 1;\nexport const token = "x";\n');
+    writeFileSync(path.join(workspace.dir, 'api/src/app.ts'), `${readFileSync(path.join(workspace.dir, 'api/src/app.ts'), 'utf8')}// added\n`);
+    symlinkSync('/etc/passwd', path.join(workspace.dir, 'api/src/link'));
+    await workspace.collectChanges(base);
+    const added = await workspace.addedLines(base);
+    expect(added.filter((l) => l.path === 'api/src/briefs.ts')).toEqual([
+      { path: 'api/src/briefs.ts', line: 1, text: 'export const a = 1;' },
+      { path: 'api/src/briefs.ts', line: 2, text: 'export const token = "x";' },
+    ]);
+    expect(added.find((l) => l.path === 'api/src/app.ts')?.text).toBe('// added');
+    expect(added.some((l) => l.path === 'api/src/link')).toBe(true);
+    const head = await workspace.commit('change\n');
+    await workspace.pushBranch(branch, head);
+    // Untracked and build output in the working tree must not reach the export.
+    mkdirSync(path.join(workspace.dir, 'node_modules', 'x'), { recursive: true });
+    writeFileSync(path.join(workspace.dir, 'node_modules', 'x', 'index.js'), 'evil');
+    writeFileSync(path.join(workspace.dir, 'untracked.txt'), 'not committed');
+    const dest = path.join(workRoot, 'rv', randomUUID());
+    const lines = await workspace.exportTree(head, dest);
+    expect(lines.get('api/src/briefs.ts')).toBe(2);
+    expect(lines.has('api/src/link')).toBe(false);
+    expect(existsSync(path.join(dest, 'api/src/link'))).toBe(false);
+    expect(existsSync(path.join(dest, '.git'))).toBe(false);
+    expect(existsSync(path.join(dest, 'node_modules'))).toBe(false);
+    expect(existsSync(path.join(dest, 'untracked.txt'))).toBe(false);
+    expect(readFileSync(path.join(dest, 'package.json'), 'utf8')).toContain('aico-project');
+    expect((await workspace.readBlob(head, 'package-lock.json'))?.length).toBeGreaterThan(100);
+    expect(await workspace.readBlob(head, 'nope.json')).toBeNull();
+    expect((await workspace.treeEntries(head)).find((e) => e.path === 'api/src/link')?.mode).toBe('120000');
+    const other = await open(projectId);
+    expect(await other.workspace.fetchBranch(branch)).toBe(head);
+    await other.workspace.remove();
+    rmSync(dest, { recursive: true, force: true });
+    await workspace.remove();
+  });
+});
+
+describe('review export batching (P-4)', () => {
+  it('batches by cumulative bytes, skips files over 1 MB as unreadable, and exports the rest exactly', async () => {
+    const projectId = randomUUID();
+    await provider.ensureRepository({ projectId });
+    const { workspace, base } = await open(projectId);
+    const branch = branchNameFor('big', 1);
+    await workspace.checkoutBranch(branch, base);
+    // Generated here, never committed to this repository: ~12 MB of files under 1 MB (more than one batch) and two over.
+    mkdirSync(path.join(workspace.dir, 'data'), { recursive: true });
+    const line = 'x'.repeat(1023) + '\n';
+    const nearLimit = line.repeat(Math.floor(EXPORT_MAX_FILE_BYTES / 1024) - 1);
+    const files = Math.ceil((EXPORT_BATCH_BYTES * 1.5) / nearLimit.length);
+    for (let i = 0; i < files; i++) writeFileSync(path.join(workspace.dir, 'data', `part-${i}.txt`), nearLimit);
+    writeFileSync(path.join(workspace.dir, 'data', 'huge.txt'), line.repeat(1100));
+    writeFileSync(path.join(workspace.dir, 'data', 'huge2.txt'), 'y'.repeat(EXPORT_MAX_FILE_BYTES + 1));
+    // collectChanges refuses files over 1 MB, so stage with plain git (the reviewed head may come from a person's commit).
+    execFileSync('git', ['--git-dir', workspace.gitDir, '--work-tree', workspace.dir, 'add', '--all'], { env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', HOME: scratch } });
+    const head = await workspace.commit('big\n');
+    const dest = path.join(workRoot, 'rv', randomUUID());
+    const lines = await workspace.exportTree(head, dest);
+    expect(lines.get('data/huge.txt')).toBe(UNREADABLE_LINE_COUNT);
+    expect(lines.get('data/huge2.txt')).toBe(UNREADABLE_LINE_COUNT);
+    expect(existsSync(path.join(dest, 'data/huge.txt'))).toBe(false);
+    expect(existsSync(path.join(dest, 'data/huge2.txt'))).toBe(false);
+    for (let i = 0; i < files; i++) {
+      expect(lines.get(`data/part-${i}.txt`)).toBe(nearLimit.length / 1024);
+      expect(readFileSync(path.join(dest, 'data', `part-${i}.txt`), 'utf8')).toBe(nearLimit);
+    }
+    expect(readFileSync(path.join(dest, 'package.json'), 'utf8')).toContain('aico-project');
+    rmSync(dest, { recursive: true, force: true });
     await workspace.remove();
   });
 });

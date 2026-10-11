@@ -8,6 +8,8 @@ import {
   describeArtifactChanges,
   describeHandoffChanges,
   describeApprovalChanges,
+  describeDefectChanges,
+  describeDefectListChanges,
   describeBoardChanges,
   describeBudgetChanges,
   liveFilter,
@@ -36,6 +38,11 @@ describe('describeBoardChanges', () => {
 });
 
 describe('describeActivityChanges', () => {
+  it('doesn’t announce review runs starting, and ends them with the review word (Phase 5 ux §13.1)', () => {
+    const before = { running: [{ id: 'r1', agent: 'Sam', task: 'API', purpose: 'security_review' }], statuses: { r1: 'running' } };
+    const after = { running: [{ id: 'r2', agent: 'Quinn', task: 'API', purpose: 'qa_review' }], statuses: { r1: 'succeeded', r2: 'running' } };
+    expect(describeActivityChanges(before, after)).toBe('Sam’s security review of “API” finished.');
+  });
   it('announces runs that start and finish, never costs', () => {
     const before = { running: [{ id: 'r1', agent: 'Bea', task: 'Spec' }], statuses: { r1: 'running' } };
     const after = { running: [{ id: 'r2', agent: 'Chief', task: 'Plan' }], statuses: { r1: 'succeeded', r2: 'running' } };
@@ -48,6 +55,30 @@ describe('describeActivityChanges', () => {
     const after = { running: [], statuses: { '1': 'timed_out', '2': 'budget_exceeded', '3': 'cancelled' } };
     expect(describeActivityChanges(before, after)).toBe(
       'A1 finished “T1”: timed out. A2 finished “T2”: budget limit reached. A3 finished “T3”: cancelled. 1 more run changed.',
+    );
+  });
+});
+
+describe('describeApprovalChanges: quality gates (Phase 5 ux §7.6)', () => {
+  it('names the task in each sentence', () => {
+    const before = {
+      items: [
+        { id: 'a', project: 'Launch', status: 'pending', kind: 'quality_gate', task: 'Build the API' },
+        { id: 'b', project: 'Launch', status: 'pending', kind: 'quality_gate', task: 'Build the web' },
+      ],
+    };
+    const after = {
+      items: [
+        { id: 'a', project: 'Launch', status: 'approved', kind: 'quality_gate', task: 'Build the API' },
+        { id: 'b', project: 'Launch', status: 'cancelled', kind: 'quality_gate', task: 'Build the web' },
+        { id: 'c', project: 'Spring', status: 'pending', kind: 'quality_gate', task: 'Harden auth' },
+      ],
+    };
+    expect(describeApprovalChanges(before, after)).toBe(
+      'Quality gate for “Build the API” accepted. Quality gate for “Build the web” was withdrawn because the project was cancelled. New quality gate waiting for a decision: “Harden auth” in “Spring”.',
+    );
+    expect(describeApprovalChanges({ items: [{ ...before.items[0]! }] }, { items: [{ ...before.items[0]!, status: 'rejected' }] })).toBe(
+      'Quality gate for “Build the API” rejected.',
     );
   });
 });
@@ -136,6 +167,28 @@ describe('liveFilter: Phase 4 pages (ux §2.1)', () => {
     expect(matches(ev('run.status', { taskId: 'other' }))).toBe(false);
     expect(matches(ev('repository.status', { repositoryId: 'r1' }))).toBe(false);
     expect(liveFilter('pullRequest')(ev('check_run.created', { pullRequestId: 'pr1' }))).toBe(false);
+  });
+  it('follows a pull request’s reviews, defects and quality-gate approval (Phase 5 ux §2.1)', () => {
+    const matches = liveFilter('pullRequest', { pullRequestId: 'pr1', taskIds: ['t1'], projectId: 'p1' });
+    expect(matches(ev('review.created', { pullRequestId: 'pr1' }))).toBe(true);
+    expect(matches(ev('review.created', { pullRequestId: 'pr2' }))).toBe(false);
+    expect(matches(ev('defect.status', { pullRequestId: 'pr1' }))).toBe(true);
+    expect(matches(ev('defect.status', { pullRequestId: 'pr2' }))).toBe(false);
+    expect(matches(ev('approval.status', { projectId: 'p1' }))).toBe(true);
+    expect(matches(ev('approval.status', { projectId: 'p2' }))).toBe(false);
+  });
+  it('follows the defects list by its filters, and one defect by id and project', () => {
+    expect(liveFilter('defects')(ev('defect.status', { projectId: 'p1' }))).toBe(true);
+    expect(liveFilter('defects')(ev('run.status', { projectId: 'p1' }))).toBe(false);
+    const filtered = liveFilter('defects', { projectId: 'p1', pullRequestId: 'pr1' });
+    expect(filtered(ev('defect.status', { projectId: 'p1', pullRequestId: 'pr1' }))).toBe(true);
+    expect(filtered(ev('defect.status', { projectId: 'p2', pullRequestId: 'pr1' }))).toBe(false);
+    expect(filtered(ev('defect.status', { projectId: 'p1', pullRequestId: 'pr2' }))).toBe(false);
+    const one = liveFilter('defect', { defectId: 'd1', projectId: 'p1' });
+    expect(one(ev('defect.status', { defectId: 'd1', projectId: 'p1' }))).toBe(true);
+    expect(one(ev('defect.status', { defectId: 'd2', projectId: 'p1' }))).toBe(false);
+    expect(one(ev('approval.status', { projectId: 'p1' }))).toBe(true);
+    expect(one(ev('approval.status', { projectId: 'p2' }))).toBe(false);
   });
 });
 
@@ -256,5 +309,20 @@ describe('describeHandoffChanges', () => {
       ],
     };
     expect(describeHandoffChanges(before, after)).toBe('“B” is running. “C” failed. “D” is blocked. 1 more handoff changed. Project failed.');
+  });
+});
+
+describe('defect announcements (Phase 5 ux §6.3, §6.6)', () => {
+  it('counts new and changed defects on the first page only', () => {
+    const before = { newest: true, items: [{ id: 'a', status: 'open' }, { id: 'b', status: 'open' }] };
+    const after = { newest: true, items: [{ id: 'c', status: 'open' }, { id: 'a', status: 'fixed' }, { id: 'b', status: 'accepted' }] };
+    expect(describeDefectListChanges(before, after)).toBe('1 new defect. 2 defects changed status.');
+    expect(describeDefectListChanges({ ...before, newest: false }, { ...after, newest: false })).toBe('');
+  });
+  it('says what a defect became', () => {
+    expect(describeDefectChanges({ status: 'open' }, { status: 'wont_fix' })).toBe('Defect marked won’t fix.');
+    expect(describeDefectChanges({ status: 'open' }, { status: 'accepted' })).toBe('Defect marked accepted.');
+    expect(describeDefectChanges({ status: 'open' }, { status: 'fixed' })).toBe('This defect is now fixed.');
+    expect(describeDefectChanges({ status: 'open' }, { status: 'open' })).toBe('');
   });
 });

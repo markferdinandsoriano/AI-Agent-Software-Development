@@ -32,6 +32,9 @@ const runSelect = {
   guardrailReasons: true,
   runTimeoutSeconds: true,
   failedStep: true,
+  purpose: true,
+  parentRunId: true,
+  round: true,
   agent: { select: agentRefSelect },
   task: { select: { title: true, maxAttempts: true } },
   project: { select: { name: true } },
@@ -52,6 +55,13 @@ export async function listRuns(prisma: PrismaClient, ctx: OrgContext, query: Run
     take: query.limit + 1,
   });
   const page = toPage(rows, query.limit);
+  // needs_input runs link to their task's quality-gate approval (Phase 5).
+  const waiting = page.items.filter((r) => r.status === 'needs_input').map((r) => r.taskId);
+  const gateApprovals =
+    waiting.length === 0
+      ? []
+      : await prisma.approval.findMany({ where: { organizationId: ctx.organizationId, kind: 'quality_gate', subjectId: { in: waiting } }, select: { id: true, subjectId: true }, orderBy: { id: 'asc' } });
+  const approvalByTask = new Map(gateApprovals.map((a) => [a.subjectId, a.id]));
   const usage =
     page.items.length === 0
       ? []
@@ -98,7 +108,7 @@ export async function listRuns(prisma: PrismaClient, ctx: OrgContext, query: Run
       storageFailure: storageFailureOf(row),
       costUnknown: row.costUnknown,
       createdAt: row.createdAt.toISOString(),
-      ...engineeringRunFields(row),
+      ...engineeringRunFields(row, approvalByTask.get(row.taskId) ?? null),
     };
   });
   return { items, nextCursor: page.nextCursor };

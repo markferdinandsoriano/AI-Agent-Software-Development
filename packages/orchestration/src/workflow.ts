@@ -9,6 +9,7 @@ import {
   blockedReasonForRole,
   type CeoDelegationOutput,
   type EngineeringLeadTechnicalPlanOutput,
+  isCodingRole,
   isEngineeringRunnableRole,
   LATER_PHASE_BLOCKED_REASONS,
   type LiveEventType,
@@ -18,6 +19,7 @@ import {
   TASK_MAX_ATTEMPTS,
   type TaskBlockedReason,
   taskIdempotencyKey,
+  TEST_PLAN_TASK_KEY,
   type TechnicalPlanPayload,
 } from '@aico/shared';
 import { planDelegations } from './delegation.ts';
@@ -52,6 +54,19 @@ export async function transitionTask(
     data: { ...data, status: to, ...(terminal ? { finishedAt: new Date() } : {}) },
   });
   if (count !== 1) throw new TaskConflictError(taskId, from);
+  if (to === 'failed') await closeFailedTaskGate(tx, taskId);
+}
+
+/**
+ * A task that fails for good (any path: completion, the reaper's last attempt, a rejected gate) leaves no pull request
+ * open and no quality gate pending, in the same transaction: an open pull request (one awaiting its decision included)
+ * closes `run_failed`, which makes its open non-audit defects obsolete (database trigger, REQ-43); a pending
+ * `quality_gate` approval is cancelled. A pull request already closed for a more precise reason keeps it.
+ */
+async function closeFailedTaskGate(tx: Tx, taskId: string): Promise<void> {
+  const now = new Date();
+  await tx.pullRequest.updateMany({ where: { taskId, status: 'open' }, data: { status: 'closed', closedReason: 'run_failed', closedAt: now, phase: null } });
+  await tx.approval.updateMany({ where: { kind: 'quality_gate', subjectType: 'task', subjectId: taskId, status: 'pending' }, data: { status: 'cancelled', decidedAt: now } });
 }
 
 export function blockTask(tx: Tx, taskId: string, from: TaskStatus, reason: TaskBlockedReason, data: Prisma.TaskUpdateManyMutationInput = {}) {
@@ -235,6 +250,7 @@ export async function createDelegatedTasks(
       kind: 'project_plan',
       subjectType: 'project',
       subjectId: input.projectId,
+      projectId: input.projectId,
       payload: payload as unknown as Prisma.InputJsonObject,
     },
     select: { id: true },
@@ -242,10 +258,24 @@ export async function createDelegatedTasks(
   return { approvalId: approval.id };
 }
 
+/** The orchestrator-added test plan task (Phase 5, REQ-10): written before any coding starts. */
+const TEST_PLAN_TASK = {
+  title: 'Plan the tests',
+  objective: 'Write the test plan for the technical plan: test cases traced to requirement and story ids and to the engineering tasks that must cover them.',
+  acceptanceCriteria: ['Every coding task has at least one test case.', 'Every test case traces to a requirement or story id of the input documents.'],
+};
+
+/** `qa-test-plan`, or `qa-test-plan-2`, `-3`, … when the plan already uses the key. */
+export function testPlanTaskKey(used: ReadonlySet<string>): string {
+  if (!used.has(TEST_PLAN_TASK_KEY)) return TEST_PLAN_TASK_KEY;
+  for (let n = 2; ; n++) if (!used.has(`${TEST_PLAN_TASK_KEY}-${n}`)) return `${TEST_PLAN_TASK_KEY}-${n}`;
+}
+
 /**
  * Creates the Eng Lead's engineering tasks (Phase 4 REQ-9) as children of its task, in one statement, with their
- * dependency edges in a second. UI_UX, FRONTEND and BACKEND tasks get the oldest eligible agent of their role and their
- * output schema; without one they are blocked `no_eligible_agent`. SECURITY and QA wait for Phase 5. When the
+ * dependency edges in a second. Every task gets the oldest eligible agent of its role and its output schema; without
+ * one it is blocked `no_eligible_agent`. Phase 5 (REQ-10): one QA task `qa-test-plan` (`qa.test_plan`, no estimate,
+ * `createdByAgentId` null) is added, and every FRONTEND, BACKEND, SECURITY and QA task depends on it. When the
  * organization requires plan approval and at least one task can run, the runnable tasks wait as `awaiting_approval`
  * behind one pending `technical_plan` approval whose payload lists every task (A-2); otherwise they are `pending`.
  */
@@ -261,8 +291,24 @@ export async function createEngineeringTasks(
     technicalPlanArtifactId: string;
   },
 ): Promise<{ taskIds: string[]; approvalId: string | null }> {
-  const tasks = input.output.engineeringTasks;
-  if (tasks.length === 0) return { taskIds: [], approvalId: null };
+  const planned0 = input.output.engineeringTasks;
+  if (planned0.length === 0) return { taskIds: [], approvalId: null };
+  // REQ-10: the test plan task, and an edge to it from every coding task (UI_UX does not depend on it).
+  const testPlanKey = testPlanTaskKey(new Set(planned0.map((t) => t.key)));
+  const tasks = [
+    {
+      key: testPlanKey,
+      role: 'QA' as const,
+      title: TEST_PLAN_TASK.title,
+      objective: TEST_PLAN_TASK.objective,
+      acceptanceCriteria: TEST_PLAN_TASK.acceptanceCriteria,
+      traceIds: [] as string[],
+      estimate: null,
+      dependsOn: [] as string[],
+      testPlan: true,
+    },
+    ...planned0.map((t) => ({ ...t, testPlan: false, dependsOn: isCodingRole(t.role) ? [...t.dependsOn, testPlanKey] : [...t.dependsOn] })),
+  ];
   const roles = [...new Set(tasks.map((t) => t.role))].filter(isEngineeringRunnableRole);
   // Sequential: one transaction client runs one query at a time (pg@9 removes the queueing).
   const agents =
@@ -295,11 +341,12 @@ export async function createEngineeringTasks(
       acceptanceCriteria: task.acceptanceCriteria,
       assigneeRole: task.role,
       assigneeAgentId: agent?.id ?? null,
-      createdByAgentId: input.engineeringLeadAgentId,
+      // The test plan task is the orchestrator's, not the Eng Lead's (REQ-10).
+      createdByAgentId: task.testPlan ? null : input.engineeringLeadAgentId,
       delegationKey: task.key,
       status: runnable ? (holdForApproval ? ('awaiting_approval' as const) : ('pending' as const)) : ('blocked' as const),
       blockedReason: runnable ? null : blockedReason,
-      outputSchemaId: isEngineeringRunnableRole(task.role) ? ROLE_OUTPUT_SCHEMA_IDS[task.role] : null,
+      outputSchemaId: task.testPlan ? 'qa.test_plan' : isEngineeringRunnableRole(task.role) ? ROLE_OUTPUT_SCHEMA_IDS[task.role] : null,
       traceIds: task.traceIds,
       estimate: task.estimate,
       maxAttempts: TASK_MAX_ATTEMPTS,
@@ -345,6 +392,7 @@ export async function createEngineeringTasks(
       kind: 'technical_plan',
       subjectType: 'project',
       subjectId: input.projectId,
+      projectId: input.projectId,
       payload: payload as unknown as Prisma.InputJsonObject,
     },
     select: { id: true },

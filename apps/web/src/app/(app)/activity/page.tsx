@@ -69,7 +69,7 @@ export default async function ActivityPage({ searchParams }: Props) {
         : pageCountSentence(recentRuns.length, recent.data.nextCursor !== null, 'run', 'runs'),
   };
   const snapshot = {
-    running: runningRuns.map((run) => ({ id: run.id, agent: run.agent.name, task: run.taskTitle })),
+    running: runningRuns.map((run) => ({ id: run.id, agent: run.agent.name, task: run.taskTitle, purpose: run.purpose })),
     statuses: Object.fromEntries([...runningRuns, ...recentRuns].map((run) => [run.id, run.status])),
   };
   const groups = agentGroups(agents.ok ? agents.data.agents : [], [...runningRuns, ...recentRuns].map((run) => ({ assignee: run.agent })));
@@ -170,7 +170,7 @@ export default async function ActivityPage({ searchParams }: Props) {
                   />
                 )
               ) : (
-                <RecentRuns runs={recentRuns} />
+                <RecentRuns runs={recentRuns} manage={manage} />
               )}
               <p role="status" className="sr-only">
                 {cursor.success ? 'Showing older runs' : 'Showing the newest runs'}

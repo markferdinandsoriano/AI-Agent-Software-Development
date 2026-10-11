@@ -157,7 +157,7 @@ describe('ArtifactContent: technical plan', () => {
     expect(screen.getByRole('heading', { level: 4, name: 'Brief' })).toBeInTheDocument();
     expect(screen.getByRole('region', { name: 'Non-functional approach' })).toHaveTextContent('axe on every page.');
     expect(
-      screen.getByText('3 engineering tasks: 2 for UI/UX, Frontend and Backend run in this phase, and 1 for Security and QA runs in Phase 5.'),
+      screen.getByText('3 engineering tasks: 1 UI/UX, 1 frontend and 1 QA.'),
     ).toBeInTheDocument();
     const web = document.getElementById('eng-web')!;
     expect(web).toHaveAttribute('tabindex', '-1');
@@ -249,5 +249,85 @@ describe('ArtifactContent: code change (Phase 4 ux §11.3)', () => {
     expect(screen.getByText('api/src/briefs.test.ts')).toBeInTheDocument();
     expect(screen.getByText('1 file · 20 lines added · 0 lines removed. Counted by the system from the commit, not reported by the agent.')).toBeInTheDocument();
     expect(screen.getByRole('region', { name: 'Files changed' })).toHaveTextContent('api/src/briefs.ts');
+  });
+});
+
+describe('ArtifactContent: Phase 5 (ux §12.2–12.3)', () => {
+  const testPlan = {
+    summary: 'Cover the briefs flow.',
+    strategy: 'Unit tests for the API, one manual check.',
+    testCases: [
+      { id: 'TC-1', title: 'Saves a brief', type: 'unit', traceIds: ['FR-1'], taskKeys: ['api'], preconditions: [], steps: ['POST a brief.'], expected: 'Stored.' },
+      { id: 'TC-2', title: 'Shows the brief <i>page</i>', type: 'integration', traceIds: ['ST-1', 'US-9'], taskKeys: ['web', 'api'], preconditions: ['Signed in.'], steps: ['Open the page.'], expected: 'Listed.' },
+    ],
+    risks: [],
+    outOfScope: ['Load testing.'],
+  };
+
+  it('groups test cases by task in the technical plan’s order, once each, with “Also covers” links and resolved traces', () => {
+    const { container } = render(
+      <ArtifactContent
+        schemaId="qa.test_plan"
+        content={testPlan}
+        selfKind="test_plan"
+        inputs={[requirementsRef, backlogRef]}
+        planTasks={[
+          { key: 'web', title: 'Build the pages' },
+          { key: 'api', title: 'Build the API' },
+        ]}
+      />,
+    );
+    expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['Summary', 'Strategy', 'Test cases (2)', 'Risks (0)', 'Out of scope (1)']);
+    expect(screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent)).toEqual(['Build the pages · web', 'Build the API · api']);
+    const web = document.getElementById('tasks-web')!.closest('section')!;
+    expect(within(web).getByRole('article')).toHaveAttribute('id', 'TC-2');
+    const api = document.getElementById('tasks-api')!.closest('section')!;
+    expect(within(api).getAllByRole('article')).toHaveLength(1);
+    expect(within(api).getByRole('link', { name: 'TC-2' })).toHaveAttribute('href', '#TC-2');
+    expect(document.getElementById('TC-2')).toHaveTextContent('TypeIntegration');
+    expect(within(document.getElementById('TC-2')!).getByRole('link', { name: 'ST-1' })).toHaveAttribute('href', `/artifacts/${backlogId}#ST-1`);
+    expect(within(document.getElementById('TC-2')!).getByText('US-9')).toBeInTheDocument();
+    expect(within(screen.getByRole('navigation', { name: 'Test cases by task' })).getByRole('link', { name: 'Build the pages (1)' })).toHaveAttribute('href', '#tasks-web');
+    expect(container.querySelector('i')).toBeNull();
+  });
+
+  it('shows the quality record of a merged change, and the reason when no change was needed', () => {
+    const delivered = {
+      summary: 'Added the endpoint.',
+      approach: 'A route.',
+      testsAdded: [],
+      followUps: [],
+      delivery: { pullRequestNumber: 2, branch: 'task/api-1', mergedSha: 'a'.repeat(40), files: [] },
+      quality: {
+        rounds: 1,
+        gates: [
+          { gate: 'qa_review', status: 'passed' },
+          { gate: 'install', status: 'passed' },
+          { gate: 'lint', status: 'skipped' },
+        ],
+        reviewIds: ['0190a000-0000-7000-8000-0000000000c1'],
+        defectCounts: { open: 1, fixed: 2, accepted: 0 },
+      },
+    };
+    const { unmount } = render(
+      <ArtifactContent schemaId="engineer.code_change" content={delivered} selfKind="code_change" inputs={[]} pullRequestId="0190a000-0000-7000-8000-0000000000c2" />,
+    );
+    const quality = screen.getByRole('region', { name: 'Quality' });
+    expect(quality).toHaveTextContent('Fix rounds: 1.Defects: 1 open, 2 fixed, 0 accepted.');
+    expect(within(quality).getByRole('list', { name: 'Gate results' }).textContent).toBe('Install: passedLint: skippedQA review: passed');
+    expect(within(quality).getByRole('link', { name: 'Review 1 of 1' })).toHaveAttribute('href', '/pull-requests/0190a000-0000-7000-8000-0000000000c2#review-0190a000-0000-7000-8000-0000000000c1');
+    unmount();
+    const noChange = {
+      summary: 'Looked at auth.',
+      approach: 'Read the code.',
+      testsAdded: [],
+      followUps: [],
+      delivery: null,
+      noChange: { rationale: 'Every route already checks the session, so no hardening was needed here.' },
+    };
+    render(<ArtifactContent schemaId="engineer.code_change" content={noChange} selfKind="code_change" inputs={[]} />);
+    expect(screen.getByRole('heading', { level: 2, name: 'Why no change was needed' })).toBeInTheDocument();
+    expect(document.getElementById('no-change')).toHaveTextContent('This is the agent’s own reasoning. No pull request was opened, so no scan or review ran.');
+    expect(screen.getByText('No files were changed.')).toBeInTheDocument();
   });
 });

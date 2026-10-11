@@ -5,6 +5,7 @@ import {
   agentSchema,
   auditLogListResponseSchema,
   createInvitationResponseSchema,
+  DEFAULT_QUALITY_POLICY,
   departmentListResponseSchema,
   memberListResponseSchema,
   projectDetailSchema,
@@ -24,6 +25,7 @@ import {
   uniqueEmail,
 } from '../test/helpers.ts';
 import { runEngineeringWork, runProjectWork } from '../test/orchestration.ts';
+import { gatedProject } from '../test/phase5.ts';
 
 let app: FastifyInstance;
 beforeAll(async () => {
@@ -108,7 +110,8 @@ describe('organization isolation', () => {
     const aPlanned = await startProject(app, a, 'A planned');
     await runProjectWork(aPlanned.id);
     const aArtifacts = await testPrisma.artifact.findMany({ where: { projectId: aPlanned.id } });
-    expect(aArtifacts).toHaveLength(3);
+    // Requirements, backlog, technical plan, and (A has a QA agent) the test plan.
+    expect(aArtifacts).toHaveLength(4);
     const aArtifact = aArtifacts[0]!;
 
     const headers = authed(b.cookie);
@@ -386,6 +389,63 @@ describe('Phase 4 isolation and read sweeps (REQ-27, AC-17)', () => {
     for (const method of ['POST', 'PATCH', 'PUT', 'DELETE'] as const) {
       for (const url of [`/repositories/${a.repository.id}`, `/pull-requests/${a.prs[0]!.id}`, `/check-runs/${check.id}/log`]) {
         expect((await app.inject({ method, url: `/api/v1${url}`, headers: authed(a.owner.cookie) })).statusCode, `${method} ${url}`).toBe(404);
+      }
+    }
+  });
+});
+
+describe('Phase 5 isolation, role and read sweeps (REQ-57..REQ-62, AC-46..AC-48)', () => {
+  it('returns 404 for another organization’s defects, reviews and gate approvals, 403 for viewer mutations, and lets viewers read', async () => {
+    const { owner, project, apiTaskId, pullRequestId } = await gatedProject(app, { scenario: 'exhaust' });
+    const defect = await testPrisma.defect.findFirstOrThrow({ where: { projectId: project.id } });
+    const review = await testPrisma.pullRequestReview.findFirstOrThrow({ where: { pullRequestId } });
+    const approval = await testPrisma.approval.findFirstOrThrow({ where: { subjectId: apiTaskId, kind: 'quality_gate' } });
+    const b = await signUp(app, { organizationName: 'B5' });
+    const foreign = [
+      { method: 'GET', url: `/api/v1/defects/${defect.id}` },
+      { method: 'POST', url: `/api/v1/defects/${defect.id}/resolution`, payload: { status: 'accepted', reason: 'x' } },
+      { method: 'GET', url: `/api/v1/reviews/${review.id}` },
+      { method: 'GET', url: `/api/v1/pull-requests/${pullRequestId}` },
+      { method: 'POST', url: `/api/v1/approvals/${approval.id}/approve`, payload: { reason: 'x' } },
+      { method: 'POST', url: `/api/v1/approvals/${approval.id}/reject`, payload: { reason: 'x' } },
+      { method: 'POST', url: `/api/v1/tasks/${apiTaskId}/retry` },
+    ] as const;
+    for (const attempt of foreign) {
+      const response = await app.inject({ ...attempt, headers: authed(b.cookie) });
+      expect(response.statusCode, `${attempt.method} ${attempt.url}`).toBe(404);
+    }
+    for (const url of ['/api/v1/defects', `/api/v1/defects?projectId=${project.id}`, `/api/v1/defects?pullRequestId=${pullRequestId}`, '/api/v1/approvals']) {
+      const body = (await app.inject({ method: 'GET', url, headers: authed(b.cookie) })).body;
+      expect(body, url).not.toContain(defect.id);
+      expect(body, url).not.toContain(approval.id);
+    }
+
+    const viewer = await createMemberSession(app, owner.organizationId, 'VIEWER');
+    const mutations = [
+      { method: 'POST', url: `/api/v1/defects/${defect.id}/resolution`, payload: { status: 'accepted', reason: 'x' } },
+      { method: 'POST', url: `/api/v1/approvals/${approval.id}/approve`, payload: { reason: 'x' } },
+      { method: 'POST', url: `/api/v1/approvals/${approval.id}/reject`, payload: { reason: 'x' } },
+      { method: 'PATCH', url: '/api/v1/organization/settings', payload: { qualityPolicy: { ...DEFAULT_QUALITY_POLICY, lint: false } } },
+    ] as const;
+    for (const mutation of mutations) {
+      const response = await app.inject({ ...mutation, headers: authed(viewer.cookie) });
+      expect(response.statusCode, `${mutation.method} ${mutation.url}`).toBe(403);
+    }
+    expect((await testPrisma.approval.findUniqueOrThrow({ where: { id: approval.id } })).status).toBe('pending');
+    for (const url of [
+      '/api/v1/defects',
+      `/api/v1/defects?projectId=${project.id}&status=open&severity=high`,
+      `/api/v1/defects/${defect.id}`,
+      `/api/v1/reviews/${review.id}`,
+      `/api/v1/pull-requests/${pullRequestId}`,
+      '/api/v1/organization/settings',
+    ]) {
+      expect((await app.inject({ method: 'GET', url, headers: authed(viewer.cookie) })).statusCode, url).toBe(200);
+    }
+    // No other mutation routes exist on the new resources.
+    for (const method of ['PATCH', 'PUT', 'DELETE'] as const) {
+      for (const url of [`/api/v1/defects/${defect.id}`, `/api/v1/reviews/${review.id}`]) {
+        expect((await app.inject({ method, url, headers: authed(owner.cookie) })).statusCode, `${method} ${url}`).toBe(404);
       }
     }
   });

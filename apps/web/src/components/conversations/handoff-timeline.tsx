@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { AGENT_ROLE_LABELS, type Handoff } from '@aico/shared';
 import { SUMMARY_ROW } from '@/components/projects/task-output';
 import { RunStatusBadge, TaskStatusBadge } from '@/components/projects/status-badges';
-import { artifactRefLabel, phaseForRole } from '@/lib/artifacts/format';
+import { artifactRefLabel } from '@/lib/artifacts/format';
 import { formatDateTime } from '@/lib/format';
 import { taskAnchorId } from '@/lib/projects/format';
 import { blockedShortLabel } from '@/lib/tasks/board';
@@ -103,18 +103,14 @@ function Entry({ projectId, handoff }: { projectId: string; handoff: Handoff }) 
 }
 
 function EngineeringGroup({ projectId, lead, tasks }: { projectId: string; lead: Handoff | undefined; tasks: Handoff[] }) {
-  // UI/UX, frontend and backend run now (Phase 4); only security and QA wait for Phase 5.
-  const later = tasks.filter((t) => phaseForRole(t.to.role) === 5).length;
   const name = lead?.to.agent?.name ?? tasks[0]?.from.agent?.name ?? 'the Engineering Team Lead';
   return (
     <details className="rounded-lg border border-border px-4">
       <summary className={SUMMARY_ROW}>
         {tasks.length} engineering {tasks.length === 1 ? 'task' : 'tasks'} handed off
-        {later > 0 ? `, ${later} for roles that run in Phase 5` : ''}
       </summary>
       <ol aria-label={`Engineering tasks from ${name}`} className="grid gap-2 pb-3">
         {tasks.map((handoff) => {
-          const phase = phaseForRole(handoff.to.role);
           const anchor = handoffAnchorId(handoff.task.id);
           return (
             <li key={handoff.task.id}>
@@ -124,12 +120,6 @@ function EngineeringGroup({ projectId, lead, tasks }: { projectId: string; lead:
                 <span className="text-muted-foreground">{AGENT_ROLE_LABELS[handoff.to.role]}</span>
                 <span aria-hidden="true">·</span>
                 <TaskStatusBadge status={handoff.task.status} />
-                {phase ? (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="text-muted-foreground">Runs in Phase {phase}</span>
-                  </>
-                ) : null}
                 <span aria-hidden="true">·</span>
                 <ViewTask projectId={projectId} handoff={handoff} />
               </div>

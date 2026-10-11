@@ -38,12 +38,12 @@ describe('kind words', () => {
 });
 
 describe('phaseForRole', () => {
-  it('names Phase 5 for security and QA, and null for roles that run now (UI/UX, frontend and backend run from Phase 4)', () => {
+  it('is null for every role: security and QA run from Phase 5', () => {
     expect(phaseForRole('FRONTEND')).toBeNull();
     expect(phaseForRole('UI_UX')).toBeNull();
     expect(phaseForRole('BACKEND')).toBeNull();
-    expect(phaseForRole('SECURITY')).toBe(5);
-    expect(phaseForRole('QA')).toBe(5);
+    expect(phaseForRole('SECURITY')).toBeNull();
+    expect(phaseForRole('QA')).toBeNull();
     expect(phaseForRole('PRODUCT_MANAGER')).toBeNull();
   });
 });
@@ -111,25 +111,28 @@ describe('pageCountSentence', () => {
 
 describe('engineering intros', () => {
   const t = (role: AgentRole, blockedReason: TaskBlockedReason | null = null) => ({ role, blockedReason });
-  it('words the technical plan intro and omits zero parts', () => {
+  it('words the technical plan intro by role and omits zero parts', () => {
     expect(engineeringTasksIntro([t('UI_UX'), t('BACKEND'), t('FRONTEND'), t('SECURITY'), t('QA')])).toBe(
-      '5 engineering tasks: 3 for UI/UX, Frontend and Backend run in this phase, and 2 for Security and QA run in Phase 5.',
+      '5 engineering tasks: 1 UI/UX, 1 frontend, 1 backend, 1 security and 1 QA.',
     );
-    expect(engineeringTasksIntro([t('FRONTEND')])).toBe('1 engineering task: 1 for UI/UX, Frontend and Backend runs in this phase.');
-    expect(engineeringTasksIntro([t('QA'), t('QA')])).toBe('2 engineering tasks: 2 for Security and QA run in Phase 5.');
+    expect(engineeringTasksIntro([t('FRONTEND')])).toBe('1 engineering task: 1 frontend.');
     expect(engineeringTasksIntro([])).toBe('0 engineering tasks.');
   });
-  it('words the project page intro (ux §7.2) and omits zero parts', () => {
-    expect(projectEngineeringIntro([t('UI_UX'), t('BACKEND'), t('QA')])).toBe(
-      '3 engineering tasks proposed in the technical plan: 2 run in this phase and 1 in Phase 5.',
-    );
-    expect(projectEngineeringIntro([t('FRONTEND')])).toBe('1 engineering task proposed in the technical plan: 1 runs in this phase.');
-    expect(projectEngineeringIntro([t('QA')])).toBe('1 engineering task proposed in the technical plan: 1 runs in Phase 5.');
+  it('words the project page intro and omits zero parts', () => {
+    expect(projectEngineeringIntro([t('UI_UX'), t('BACKEND'), t('QA')])).toBe('3 engineering tasks proposed in the technical plan.');
+    expect(projectEngineeringIntro([t('FRONTEND')])).toBe('1 engineering task proposed in the technical plan.');
     expect(projectEngineeringIntro([])).toBe('0 engineering tasks proposed in the technical plan.');
   });
-  it('words legacy projects (rows recorded before engineering roles ran) without "Phase 4"', () => {
+  it('words legacy rows recorded before their roles could run, without a phase', () => {
     expect(
-      projectEngineeringIntro([t('BACKEND', 'role_not_runnable_until_phase_4'), t('FRONTEND', 'role_not_runnable_until_phase_4'), t('QA', 'role_not_runnable_until_phase_5')]),
-    ).toBe('3 engineering tasks proposed in the technical plan: 2 recorded before their roles could run and 1 in Phase 5.');
+      projectEngineeringIntro([t('BACKEND', 'role_not_runnable_until_phase_4'), t('FRONTEND'), t('QA', 'role_not_runnable_until_phase_5')]),
+    ).toBe('3 engineering tasks proposed in the technical plan: 2 recorded before their roles could run.');
+  });
+});
+
+describe('test plan kind (Phase 5 §1.14)', () => {
+  it('has a word', () => {
+    expect(kindLabel('test_plan')).toBe('Test plan');
+    expect(kindLower('test_plan')).toBe('test plan');
   });
 });

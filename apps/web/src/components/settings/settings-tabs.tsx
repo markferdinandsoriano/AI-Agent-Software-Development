@@ -8,6 +8,8 @@ const TABS = [
   { href: '/settings/members', label: 'Members', manageOnly: false },
   { href: '/settings/invitations', label: 'Invitations', manageOnly: true },
   { href: '/settings/audit-log', label: 'Audit log', manageOnly: false },
+  // Phase 5 ux §11.1: every role reads the quality policy (U-11).
+  { href: '/settings/quality', label: 'Quality', manageOnly: false },
 ];
 
 /** Viewers cannot manage invitations, so their tab is hidden. */

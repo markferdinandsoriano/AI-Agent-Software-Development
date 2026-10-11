@@ -38,13 +38,22 @@ export async function runArtifactsGc(options: {
       dryRun,
       graceMs: options.graceMs ?? ARTIFACT_GC_GRACE_MS,
       now: options.now,
-      // Artifact rows reference `artifact/*.json` objects; CheckRun rows reference `check-log/*.log` (Phase 4, A-14).
+      // Artifact rows reference `artifact/*.json` objects; CheckRun rows reference `check-log/*.log` (Phase 4, A-14);
+      // PullRequestReview rows `review/*.json` and DependencyAudit rows `audit/*.json` (Phase 5, REQ-6, A-28).
       isReferenced: async (keys) => {
-        const [artifacts, logs] = await Promise.all([
-          options.prisma.artifact.findMany({ where: { storageKey: { in: [...keys] } }, select: { storageKey: true } }),
-          options.prisma.checkRun.findMany({ where: { logKey: { in: [...keys] } }, select: { logKey: true } }),
+        const list = [...keys];
+        const [artifacts, logs, reviews, audits] = await Promise.all([
+          options.prisma.artifact.findMany({ where: { storageKey: { in: list } }, select: { storageKey: true } }),
+          options.prisma.checkRun.findMany({ where: { logKey: { in: list } }, select: { logKey: true } }),
+          options.prisma.pullRequestReview.findMany({ where: { documentKey: { in: list } }, select: { documentKey: true } }),
+          options.prisma.dependencyAudit.findMany({ where: { logKey: { in: list } }, select: { logKey: true } }),
         ]);
-        return new Set([...artifacts.map((row) => row.storageKey), ...logs.map((row) => row.logKey)]);
+        return new Set([
+          ...artifacts.map((row) => row.storageKey),
+          ...logs.map((row) => row.logKey),
+          ...reviews.flatMap((row) => (row.documentKey ? [row.documentKey] : [])),
+          ...audits.map((row) => row.logKey),
+        ]);
       },
     });
   const plan = await sweep(true);
