@@ -24,6 +24,7 @@ import {
 } from '@aico/shared';
 import { authed, createMemberSession, createTestApp, testArtifactStore, testPrisma, type TestSession } from '../../../test/helpers.ts';
 import { deliveredProject, deliveryStack, type DeliveryStack } from '../../../test/phase6.ts';
+import { renderReleaseReportMarkdown } from './report-markdown.ts';
 
 /** Phase 6 API (REQ-14, REQ-19, REQ-72–REQ-78, REQ-94, REQ-102–REQ-112) against PostgreSQL with the fake deployment driver. */
 
@@ -85,6 +86,12 @@ describe('GET /releases, /releases/:id and the report (REQ-94, REQ-102, REQ-103)
     expect(md.headers['content-type']).toBe('text/markdown; charset=utf-8');
     expect(md.headers['content-disposition']).toBe('attachment; filename="todo-app-v0.1.0-rc1-report-1.md"');
     expect(md.body).toMatch(/^# Release report: Todo app v0\.1\.0/);
+    expect(md.body).not.toContain('earlier commits');
+    // A cut that read only the newest commits says how many earlier ones it left out (in the detail and the report).
+    expect(renderReleaseReportMarkdown({ ...report, changelog: { ...report.changelog, omittedEarlierCommits: 12 } }, { hideReasons: true })).toContain('And 12 earlier commits, not read (a release reads the newest 2000).');
+    await testPrisma.release.update({ where: { id: release.id }, data: { changelog: { ...detail.changelog, omittedEarlierCommits: 12 } } });
+    expect(releaseDetailSchema.parse((await get(viewer, `/releases/${release.id}`)).json()).changelog.omittedEarlierCommits).toBe(12);
+    await testPrisma.release.update({ where: { id: release.id }, data: { changelog: detail.changelog } });
     expect((await get(owner, `/releases/${release.id}/report?version=7`)).statusCode).toBe(404);
     expect((await get(owner, `/releases/${release.id}/report?format=html`)).statusCode).toBe(400);
 

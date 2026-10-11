@@ -1,4 +1,4 @@
-import type { ReleaseReport } from '@aico/shared';
+import { RELEASE_LOG_MAX_COMMITS, type ReleaseReport } from '@aico/shared';
 import { escapeMarkdownText } from '../artifacts/markdown.ts';
 
 /**
@@ -39,6 +39,7 @@ export function renderReleaseReportMarkdown(report: ReleaseReport, options: { hi
   }
   lines.push('## Changelog', '', ...table(['Task', 'Role', 'Title', 'Pull request', 'Commit'], report.changelog.entries.map((c) => [c.taskKey, c.role, c.title, c.pullRequestNumber, c.commitSha.slice(0, 7)])));
   if (report.changelog.totalCount > report.changelog.entries.length) lines.push(`And ${e(report.changelog.totalCount - report.changelog.entries.length)} more.`, '');
+  if (report.changelog.omittedEarlierCommits) lines.push(`And ${e(report.changelog.omittedEarlierCommits)} earlier commits, not read (a release reads the newest ${e(RELEASE_LOG_MAX_COMMITS)}).`, '');
   lines.push(
     '## Scope',
     '',

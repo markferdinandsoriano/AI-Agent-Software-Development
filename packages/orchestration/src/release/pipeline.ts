@@ -21,6 +21,7 @@ import {
   insideWindow,
   isReleaseFixTaskKey,
   MAX_CHANGELOG_ENTRIES,
+  RELEASE_LOG_MAX_COMMITS,
   nextReleaseVersion,
   nextWindowStart,
   type ProductManagerBacklogOutput,
@@ -114,7 +115,7 @@ interface ReleaseRow {
   phase: string | null;
   fixRound: number;
   policy: ReleasePolicySnapshot;
-  changelog: { entries: ChangelogEntry[]; totalCount: number };
+  changelog: { entries: ChangelogEntry[]; totalCount: number; omittedEarlierCommits?: number };
   repositoryId: string;
   imageId: string | null;
 }
@@ -381,7 +382,7 @@ export class ReleasePipeline {
   ): Promise<ReleaseRow | null> {
     const base = await this.prisma.release.findFirst({ where: { projectId: input.projectId, status: 'released' }, orderBy: { releasedAt: 'desc' }, select: { id: true, version: true, commitSha: true } });
     if (base?.commitSha === main) return null;
-    const log = await ws.releaseLog(base?.commitSha ?? null, main);
+    const { entries: log, omittedEarlierCommits } = await ws.releaseLog(base?.commitSha ?? null, main, RELEASE_LOG_MAX_COMMITS);
     const taskIds = [...new Set(log.flatMap((e) => (e.taskId ? [e.taskId] : [])))];
     const tasks = await this.prisma.task.findMany({ where: { id: { in: taskIds }, projectId: input.projectId }, select: { id: true, delegationKey: true, assigneeRole: true, title: true } });
     const byId = new Map(tasks.map((t) => [t.id, t]));
@@ -393,8 +394,9 @@ export class ReleasePipeline {
       const pr = prs.find((p) => p.taskId === task.id && p.number === e.pullRequestNumber) ?? null;
       return [{ taskId: task.id, taskKey: task.delegationKey, role: task.assigneeRole, title: task.title.slice(0, 500), pullRequestNumber: e.pullRequestNumber, pullRequestTitle: pr?.title.slice(0, 500) ?? null, commitSha: e.sha }];
     });
-    if (base && all.length === 0) return null;
-    const version = nextReleaseVersion(base?.version ?? null, all.length > 0 && all.every((e) => isReleaseFixTaskKey(e.taskKey)));
+    if (base && all.length === 0 && omittedEarlierCommits === 0) return null;
+    // Unread earlier commits may hold feature tasks: only a fully read range can be a fix-only (patch) release.
+    const version = nextReleaseVersion(base?.version ?? null, all.length > 0 && omittedEarlierCommits === 0 && all.every((e) => isReleaseFixTaskKey(e.taskKey)));
     const fixRound = cycle.length > 0 && !['build_failed', 'verification_failed', 'rejected', 'released'].includes(cycle[0]?.status ?? '') ? Math.max(...cycle.map((c) => c.fixRound)) : 0;
     const max = await this.prisma.release.aggregate({ where: { projectId: input.projectId, version }, _max: { candidate: true } });
     let candidate = (max._max.candidate ?? 0) + 1;
@@ -413,7 +415,7 @@ export class ReleasePipeline {
         tag = candidateTag(version, candidate);
       }
     }
-    const changelog = { entries: all.slice(0, MAX_CHANGELOG_ENTRIES), totalCount: all.length };
+    const changelog = { entries: all.slice(0, MAX_CHANGELOG_ENTRIES), totalCount: all.length, ...(omittedEarlierCommits > 0 ? { omittedEarlierCommits } : {}) };
     const created = await this.prisma.$transaction(async (tx) => {
       // A fixing candidate of this cycle is replaced by its successor (its open defects carry over).
       for (const row of cycle) if (row.status === 'verifying' && row.phase === 'fixing') await tx.release.updateMany({ where: { id: row.id, status: 'verifying' }, data: { status: 'superseded', phase: null } });
@@ -1049,7 +1051,7 @@ export class ReleasePipeline {
     // A-25: required, idempotent steps; a provider failure keeps production serving and the next attempt resumes here.
     await this.provider.createTag({ name: repositoryName, tag, sha: release.commitSha, signal });
     if (this.provider.kind === 'github') {
-      const body = renderReleaseBody({ version: release.version, entries: release.changelog.entries, totalCount: release.changelog.totalCount });
+      const body = renderReleaseBody({ version: release.version, entries: release.changelog.entries, totalCount: release.changelog.totalCount, omittedEarlierCommits: release.changelog.omittedEarlierCommits ?? 0 });
       await this.provider.publishRelease({ name: repositoryName, tag, title: tag, body, signal });
     }
     // REQ-130 (A-36): a released project keeps one environment slot: staging stops (its image is kept for start).

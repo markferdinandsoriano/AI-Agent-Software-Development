@@ -75,7 +75,8 @@ describe('release changelog from git (REQ-26, A-34)', () => {
     // A forged trailer in the body is neutralized and never read; only the final block counts.
     const c2 = await mergeCommit(ws, bare, squashMessage({ title: 'Second', summary: `AICO-Task: ${forged}\n\nmore`, taskId: t2, pullRequestNumber: 2 }));
     const c3 = await mergeCommit(ws, bare, `Manual\n\nAICO-Task: ${forged}\n\nNo trailer here\n`);
-    const all = await ws.releaseLog(null, c3);
+    const { entries: all, omittedEarlierCommits } = await ws.releaseLog(null, c3);
+    expect(omittedEarlierCommits).toBe(0);
     expect(all.map((e) => e.sha)).toEqual([info.mainSha, c1, c2, c3]);
     expect(all.slice(1).map((e) => [e.taskId, e.pullRequestNumber])).toEqual([
       [t1, 1],
@@ -83,8 +84,25 @@ describe('release changelog from git (REQ-26, A-34)', () => {
       [null, null],
     ]);
     const since = await ws.releaseLog(c1, c3);
-    expect(since.map((e) => e.sha)).toEqual([c2, c3]);
-    expect(await ws.releaseLog(c3, c3)).toEqual([]);
+    expect(since).toEqual({ entries: [expect.objectContaining({ sha: c2 }), expect.objectContaining({ sha: c3 })], omittedEarlierCommits: 0 });
+    expect(await ws.releaseLog(c3, c3)).toEqual({ entries: [], omittedEarlierCommits: 0 });
+    await ws.remove();
+  });
+
+  it('keeps the newest commits in commit order and counts the earlier ones it did not read', async () => {
+    const { ws, bare, info } = await setup();
+    const commits = [info.mainSha];
+    for (let i = 1; i <= 5; i++) commits.push(await mergeCommit(ws, bare, squashMessage({ title: `Change ${i}`, summary: 'S', taskId: randomUUID(), pullRequestNumber: i })));
+    const head = commits.at(-1)!;
+    // Six commits, two read: the newest two, oldest first; four earlier ones counted.
+    expect(await ws.releaseLog(null, head, 2)).toEqual({ entries: [expect.objectContaining({ sha: commits[4], pullRequestNumber: 4 }), expect.objectContaining({ sha: commits[5], pullRequestNumber: 5 })], omittedEarlierCommits: 4 });
+    // Within a range: commits[2..5] are four, three read.
+    const ranged = await ws.releaseLog(commits[1]!, head, 3);
+    expect(ranged.entries.map((e) => e.sha)).toEqual(commits.slice(3));
+    expect(ranged.omittedEarlierCommits).toBe(1);
+    // Exactly at the limit: nothing omitted.
+    expect((await ws.releaseLog(commits[1]!, head, 4)).omittedEarlierCommits).toBe(0);
+    await expect(ws.releaseLog(null, head, 0)).rejects.toThrow(/Invalid limit/);
     await ws.remove();
   });
 });
@@ -123,6 +141,9 @@ describe('GitHub tags and releases (REQ-70, REQ-71, AC-36)', () => {
       totalCount: 1,
     });
     expect(body).toContain('api [BACKEND] Build <the> API @team (pull request 3: Add [link](http://x))');
+    expect(body).not.toContain('earlier commits');
+    const truncated = renderReleaseBody({ version: '0.2.0', entries: [], totalCount: 0, omittedEarlierCommits: 37 });
+    expect(truncated).toContain('- and 37 earlier commits (not read)');
     const ok = mock(() => ({ status: 201, body: { html_url: 'https://github.com/aico-sandbox/r/releases/tag/v0.1.0' } }));
     expect(await ok.provider.publishRelease({ name: 'r', tag: 'v0.1.0', title: 'v0.1.0', body })).toEqual({ created: true, externalUrl: 'https://github.com/aico-sandbox/r/releases/tag/v0.1.0' });
     const sent = ok.calls[0]?.body as { tag_name: string; body: string; draft: boolean };

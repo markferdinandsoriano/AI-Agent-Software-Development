@@ -99,6 +99,11 @@ export const releaseChangelogSchema = z.object({
   entries: z.array(changelogEntrySchema).max(MAX_CHANGELOG_ENTRIES),
   /** Every merged task in range (entries keep the first 200). */
   totalCount: z.number().int().nonnegative(),
+  /**
+   * First-parent commits before the range's newest 2000 (RELEASE_LOG_MAX_COMMITS), which the cut did not read: their
+   * tasks are in neither `entries` nor `totalCount`. Absent (older releases) means none.
+   */
+  omittedEarlierCommits: z.number().int().positive().optional(),
 });
 export type ReleaseChangelog = z.infer<typeof releaseChangelogSchema>;
 

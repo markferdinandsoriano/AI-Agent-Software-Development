@@ -91,6 +91,8 @@ export function renderReleaseBody(input: {
   version: string;
   entries: readonly { taskKey: string | null; role: string; title: string; pullRequestNumber: number | null; pullRequestTitle: string | null }[];
   totalCount: number;
+  /** First-parent commits before the newest ones the cut read (named, never dropped silently). */
+  omittedEarlierCommits?: number;
 }): string {
   const lines = [
     `Release v${input.version}`,
@@ -103,6 +105,7 @@ export function renderReleaseBody(input: {
           return `- ${e.taskKey ? `${plainText(e.taskKey, 60)} ` : ''}[${e.role}] ${plainText(e.title, 200)}${pr}`;
         })),
     ...(input.totalCount > input.entries.length ? [`- and ${input.totalCount - input.entries.length} more`] : []),
+    ...((input.omittedEarlierCommits ?? 0) > 0 ? [`- and ${input.omittedEarlierCommits} earlier commits (not read)`] : []),
   ];
   return plainText(neutralizeTrailers(lines.join('\n')), PR_BODY_MAX_CHARS);
 }

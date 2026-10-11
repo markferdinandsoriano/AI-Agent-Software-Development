@@ -743,6 +743,8 @@ export const MAX_RUN_CAP = 8;
 export const DEFAULT_MAX_RUNNING_ENVIRONMENTS = 6;
 /** Release candidate changelogs keep at most this many entries (with the total). */
 export const MAX_CHANGELOG_ENTRIES = 200;
+/** A release cut reads at most this many first-parent commits (the newest); older ones are counted, not read. */
+export const RELEASE_LOG_MAX_COMMITS = 2000;
 /** The production_release payload lists at most this many defects (with the total). */
 export const PRODUCTION_RELEASE_MAX_LISTED_DEFECTS = 100;
 /** A release image larger than this fails the package step (ADR 0015). */

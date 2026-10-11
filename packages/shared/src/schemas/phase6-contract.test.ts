@@ -36,6 +36,7 @@ import {
   RELEASE_STATUSES,
   RELEASE_TASK_KEY,
   releaseCheckLogFilename,
+  releaseChangelogSchema,
   releasePolicySchema,
   releaseReportFilename,
   releaseReportQuerySchema,
@@ -178,6 +179,13 @@ describe('versions and tags (A-38)', () => {
     expect(finalTag('0.1.0')).toBe('v0.1.0');
     expect(releaseCheckLogFilename({ version: '0.1.0', candidate: 1, step: 'test', checkRunId: id })).toBe('release-0.1.0-rc1-test-01920000.log');
     expect(releaseReportFilename({ projectName: 'Todo App!', version: '0.1.0', candidate: 2, reportVersion: 1, format: 'md' })).toBe('todo-app-v0.1.0-rc2-report-1.md');
+  });
+
+  it('names the earlier commits a changelog did not read, absent on older releases', () => {
+    expect(releaseChangelogSchema.parse({ entries: [], totalCount: 0 })).toEqual({ entries: [], totalCount: 0 });
+    expect(releaseChangelogSchema.parse({ entries: [], totalCount: 3, omittedEarlierCommits: 41 }).omittedEarlierCommits).toBe(41);
+    expect(releaseChangelogSchema.safeParse({ entries: [], totalCount: 0, omittedEarlierCommits: 0 }).success).toBe(false);
+    expect(releaseChangelogSchema.safeParse({ entries: [], totalCount: 0, omittedEarlierCommits: 1.5 }).success).toBe(false);
   });
 });
 
