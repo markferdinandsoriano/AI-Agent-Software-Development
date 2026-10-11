@@ -82,3 +82,27 @@ export function escapeForGitHub(text: string): string {
     .replace(/:\/\//g, `:${ZERO_WIDTH_SPACE}//`)
     .replace(/\bwww\./gi, `www${ZERO_WIDTH_SPACE}.`);
 }
+
+/**
+ * Phase 6 (REQ-70, REQ-71): the GitHub release body is the changelog only (task key, role, title, pull request number and
+ * title), plain text; the provider escapes it for GitHub. Findings, defects, verification and reasons never appear.
+ */
+export function renderReleaseBody(input: {
+  version: string;
+  entries: readonly { taskKey: string | null; role: string; title: string; pullRequestNumber: number | null; pullRequestTitle: string | null }[];
+  totalCount: number;
+}): string {
+  const lines = [
+    `Release v${input.version}`,
+    '',
+    'Changelog (merged engineering tasks):',
+    ...(input.entries.length === 0
+      ? ['- no changes']
+      : input.entries.map((e) => {
+          const pr = e.pullRequestNumber === null ? '' : ` (pull request ${e.pullRequestNumber}${e.pullRequestTitle ? `: ${plainText(e.pullRequestTitle, 200)}` : ''})`;
+          return `- ${e.taskKey ? `${plainText(e.taskKey, 60)} ` : ''}[${e.role}] ${plainText(e.title, 200)}${pr}`;
+        })),
+    ...(input.totalCount > input.entries.length ? [`- and ${input.totalCount - input.entries.length} more`] : []),
+  ];
+  return plainText(neutralizeTrailers(lines.join('\n')), PR_BODY_MAX_CHARS);
+}

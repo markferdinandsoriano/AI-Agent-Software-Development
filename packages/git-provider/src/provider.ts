@@ -83,4 +83,18 @@ export interface GitProvider {
   closePullRequest(input: { name: string; number: number }): Promise<void>;
   /** Deletes a merged task branch (best effort; P7). Local: a ref delete push; GitHub: the refs API. */
   deleteBranch(input: { name: string; branch: string; workspace: GitWorkspace }): Promise<void>;
+  /**
+   * Phase 6 (REQ-27, A-39): creates the lightweight tag `tag` at `sha`, create-only. An existing tag at the same sha is
+   * reused (`created: false`); at another sha it is a `provider_refused` error (not retryable). Local: `update-ref` with
+   * the zero old value in the bare repository (pushes to refs/tags are refused by the hook); GitHub: the refs API.
+   */
+  createTag(input: { name: string; tag: string; sha: string; signal?: AbortSignal }): Promise<{ created: boolean }>;
+  /**
+   * Phase 6 (REQ-70, REQ-71): the GitHub release of a final tag, whose body is the changelog only (escaped). Idempotent:
+   * an existing release of the tag is reused. Local: nothing (`created: false`, no URL).
+   */
+  publishRelease(input: { name: string; tag: string; title: string; body: string; signal?: AbortSignal }): Promise<{ created: boolean; externalUrl: string | null }>;
 }
+
+/** A release tag: `v<semver>` or `v<semver>-rc.<n>` (Phase 6). */
+export const RELEASE_TAG_PATTERN = /^v(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})(-rc\.[1-9][0-9]{0,3})?$/;

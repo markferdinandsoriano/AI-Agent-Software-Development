@@ -7,7 +7,8 @@
   "scripts": {
     "build": "npm run build --workspaces",
     "lint": "eslint . --no-inline-config",
-    "test": "vitest run"
+    "test": "vitest run",
+    "smoke": "vitest run --config vitest.config.smoke.ts"
   },
   "devDependencies": {
     "@eslint/js": "9.39.5",

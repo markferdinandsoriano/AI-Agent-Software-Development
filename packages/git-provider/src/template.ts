@@ -3,8 +3,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isProtectedPath, PROTECTED_PATH_PATTERNS } from './guardrails.ts';
 
-/** Bump when the template changes; recorded on Repository.templateVersion (REQ-18). v2 (Phase 5): ESLint and the lint script. */
-export const TEMPLATE_VERSION = 2;
+/**
+ * Bump when the template changes; recorded on Repository.templateVersion (REQ-18). v2 (Phase 5): ESLint and the lint
+ * script. v3 (Phase 6): smoke tests (`smoke/`, `vitest.config.smoke.ts`, `npm run smoke`) and the `/api` dev proxy.
+ */
+export const TEMPLATE_VERSION = 3;
+/** Repositories from this version on carry smoke tests (A-21); older ones record the smoke step as skipped. */
+export const SMOKE_TEMPLATE_VERSION = 3;
 
 /**
  * The file every repository created from the template carries (S-L5). Provisioning adopts an existing repository only
