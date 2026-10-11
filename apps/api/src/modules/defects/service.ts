@@ -29,6 +29,7 @@ const defectInclude = {
   project: { select: { id: true, name: true } },
   task: { select: { id: true, title: true, delegationKey: true, assigneeRole: true } },
   pullRequest: { select: { id: true, number: true, status: true } },
+  release: { select: { id: true, version: true, candidate: true, tag: true } },
 } as const;
 type DefectRow = Prisma.DefectGetPayload<{ include: typeof defectInclude }>;
 
@@ -40,6 +41,8 @@ function toDefect(row: DefectRow): Defect {
     task: { id: row.task.id, title: row.task.title, key: row.task.delegationKey, role: row.task.assigneeRole },
     pullRequest: row.pullRequest,
     reviewId: row.reviewId,
+    release: row.release,
+    releaseReviewId: row.releaseReviewId,
     source: row.source,
     severity: row.severity,
     category: row.category,
@@ -70,6 +73,7 @@ export async function listDefects(prisma: PrismaClient, ctx: OrgContext, query: 
     ...(query.pullRequestId ? { pullRequestId: query.pullRequestId } : {}),
     ...(query.taskId ? { taskId: query.taskId } : {}),
     ...(query.repositoryId ? { repositoryId: query.repositoryId } : {}),
+    ...(query.releaseId ? { releaseId: query.releaseId } : {}),
     ...(query.source ? { source: { in: query.source } } : {}),
   };
   const status = query.status ? { status: { in: query.status } } : {};

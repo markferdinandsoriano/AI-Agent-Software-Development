@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { z } from 'zod';
 import { ARTIFACT_STORE_DRIVERS } from '@aico/artifact-store';
-import { DEFAULT_DAILY_LIMIT_USD } from '@aico/shared';
+import { DEFAULT_DAILY_LIMIT_USD, DEPLOYMENTS_QUEUE } from '@aico/shared';
 
 /** Mirrors what Fastify's `trustProxy` accepts: boolean, hop count, or a list of addresses/CIDRs/keywords. */
 const trustProxySchema = z.string().transform((raw, ctx): boolean | number | string[] => {
@@ -56,6 +56,13 @@ export const envSchema = z
       .string()
       .regex(/^\d{1,6}(\.\d{1,2})?$/, 'Expected a USD amount such as 5.00')
       .default(DEFAULT_DAILY_LIMIT_USD),
+    /** Phase 6 (A-30): the deployments queue the API enqueues deploy jobs on. Must match the worker's WORKER_DEPLOY_QUEUE. */
+    WORKER_DEPLOY_QUEUE: z
+      .string()
+      .regex(/^[a-z0-9][a-z0-9_-]{0,63}$/, 'Lowercase letters, digits, - and _ (at most 64)')
+      .default(DEPLOYMENTS_QUEUE),
+    /** Phase 6 (REQ-86): environments desired running on the host. Must match the worker's value. */
+    WORKER_MAX_RUNNING_ENVIRONMENTS: z.coerce.number().int().min(1).max(50).default(6),
     /** Artifact store driver (ADR 0009): `filesystem`; `s3` is reserved and refused at startup. */
     ARTIFACT_STORE_DRIVER: z.enum(ARTIFACT_STORE_DRIVERS).default('filesystem'),
     /**

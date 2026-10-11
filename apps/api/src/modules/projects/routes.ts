@@ -1,6 +1,10 @@
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import {
   createProjectBodySchema,
+  createReleaseResponseSchema,
+  deploymentSchema,
+  projectEnvironmentParamsSchema,
+  requestDeploymentBodySchema,
   handoffListResponseSchema,
   idParamsSchema,
   paginationQuerySchema,
@@ -10,6 +14,8 @@ import {
   taskOutputResponseSchema,
 } from '@aico/shared';
 import { requireOrg } from '../../plugins/auth.ts';
+import { createDeployment } from '../deployments/service.ts';
+import { createRelease } from '../releases/service.ts';
 import { listHandoffs } from './handoffs.ts';
 import { controlProject, createProject, getProject, getTaskOutput, listProjects, type ProjectControl } from './service.ts';
 
@@ -45,4 +51,27 @@ export const projectRoutes: FastifyPluginAsyncZod = async (app) => {
       controlProject(prisma, requireOrg(request, 'ADMIN'), request.params.id, action, request.ip),
     );
   }
+
+  // Phase 6 (REQ-19): the release task of a project that has none.
+  app.post('/:id/releases', { schema: { params: idParamsSchema, response: { 201: createReleaseResponseSchema } } }, async (request, reply) =>
+    reply.status(201).send(await createRelease(prisma, requireOrg(request, 'ADMIN'), request.params.id, request.ip)),
+  );
+
+  // Phase 6 (A-41): a deployment by environment name; the first one creates the environment.
+  app.post(
+    '/:id/environments/:name/deployments',
+    { schema: { params: projectEnvironmentParamsSchema, body: requestDeploymentBodySchema, response: { 202: deploymentSchema } } },
+    async (request, reply) => {
+      const { env } = app.deps;
+      const deployment = await createDeployment(
+        prisma,
+        requireOrg(request, 'ADMIN'),
+        { projectId: request.params.id, name: request.params.name },
+        request.body,
+        request.ip,
+        { deployQueue: env.WORKER_DEPLOY_QUEUE, maxRunningEnvironments: env.WORKER_MAX_RUNNING_ENVIRONMENTS },
+      );
+      return reply.status(202).send(deployment);
+    },
+  );
 };

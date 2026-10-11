@@ -3,6 +3,7 @@ import type { PrismaClient } from '@aico/database';
 import {
   type CheckStep,
   checkLogFilename,
+  releaseCheckLogFilename,
   type DiffStat,
   diffStatsSchema,
   type EngineerCodeChangeOutput,
@@ -362,12 +363,25 @@ export async function getCheckRunLog(
 ): Promise<{ bytes: Buffer; filename: string }> {
   const row = await prisma.checkRun.findFirst({
     where: { id, organizationId: ctx.organizationId },
-    select: { id: true, step: true, logKey: true, logSha256: true, logSizeBytes: true, pullRequest: { select: { number: true } } },
+    select: {
+      id: true,
+      step: true,
+      logKey: true,
+      logSha256: true,
+      logSizeBytes: true,
+      pullRequest: { select: { number: true } },
+      // Phase 6 (REQ-109): release check runs have a release instead of a pull request.
+      release: { select: { version: true, candidate: true } },
+    },
   });
   if (!row) throw notFound('Check run');
   try {
     const bytes = await store.get(row.logKey, row.logSha256, { expectedSize: row.logSizeBytes });
-    return { bytes, filename: checkLogFilename({ pullRequestNumber: row.pullRequest.number, step: row.step as CheckStep, checkRunId: row.id }) };
+    const step = row.step as CheckStep;
+    const filename = row.pullRequest
+      ? checkLogFilename({ pullRequestNumber: row.pullRequest.number, step, checkRunId: row.id })
+      : releaseCheckLogFilename({ version: row.release?.version ?? '0.0.0', candidate: row.release?.candidate ?? 1, step, checkRunId: row.id });
+    return { bytes, filename };
   } catch (error) {
     log.error({ checkRunId: row.id, organizationId: ctx.organizationId, code: error instanceof ArtifactStoreError ? error.code : 'unknown' }, 'Check log unavailable');
     throw new AppError(500, 'ARTIFACT_UNAVAILABLE', 'This log cannot be shown: its stored content is missing or failed its integrity check.');

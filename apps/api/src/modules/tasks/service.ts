@@ -17,10 +17,12 @@ import { toPage } from '../../lib/pagination.ts';
 import { readAll } from '../../lib/queries.ts';
 import type { OrgContext } from '../../plugins/auth.ts';
 import { agentRefSelect, toAgentRef } from '../projects/mappers.ts';
+import { latestTaskReleases } from '../releases/task-release.ts';
 import { pendingApprovalKinds, taskPullRequests } from '../repositories/pull-requests.ts';
 
 const boardSelect = {
   id: true,
+  kind: true,
   projectId: true,
   parentTaskId: true,
   title: true,
@@ -43,18 +45,22 @@ type Db = PrismaClient | Prisma.TransactionClient;
 async function boardExtras(db: Db, organizationId: string, rows: BoardRow[]) {
   const coding = rows.filter((r) => isCodingRole(r.assigneeRole)).map((r) => r.id);
   const awaiting = [...new Set(rows.filter((r) => r.status === 'awaiting_approval').map((r) => r.projectId))];
-  const [pullRequests, approvalKinds] = await readAll(db, [
+  const releaseTasks = rows.filter((r) => r.kind === 'release').map((r) => r.id);
+  const [pullRequests, approvalKinds, releases] = await readAll(db, [
     () => taskPullRequests(db, organizationId, coding),
     () => pendingApprovalKinds(db, organizationId, awaiting),
+    () => latestTaskReleases(db, organizationId, releaseTasks),
   ] as const);
-  return { pullRequests, approvalKinds };
+  return { pullRequests, approvalKinds, releases };
 }
 
 function toBoardTask(row: BoardRow, extras: Awaited<ReturnType<typeof boardExtras>>): BoardTask {
   const latest = extras.pullRequests.get(row.id)?.latest;
   const approvalKind: ApprovalKind | null = row.status === 'awaiting_approval' ? (extras.approvalKinds.get(row.id) ?? null) : null;
+  const release = extras.releases.get(row.id);
   return {
     id: row.id,
+    kind: row.kind,
     projectId: row.projectId,
     projectName: row.project.name,
     parentTaskId: row.parentTaskId,
@@ -70,6 +76,7 @@ function toBoardTask(row: BoardRow, extras: Awaited<ReturnType<typeof boardExtra
     finishedAt: row.finishedAt?.toISOString() ?? null,
     latestPullRequest: latest ? { id: latest.id, number: latest.number, mergeState: latest.mergeState } : null,
     approvalKind,
+    release: release ? { releaseId: release.releaseId, version: release.version, candidate: release.candidate, status: release.status, phase: release.phase } : null,
   };
 }
 

@@ -4,7 +4,8 @@ import { requireOrg } from '../../plugins/auth.ts';
 import { decide, listApprovals } from './service.ts';
 
 export const approvalRoutes: FastifyPluginAsyncZod = async (app) => {
-  const { prisma } = app.deps;
+  const { prisma, env } = app.deps;
+  const deploy = { deployQueue: env.WORKER_DEPLOY_QUEUE, maxRunningEnvironments: env.WORKER_MAX_RUNNING_ENVIRONMENTS };
 
   app.get('/', { schema: { querystring: approvalListQuerySchema, response: { 200: approvalListResponseSchema } } }, async (request) =>
     listApprovals(prisma, requireOrg(request), request.query),
@@ -12,12 +13,12 @@ export const approvalRoutes: FastifyPluginAsyncZod = async (app) => {
 
   // Phase 5: an optional body `{ reason? }`; required for quality gates (REQ-62).
   app.post('/:id/approve', { schema: { params: idParamsSchema, body: approveApprovalBodySchema, response: { 200: approvalSchema } } }, async (request) =>
-    decide(prisma, requireOrg(request, 'ADMIN'), request.params.id, { decision: 'approve', ...(request.body?.reason ? { reason: request.body.reason } : {}) }, request.ip),
+    decide(prisma, requireOrg(request, 'ADMIN'), request.params.id, { decision: 'approve', ...(request.body?.reason ? { reason: request.body.reason } : {}) }, request.ip, deploy),
   );
 
   app.post(
     '/:id/reject',
     { schema: { params: idParamsSchema, body: rejectApprovalBodySchema, response: { 200: approvalSchema } } },
-    async (request) => decide(prisma, requireOrg(request, 'ADMIN'), request.params.id, { decision: 'reject', reason: request.body.reason }, request.ip),
+    async (request) => decide(prisma, requireOrg(request, 'ADMIN'), request.params.id, { decision: 'reject', reason: request.body.reason }, request.ip, deploy),
   );
 };

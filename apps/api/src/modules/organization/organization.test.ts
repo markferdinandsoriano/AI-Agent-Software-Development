@@ -1,7 +1,10 @@
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { DEFAULT_QUALITY_POLICY, organizationSettingsSchema } from '@aico/shared';
+import { DEFAULT_QUALITY_POLICY, DEFAULT_RELEASE_POLICY, organizationSettingsSchema } from '@aico/shared';
 import { authed, createMemberSession, createTestApp, signUp, testPrisma } from '../../../test/helpers.ts';
+
+// Phase 6 settings defaults (REQ-13, ADR 0017).
+const PHASE6_DEFAULTS = { releasePolicy: DEFAULT_RELEASE_POLICY, maxConcurrentRunsPerProject: 2, maxConcurrentRuns: null };
 
 let app: FastifyInstance;
 beforeAll(async () => {
@@ -14,7 +17,7 @@ describe('/organization/settings', () => {
     const owner = await signUp(app);
     const viewer = await createMemberSession(app, owner.organizationId, 'VIEWER');
     const read = await app.inject({ method: 'GET', url: '/api/v1/organization/settings', headers: authed(viewer.cookie) });
-    expect(organizationSettingsSchema.parse(read.json())).toEqual({ dailyCostLimitUsd: null, requirePlanApproval: true, qualityPolicy: DEFAULT_QUALITY_POLICY });
+    expect(organizationSettingsSchema.parse(read.json())).toEqual({ dailyCostLimitUsd: null, requirePlanApproval: true, qualityPolicy: DEFAULT_QUALITY_POLICY, ...PHASE6_DEFAULTS });
 
     const patch = await app.inject({
       method: 'PATCH',
@@ -23,7 +26,7 @@ describe('/organization/settings', () => {
       payload: { dailyCostLimitUsd: '12.5', requirePlanApproval: false },
     });
     expect(patch.statusCode, patch.body).toBe(200);
-    expect(organizationSettingsSchema.parse(patch.json())).toEqual({ dailyCostLimitUsd: '12.50', requirePlanApproval: false, qualityPolicy: DEFAULT_QUALITY_POLICY });
+    expect(organizationSettingsSchema.parse(patch.json())).toEqual({ dailyCostLimitUsd: '12.50', requirePlanApproval: false, qualityPolicy: DEFAULT_QUALITY_POLICY, ...PHASE6_DEFAULTS });
     const audit = await testPrisma.auditLog.findFirstOrThrow({ where: { organizationId: owner.organizationId, action: 'organization.settings_updated' } });
     expect(audit).toMatchObject({ actorUserId: owner.userId, targetType: 'organization', targetId: owner.organizationId });
     expect(audit.metadata).toEqual({

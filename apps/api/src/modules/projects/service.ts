@@ -13,6 +13,7 @@ import {
   projectPlanPayloadSchema,
   type ProjectSummary,
   CODING_ROLES,
+  productionReleasePayloadSchema,
   qualityGatePayloadSchema,
   ROLE_OUTPUT_SCHEMA_IDS,
   type TaskOutputResponse,
@@ -27,6 +28,7 @@ import { lockOrganization } from '../../lib/locks.ts';
 import { toPage } from '../../lib/pagination.ts';
 import { readAll } from '../../lib/queries.ts';
 import type { OrgContext } from '../../plugins/auth.ts';
+import { latestTaskReleases } from '../releases/task-release.ts';
 import { pendingApprovalKinds, taskPullRequests } from '../repositories/pull-requests.ts';
 import { Prisma as PrismaNamespace } from '@aico/database';
 import {
@@ -91,7 +93,9 @@ async function loadDetail(db: Prisma.TransactionClient, ctx: OrgContext, id: str
       ? { id: pendingApproval.id, kind: 'technical_plan', createdAt: pendingApproval.createdAt.toISOString(), payload: technicalPlanPayloadSchema.parse(pendingApproval.payload) }
       : pendingApproval.kind === 'quality_gate'
         ? { id: pendingApproval.id, kind: 'quality_gate', createdAt: pendingApproval.createdAt.toISOString(), payload: qualityGatePayloadSchema.parse(pendingApproval.payload) }
-        : { id: pendingApproval.id, kind: 'project_plan', createdAt: pendingApproval.createdAt.toISOString(), payload: projectPlanPayloadSchema.parse(pendingApproval.payload) };
+        : pendingApproval.kind === 'production_release'
+          ? { id: pendingApproval.id, kind: 'production_release', createdAt: pendingApproval.createdAt.toISOString(), payload: productionReleasePayloadSchema.parse(pendingApproval.payload) }
+          : { id: pendingApproval.id, kind: 'project_plan', createdAt: pendingApproval.createdAt.toISOString(), payload: projectPlanPayloadSchema.parse(pendingApproval.payload) };
   const byId = new Map(tasks.map((task) => [task.id, task]));
   const parentRoles = new Map(
     tasks.flatMap((task) => {
@@ -108,7 +112,8 @@ async function loadDetail(db: Prisma.TransactionClient, ctx: OrgContext, id: str
     reviewsByRun.set(review.parentRunId, entry);
   }
   const qualityGateApprovals = new Map(gateApprovals.map((a) => [a.subjectId, a.id]));
-  return toProjectDetail(project, tasks, runs, usageByRun, pending, { pullRequests, approvalKinds, parentRoles, qualityGateApprovals, reviewsByRun }, repository);
+  const releases = await latestTaskReleases(db, ctx.organizationId, tasks.filter((t) => t.kind === 'release').map((t) => t.id));
+  return toProjectDetail(project, tasks, runs, usageByRun, pending, { pullRequests, approvalKinds, parentRoles, qualityGateApprovals, reviewsByRun, releases }, repository);
 }
 
 export function getProject(prisma: PrismaClient, ctx: OrgContext, id: string): Promise<ProjectDetail> {
@@ -194,6 +199,8 @@ export async function createProject(
         queue: ORCHESTRATION_QUEUE,
         kind: 'run_task',
         payload: { taskId: task.id },
+        // Phase 6 (ADR 0017): the fair claim ranks jobs per project.
+        projectId: project.id,
         idempotencyKey: taskIdempotencyKey(task.id),
         maxAttempts: TASK_MAX_ATTEMPTS,
       },

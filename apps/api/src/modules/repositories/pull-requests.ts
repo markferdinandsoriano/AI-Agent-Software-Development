@@ -3,7 +3,7 @@ import { pullRequestGates } from './gates.ts';
 import {
   type ApprovalKind,
   type CheckSummary,
-  CHECK_STEPS,
+  PULL_REQUEST_CHECK_STEPS,
   mergeStateFor,
   PHASE4_CHECK_STEPS,
   type PullRequestClosedReason,
@@ -44,7 +44,7 @@ export function mergeStateOf(row: { status: PullRequestRow['status']; closedReas
 
 /** The steps a pull request's summary covers: the six Phase 5 steps, or install, build and test before Phase 5. */
 export function summaryStepsFor(gatePolicy: unknown) {
-  return gatePolicy === null || gatePolicy === undefined ? PHASE4_CHECK_STEPS : CHECK_STEPS;
+  return gatePolicy === null || gatePolicy === undefined ? PHASE4_CHECK_STEPS : PULL_REQUEST_CHECK_STEPS;
 }
 
 /**

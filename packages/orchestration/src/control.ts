@@ -838,7 +838,7 @@ export async function onReleasePolicyChanged(tx: Tx, input: { organizationId: st
   return input.freezeOrWindowsChanged ? makeWaitingProductionJobsDue(tx, input.organizationId) : 0;
 }
 
-export { productionDecisionBlock, releaseScope } from './delivery-rules.ts';
+export { productionDecisionBlock, readReleasePolicyOf, releaseScope } from './delivery-rules.ts';
 
 export { budgetState, effectiveDailyLimit, orgLimitReached } from './budget.ts';
 export { orgSpentTodayUsd, spentTodayUsd } from './queue.ts';

@@ -29,7 +29,8 @@ afterAll(async () => {
   rmSync(scratch, { recursive: true, force: true });
 });
 const BASE_IMAGE = `docker.io/library/node@sha256:${'e'.repeat(64)}`;
-let nextPort = 20900 + Math.floor(Math.random() * 20) * 4;
+/** The private test range (the fake binds nothing; allocation picks the lowest port no environment row holds). */
+const PORT_RANGE = { from: 20900, to: 20999 };
 
 const onlyBackend = (): EngineeringLeadTechnicalPlanOutput => ({
   ...FAKE_OUTPUTS['engineering_lead.technical_plan'],
@@ -55,11 +56,9 @@ async function setup(options: Setup = {}) {
   const sandbox = new FakeSandboxRunner({ respond: options.sandbox });
   const runner = new FakeDeploymentRunner(options.deploy);
   const store = testArtifactStore();
-  const portFrom = nextPort;
-  nextPort += 4;
   const operations = new DeploymentOperations(prisma, store, logger, {
     runner,
-    portRange: { from: portFrom, to: portFrom + 3 },
+    portRange: PORT_RANGE,
     canBind: async () => true,
     maxRunningEnvironments: options.maxRunningEnvironments ?? 1000,
     imageRetention: 3,
