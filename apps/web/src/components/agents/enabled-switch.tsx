@@ -6,7 +6,7 @@ import type { ActionState } from '@/lib/actions/state';
 
 /**
  * Submits `enabled=on` only when checked. After a failed submit the entered choice wins; otherwise `defaultChecked`.
- * A suspended agent is disabled by budget enforcement; turning it on clears the suspension (the API does it).
+ * A suspended agent was disabled by its token limit; turning it on clears the suspension (the API does it).
  */
 export function EnabledSwitch({ state, defaultChecked, suspended = false }: { state: ActionState; defaultChecked: boolean; suspended?: boolean }) {
   const id = useId();
@@ -24,7 +24,7 @@ export function EnabledSwitch({ state, defaultChecked, suspended = false }: { st
       </div>
       {suspended ? (
         <p id={hintId} className="text-xs text-muted-foreground">
-          Suspended by a budget limit. Turning this on clears the suspension.
+          Suspended: a run went over its token limit. Turning this on clears the suspension.
         </p>
       ) : null}
     </div>

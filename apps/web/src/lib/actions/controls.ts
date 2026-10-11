@@ -13,8 +13,6 @@ type Control = 'pause' | 'resume' | 'cancel';
 const SUCCESS: ActionState = { status: 'success', message: '', announced: true };
 const UNREACHABLE = 'Can’t reach the API. Nothing was changed; try again.';
 const FORBIDDEN = 'Only owners and admins can do this. Your role may have changed; reload the page.';
-const BUDGET_LINK = { href: '/budget', label: 'Open Budget and Usage' };
-const ORG_LIMIT = 'the organization has reached its daily cost limit. It resets at 00:00 UTC, or the owner can raise it on Budget and Usage.';
 
 function detail(details: unknown, key: string): unknown {
   return typeof details === 'object' && details !== null && key in details ? (details as Record<string, unknown>)[key] : undefined;
@@ -34,7 +32,7 @@ function withLink(message: string, link: { href: string; label: string }): Actio
   return { status: 'error', message, fieldErrors: {}, values: {}, link };
 }
 
-/** Form-level wording for a refused control (ux spec §2.10). */
+/** Form-level wording for a refused control (ux spec §2.10). Dollar-limit refusals no longer exist (Phase 7 ux §8.12). */
 function controlErrorState(control: Control, error: ApiError): ActionState {
   switch (error.code) {
     case 'CONFLICT':
@@ -43,8 +41,6 @@ function controlErrorState(control: Control, error: ApiError): ActionState {
         `This project can’t be ${control === 'pause' ? 'paused' : 'resumed'} because it’s ${statusWord(error.details)}. The page has been refreshed.`,
         {},
       );
-    case 'ORG_BUDGET_EXCEEDED':
-      return withLink(`Can’t resume: ${ORG_LIMIT}`, BUDGET_LINK);
     case 'TOO_MANY_ACTIVE_PROJECTS':
       return formErrorState(
         `Can’t resume: ${openLimit(error.details)} projects are already open (in progress, paused or cancelling). Finish or cancel one first.`,
@@ -129,12 +125,6 @@ function retryErrorState(error: ApiError, agent: { id: string | null; name: stri
               `Can’t retry: ${agent.name} is disabled, suspended or archived. Re-enable it, then try again.`;
       return agent.id ? withLink(message, { href: `/organization/agents/${agent.id}`, label: `Open ${agent.name}` }) : formErrorState(message, {});
     }
-    case 'AGENT_BUDGET_EXCEEDED': {
-      const message = `Can’t retry: ${agent.name} has reached its daily cost limit. It resets at 00:00 UTC, or raise the agent’s limit.`;
-      return agent.id ? withLink(message, { href: `/organization/agents/${agent.id}/edit`, label: `Edit ${agent.name}` }) : formErrorState(message, {});
-    }
-    case 'ORG_BUDGET_EXCEEDED':
-      return withLink(`Can’t retry: ${ORG_LIMIT}`, BUDGET_LINK);
     case 'PROJECT_CANCELLED':
       return formErrorState('Can’t retry: this project was cancelled.', {});
     case 'TOO_MANY_ACTIVE_PROJECTS':

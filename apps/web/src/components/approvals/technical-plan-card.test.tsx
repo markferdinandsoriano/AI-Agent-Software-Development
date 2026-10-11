@@ -43,7 +43,6 @@ const base = {
   project,
   createdAt: '2026-10-10T09:00:00.000Z',
   payload,
-  spend: { spentTodayUsd: '0.123400', limitUsd: '10.00' },
   nextApprovalId: null,
 };
 
@@ -53,7 +52,7 @@ beforeEach(() => {
 });
 
 describe('TechnicalPlanCard (Phase 4 ux §6.2)', () => {
-  it('shows the kind, the Eng Lead, its summary as text, what will run and what won’t, next steps and the cost', () => {
+  it('shows the kind, the Eng Lead, its summary as text, what will run and what won’t, next steps and the usage note', () => {
     const { container } = render(<TechnicalPlanCard {...base} manage headingLevel="h3" focusAfter="next-approval" />);
     const card = screen.getByRole('article', { name: 'Technical plan for “Spring launch”' });
     expect(within(card).getByText('Technical plan', { selector: 'span' })).toBeInTheDocument();
@@ -75,8 +74,9 @@ describe('TechnicalPlanCard (Phase 4 ux §6.2)', () => {
     expect(within(card).getAllByRole('listitem').at(-1)).toHaveTextContent(
       'A pull request merges into main automatically once its quality gate passes and the tasks it depends on have merged.',
     );
-    expect(card).toHaveTextContent('Approving starts paid runs for the UI/UX, frontend and backend agents. Each pull request also starts a security and a QA review run');
-    expect(card).toHaveTextContent('Today: $0.123400 of $10.00 organization limit.');
+    expect(card).toHaveTextContent('Approving starts runs for the UI/UX, frontend and backend agents. Each pull request also starts a security and a QA review run');
+    // Phase 7 ux §8.15: no spend line, no money language.
+    expect(card).not.toHaveTextContent(/Today:|organization limit|paid|\$/);
     expect(within(card).getByRole('button', { name: 'Approve technical plan for “Spring launch”' })).toHaveTextContent('Approve technical plan');
     expect(within(card).getByRole('button', { name: 'Reject technical plan for “Spring launch”…' })).toHaveTextContent('Reject…');
   });

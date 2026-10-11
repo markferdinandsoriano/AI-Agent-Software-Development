@@ -16,7 +16,6 @@ import { ProjectStatusBadge } from '@/components/projects/status-badges';
 import { TaskTree } from '@/components/projects/task-tree';
 import { ApiErrorState } from '@/components/states/api-error-state';
 import { PageHeader } from '@/components/states/page-header';
-import { getUsage } from '@/lib/data/live-pages';
 import { getOrganizationSettings } from '@/lib/data/organization';
 import { getProject } from '@/lib/data/projects';
 import { formatDateTime } from '@/lib/format';
@@ -91,9 +90,6 @@ export default async function ProjectPage({ params }: Props) {
       : undefined,
   );
   const technicalPlan = showsTechnicalPlanCard(project) && project.pendingApproval?.kind === 'technical_plan' ? project.pendingApproval : null;
-  // Today's spend for the card's cost note, only when the card shows (2B spend line; never estimated).
-  const usage = technicalPlan ? await getUsage('today') : null;
-  const limits = usage?.ok ? usage.data.limits : null;
   const snapshot = {
     project: project.status,
     tasks: project.tasks.map((task) => ({
@@ -157,7 +153,6 @@ export default async function ProjectPage({ params }: Props) {
               createdAt={technicalPlan.createdAt}
               payload={technicalPlan.payload}
               manage={manage}
-              spend={limits ? { spentTodayUsd: limits.organizationSpentTodayUsd, limitUsd: limits.organizationDailyLimitUsd } : null}
               nextApprovalId={null}
               headingLevel="h2"
               focusAfter="tasks"

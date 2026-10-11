@@ -33,11 +33,16 @@ describe('StatusBanner', () => {
     expect(note()).toHaveTextContent(/^Warning:PausedNo new runs start\. .* An owner or admin can resume it\.$/);
   });
 
-  it('explains a pause by the organization limit and links to Budget and Usage', () => {
-    render(<StatusBanner project={project({ status: 'paused', pausedAt: at, pausedReason: 'org_budget_exceeded' })} manage />);
-    expect(note()).toHaveTextContent('Paused: organization daily limit reached');
-    expect(note()).toHaveTextContent('because the organization reached its daily cost limit. Nothing restarts on its own when the limit resets at 00:00 UTC.');
-    expect(within(note()).getByRole('link', { name: 'Budget and Usage' })).toHaveAttribute('href', '/budget');
+  it('labels a legacy pause by the removed organization limit, with no link to a limit (Phase 7 ux §8.6)', () => {
+    const { unmount } = render(<StatusBanner project={project({ status: 'paused', pausedAt: at, pausedReason: 'org_budget_exceeded' })} manage />);
+    expect(note()).toHaveTextContent('Paused by the removed daily cost limit');
+    expect(note()).toHaveTextContent(
+      'when the organization reached its daily cost limit. Dollar limits no longer exist, so nothing stops this project now: resume it when you’re ready.',
+    );
+    expect(within(note()).queryByRole('link')).not.toBeInTheDocument();
+    unmount();
+    render(<StatusBanner project={project({ status: 'paused', pausedAt: at, pausedReason: 'org_budget_exceeded' })} manage={false} />);
+    expect(note()).toHaveTextContent('An owner or admin can resume it.');
   });
 
   it('adds the waiting plan to a paused project', () => {

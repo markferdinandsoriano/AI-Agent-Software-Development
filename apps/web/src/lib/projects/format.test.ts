@@ -68,7 +68,7 @@ describe('status badges', () => {
   });
   it('maps run statuses', () => {
     expect(runStatusBadge('timed_out')).toEqual({ label: 'Timed out', variant: 'destructive' });
-    expect(runStatusBadge('budget_exceeded')).toEqual({ label: 'Budget limit reached', variant: 'warning' });
+    expect(runStatusBadge('budget_exceeded')).toEqual({ label: 'Run limit reached', variant: 'warning' });
   });
   it('shows unknown values as neutral raw text', () => {
     expect(taskStatusBadge('paused')).toEqual({ label: 'paused', variant: 'neutral' });
@@ -93,9 +93,9 @@ describe('failureExplanation', () => {
     );
     expect(failureExplanation({ status: 'failed', failureCategory: null, failureMessage: null })).toBe('Why it failed: The run failed.');
   });
-  it('uses the budget sentence for budget runs and nothing for successful ones', () => {
+  it('uses the run-limit sentence for run-limit stops (Phase 7 ux §1.7) and nothing for successful ones', () => {
     expect(failureExplanation({ status: 'budget_exceeded', failureCategory: null, failureMessage: null })).toBe(
-      'Stopped by a budget limit. The output was not used.',
+      'Stopped by a run limit: the agent’s tokens per run, or a daily cost limit before those were removed. The output was not used.',
     );
     expect(failureExplanation({ status: 'succeeded', failureCategory: null, failureMessage: null })).toBeNull();
   });
@@ -111,13 +111,13 @@ describe('failureExplanation', () => {
     const run = (storageFailure: 'input_integrity' | 'write_failed' | null, failureMessage: string | null = null) =>
       failureExplanation({ status: 'failed', failureCategory: 'storage_error', failureMessage, storageFailure });
     expect(run('input_integrity')).toBe(
-      'Why it failed: A document this task needed failed its integrity check or is missing, so the run stopped before any model call. No cost was recorded.',
+      'Why it failed: A document this task needed failed its integrity check or is missing, so the run stopped before any model call. No usage was recorded.',
     );
     expect(run('write_failed', 'Store unavailable.')).toBe(
-      'Why it failed: The agent’s document couldn’t be saved, so its output wasn’t used. The model calls it made are paid for and included in the cost. Retrying runs the task again. Details: Store unavailable.',
+      'Why it failed: The agent’s document couldn’t be saved, so its output wasn’t used. The model calls it made still count toward your subscription and are included in the usage. Retrying runs the task again. Details: Store unavailable.',
     );
     expect(run(null)).toBe(
-      'Why it failed: A stored document couldn’t be read or saved, so the run stopped and its output wasn’t used. Any model calls it made are included in the cost.',
+      'Why it failed: A stored document couldn’t be read or saved, so the run stopped and its output wasn’t used. Any model calls it made are included in the usage.',
     );
   });
 });
@@ -188,13 +188,13 @@ describe('failureExplanation: engineering runs (Phase 4 ux §9)', () => {
   });
   it('words the Phase 5 failures (§13.2)', () => {
     expect(failureExplanation(run('review_unavailable', { status: 'failed' }), { ...queued, taskStatus: 'blocked', blockedReason: 'agent_unavailable' })).toBe(
-      'Why it failed: No enabled Security or QA agent could review the change (missing, disabled, suspended or at its daily limit), so the run stopped. Nothing was merged. Register or enable one, then retry the task.',
+      'Why it failed: No enabled Security or QA agent could review the change (missing, disabled, suspended or archived), so the run stopped. Nothing was merged. Register or enable one, then retry the task.',
     );
     expect(failureExplanation(run('review_unavailable'), { ...queued, taskStatus: 'blocked', blockedReason: 'agent_unavailable', manage: false })).toBe(
-      'Why it failed: No enabled Security or QA agent could review the change (missing, disabled, suspended or at its daily limit), so the run stopped. Nothing was merged.',
+      'Why it failed: No enabled Security or QA agent could review the change (missing, disabled, suspended or archived), so the run stopped. Nothing was merged.',
     );
     expect(failureExplanation(run('review_unavailable'), { ...queued, taskStatus: 'blocked', blockedReason: 'org_budget_exceeded' })).toBe(
-      'Why it failed: The organization reached its daily limit before a review could start. Nothing was merged. The task can be retried once the limit resets or is raised.',
+      'Why it failed: The organization had reached its daily cost limit before a review could start, which no longer applies. Nothing was merged. Retry the task to run it.',
     );
     expect(failureExplanation(run('review_unavailable'), queued)).toBe(
       'Why it failed: A review agent didn’t respond or its model call failed. Nothing was merged. The task runs again automatically (attempt 2 of 3).',

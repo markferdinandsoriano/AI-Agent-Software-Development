@@ -63,12 +63,12 @@ describe('project controls', () => {
     });
   });
 
-  it('explains the organization limit and the open-project cap on resume', async () => {
+  it('explains the open-project cap on resume; a retired dollar-limit code gets the generic wording (Phase 7 ux §8.12)', async () => {
     failWith('ORG_BUDGET_EXCEEDED', { reason: 'org_budget_exceeded' });
-    expect(await resumeProjectAction(idleState, form({ projectId }))).toMatchObject({
-      message: 'Can’t resume: the organization has reached its daily cost limit. It resets at 00:00 UTC, or the owner can raise it on Budget and Usage.',
-      link: { href: '/budget', label: 'Open Budget and Usage' },
-    });
+    const legacy = await resumeProjectAction(idleState, form({ projectId }));
+    expect(legacy).toMatchObject({ status: 'error' });
+    expect(legacy).not.toHaveProperty('link');
+    expect(JSON.stringify(legacy)).not.toMatch(/daily cost limit|Budget and Usage/);
     failWith('TOO_MANY_ACTIVE_PROJECTS', { reason: 'too_many_active_projects', limit: 5 });
     expect(await resumeProjectAction(idleState, form({ projectId }))).toMatchObject({
       message: 'Can’t resume: 5 projects are already open (in progress, paused or cancelling). Finish or cancel one first.',
@@ -97,8 +97,6 @@ describe('retryTaskAction', () => {
     ['TASK_NOT_RETRYABLE', { reason: 'status' }, 'This task can’t be retried now because its status changed. The page has been refreshed.'],
     ['TASK_NOT_RETRYABLE', { reason: 'blocked_reason' }, 'Tasks blocked for this reason can’t be retried.'],
     ['AGENT_UNAVAILABLE', { reason: 'agent_unavailable' }, 'Can’t retry: Bea Analyst is disabled, suspended or archived. Re-enable it, then try again.'],
-    ['AGENT_BUDGET_EXCEEDED', { reason: 'agent_budget_exceeded' }, 'Can’t retry: Bea Analyst has reached its daily cost limit. It resets at 00:00 UTC, or raise the agent’s limit.'],
-    ['ORG_BUDGET_EXCEEDED', { reason: 'org_budget_exceeded' }, 'Can’t retry: the organization has reached its daily cost limit. It resets at 00:00 UTC, or the owner can raise it on Budget and Usage.'],
     ['PROJECT_CANCELLED', { reason: 'project_cancelled' }, 'Can’t retry: this project was cancelled.'],
     [
       'TOO_MANY_ACTIVE_PROJECTS',
@@ -137,8 +135,6 @@ describe('retryTaskAction', () => {
   it('links to the agent for agent refusals', async () => {
     failWith('AGENT_UNAVAILABLE', { reason: 'agent_unavailable' });
     expect(await retryTaskAction(idleState, retryForm())).toMatchObject({ link: { href: `/organization/agents/${agentId}`, label: 'Open Bea Analyst' } });
-    failWith('AGENT_BUDGET_EXCEEDED', { reason: 'agent_budget_exceeded' });
-    expect(await retryTaskAction(idleState, retryForm())).toMatchObject({ link: { href: `/organization/agents/${agentId}/edit`, label: 'Edit Bea Analyst' } });
   });
 
   it.each([

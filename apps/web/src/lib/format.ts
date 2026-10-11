@@ -111,6 +111,8 @@ export function describeAuditEntry(entry: AuditLogEntry): string {
     case AUDIT_ACTIONS.AGENT_CREATED:
       return `${actor} registered agent${quoted(text(m, 'name'))}`;
     case AUDIT_ACTIONS.AGENT_UPDATED:
+      // Phase 7 migration (REQ-7): agents suspended by the removed daily cost limit were re-enabled by the system.
+      if (!entry.actor && text(m, 'reason') === 'dollar_limits_removed') return `System re-enabled agent${quoted(text(m, 'name'))}: dollar limits were removed`;
       return changedFields(m).includes('suspended') ? `${actor} re-enabled an agent and cleared its suspension` : `${actor} updated an agent`;
     case AUDIT_ACTIONS.AGENT_CONFIG_VERSION_CREATED:
       return version === undefined ? `${actor} saved a new agent configuration version` : `${actor} saved agent configuration version ${version}`;

@@ -56,12 +56,12 @@ describe('Release settings (Phase 6 ux §14)', () => {
     expect(recommended).toBeChecked();
     expect(recommended).toHaveAccessibleDescription(/Production waits for a decision only when/);
     const security = screen.getByRole('switch', { name: 'Security release review' });
-    expect(security).toHaveAccessibleDescription('A Security agent reviews the whole app at the release commit. Each review is a paid run.');
+    expect(security).toHaveAccessibleDescription('A Security agent reviews the whole app at the release commit. Each review is a model run on your AI subscription.');
     await user.click(security);
     expect(screen.getByText('Releases reach production without a security review of the whole app.')).toBeInTheDocument();
     // The off consequence is part of the switch's description while it applies (a11y finding 3).
     expect(security).toHaveAccessibleDescription(
-      'A Security agent reviews the whole app at the release commit. Each review is a paid run. Releases reach production without a security review of the whole app.',
+      'A Security agent reviews the whole app at the release commit. Each review is a model run on your AI subscription. Releases reach production without a security review of the whole app.',
     );
     expect(screen.getByText('Health checks, platform checks and smoke tests always run on staging. They can’t be turned off.')).toBeInTheDocument();
     expect(screen.getByRole('combobox', { name: 'Fix rounds per release' })).toHaveValue('1');

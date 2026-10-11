@@ -218,10 +218,14 @@ describe('TaskTree', () => {
     expect(archivedBlock).toHaveTextContent('Bea Analyst was archived before this task started.');
     expect(within(archivedBlock).getByText('Archived')).toBeInTheDocument();
     const budgetBlock = screen.getByRole('article', { name: 'Budget case' });
-    expect(budgetBlock).toHaveTextContent('Bea Analyst reached a budget limit (daily cost or tokens per run), so the run was stopped and the agent was suspended. Its output was not used.');
+    expect(budgetBlock).toHaveTextContent(
+      'Bea Analyst reached a run limit, so the run was stopped and its output wasn’t used: its tokens-per-run limit, or a daily cost limit before those were removed.',
+    );
     expect(within(budgetBlock).getByRole('link', { name: 'Review Bea Analyst' })).toHaveAttribute('href', `/organization/agents/${ba.id}`);
     expect(within(budgetBlock).getByText('Runs (1)').closest('details')).toHaveAttribute('open');
-    expect(within(budgetBlock).getByText('Stopped by a budget limit. The output was not used.')).toBeInTheDocument();
+    expect(
+      within(budgetBlock).getByText('Stopped by a run limit: the agent’s tokens per run, or a daily cost limit before those were removed. The output was not used.'),
+    ).toBeInTheDocument();
   });
 
   it('shows the output disclosure only for succeeded tasks with output, and keeps the loaded output', async () => {
@@ -287,8 +291,10 @@ describe('TaskTree', () => {
     const detail = project({ status: 'failed', tasks: [root, org, off, gone] });
     const { unmount } = render(<TaskTree project={detail} manage />);
     const orgBlock = screen.getByRole('article', { name: 'Org' });
-    expect(orgBlock).toHaveTextContent('The organization reached its daily cost limit before this task could run, so no model call was made. The limit resets at 00:00 UTC.');
-    expect(within(orgBlock).getByRole('link', { name: 'Budget and Usage' })).toHaveAttribute('href', '/budget');
+    expect(orgBlock).toHaveTextContent(
+      'The organization had reached its daily cost limit before this task could run, so no model call was made. Dollar limits no longer exist. Retry the task to run it.',
+    );
+    expect(within(orgBlock).queryByRole('link', { name: /Budget/ })).not.toBeInTheDocument();
     expect(within(orgBlock).getByRole('button', { name: 'Retry “Org”' })).toBeInTheDocument();
     const offBlock = screen.getByRole('article', { name: 'Off' });
     expect(offBlock).toHaveTextContent('Re-enable Bea Analyst before retrying this task.');

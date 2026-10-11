@@ -41,6 +41,11 @@ const nextConfig: NextConfig = {
   transpilePackages: ['@aico/shared', '@aico/ui'],
   poweredByHeader: false,
   agentRules: false,
+  async redirects() {
+    // Phase 7 (REQ-39, ux §2.2): Budget and Usage became Usage. `permanent` answers 308, and the query (`?range=`) is
+    // passed through unchanged.
+    return [{ source: '/budget', destination: '/usage', permanent: true }];
+  },
   async headers() {
     return [
       {

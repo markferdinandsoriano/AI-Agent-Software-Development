@@ -35,7 +35,8 @@ const RUN_STATUS: Record<RunStatus, StatusBadge> = {
   succeeded: { label: 'Succeeded', variant: 'success' },
   failed: { label: 'Failed', variant: 'destructive' },
   timed_out: { label: 'Timed out', variant: 'destructive' },
-  budget_exceeded: { label: 'Budget limit reached', variant: 'warning' },
+  // Phase 7 ux §1.7: the token limit, or a legacy daily cost limit.
+  budget_exceeded: { label: 'Run limit reached', variant: 'warning' },
   cancelled: { label: 'Cancelled', variant: 'neutral' },
   needs_input: { label: 'Waiting for decision', variant: 'warning' },
 };
@@ -87,15 +88,15 @@ const FAILURE_TEXT: Record<RunFailureCategory, string> = {
   policy_violation: 'The run was refused: the assigned agent wasn’t allowed to run.',
   cancelled_by_owner: 'The project was cancelled, so the run was stopped.',
   storage_error:
-    'A stored document couldn’t be read or saved, so the run stopped and its output wasn’t used. Any model calls it made are included in the cost.',
+    'A stored document couldn’t be read or saved, so the run stopped and its output wasn’t used. Any model calls it made are included in the usage.',
 };
 
 /** `storage_error` told apart by the run's `storageFailure` (ux spec §2.3); never a key, path or hash. */
 const STORAGE_FAILURE_TEXT: Record<string, string> = {
   input_integrity:
-    'A document this task needed failed its integrity check or is missing, so the run stopped before any model call. No cost was recorded.',
+    'A document this task needed failed its integrity check or is missing, so the run stopped before any model call. No usage was recorded.',
   write_failed:
-    'The agent’s document couldn’t be saved, so its output wasn’t used. The model calls it made are paid for and included in the cost. Retrying runs the task again.',
+    'The agent’s document couldn’t be saved, so its output wasn’t used. The model calls it made still count toward your subscription and are included in the usage. Retrying runs the task again.',
 };
 
 const STOPPED_BY_CANCEL = 'Why it stopped: the project was cancelled, so the run was stopped and its output wasn’t used.';
@@ -178,10 +179,10 @@ function engineeringFailureText(
       return `The isolated container for checks couldn’t start on the worker. Nothing was merged.${retryTail(context)}`;
     case 'review_unavailable':
       if (context?.taskStatus === 'blocked' && context.blockedReason === 'org_budget_exceeded') {
-        return 'The organization reached its daily limit before a review could start. Nothing was merged. The task can be retried once the limit resets or is raised.';
+        return 'The organization had reached its daily cost limit before a review could start, which no longer applies. Nothing was merged. Retry the task to run it.';
       }
       if (context?.taskStatus === 'blocked') {
-        const lead = 'No enabled Security or QA agent could review the change (missing, disabled, suspended or at its daily limit), so the run stopped. Nothing was merged.';
+        const lead = 'No enabled Security or QA agent could review the change (missing, disabled, suspended or archived), so the run stopped. Nothing was merged.';
         return context.manage ? `${lead} Register or enable one, then retry the task.` : lead;
       }
       if (run.failureCategory === 'validation_error') {
@@ -209,7 +210,7 @@ function engineeringCategoryText(category: string | null, run: { runTimeoutSecon
   return null;
 }
 
-/** The explanation row under a failed, timed-out or budget-stopped run; null for other runs. */
+/** The explanation row under a failed, timed-out, run-limit-stopped or deferred run; null for other runs. */
 export function failureExplanation(
   run: {
     status: string;
@@ -230,7 +231,7 @@ export function failureExplanation(
   if (isReviewPurpose(context?.purpose) && run.status === 'failed' && run.failureCategory === 'validation_error') {
     return `Why it failed: The review couldn’t be used: the change was too large to review, or the agent’s output didn’t match the required format even after one correction.${run.failureMessage ? ` Details: ${run.failureMessage}` : ''}`;
   }
-  if (run.status === 'budget_exceeded') return 'Stopped by a budget limit. The output was not used.';
+  if (run.status === 'budget_exceeded') return 'Stopped by a run limit: the agent’s tokens per run, or a daily cost limit before those were removed. The output was not used.';
   if (run.status !== 'failed' && run.status !== 'timed_out') return null;
   const category = run.failureCategory;
   const release = releaseFailureText({ ...context?.release, failureDetail: run.failureDetail, step: context?.release?.step ?? run.failedStep ?? null, manage: context?.manage ?? false });
