@@ -49,7 +49,8 @@ describe('describeAuditEntry', () => {
       'Ada changed the quality policy: dependency audit off, block at critical, fix rounds 2 → 0',
     ],
     [A.ORGANIZATION_QUALITY_POLICY_UPDATED, {}, 'Ada changed the quality policy'],
-    [A.ORGANIZATION_SETTINGS_UPDATED, {}, 'Ada changed the organization’s limits'],
+    [A.ORGANIZATION_SETTINGS_UPDATED, {}, 'Ada changed the organization’s settings'],
+    [A.ORGANIZATION_SETTINGS_UPDATED, { changedFields: ['requirePlanApproval'], to: { requirePlanApproval: false } }, 'Ada changed the organization’s settings: turned plan approval off'],
     [
       A.ORGANIZATION_SETTINGS_UPDATED,
       {
@@ -101,6 +102,11 @@ describe('describeAuditEntry', () => {
   });
 
   it('describes a pause by the organization limit as the system', () => {
+    // Phase 7 ux §8.24: the migration's system re-enable, and history that still renders unchanged.
+    expect(describeAuditEntry({ ...entry(AUDIT_ACTIONS.AGENT_UPDATED, { name: 'Bea', reason: 'dollar_limits_removed' }), actor: null })).toBe(
+      'System re-enabled agent “Bea”: dollar limits were removed',
+    );
+    expect(describeAuditEntry(entry(AUDIT_ACTIONS.AGENT_UPDATED, { reason: 'dollar_limits_removed' }))).toBe('Ada updated an agent');
     expect(describeAuditEntry({ ...entry(AUDIT_ACTIONS.PROJECT_PAUSED, { name: 'Launch', reason: 'org_daily_limit' }), actor: null })).toBe(
       'System paused project “Launch”: organization daily cost limit reached',
     );

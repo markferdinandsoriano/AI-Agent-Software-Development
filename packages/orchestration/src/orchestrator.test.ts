@@ -393,71 +393,19 @@ describe('heartbeat', () => {
   });
 });
 
-describe('budget enforcement', () => {
-  it('blocks a run before any model call when today’s spend reached the limit, and suspends the agent', async () => {
+describe('run limits (Phase 7: no dollar limit, REQ-4, REQ-5)', () => {
+  it('runs an agent that has $100 of API-equivalent cost today: no dollar check, no spend cap (AC-4)', async () => {
     const transport = new FakeTransport();
-    const { orch, task, project, ceo, organizationId, userId } = await setup({ ceo: { dailyCostLimitUsd: '1.00' } }, orchestrator(transport));
-    await seedSpend(prisma, { organizationId, userId, agentId: ceo.id, costUsd: '1.000000' });
-    await orch.drain();
-
-    expect(transport.requests).toHaveLength(0);
+    const { orch, task, ceo, organizationId, userId } = await setup({}, orchestrator(transport));
+    await seedSpend(prisma, { organizationId, userId, agentId: ceo.id, costUsd: '100.000000' });
+    const [job] = await orch.claim(1);
+    expect(await orch.process(job!)).toBe('succeeded');
+    expect(transport.requests).toHaveLength(1);
+    expect(transport.requests[0]).not.toHaveProperty('maxBudgetUsd');
     const run = await prisma.agentRun.findFirstOrThrow({ where: { taskId: task.id } });
-    expect(run.status).toBe('budget_exceeded');
-    expect(await prisma.agentEvent.count({ where: { runId: run.id, type: 'budget.blocked' } })).toBe(1);
-    expect(await prisma.task.findUniqueOrThrow({ where: { id: task.id } })).toMatchObject({ status: 'blocked', blockedReason: 'budget_exceeded' });
-    expect(await prisma.agent.findUniqueOrThrow({ where: { id: ceo.id } })).toMatchObject({
-      enabled: false,
-      suspendedReason: 'daily_cost_limit',
-      suspendedAt: expect.any(Date),
-    });
-    const audits = await prisma.auditLog.findMany({ where: { organizationId, action: 'agent.suspended' } });
-    expect(audits).toHaveLength(1);
-    expect(audits[0]).toMatchObject({ actorUserId: null, targetType: 'agent', targetId: ceo.id });
-    expect(audits[0]!.metadata).toMatchObject({ reason: 'daily_cost_limit' });
-    expect((await prisma.project.findUniqueOrThrow({ where: { id: project.id } })).status).toBe('failed');
-  });
-
-  it('caps the transport at the remaining daily budget', async () => {
-    const transport = new FakeTransport();
-    const { orch, ceo, organizationId, userId } = await setup({ ceo: { dailyCostLimitUsd: '1.00' } }, orchestrator(transport));
-    await seedSpend(prisma, { organizationId, userId, agentId: ceo.id, costUsd: '0.250000' });
-    const [job] = await orch.claim(1);
-    await orch.process(job!);
-    expect(transport.requests[0]?.maxBudgetUsd).toBe('0.750000');
-  });
-
-  it('uses the default per-run cap when the agent has no daily limit', async () => {
-    const transport = new FakeTransport();
-    const { orch } = await setup({}, orchestrator(transport, { defaultRunBudgetUsd: '0.40' }));
-    const [job] = await orch.claim(1);
-    await orch.process(job!);
-    expect(transport.requests[0]?.maxBudgetUsd).toBe('0.400000');
-  });
-
-  it('applies the worker default daily limit to an agent without one (pre-call)', async () => {
-    const transport = new FakeTransport();
-    const { orch, task, ceo, organizationId, userId } = await setup({}, orchestrator(transport, { defaultDailyLimitUsd: '5.00' }));
-    await seedSpend(prisma, { organizationId, userId, agentId: ceo.id, costUsd: '5.000000' });
-    await orch.drain();
-    expect(transport.requests).toHaveLength(0);
-    expect((await prisma.agentRun.findFirstOrThrow({ where: { taskId: task.id } })).status).toBe('budget_exceeded');
-    expect((await prisma.agent.findUniqueOrThrow({ where: { id: ceo.id } })).suspendedReason).toBe('daily_cost_limit');
-  });
-
-  it('caps the transport by the worker default daily limit when the agent has none', async () => {
-    const transport = new FakeTransport();
-    const { orch, ceo, organizationId, userId } = await setup({}, orchestrator(transport, { defaultDailyLimitUsd: '5.00' }));
-    await seedSpend(prisma, { organizationId, userId, agentId: ceo.id, costUsd: '4.800000' });
-    const [job] = await orch.claim(1);
-    await orch.process(job!);
-    expect(transport.requests[0]?.maxBudgetUsd).toBe('0.200000');
-  });
-
-  it('applies the worker default daily limit after the call', async () => {
-    const { orch, task } = await setup({}, orchestrator(new FakeTransport(), { defaultDailyLimitUsd: '0.004' }));
-    const [job] = await orch.claim(1);
-    await orch.process(job!);
-    expect((await prisma.agentRun.findFirstOrThrow({ where: { taskId: task.id } })).status).toBe('budget_exceeded');
+    expect(run).toMatchObject({ status: 'succeeded', provider: 'anthropic', transport: 'fake' });
+    expect(await prisma.agentEvent.count({ where: { runId: run.id, type: 'budget.blocked' } })).toBe(0);
+    expect((await prisma.agent.findUniqueOrThrow({ where: { id: ceo.id } })).suspendedAt).toBeNull();
   });
 
   it('checks the budget on a run cancelled by shutdown after a paid call, instead of requeueing it', async () => {
@@ -475,9 +423,9 @@ describe('budget enforcement', () => {
     expect((await prisma.agent.findUniqueOrThrow({ where: { id: ceo.id } })).suspendedReason).toBe('max_tokens_per_run');
   });
 
-  it('suspends the agent when a late completion pushes it over its limit, without touching the task', async () => {
-    const transport = new FakeTransport({ respond: replies({ kind: 'fixture' }, { kind: 'fixture', costUsd: '0.020000' }) });
-    const { orch, task, ceo } = await setup({ ba: null, ceo: { dailyCostLimitUsd: '0.01' } }, orchestrator(transport));
+  it('suspends the agent when a late completion goes over its token limit, without touching the task', async () => {
+    const transport = new FakeTransport();
+    const { orch, task, ceo } = await setup({ ba: null, ceo: { maxTokensPerRun: 1000 } }, orchestrator(transport));
     const [first] = await orch.claim(1);
     const started = await orch.startRun(first!);
     if (started.kind !== 'started') throw new Error('expected a started run');
@@ -490,7 +438,7 @@ describe('budget enforcement', () => {
     const late = await orch.execute(started);
     expect(await orch.completeRun(first!, started, late)).toBe('late');
     expect(await prisma.task.findUniqueOrThrow({ where: { id: task.id } })).toEqual(before);
-    expect(await prisma.agent.findUniqueOrThrow({ where: { id: ceo.id } })).toMatchObject({ enabled: false, suspendedReason: 'daily_cost_limit' });
+    expect(await prisma.agent.findUniqueOrThrow({ where: { id: ceo.id } })).toMatchObject({ enabled: false, suspendedReason: 'max_tokens_per_run' });
     expect(await prisma.agentEvent.count({ where: { runId: started.runId, type: 'budget.blocked' } })).toBe(1);
   });
 
@@ -510,21 +458,13 @@ describe('budget enforcement', () => {
     expect(await prisma.task.count({ where: { parentTaskId: task.id } })).toBe(0);
   });
 
-  it('ends a run that pushes the day over its cost limit as budget_exceeded', async () => {
-    const transport = new FakeTransport({ respond: replies({ kind: 'fixture', costUsd: '0.020000' }) });
-    const { orch, task, ceo } = await setup({ ceo: { dailyCostLimitUsd: '0.01' } }, orchestrator(transport));
-    const [job] = await orch.claim(1);
-    await orch.process(job!);
-    expect((await prisma.agentRun.findFirstOrThrow({ where: { taskId: task.id } })).status).toBe('budget_exceeded');
-    expect((await prisma.agent.findUniqueOrThrow({ where: { id: ceo.id } })).suspendedReason).toBe('daily_cost_limit');
-  });
 });
 
 describe('assignee eligibility', () => {
   for (const [label, change] of [
     ['disabled', { enabled: false }],
     ['archived', { archivedAt: new Date() }],
-    ['suspended', { enabled: false, suspendedAt: new Date(), suspendedReason: 'daily_cost_limit' as const }],
+    ['suspended', { enabled: false, suspendedAt: new Date(), suspendedReason: 'max_tokens_per_run' as const }],
   ] as const) {
     it(`blocks the task without a model call when the assignee is ${label}`, async () => {
       const transport = new FakeTransport();

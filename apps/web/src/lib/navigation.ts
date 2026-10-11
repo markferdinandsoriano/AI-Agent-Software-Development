@@ -3,6 +3,7 @@ import {
   Bug,
   FileText,
   FolderKanban,
+  Gauge,
   GitBranch,
   LayoutDashboard,
   type LucideIcon,
@@ -13,7 +14,6 @@ import {
   ShieldCheck,
   SquareKanban,
   Tag,
-  Wallet,
 } from 'lucide-react';
 
 export interface NavItem {
@@ -82,8 +82,22 @@ export const NAV_ITEMS: readonly NavItem[] = [
     availableInPhase: null,
     summary: 'Project plans, technical plans, quality-gate decisions and production releases, waiting for an owner or admin.',
   },
-  { href: '/budget', slug: 'budget', label: 'Budget and Usage', icon: Wallet, availableInPhase: null, summary: 'AI spend by project, agent, department and model, with the organization’s daily limit.' },
-  { href: '/settings', slug: 'settings', label: 'Settings', icon: Settings, availableInPhase: null, summary: 'Members, invitations and audit log.' },
+  {
+    href: '/usage',
+    slug: 'usage',
+    label: 'Usage',
+    icon: Gauge,
+    availableInPhase: null,
+    summary: 'How much of each AI subscription your agents have used, and usage by model, agent and project.',
+  },
+  {
+    href: '/settings',
+    slug: 'settings',
+    label: 'Settings',
+    icon: Settings,
+    availableInPhase: null,
+    summary: 'Members, invitations, plan approval, quality, release, scheduling and the audit log.',
+  },
 ];
 
 export const UPCOMING_SECTIONS: readonly NavItem[] = NAV_ITEMS.filter((item) => item.availableInPhase !== null);
@@ -92,8 +106,12 @@ export function findUpcomingSection(slug: string): NavItem | undefined {
   return UPCOMING_SECTIONS.find((item) => item.slug === slug);
 }
 
-/** Routes that belong to another section's nav item: a pull request page sits under Repositories (Phase 4 ux §2). */
-const SECTION_ALIASES: Readonly<Record<string, string>> = { '/pull-requests': '/repositories' };
+/**
+ * Routes that belong to another section's nav item: a pull request page sits under Repositories (Phase 4 ux §2), and
+ * the retired /budget (a 308 to /usage) under Usage, so the redirect never shows a nav item with no current page
+ * (Phase 7 ux §2.1).
+ */
+const SECTION_ALIASES: Readonly<Record<string, string>> = { '/pull-requests': '/repositories', '/budget': '/usage' };
 
 const within = (pathname: string, href: string) => pathname === href || pathname.startsWith(`${href}/`);
 

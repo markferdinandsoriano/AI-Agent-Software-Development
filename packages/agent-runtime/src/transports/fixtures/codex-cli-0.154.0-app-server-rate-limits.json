@@ -1,0 +1,18 @@
+{
+  "id": 2,
+  "result": {
+    "rateLimits": {
+      "primary": {
+        "usedPercent": 0,
+        "windowDurationMins": 300,
+        "resetsAt": 1791757928
+      },
+      "secondary": {
+        "usedPercent": 0,
+        "windowDurationMins": 10080,
+        "resetsAt": 1792344728
+      },
+      "rateLimitReachedType": null
+    }
+  }
+}

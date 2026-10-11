@@ -4,7 +4,7 @@ import { createArtifactStore, readOnlyArtifactStore, resolveArtifactStoreDir } f
 import { createNotificationListener, createPrismaClient } from '@aico/database';
 import { buildApp } from './app.ts';
 import { EventHub } from './modules/events/hub.ts';
-import { type Env, loadEnv } from './env.ts';
+import { type Env, loadEnv, removedEnvWarnings } from './env.ts';
 
 // Local development convenience: load the repo-root .env without overriding variables already set.
 const envFile = fileURLToPath(new URL('../../../.env', import.meta.url));
@@ -63,6 +63,7 @@ listener.on('connect', ({ reconnect }) => {
 try {
   await listener.start();
   app = await buildApp({ prisma, env, events, artifactStore });
+  for (const warning of removedEnvWarnings()) app.log.warn(warning);
   await app.listen({ port: env.API_PORT, host: env.API_HOST });
 } catch (error) {
   process.stderr.write(`Failed to start: ${error instanceof Error ? error.message : String(error)}\n`);

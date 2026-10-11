@@ -140,7 +140,7 @@ describe('createNotificationListener', () => {
     const approval = await prisma.approval.create({
       data: { organizationId: organization.id, kind: 'project_plan', subjectType: 'project', subjectId: project.id, projectId: project.id, payload: { summary: 'Secret plan' } },
     });
-    await prisma.agent.update({ where: { id: agent.id }, data: { enabled: false, suspendedAt: new Date(), suspendedReason: 'daily_cost_limit' } });
+    await prisma.agent.update({ where: { id: agent.id }, data: { enabled: false, suspendedAt: new Date(), suspendedReason: 'max_tokens_per_run' } });
     await prisma.agent.update({ where: { id: agent.id }, data: { name: 'Renamed' } });
 
     const agentEvent = await waitFor(() =>

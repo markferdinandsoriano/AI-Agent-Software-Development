@@ -14,7 +14,10 @@ export function releaseCardLine(task: BoardTask, column: string, ctx: { freezeAc
     case 'running':
       return release && release.phase ? `Release ${tag}: ${phaseShort(release.phase, { freezeActive: ctx.freezeActive })}` : 'Release: starting';
     case 'queued':
-      if (release?.phase === 'waiting_for_capacity' || release?.phase === 'waiting_for_window') return `Release ${tag}: ${phaseShort(release.phase, { freezeActive: ctx.freezeActive })}`;
+      // Phase 7 ux §1.6: a release waiting for a usage window shows under Queued, like the other waits.
+      if (release?.phase === 'waiting_for_capacity' || release?.phase === 'waiting_for_window' || release?.phase === 'waiting_for_usage_window') {
+        return `Release ${tag}: ${phaseShort(release.phase, { freezeActive: ctx.freezeActive })}`;
+      }
       return 'Queued';
     case 'pending':
       return release?.phase === 'fixing' ? 'Waiting for fix tasks' : 'Waiting for engineering tasks';

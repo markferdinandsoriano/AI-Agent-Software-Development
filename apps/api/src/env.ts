@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { z } from 'zod';
 import { ARTIFACT_STORE_DRIVERS } from '@aico/artifact-store';
-import { DEFAULT_DAILY_LIMIT_USD, defaultEnvironmentsPerOrganization, DEPLOYMENTS_QUEUE } from '@aico/shared';
+import { defaultEnvironmentsPerOrganization, DEPLOYMENTS_QUEUE, REMOVED_DOLLAR_LIMIT_VARIABLES, removedDollarVariableWarning } from '@aico/shared';
 
 /** Mirrors what Fastify's `trustProxy` accepts: boolean, hop count, or a list of addresses/CIDRs/keywords. */
 const trustProxySchema = z.string().transform((raw, ctx): boolean | number | string[] => {
@@ -48,14 +48,6 @@ export const envSchema = z
     TRUST_PROXY: trustProxySchema.default(false),
     AUTH_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(10),
     LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
-    /**
-     * Must match the worker's value (A-7): the daily limit the worker enforces for agents without their own. The API
-     * uses it to report effective limits (GET /usage) and to refuse retries for agents over it.
-     */
-    WORKER_DEFAULT_DAILY_LIMIT_USD: z
-      .string()
-      .regex(/^\d{1,6}(\.\d{1,2})?$/, 'Expected a USD amount such as 5.00')
-      .default(DEFAULT_DAILY_LIMIT_USD),
     /** Phase 6 (A-30): the deployments queue the API enqueues deploy jobs on. Must match the worker's WORKER_DEPLOY_QUEUE. */
     WORKER_DEPLOY_QUEUE: z
       .string()
@@ -113,4 +105,12 @@ export function loadEnv(source: Record<string, string | undefined> = process.env
     throw new Error(`Invalid environment configuration:\n${z.prettifyError(result.error)}`);
   }
   return result.data;
+}
+
+/**
+ * Removed in Phase 7 (dollar limits, ADR 0018): still accepted and ignored, with one startup warning each (REQ-3, A-8);
+ * the same set the worker warns for (QA-2).
+ */
+export function removedEnvWarnings(source: Record<string, string | undefined> = process.env): string[] {
+  return REMOVED_DOLLAR_LIMIT_VARIABLES.filter((name) => source[name] !== undefined && source[name] !== '').map(removedDollarVariableWarning);
 }

@@ -21,18 +21,19 @@ describe('AgentStateNote', () => {
   });
 
   it('explains a suspension to an owner or admin', () => {
-    render(<AgentStateNote agent={{ ...none, suspendedAt: at, suspendedReason: 'daily_cost_limit' }} manage />);
-    const note = screen.getByText('Suspended by a budget limit').closest('[role]');
+    render(<AgentStateNote agent={{ ...none, suspendedAt: at, suspendedReason: 'max_tokens_per_run' }} manage />);
+    const note = screen.getByText('Suspended by a run limit').closest('[role]');
     const text = normalise(note?.textContent ?? null);
-    expect(text).toContain('It reached its daily cost limit. Suspended Oct 9, 2026, 12:00 PM UTC. It gets no new tasks until it’s re-enabled.');
-    expect(text).toContain('Re-enabling clears the suspension. Daily limits reset at 00:00 UTC; if today’s spend is still at the limit, the next run suspends it again.');
+    expect(text).toContain('It went over its tokens-per-run limit. Suspended Oct 9, 2026, 12:00 PM UTC. It gets no new tasks until it’s re-enabled.');
+    expect(text).toContain('Re-enabling clears the suspension. If Max tokens per run is still too low, the next large run suspends it again.');
+    expect(text).not.toMatch(/daily|\bspen[dt]|00:00 UTC/);
     expect(text).not.toContain('An owner or admin can re-enable it.');
   });
 
   it('tells a viewer who can re-enable a suspended agent', () => {
     render(<AgentStateNote agent={{ ...none, suspendedAt: at, suspendedReason: 'max_tokens_per_run' }} manage={false} />);
-    const text = normalise(screen.getByText('Suspended by a budget limit').closest('[role]')?.textContent ?? null);
-    expect(text).toContain('A run used more tokens than its per-run limit.');
+    const text = normalise(screen.getByText('Suspended by a run limit').closest('[role]')?.textContent ?? null);
+    expect(text).toContain('It went over its tokens-per-run limit.');
     expect(text).toContain('An owner or admin can re-enable it.');
   });
 });

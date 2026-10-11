@@ -56,7 +56,7 @@ export function NewProjectForm() {
       />
       <BriefField state={state} />
       <p className="text-xs text-muted-foreground">
-        Submitting starts real model runs. Each run’s tokens and cost are recorded and count toward the agent’s daily cost limit.
+        Submitting starts real model runs on your AI subscriptions. Each run’s tokens are recorded on the Usage page.
       </p>
       <div className="flex flex-col gap-2 sm:flex-row">
         <SubmitButton pending={pending} pendingLabel="Submitting…">

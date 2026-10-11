@@ -81,6 +81,10 @@ export default defineConfig({
         // release with one fix round reaches production on its own, and with fix rounds off it waits for a decision.
         WORKER_FAKE_SCENARIOS: 'api:security_fixed_round1,web:exhaust,security-review:no_change,release:release_fixed_round1',
         WORKER_FAKE_AUDIT: 'clean',
+        // Phase 7 (REQ-30): both providers are faked. Claude reports normal windows; the first Codex call fails with the
+        // provider's rate-limit signal (reset 15 minutes ahead), so phase7-usage.spec.ts sees a deferred run, a waiting
+        // task and an exhausted Codex window. Only that spec registers a Codex agent.
+        WORKER_FAKE_USAGE: 'openai:rate_limited_once:900',
         // Phase 6: staging and production run on the fake deployment driver (no Podman), on a private deployments lane.
         WORKER_DEPLOY_DRIVER: 'fake',
         WORKER_FAKE_DEPLOY: 'healthy',

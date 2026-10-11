@@ -16,7 +16,10 @@ export type ProjectStatus = (typeof PROJECT_STATUSES)[number];
 export const UNAVAILABLE_AGENT_STATES = ['unassigned', 'archived', 'disabled', 'suspended'] as const;
 export type UnavailableAgentState = (typeof UNAVAILABLE_AGENT_STATES)[number];
 
-/** Why a project is paused: an owner/admin paused it, or the orchestrator did when the organization limit was reached. */
+/**
+ * Why a project is paused: an owner/admin paused it. `org_budget_exceeded` is legacy (Phase 7 removed dollar limits,
+ * ADR 0018): projects the old organization daily limit paused stay paused until resumed (Q4); nothing writes it now.
+ */
 export const PROJECT_PAUSED_REASONS = ['owner', 'org_budget_exceeded'] as const;
 export type ProjectPausedReason = (typeof PROJECT_PAUSED_REASONS)[number];
 
@@ -98,7 +101,23 @@ export function isRetryableTask(task: { status: TaskStatus; blockedReason: TaskB
  * `needs_input` (Phase 5, ADR 0013): a coding run that ended waiting for an owner decision on its quality gate. It is
  * terminal for that run; after an approval a **new** run resumes the task (agent execution contract, S-7).
  */
-export const RUN_STATUSES = ['queued', 'running', 'succeeded', 'failed', 'timed_out', 'budget_exceeded', 'cancelled', 'needs_input'] as const;
+export const RUN_STATUSES = [
+  'queued',
+  'running',
+  'succeeded',
+  'failed',
+  'timed_out',
+  /** A run limit stopped it: tokens per run (or, before Phase 7, a daily cost limit). */
+  'budget_exceeded',
+  'cancelled',
+  'needs_input',
+  /**
+   * Phase 7 (ADR 0018, REQ-45): the provider reported its usage window exhausted during the run. Terminal for the run;
+   * the task goes back to `queued`, its job waits for the reset, and neither the job's nor the task's attempt is spent.
+   * `failureCategory` is `provider_rate_limited`; `deferral` says what it waits for.
+   */
+  'deferred',
+] as const;
 export type RunStatus = (typeof RUN_STATUSES)[number];
 
 export const RUN_FAILURE_CATEGORIES = [
@@ -113,6 +132,8 @@ export const RUN_FAILURE_CATEGORIES = [
    * the produced artifact could not be stored (retryable; the paid calls' cost is recorded).
    */
   'storage_error',
+  /** Phase 7: the provider's usage window was exhausted (only on `deferred` runs; never a failure). */
+  'provider_rate_limited',
 ] as const;
 export type RunFailureCategory = (typeof RUN_FAILURE_CATEGORIES)[number];
 
@@ -153,14 +174,20 @@ export const AGENT_EVENT_TYPES = [
   'release.fix_round',
   'release.released',
   'release.skipped',
+  /** Phase 7: the run stopped on an exhausted usage window (`{ provider, window, resetsAt, runAfter }`). */
+  'run.deferred',
 ] as const;
 export type AgentEventType = (typeof AGENT_EVENT_TYPES)[number];
 
-/** Why budget enforcement suspended an agent. */
-export const AGENT_SUSPENDED_REASONS = ['daily_cost_limit', 'max_tokens_per_run'] as const;
+/**
+ * Why the orchestrator suspended an agent. Phase 7 removed `daily_cost_limit` (the migration lifted those suspensions);
+ * audit entries written before still mention it in their metadata.
+ */
+export const AGENT_SUSPENDED_REASONS = ['max_tokens_per_run'] as const;
 export type AgentSuspendedReason = (typeof AGENT_SUSPENDED_REASONS)[number];
 
-export const MODEL_TRANSPORTS = ['claude-cli', 'fake', 'anthropic-api'] as const;
+/** `codex-cli` (Phase 7): the local `codex exec` login. The transport is chosen per call from the agent's provider. */
+export const MODEL_TRANSPORTS = ['claude-cli', 'fake', 'anthropic-api', 'codex-cli'] as const;
 export type ModelTransportName = (typeof MODEL_TRANSPORTS)[number];
 
 export const COST_SOURCES = ['price_table', 'transport_reported'] as const;
@@ -178,16 +205,6 @@ export const APPROVAL_SUBJECT_TYPES = ['project', 'task', 'deployment'] as const
 export type ApprovalSubjectType = (typeof APPROVAL_SUBJECT_TYPES)[number];
 export const APPROVAL_STATUSES = ['pending', 'approved', 'rejected', 'cancelled'] as const;
 export type ApprovalStatus = (typeof APPROVAL_STATUSES)[number];
-
-/** A run's transport cap for agents without a daily cost limit (A-6). Default of WORKER_DEFAULT_RUN_BUDGET_USD. */
-export const DEFAULT_RUN_BUDGET_USD = '0.50';
-/**
- * Daily limit for agents whose configuration sets none: the default of WORKER_DEFAULT_DAILY_LIMIT_USD, read by the
- * worker (enforcement) and the API (reporting the effective limit, A-7). Both must use the same value.
- */
-export const DEFAULT_DAILY_LIMIT_USD = '5.00';
-/** An agent or the organization is "near" its daily limit at this share of it (A-19). */
-export const BUDGET_NEAR_RATIO = '0.8';
 
 /**
  * Roles the orchestrator can run: every role from Phase 5. UI_UX, FRONTEND, BACKEND, SECURITY and QA tasks come only
@@ -420,6 +437,11 @@ export const RUN_FAILURE_DETAILS = [
   'deploy_infrastructure',
   /** Phase 6: the release image is no longer in the image store. Not retryable. */
   'release_image_missing',
+  /**
+   * Phase 7 (ADR 0018 amendment, A-1): the agent's provider cannot run this purpose (Codex reviews or coding: its
+   * sandbox is not confined to the workspace). Category `policy_violation`, not retryable, no model call.
+   */
+  'provider_unsupported_for_purpose',
 ] as const;
 export type RunFailureDetail = (typeof RUN_FAILURE_DETAILS)[number];
 
@@ -547,7 +569,8 @@ export type DefectResolutionStatus = (typeof DEFECT_RESOLUTION_STATUSES)[number]
 /** Why a pull request waits for an owner decision (the `quality_gate` approval payload, REQ-7). */
 /**
  * `time_exhausted` (P-1): too little of the run's deadline was left for another review or remediation round (twice the
- * review call timeout plus a merge reserve), so the run stopped for the owner instead of timing out.
+ * review call timeout plus a merge reserve), so the run stopped for the owner instead of timing out. `agent_budget` and
+ * `org_budget` are legacy (Phase 7 removed dollar limits): approvals written before still carry them; nothing new does.
  */
 export const QUALITY_GATE_STOP_REASONS = ['rounds_exhausted', 'not_remediable', 'agent_budget', 'org_budget', 'time_exhausted'] as const;
 export type QualityGateStopReason = (typeof QUALITY_GATE_STOP_REASONS)[number];
@@ -620,6 +643,8 @@ export const RELEASE_PHASES = [
   'awaiting_approval',
   'waiting_for_window',
   'waiting_for_capacity',
+  /** Phase 7 (REQ-47): a release reviewer's provider is exhausted; the reviews continue after the reset (`waitingFor`). */
+  'waiting_for_usage_window',
   'deploying_production',
   'finalizing',
 ] as const;

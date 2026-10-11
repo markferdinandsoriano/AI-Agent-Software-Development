@@ -43,7 +43,7 @@ describe('usdCostSchema', () => {
 
 describe('project response schemas', () => {
   it('parses a list page and a detail', () => {
-    const summary = { id, name: 'P', status: 'active', totalCostUsd: '0.000000', createdAt: now, updatedAt: now };
+    const summary = { id, name: 'P', status: 'active', totalCostUsd: null, totalCostPartial: false, totalTokens: 0, createdAt: now, updatedAt: now };
     expect(projectListResponseSchema.parse({ items: [summary], nextCursor: null }).items).toHaveLength(1);
     const detail = projectDetailSchema.parse({
       ...summary,
@@ -85,6 +85,7 @@ describe('project response schemas', () => {
           traceIds: [],
           estimate: null,
           parentRole: null,
+          waitingFor: { provider: 'openai', window: 'five_hour', resetsAt: now },
           attempts: 0,
           maxAttempts: 3,
           createdAt: now,
@@ -99,7 +100,8 @@ describe('project response schemas', () => {
         outputTokens: 0,
         cacheReadTokens: 0,
         cacheWriteTokens: 0,
-        costUsd: '0.000000',
+        costUsd: null,
+        costPartial: false,
       },
     });
     expect(detail.tasks[0]?.status).toBe('queued');

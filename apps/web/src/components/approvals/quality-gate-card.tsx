@@ -222,7 +222,7 @@ export function QualityGateCard({
             <dt className="font-medium">Reject</dt>
             <dd className="max-w-prose">
               The pull request closes without merging, its open defects are marked obsolete, and the task fails. An owner or admin can retry the task later; it
-              starts over from the latest main and is paid again.
+              starts over from the latest main and runs its model calls again.
             </dd>
           </div>
         </dl>

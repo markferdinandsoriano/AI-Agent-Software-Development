@@ -17,7 +17,6 @@ const validConfig = {
   systemInstructions: 'You are the CEO.',
   capabilities: ['planning'],
   maxTokensPerRun: 100_000,
-  dailyCostLimitUsd: '25.50',
 };
 
 describe('nameSchema normalisation', () => {
@@ -86,11 +85,9 @@ describe('agentConfigInputSchema', () => {
       false,
     );
   });
-  it('validates the USD amount format', () => {
-    expect(agentConfigInputSchema.safeParse({ ...validConfig, dailyCostLimitUsd: '10' }).success).toBe(true);
-    expect(agentConfigInputSchema.safeParse({ ...validConfig, dailyCostLimitUsd: '10.123' }).success).toBe(false);
-    expect(agentConfigInputSchema.safeParse({ ...validConfig, dailyCostLimitUsd: '-1' }).success).toBe(false);
-    expect(agentConfigInputSchema.safeParse({ ...validConfig, dailyCostLimitUsd: null }).success).toBe(true);
+  it('strips the removed dollar limit instead of storing it (Phase 7, REQ-1)', () => {
+    const parsed = agentConfigInputSchema.parse({ ...validConfig, dailyCostLimitUsd: '10' });
+    expect(parsed).not.toHaveProperty('dailyCostLimitUsd');
   });
 });
 

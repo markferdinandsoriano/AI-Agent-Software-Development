@@ -1,6 +1,6 @@
 'use client';
 
-import { useActionState, useId, useState } from 'react';
+import { useActionState, useEffect, useId, useState } from 'react';
 import { APPROVAL_REASON_MAX_LENGTH } from '@aico/shared';
 import { ActionForm } from '@/components/forms/action-form';
 import { TextareaField } from '@/components/forms/field';
@@ -30,10 +30,14 @@ export function ResolutionForm({ defectId, projectId, pullRequestId, title }: { 
   const [state, formAction, pending] = useActionState(async (previous: ActionState, formData: FormData) => {
     const result = await resolveDefectAction(previous, formData);
     if (result.status === 'success') focusWhenReady(RESOLUTION_HEADING_ID);
-    // A radio can't carry aria-invalid; the group does, so focus the first choice ourselves (first invalid field).
-    else if (result.status === 'error' && result.fieldErrors.status) focusWhenReady(() => document.querySelector<HTMLElement>(`[data-decision="${id}"] input[type="radio"]`));
     return result;
   }, idleState);
+  // A radio can't carry aria-invalid; the group does, so focus the first choice ourselves (first invalid field). After
+  // the error state commits, not from the action: ActionForm remounts the fields for each state, so a radio focused
+  // before that commit is replaced and focus falls to <body> (seen when a slow commit lands after a timer).
+  useEffect(() => {
+    if (state.status === 'error' && state.fieldErrors.status) document.querySelector<HTMLElement>(`[data-decision="${id}"] input[type="radio"]`)?.focus();
+  }, [state, id]);
   const statusErrors = errorsFor(state, 'status');
   const length = reason.trim().length;
   const tooLong = length > APPROVAL_REASON_MAX_LENGTH;

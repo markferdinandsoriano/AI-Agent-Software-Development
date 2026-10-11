@@ -5,11 +5,11 @@ import { createPrismaClient } from '@aico/database';
 import { createLogger } from '@aico/observability';
 import { DeploymentLane, HealthMonitor, Orchestrator, reconcileEnvironments } from '@aico/orchestration';
 import { prepareDelivery } from './delivery.ts';
-import { engineeringDirectories, prepareEngineering, sandboxCapacityWarning, startLeftoverSweep, sweepContainers, sweepWorkspaces } from './engineering.ts';
-import { defaultOrganizationRunCap, type WorkerEnv, loadWorkerEnv, maxEnvironmentsPerOrganization, workerPoolSize } from './env.ts';
+import { codexIoMaxAgeMs, engineeringDirectories, prepareEngineering, sandboxCapacityWarning, startLeftoverSweep, sweepCodexIo, sweepContainers, sweepWorkspaces } from './engineering.ts';
+import { codexIoDir, defaultOrganizationRunCap, deprecatedConfigWarnings, type WorkerEnv, loadWorkerEnv, maxEnvironmentsPerOrganization, workerPoolSize } from './env.ts';
 import { type HealthServer, startHealthServer } from './health.ts';
 import { createWorkerArtifactStore } from './store.ts';
-import { createTransport, transportWarning } from './transport.ts';
+import { cliVersionWarnings, createCodexRateLimitReader, createTransports, detectCliVersions, readCodexWindowsAtStart, transportWarning, windowRecorder } from './transport.ts';
 import { Worker } from './worker.ts';
 
 // Local development convenience: load the repo-root .env without overriding variables already set.
@@ -56,7 +56,17 @@ try {
   process.exit(1);
 }
 const workerId = `${hostname()}:${process.pid}`;
-const transport = createTransport(env);
+for (const message of deprecatedConfigWarnings(process.env)) logger.warn(message);
+// REQ-29: the CLI versions (stored with every window observation) and a warning per missing or unverified CLI.
+const cliVersions = env.WORKER_MODEL_TRANSPORT === 'cli' ? await detectCliVersions(env) : { claude: null, codex: null };
+if (env.WORKER_MODEL_TRANSPORT === 'cli') for (const message of cliVersionWarnings(cliVersions, env.WORKER_CODEX_ALLOW_UNVERIFIED_VERSION)) logger.warn(cliVersions, message);
+const onWindows = windowRecorder(prisma, logger);
+// REAL-1: Codex windows are read from `codex app-server` (no model call) after each Codex call and once now.
+const codexRateLimits = createCodexRateLimitReader(env, { versions: cliVersions, logger });
+const transport = createTransports(env, { onWindows, versions: cliVersions, logger, codexRateLimits });
+// CR-11: aborted when the worker starts shutting down, so the startup read never holds the shutdown up.
+const shuttingDown = new AbortController();
+if (env.WORKER_MODEL_TRANSPORT === 'cli') void readCodexWindowsAtStart(codexRateLimits, onWindows, shuttingDown.signal);
 const orchestrator = new Orchestrator({
   prisma,
   transport,
@@ -73,8 +83,6 @@ const orchestrator = new Orchestrator({
   heartbeatMs: env.WORKER_HEARTBEAT_MS,
   // S6-3: an organization without its own run cap gets half the worker (rounded up).
   defaultOrganizationRunCap: defaultOrganizationRunCap(env),
-  defaultRunBudgetUsd: env.WORKER_DEFAULT_RUN_BUDGET_USD,
-  defaultDailyLimitUsd: env.WORKER_DEFAULT_DAILY_LIMIT_USD,
   release: delivery.release,
   releaseRunTimeoutMs: env.WORKER_RELEASE_RUN_TIMEOUT_SECONDS * 1000,
 });
@@ -99,6 +107,7 @@ let stopping = false;
 async function shutdown(signal: string): Promise<void> {
   if (stopping) return;
   stopping = true;
+  shuttingDown.abort();
   setTimeout(() => process.exit(1), 20_000).unref();
   logger.info({ signal }, 'Shutting down');
   let exitCode = 0;
@@ -127,7 +136,12 @@ try {
   // Leftovers of a crash (REQ-13, REQ-14): containers and workspaces whose run is not running.
   const containers = env.WORKER_SANDBOX_DRIVER === 'podman' ? await sweepContainers(prisma, engineering.instanceId) : [];
   const workspaces = await sweepWorkspaces(prisma, engineering.options.workspaceRoot);
-  if (containers.length + workspaces.length > 0) logger.warn({ containers: containers.length, workspaces: workspaces.length }, 'Removed leftovers of stopped runs');
+  // CR-6: per-call Codex I/O directories a crash left behind (they hold model output).
+  const codexIo = { dir: codexIoDir(env), maxAgeMs: codexIoMaxAgeMs(env) };
+  const codexLeftovers = await sweepCodexIo(codexIo.dir, codexIo.maxAgeMs);
+  if (containers.length + workspaces.length + codexLeftovers.length > 0) {
+    logger.warn({ containers: containers.length, workspaces: workspaces.length, codexIo: codexLeftovers.length }, 'Removed leftovers of stopped runs');
+  }
   // REQ-81: before both loops start, environments are reconciled with the database (podman: real pods and edges).
   if (env.WORKER_DEPLOY_DRIVER === 'podman') await reconcileEnvironments({ prisma, operations: delivery.operations, logger, deployQueue: env.WORKER_DEPLOY_QUEUE });
   worker.start();
@@ -139,6 +153,7 @@ try {
     workspaceRoot: engineering.options.workspaceRoot,
     instanceId: env.WORKER_SANDBOX_DRIVER === 'podman' ? engineering.instanceId : null,
     logger,
+    codexIo,
   });
   if (env.WORKER_HEALTH_PORT !== undefined) {
     health = await startHealthServer({ worker, host: env.WORKER_HEALTH_HOST, port: env.WORKER_HEALTH_PORT });
@@ -146,10 +161,11 @@ try {
   const capacity = sandboxCapacityWarning(env);
   if (capacity) logger.warn({ concurrency: env.WORKER_SANDBOX_CONCURRENCY }, capacity);
   const warning = transportWarning(env);
-  if (warning) logger.warn({ transport: transport.name }, warning);
+  if (warning) logger.warn({ transport: env.WORKER_MODEL_TRANSPORT }, warning);
   logger.info(
     {
-      transport: transport.name,
+      transport: env.WORKER_MODEL_TRANSPORT,
+      cliVersions,
       queue: env.WORKER_QUEUE,
       concurrency: env.WORKER_CONCURRENCY,
       healthPort: health?.port ?? null,

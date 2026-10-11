@@ -15,12 +15,13 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const scratch = mkdtempSync(path.join(tmpdir(), 'aico-runtime-p4-'));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
-const base = { model: 'claude-haiku-5-5', system: 'S', outputJsonSchema: { type: 'object' }, maxBudgetUsd: '0.5' };
+const base = { model: 'claude-haiku-5-5', system: 'S', outputJsonSchema: { type: 'object' } };
 
 describe('coding argv (AC-1)', () => {
   it('gives file tools and acceptEdits with a workspace, never --add-dir', () => {
     const args = buildClaudeArgs({ ...base, workspace: { dir: '/w/ws/run' } });
-    expect(args).toEqual(expect.arrayContaining(['--strict-mcp-config', '--json-schema', '--no-session-persistence', '--max-budget-usd']));
+    expect(args).toEqual(expect.arrayContaining(['--strict-mcp-config', '--json-schema', '--no-session-persistence']));
+    expect(args).not.toContain('--max-budget-usd');
     expect(args[args.indexOf('--tools') + 1]).toBe('Read,Write,Edit,Glob,Grep');
     expect(args[args.indexOf('--permission-mode') + 1]).toBe('acceptEdits');
     expect(args[args.indexOf('--setting-sources') + 1]).toBe('');
@@ -85,7 +86,7 @@ const handoff: TaskHandoff = {
   requiredInputs: {},
   expectedOutput: { schemaId: 'engineer.code_change', schemaVersion: 1 },
   acceptanceCriteria: ['Briefs persist.'],
-  limits: { maxIterations: 2, timeoutSeconds: 60, maxTokens: null, maxCostUsd: '1.00' },
+  limits: { maxIterations: 2, timeoutSeconds: 60, maxTokens: null },
   idempotencyKey: 'task:t',
 };
 
@@ -96,7 +97,6 @@ const runCoding = (transport: FakeTransport, postValidate: (output: unknown, i: 
     systemInstructions: 'x',
     model: 'claude-haiku-5-5',
     transport,
-    maxBudgetUsd: '1.00',
     timeoutMs: 60_000,
     callTimeoutMs: 30_000,
     signal: new AbortController().signal,
@@ -130,7 +130,6 @@ describe('one corrective call shared across schema, guardrail and check failures
       systemInstructions: 'x',
       model: 'claude-haiku-5-5',
       transport,
-      maxBudgetUsd: '1.00',
       timeoutMs: 60_000,
       signal: new AbortController().signal,
       postValidate: async (_o, ctx) => (ctx.callIndex === 0 ? guardrailFailure : { ok: true }),

@@ -10,7 +10,8 @@ import { PageHeader } from '@/components/states/page-header';
 import { apiGet } from '@/lib/api/client';
 import { formatDateTime } from '@/lib/format';
 import { canManage, getActiveRole } from '@/lib/permissions';
-import { formatUsd } from '@/lib/projects/format';
+import { formatTokens } from '@/lib/projects/format';
+import { apiEquivalentText } from '@/lib/usage/format';
 import { getMe } from '@/lib/session';
 
 export const metadata: Metadata = { title: 'Projects' };
@@ -54,7 +55,7 @@ export default async function ProjectsPage({ searchParams }: { searchParams: Pro
             ) : manage ? (
               <EmptyState
                 title="No projects yet"
-                description="Submit a brief and the CEO agent plans the work for your planning agents. You’ll see each run’s tokens and cost here."
+                description="Submit a brief and the CEO agent plans the work for your planning agents. You’ll see each project’s token usage here."
                 action={<NewProjectButton />}
               />
             ) : (
@@ -68,7 +69,8 @@ export default async function ProjectsPage({ searchParams }: { searchParams: Pro
                   <TableHead>Project</TableHead>
                   <TableHead>Status</TableHead>
                   <TableHead className="hidden sm:table-cell">Created</TableHead>
-                  <TableHead className="text-right">Total cost</TableHead>
+                  <TableHead className="text-right">Tokens</TableHead>
+                  <TableHead className="hidden text-right sm:table-cell">API-equivalent cost</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -88,7 +90,10 @@ export default async function ProjectsPage({ searchParams }: { searchParams: Pro
                     <TableCell className="hidden whitespace-nowrap text-muted-foreground sm:table-cell">
                       <time dateTime={project.createdAt}>{formatDateTime(project.createdAt)}</time>
                     </TableCell>
-                    <TableCell className="text-right tabular-nums">{formatUsd(project.totalCostUsd)}</TableCell>
+                    <TableCell className="text-right tabular-nums">{formatTokens(project.totalTokens)}</TableCell>
+                    <TableCell className="hidden text-right tabular-nums text-muted-foreground sm:table-cell">
+                      {apiEquivalentText(project.totalCostUsd, project.totalCostPartial)}
+                    </TableCell>
                   </TableRow>
                 ))}
               </TableBody>

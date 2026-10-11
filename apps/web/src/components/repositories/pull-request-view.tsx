@@ -316,7 +316,7 @@ export function PullRequestAbout({ pr }: { pr: PullRequestDetail }) {
                 Current policy
               </Link>
             </dd>
-            <dt className="text-muted-foreground">Cost</dt>
+            <dt className="text-muted-foreground">API-equivalent cost</dt>
             <dd className="tabular-nums">
               {formatUsd(pr.cost.codingUsd)} for coding and {formatUsd(pr.cost.reviewUsd)} for reviews
             </dd>

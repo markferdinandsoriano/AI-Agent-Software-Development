@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { revalidatePath } from 'next/cache';
 import { apiSend } from '../api/client';
-import { updateLimitsAction, updateQualityPolicyAction } from './organization-settings';
+import { updatePlanApprovalAction, updateQualityPolicyAction } from './organization-settings';
 import { idleState } from './state';
 
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
@@ -18,36 +18,28 @@ beforeEach(() => {
   vi.mocked(revalidatePath).mockReset();
 });
 
-describe('updateLimitsAction', () => {
-  it('always sends both fields; an empty limit means no limit and an unchecked switch means off', async () => {
+describe('updatePlanApprovalAction (Phase 7 ux §5.2)', () => {
+  it('sends requirePlanApproval only, reading the explicit hidden field', async () => {
     vi.mocked(apiSend).mockResolvedValue({ ok: true, data: {} } as never);
-    expect(await updateLimitsAction(idleState, form({ dailyCostLimitUsd: '  ' }))).toMatchObject({ status: 'success', message: 'Limits saved.' });
-    expect(apiSend).toHaveBeenLastCalledWith('PATCH', '/api/v1/organization/settings', { dailyCostLimitUsd: null, requirePlanApproval: false }, expect.anything());
-    await updateLimitsAction(idleState, form({ dailyCostLimitUsd: '25.50', requirePlanApproval: 'on' }));
-    expect(apiSend).toHaveBeenLastCalledWith('PATCH', '/api/v1/organization/settings', { dailyCostLimitUsd: '25.50', requirePlanApproval: true }, expect.anything());
-    expect(revalidatePath).toHaveBeenCalledWith('/budget');
+    expect(await updatePlanApprovalAction(idleState, form({ requirePlanApproval: 'off' }))).toMatchObject({ status: 'success', message: 'Plan approval saved.' });
+    expect(apiSend).toHaveBeenLastCalledWith('PATCH', '/api/v1/organization/settings', { requirePlanApproval: false }, expect.anything());
+    await updatePlanApprovalAction(idleState, form({ requirePlanApproval: 'on' }));
+    expect(apiSend).toHaveBeenLastCalledWith('PATCH', '/api/v1/organization/settings', { requirePlanApproval: true }, expect.anything());
+    expect(revalidatePath).toHaveBeenCalledWith('/settings/plans');
     expect(revalidatePath).toHaveBeenCalledWith('/approvals');
+    expect(revalidatePath).not.toHaveBeenCalledWith('/budget');
   });
 
-  it('explains an invalid amount and keeps the input', async () => {
-    const state = await updateLimitsAction(idleState, form({ dailyCostLimitUsd: '12.345', requirePlanApproval: 'on' }));
-    expect(state).toMatchObject({
+  it.each([
+    ['FORBIDDEN', 403, 'Only the owner can change plan approval. Your role may have changed; reload the page.'],
+    ['API_UNREACHABLE', 0, 'Can’t reach the API. Your change is still here; try again.'],
+    ['VALIDATION_FAILED', 400, 'The settings couldn’t be saved. Reload the page and try again.'],
+  ])('words %s and keeps the input', async (code, status, message) => {
+    vi.mocked(apiSend).mockResolvedValue({ ok: false, error: { status, code, message: 'no' } } as never);
+    expect(await updatePlanApprovalAction(idleState, form({ requirePlanApproval: 'on' }))).toMatchObject({
       status: 'error',
-      fieldErrors: { dailyCostLimitUsd: ['Enter an amount in dollars with up to 2 decimal places, for example 25 or 25.50.'] },
-      values: { dailyCostLimitUsd: '12.345', requirePlanApproval: 'on' },
-    });
-    expect(apiSend).not.toHaveBeenCalled();
-  });
-
-  it('words role and reachability errors', async () => {
-    vi.mocked(apiSend).mockResolvedValue({ ok: false, error: { status: 403, code: 'FORBIDDEN', message: 'no' } } as never);
-    expect(await updateLimitsAction(idleState, form({ dailyCostLimitUsd: '10' }))).toMatchObject({
-      message: 'Only the owner can change limits. Your role may have changed; reload the page.',
-    });
-    vi.mocked(apiSend).mockResolvedValue({ ok: false, error: { status: 0, code: 'API_UNREACHABLE', message: 'no' } } as never);
-    expect(await updateLimitsAction(idleState, form({ dailyCostLimitUsd: '10' }))).toMatchObject({
-      message: 'Can’t reach the API. Your changes are still here; try again.',
-      values: { dailyCostLimitUsd: '10' },
+      message,
+      values: { requirePlanApproval: 'on' },
     });
   });
 });

@@ -7,7 +7,6 @@ const base = {
   systemInstructions: 'Be helpful.',
   capabilities: [],
   maxTokensPerRun: null,
-  dailyCostLimitUsd: null,
 };
 
 function parseSkills(skills: unknown) {

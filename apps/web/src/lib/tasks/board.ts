@@ -57,8 +57,9 @@ const BLOCKED_SHORT: Record<string, string> = {
   no_eligible_agent: 'No agent available',
   dependency_not_satisfiable: 'Waiting on a task that can’t finish',
   agent_unavailable: 'Agent unavailable',
-  budget_exceeded: 'Agent budget limit reached',
-  org_budget_exceeded: 'Organization daily limit reached',
+  // Phase 7 ux §1.7: legacy and token-limit stops; the organization limit no longer exists.
+  budget_exceeded: 'Run limit reached',
+  org_budget_exceeded: 'Stopped by a removed limit',
 };
 
 export function blockedShortLabel(reason: string | null): string {

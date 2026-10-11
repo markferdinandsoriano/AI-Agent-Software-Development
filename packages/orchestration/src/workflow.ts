@@ -1,4 +1,4 @@
-import type { RuntimeEvent } from '@aico/agent-runtime';
+import type { RateLimitInfo, RuntimeEvent } from '@aico/agent-runtime';
 import type { Prisma, ProjectStatus, TaskStatus } from '@aico/database';
 import { capEventPayload } from '@aico/observability';
 import {
@@ -108,9 +108,14 @@ export function runtimeEvents(events: readonly RuntimeEvent[]) {
   return events.map((event) => ({ type: event.type, payload: event.payload, at: event.at }));
 }
 
+/** Phase 7 (REQ-45): what a `deferred` run row stores about its deferral (the provider is the run's own). */
+export function deferralFields(deferral: Pick<RateLimitInfo, 'window' | 'resetsAt'>): { deferralWindow: string | null; deferralResetsAt: Date | null } {
+  return { deferralWindow: deferral.window, deferralResetsAt: deferral.resetsAt };
+}
+
 /**
- * Budget enforcement suspends the agent: disabled, with a reason, audited with a null (system) actor.
- * An admin re-enabling the agent clears it. Already-suspended agents are left alone (one audit row).
+ * A run over the agent's tokens-per-run limit suspends the agent: disabled, with a reason, audited with a null (system)
+ * actor. An admin re-enabling the agent clears it. Already-suspended agents are left alone (one audit row).
  */
 export async function suspendAgent(
   tx: Tx,
@@ -553,7 +558,7 @@ export async function resolveProject(tx: Tx, input: { projectId: string; queue: 
 }
 
 /**
- * Sends a live event that no status trigger covers (`budget.org_limit`). Delivered on commit with the transaction.
+ * Sends a live event that no status trigger covers. Delivered on commit with the transaction.
  * `$executeRaw`, not `$queryRaw`: the function returns void, which Prisma cannot deserialize (C-12).
  */
 export async function notifyLiveEvent(

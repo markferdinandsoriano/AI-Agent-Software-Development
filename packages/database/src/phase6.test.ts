@@ -120,6 +120,41 @@ describe('Phase 6 schema (AC-1)', () => {
     await expect(prisma.release.delete({ where: { id: r2.id } })).rejects.toThrow();
   });
 
+  it('Phase 7: keeps the provider a release waits for only while it waits for a usage window (REQ-47)', async () => {
+    const g = await graph();
+    const r = await g.release();
+    const waiting = await prisma.release.update({ where: { id: r.id }, data: { phase: 'waiting_for_usage_window', waitingProvider: 'anthropic' } });
+    expect(waiting.waitingProvider).toBe('anthropic');
+    const moved = await prisma.release.update({ where: { id: r.id }, data: { phase: 'reviewing' } });
+    expect(moved.waitingProvider).toBeNull();
+  });
+
+  it('Phase 7 (CR-7): clears waitingProvider on every way out of waiting_for_usage_window, whichever code moves the release', async () => {
+    const g = await graph();
+    const r = await g.release();
+    const wait = () => prisma.release.update({ where: { id: r.id }, data: { phase: 'waiting_for_usage_window', waitingProvider: 'openai' } });
+    // Every other phase of the Release_values_check list (RELEASE_PHASES in @aico/shared), and no phase at all.
+    const others = ['checks', 'packaging', 'deploying_staging', 'smoke', 'reviewing', 'fixing', 'awaiting_approval', 'waiting_for_window', 'waiting_for_capacity', 'deploying_production', 'finalizing', null] as const;
+    for (const phase of others) {
+      await wait();
+      expect((await prisma.release.update({ where: { id: r.id }, data: { phase } })).waitingProvider).toBeNull();
+    }
+    // A bulk update (updateMany, raw SQL) and a status change that ends the phase.
+    await wait();
+    await prisma.release.updateMany({ where: { id: r.id }, data: { phase: 'reviewing' } });
+    expect((await prisma.release.findUniqueOrThrow({ where: { id: r.id } })).waitingProvider).toBeNull();
+    await wait();
+    await prisma.$executeRaw`UPDATE "Release" SET status = 'cancelled', phase = NULL WHERE id = ${r.id}::uuid`;
+    expect((await prisma.release.findUniqueOrThrow({ where: { id: r.id } })).waitingProvider).toBeNull();
+    // An update that keeps the phase keeps the provider.
+    const r2 = await g.release({ candidate: 2, tag: 'v0.1.0-rc.2' });
+    await prisma.release.update({ where: { id: r2.id }, data: { phase: 'waiting_for_usage_window', waitingProvider: 'anthropic' } });
+    expect((await prisma.release.update({ where: { id: r2.id }, data: { fixRound: 1 } })).waitingProvider).toBe('anthropic');
+    // An insert with a provider but another phase never keeps it.
+    const r3 = await g.release({ candidate: 3, tag: 'v0.1.0-rc.3', phase: 'checks', waitingProvider: 'anthropic' });
+    expect((await prisma.release.findUniqueOrThrow({ where: { id: r3.id } })).waitingProvider).toBeNull();
+  });
+
   it('requires exactly one subject on check runs and the release trigger for releases', async () => {
     const g = await graph();
     const release = await g.release();

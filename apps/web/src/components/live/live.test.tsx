@@ -1,8 +1,9 @@
 import { act, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { StatusSnapshot } from '@/lib/projects/announce';
-import { LiveEventsProvider, NavLiveSubscription } from './live-events';
-import { FALLBACK_TEXT, LiveLine } from './live-line';
+import { LiveEventsProvider, NavLiveSubscription, RefreshAt } from './live-events';
+import { SLOW_USAGE_LIVE } from '@/lib/usage/schedule';
+import { FALLBACK_NO_POLL_TEXT, FALLBACK_TEXT, LiveLine } from './live-line';
 import { LiveRegion } from './live-region';
 
 const refresh = vi.fn();
@@ -98,6 +99,33 @@ describe('live updates on a page', () => {
     expect(screen.getByText('Updates appear here as they happen.')).toBeInTheDocument();
   });
 
+  it('Usage over 30 days: refreshes 10 s after a run event, never polls, and never promises polling', async () => {
+    const base = { v: 1, organizationId: '0190a000-0000-7000-8000-000000000001', at: '2026-10-10T09:00:00.000Z' };
+    render(
+      <LiveEventsProvider>
+        <LiveRegion scope="usage" snapshot={{ providers: [] }} live={SLOW_USAGE_LIVE} />
+        <LiveLine polling={false} />
+      </LiveEventsProvider>,
+    );
+    await act(async () => latest().onopen?.());
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    refresh.mockClear();
+    await act(async () => latest().emit('run.cost', { ...base, type: 'run.cost', projectId: PROJECT }));
+    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    expect(refresh).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTimeAsync(8000));
+    expect(refresh).toHaveBeenCalledTimes(1);
+    // Stream down: the page says reload instead of promising a 10-second refresh, and doesn't poll.
+    const live = screen.getByRole('status');
+    for (let i = 0; i < 3; i += 1) await act(async () => latest().onerror?.());
+    expect(screen.getByText(FALLBACK_NO_POLL_TEXT)).toBeInTheDocument();
+    expect(screen.queryByText(FALLBACK_TEXT)).not.toBeInTheDocument();
+    expect(live).toHaveTextContent('Live updates are unavailable. Reload the page to see the latest figures.');
+    refresh.mockClear();
+    await act(async () => vi.advanceTimersByTimeAsync(30_000));
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
   it('keeps one live region for the page next to the nav subscription', async () => {
     render(
       <LiveEventsProvider>
@@ -107,6 +135,44 @@ describe('live updates on a page', () => {
     );
     expect(screen.getAllByRole('status')).toHaveLength(1);
     expect(FakeEventSource.instances).toHaveLength(1);
+  });
+});
+
+describe('RefreshAt (Phase 7 ux §2.3: one refresh at a usage-window reset)', () => {
+  const inMs = (ms: number) => new Date(Date.now() + ms).toISOString();
+
+  it('refreshes once at the reset plus the offset, and never for a reset beyond 24 hours', async () => {
+    const at = inMs(60_000);
+    const far = inMs(25 * 3_600_000);
+    render(
+      <LiveEventsProvider>
+        <RefreshAt at={at} offsetMs={10_000} />
+        <RefreshAt at={far} offsetMs={10_000} />
+        <RefreshAt at={null} offsetMs={10_000} />
+      </LiveEventsProvider>,
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(69_000));
+    expect(refresh).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTimeAsync(1_400));
+    expect(refresh).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(3 * 3_600_000));
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('marks a hidden tab dirty and refreshes when it becomes visible', async () => {
+    let hidden = true;
+    vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+    render(
+      <LiveEventsProvider>
+        <RefreshAt at={inMs(1_000)} offsetMs={70_000} />
+      </LiveEventsProvider>,
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(80_000));
+    expect(refresh).not.toHaveBeenCalled();
+    hidden = false;
+    await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+    expect(refresh).toHaveBeenCalledTimes(1);
+    vi.restoreAllMocks();
   });
 });
 

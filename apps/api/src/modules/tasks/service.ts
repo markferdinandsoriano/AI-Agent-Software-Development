@@ -16,6 +16,7 @@ import { runControl } from '../../lib/control.ts';
 import { toPage } from '../../lib/pagination.ts';
 import { readAll } from '../../lib/queries.ts';
 import type { OrgContext } from '../../plugins/auth.ts';
+import { loadExhaustion, taskWaitingFor } from '../../lib/usage-windows.ts';
 import { agentRefSelect, toAgentRef } from '../projects/mappers.ts';
 import { latestTaskReleases } from '../releases/task-release.ts';
 import { pendingApprovalKinds, taskPullRequests } from '../repositories/pull-requests.ts';
@@ -35,7 +36,7 @@ const boardSelect = {
   updatedAt: true,
   finishedAt: true,
   project: { select: { name: true } },
-  assignee: { select: agentRefSelect },
+  assignee: { select: { ...agentRefSelect, currentConfigVersion: { select: { provider: true } } } },
 } as const;
 type BoardRow = Prisma.TaskGetPayload<{ select: typeof boardSelect }>;
 
@@ -46,12 +47,14 @@ async function boardExtras(db: Db, organizationId: string, rows: BoardRow[]) {
   const coding = rows.filter((r) => isCodingRole(r.assigneeRole)).map((r) => r.id);
   const awaiting = [...new Set(rows.filter((r) => r.status === 'awaiting_approval').map((r) => r.projectId))];
   const releaseTasks = rows.filter((r) => r.kind === 'release').map((r) => r.id);
+  // Phase 7 (REQ-51, REQ-53): one window query, only when a task on the page is queued.
+  const exhaustion = rows.some((r) => r.status === 'queued') ? await loadExhaustion(db) : null;
   const [pullRequests, approvalKinds, releases] = await readAll(db, [
     () => taskPullRequests(db, organizationId, coding),
     () => pendingApprovalKinds(db, organizationId, awaiting),
-    () => latestTaskReleases(db, organizationId, releaseTasks),
+    () => latestTaskReleases(db, organizationId, releaseTasks, exhaustion),
   ] as const);
-  return { pullRequests, approvalKinds, releases };
+  return { pullRequests, approvalKinds, releases, exhaustion };
 }
 
 function toBoardTask(row: BoardRow, extras: Awaited<ReturnType<typeof boardExtras>>): BoardTask {
@@ -76,7 +79,10 @@ function toBoardTask(row: BoardRow, extras: Awaited<ReturnType<typeof boardExtra
     finishedAt: row.finishedAt?.toISOString() ?? null,
     latestPullRequest: latest ? { id: latest.id, number: latest.number, mergeState: latest.mergeState } : null,
     approvalKind,
-    release: release ? { releaseId: release.releaseId, version: release.version, candidate: release.candidate, status: release.status, phase: release.phase } : null,
+    release: release
+      ? { releaseId: release.releaseId, version: release.version, candidate: release.candidate, status: release.status, phase: release.phase, waitingFor: release.waitingFor }
+      : null,
+    waitingFor: taskWaitingFor(row, row.assignee?.currentConfigVersion?.provider, extras.exhaustion),
   };
 }
 
@@ -113,11 +119,11 @@ export async function retry(
   prisma: PrismaClient,
   ctx: OrgContext,
   taskId: string,
-  options: { defaultDailyLimitUsd: string; ip: string | null },
+  options: { ip: string | null },
 ): Promise<RetryTaskResponse> {
   return prisma.$transaction(async (tx) => {
     const result = await runControl(() =>
-      retryTask(tx, { organizationId: ctx.organizationId, taskId, defaultDailyLimitUsd: options.defaultDailyLimitUsd }),
+      retryTask(tx, { organizationId: ctx.organizationId, taskId }),
     );
     const task = await tx.task.findUniqueOrThrow({ where: { id: taskId }, select: boardSelect });
     if (result.changed) {

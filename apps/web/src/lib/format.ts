@@ -111,6 +111,8 @@ export function describeAuditEntry(entry: AuditLogEntry): string {
     case AUDIT_ACTIONS.AGENT_CREATED:
       return `${actor} registered agent${quoted(text(m, 'name'))}`;
     case AUDIT_ACTIONS.AGENT_UPDATED:
+      // Phase 7 migration (REQ-7): agents suspended by the removed daily cost limit were re-enabled by the system.
+      if (!entry.actor && text(m, 'reason') === 'dollar_limits_removed') return `System re-enabled agent${quoted(text(m, 'name'))}: dollar limits were removed`;
       return changedFields(m).includes('suspended') ? `${actor} re-enabled an agent and cleared its suspension` : `${actor} updated an agent`;
     case AUDIT_ACTIONS.AGENT_CONFIG_VERSION_CREATED:
       return version === undefined ? `${actor} saved a new agent configuration version` : `${actor} saved agent configuration version ${version}`;
@@ -161,7 +163,8 @@ export function describeAuditEntry(entry: AuditLogEntry): string {
     case AUDIT_ACTIONS.ORGANIZATION_QUALITY_POLICY_UPDATED:
       return `${actor} changed the quality policy${qualityPolicyChanges(m)}`;
     case AUDIT_ACTIONS.ORGANIZATION_SETTINGS_UPDATED:
-      return `${actor} changed the organization’s limits${settingsChanges(m)}`;
+      // History that changed the removed daily cost limit keeps its wording; a plan-approval change is a setting, not a limit.
+      return `${actor} changed the organization’s ${changedFields(m).includes('dailyCostLimitUsd') ? 'limits' : 'settings'}${settingsChanges(m)}`;
     case AUDIT_ACTIONS.RELEASE_CREATED_MANUALLY:
       return `${actor} created a release for ${projectTarget(text(m, 'projectName'))}`;
     case AUDIT_ACTIONS.DEPLOYMENT_REQUESTED: {

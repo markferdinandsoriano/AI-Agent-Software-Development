@@ -16,7 +16,7 @@ describe('navigation', () => {
       'Environments',
       'Artifacts',
       'Approvals',
-      'Budget and Usage',
+      'Usage',
       'Settings',
     ]);
   });
@@ -35,7 +35,7 @@ describe('navigation', () => {
       'environments',
       'artifacts',
       'approvals',
-      'budget',
+      'usage',
       'settings',
     ]);
   });
@@ -50,7 +50,8 @@ describe('navigation', () => {
     expect(summary('defects')).toBe(
       'Problems found by security and QA reviews, the dependency audit and the secret scan, with what was fixed and what was accepted.',
     );
-    expect(summary('budget')).toBe('AI spend by project, agent, department and model, with the organization’s daily limit.');
+    expect(summary('usage')).toBe('How much of each AI subscription your agents have used, and usage by model, agent and project.');
+    expect(summary('settings')).toBe('Members, invitations, plan approval, quality, release, scheduling and the audit log.');
     expect(summary('conversations')).toBe('Every handoff between agents in a project, in order, with the documents each one carried.');
     expect(summary('artifacts')).toBe(
       'Documents written by agents: requirements, backlogs, technical plans, test plans, design specs and code-change summaries, with versions and Markdown downloads.',
@@ -92,5 +93,12 @@ describe('navigation', () => {
     expect(isActivePath(`/pull-requests/${id}`, '/repositories')).toBe(true);
     expect(isActivePath(`/pull-requests/${id}`, '/projects')).toBe(false);
     expect(isActivePath('/pull-requestsx', '/repositories')).toBe(false);
+  });
+
+  it('treats the retired /budget as Usage, so its redirect never leaves the nav without a current page (Phase 7 ux §2.1)', () => {
+    expect(isActivePath('/usage', '/usage')).toBe(true);
+    expect(isActivePath('/budget', '/usage')).toBe(true);
+    expect(isActivePath('/budgets', '/usage')).toBe(false);
+    expect(NAV_ITEMS.some((i) => i.href === '/budget' || i.label.includes('Budget'))).toBe(false);
   });
 });

@@ -24,14 +24,13 @@ try {
 const databaseUrl = process.env.DATABASE_URL ?? 'postgresql://postgres:postgres@127.0.0.1:54329/ai_company';
 const prisma = createPrismaClient(databaseUrl);
 
-// Cheap and capped: with the claude-cli transport a dev run bills the owner's Claude login (A-12).
+// Cheap: with the cli transport a dev run counts against the owner's Claude subscription windows (ADR 0018).
 const baseConfig = {
   provider: 'anthropic' as const,
   model: 'claude-haiku-5-5',
   capabilities: [],
   skills: [],
   maxTokensPerRun: null,
-  dailyCostLimitUsd: '1.00',
 };
 const AGENTS = [
   {

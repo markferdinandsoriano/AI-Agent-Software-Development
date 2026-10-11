@@ -24,7 +24,7 @@ const handoff: TaskHandoff = {
   requiredInputs: { projectBrief: 'Build a todo app' },
   expectedOutput: { schemaId: 'ceo.delegation', schemaVersion: 1 },
   acceptanceCriteria: [],
-  limits: { maxIterations: 2, timeoutSeconds: 60, maxTokens: null, maxCostUsd: '0.500000' },
+  limits: { maxIterations: 2, timeoutSeconds: 60, maxTokens: null },
   idempotencyKey: 'task:t',
 };
 
@@ -35,7 +35,6 @@ function input(transport: FakeTransport, overrides: Partial<RunAgentTaskInput> =
     systemInstructions: 'You are the CEO.',
     model: 'claude-haiku-5-5',
     transport,
-    maxBudgetUsd: '0.500000',
     timeoutMs: 10_000,
     signal: new AbortController().signal,
     ...overrides,
@@ -150,7 +149,10 @@ describe('runAgentTask', () => {
     expect(result.calls[0]).toMatchObject({ transport: 'fake', model: 'claude-haiku-5-5', costSource: 'transport_reported' });
     expect(result.events.map((e) => e.type)).toEqual(['model.call', 'model.result', 'output.validated']);
     expect(transport.requests[0]?.outputSchemaId).toBe('ceo.delegation');
-    expect(transport.requests[0]?.maxBudgetUsd).toBe('0.500000');
+    // Phase 7: no spend cap reaches the transport; the call carries its provider.
+    expect(transport.requests[0]).not.toHaveProperty('maxBudgetUsd');
+    expect(transport.requests[0]?.provider).toBe('anthropic');
+    expect(result.calls[0]?.provider).toBe('anthropic');
   });
 
   it('makes one corrective call when the first output is invalid', async () => {
@@ -161,8 +163,6 @@ describe('runAgentTask', () => {
     expect(result.events.filter((e) => e.type === 'model.call')).toHaveLength(2);
     expect(result.events.map((e) => e.type)).toContain('output.rejected');
     expect(transport.requests[1]?.prompt).toMatch(/rejected/i);
-    // The corrective call's budget is what the first call left.
-    expect(Number(transport.requests[1]?.maxBudgetUsd)).toBeLessThan(0.5);
   });
 
   it('fails with a non-retryable validation_error when the corrective output is still invalid', async () => {
@@ -224,10 +224,10 @@ describe('runAgentTask', () => {
     expect((await runAgentTask(input(transport))).failure?.category).toBe('validation_error');
   });
 
-  it('skips the corrective call when the first call spent the whole budget', async () => {
-    const transport = new FakeTransport({ respond: sequence({ kind: 'invalid', costUsd: '0.500000' }) });
+  it('makes the corrective call whatever the first call cost (Phase 7: no spend cap)', async () => {
+    const transport = new FakeTransport({ respond: sequence({ kind: 'invalid', costUsd: '50.000000' }) });
     const result = await runAgentTask(input(transport));
-    expect(result.calls).toHaveLength(1);
+    expect(result.calls).toHaveLength(2);
     expect(result.failure?.category).toBe('validation_error');
   });
 

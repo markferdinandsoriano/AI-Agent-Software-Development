@@ -1,0 +1,5 @@
+{"type":"aico.fixture","synthetic":true,"note":"SYNTHETIC codex exec --json failure (codex-cli 0.154.0): the event types match the recorded success stream (codex-cli-0.154.0-exec-success.jsonl); the error text is illustrative. No real model call was made."}
+{"type":"thread.started","thread_id":"00000000-0000-4000-8000-000000000000"}
+{"type":"turn.started"}
+{"type":"error","message":"The model `gpt-nonexistent` does not exist or you do not have access to it."}
+{"type":"turn.failed","error":{"message":"The model `gpt-nonexistent` does not exist or you do not have access to it."}}

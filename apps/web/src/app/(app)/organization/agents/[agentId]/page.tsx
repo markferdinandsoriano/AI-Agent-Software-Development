@@ -7,6 +7,7 @@ import { Button, Card, CardContent, CardHeader, CardTitle } from '@aico/ui';
 import { AgentStateNote } from '@/components/agents/agent-state-note';
 import { AgentStatusBadge } from '@/components/agents/agent-status-badge';
 import { ArchiveAgentDialog } from '@/components/agents/archive-agent-dialog';
+import { CodexAgentNote } from '@/components/agents/codex-agent-note';
 import { ConfigSummary } from '@/components/agents/config-summary';
 import { ToggleAgentForm } from '@/components/agents/toggle-agent-form';
 import { VersionHistory } from '@/components/agents/version-history';
@@ -69,6 +70,7 @@ export default async function AgentPage({ params }: { params: Promise<{ agentId:
         }
       />
       <AgentStateNote agent={current} manage={manage} />
+      <CodexAgentNote agent={current} manage={manage} />
       <div className="grid grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-2">
         <Card>
           <CardHeader>

@@ -5,6 +5,7 @@ import { formatTokens, formatUsd, runStatusBadge } from '../projects/format';
 import { formatStepDuration, shortSha, stepLabel } from '../repositories/format';
 import { plural, reviewKindWord, roundWord } from '../quality/format';
 import { type GuardrailReasonInput, guardrailReasonText } from './engineering';
+import { formatResetUtc, providerWord, windowSentence } from '../usage/format';
 
 /** "under 1 min", "7 min", "2 h 5 min": whole minutes, so the figure changes at most once a minute. */
 export function formatElapsed(startedAt: string, now: number): string {
@@ -78,6 +79,11 @@ export function describeRunEvent(event: { type: string; payload: Record<string, 
     }
     case 'model.result': {
       const error = object(p.error);
+      // Phase 7 ux §7.4: the provider's rate-limit signal stops the call; the run is deferred, never failed.
+      if (p.rateLimited === true) {
+        const provider = str(p.provider);
+        return provider ? `Model call stopped: ${providerWord(provider)} reported its usage limit as reached.` : 'Model call stopped: the provider reported its usage limit as reached.';
+      }
       if (Object.keys(error).length > 0 || p.costUnknown === true) {
         if (error.category === 'aborted' && p.costUnknown === true) {
           return 'Model call stopped mid-way because the project was cancelled. Its cost isn’t known and isn’t included.';
@@ -90,7 +96,7 @@ export function describeRunEvent(event: { type: string; payload: Record<string, 
       const input = num(usage.inputTokens);
       const output = num(usage.outputTokens);
       const cost = str(p.costUsd);
-      const parts = [input !== null && output !== null ? `${formatTokens(input)} in / ${formatTokens(output)} out` : null, cost ? formatUsd(cost) : null].filter(Boolean);
+      const parts = [input !== null && output !== null ? `${formatTokens(input)} in / ${formatTokens(output)} out` : null, cost ? `API-equivalent ${formatUsd(cost)}` : null].filter(Boolean);
       return `${parts.length > 0 ? `Model call finished: ${parts.join(', ')}.` : 'Model call finished.'}${denials(p)}`;
     }
     case 'output.validated':
@@ -105,7 +111,18 @@ export function describeRunEvent(event: { type: string; payload: Record<string, 
         const limit = num(p.maxTokensPerRun);
         return `Stopped before calling the model: the prompt${estimated === null ? '' : ` (~${formatTokens(estimated)} tokens)`} exceeds this agent’s per-run token limit${limit === null ? '' : ` (${formatTokens(limit)})`}.`;
       }
-      return p.scope === 'organization' ? 'Not run: the organization reached its daily cost limit.' : `Not run: ${agentName} reached a budget limit.`;
+      // Legacy (Phase 7 ux §1.7): dollar-limit stops were written before the limits were removed.
+      return p.scope === 'organization' ? 'Not run: the organization had reached its daily cost limit.' : `Not run: ${agentName} reached a run limit.`;
+    case 'run.deferred': {
+      const provider = str(p.provider);
+      const window = str(p.window);
+      const resetsAt = str(p.resetsAt);
+      const who = provider ? `${providerWord(provider)} ` : '';
+      if (window === 'five_hour' || window === 'seven_day') {
+        return resetsAt ? `Waiting for the ${who}${windowSentence(window)}: it resets at ${formatResetUtc(resetsAt, new Date())}.` : `Waiting for the ${who}${windowSentence(window)} to reset.`;
+      }
+      return `Waiting for the ${who}usage window to reset.`;
+    }
     case 'artifact.created': {
       const kind = str(p.kind);
       const version = num(p.version);

@@ -7,7 +7,7 @@ import { ApprovalActions, PENDING_HEADING_ID } from '@/components/approvals/appr
 import { PlanDetails } from '@/components/approvals/plan-details';
 import { ProductionReleaseCard, ProductionReleaseSummary } from '@/components/approvals/production-release-card';
 import { QualityGateCard, QualityGateSummary } from '@/components/approvals/quality-gate-card';
-import { type ReviewerReadiness, spendLine, type Spend, TechnicalPlanCard } from '@/components/approvals/technical-plan-card';
+import { type ReviewerReadiness, TechnicalPlanCard } from '@/components/approvals/technical-plan-card';
 import { TechnicalPlanDetails } from '@/components/approvals/technical-plan-details';
 import { LiveLine } from '@/components/live/live-line';
 import { LiveRegion } from '@/components/live/live-region';
@@ -15,7 +15,7 @@ import { ProjectStatusBadge } from '@/components/projects/status-badges';
 import { LoopbackWarning } from '@/components/releases/loopback-warning';
 import { ApiErrorState } from '@/components/states/api-error-state';
 import { PageHeader } from '@/components/states/page-header';
-import { getUsage, loadApprovals } from '@/lib/data/live-pages';
+import { loadApprovals } from '@/lib/data/live-pages';
 import { getOrganizationSettings, loadAllAgents } from '@/lib/data/organization';
 import { loadEnvironments } from '@/lib/data/releases';
 import { servedTag } from '@/lib/environments/group';
@@ -63,14 +63,12 @@ function PendingCard({
   approval,
   manage,
   nextApprovalId,
-  spend,
   readiness,
   production,
 }: {
   approval: Approval;
   manage: boolean;
   nextApprovalId: string | null;
-  spend: Spend | null;
   readiness: ReviewerReadiness | null;
   production: ProductionContext;
 }) {
@@ -116,7 +114,6 @@ function PendingCard({
         createdAt={approval.createdAt}
         payload={approval.payload}
         manage={manage}
-        spend={spend}
         nextApprovalId={nextApprovalId}
         headingLevel="h3"
         focusAfter="next-approval"
@@ -157,9 +154,7 @@ function PendingCard({
       ) : null}
       <PlanDetails plan={approval.payload} projectName={project.name} />
       <p className="text-sm text-muted-foreground">
-        This plan was written by the CEO agent. Approving starts paid model runs for these tasks; each run counts toward its agent’s and the
-        organization’s daily limits.
-        {spendLine(spend)}
+        This plan was written by the CEO agent. Approving starts model runs for these tasks on your AI subscriptions.
       </p>
       {manage ? (
         <ApprovalActions approvalId={approval.id} projectId={project.id} projectName={project.name} delegated={delegated} nextApprovalId={nextApprovalId} />
@@ -373,11 +368,12 @@ async function loadReadiness(): Promise<ReviewerReadiness | null> {
 
 export default async function ApprovalsPage({ searchParams }: Props) {
   const cursor = z.uuid().safeParse((await searchParams).cursor);
-  const [me, result, usage] = await Promise.all([getMe(), loadApprovals(cursor.success ? cursor.data : undefined), getUsage('today')]);
+  // Settings carry plan approval (Phase 7 ux §5.3) and the release policy; the request is shared with loadReadiness.
+  const [me, result, settings] = await Promise.all([getMe(), loadApprovals(cursor.success ? cursor.data : undefined), getOrganizationSettings()]);
   // The technical-plan card names missing reviewers and the fix-round limit when the page can read them (Phase 5 ux §8).
   const readiness = result.ok && result.data.pending.some((item) => item.kind === 'technical_plan') ? await loadReadiness() : null;
   const productionPending = result.ok && result.data.pending.some((item) => item.kind === 'production_release');
-  const [settings, environments] = productionPending ? await Promise.all([getOrganizationSettings(), loadEnvironments()]) : [null, null];
+  const environments = productionPending ? await loadEnvironments() : null;
   if (!result.ok) {
     return (
       <>
@@ -400,7 +396,7 @@ export default async function ApprovalsPage({ searchParams }: Props) {
       task: item.kind === 'production_release' ? item.payload.tag : (item.task?.title ?? null),
     })),
   };
-  const policy = settings?.ok ? settings.data.releasePolicy : DEFAULT_RELEASE_POLICY;
+  const policy = settings.ok ? settings.data.releasePolicy : DEFAULT_RELEASE_POLICY;
   const production: ProductionContext = {
     role,
     userId: me.ok ? me.data.user.id : null,
@@ -412,8 +408,6 @@ export default async function ApprovalsPage({ searchParams }: Props) {
     ),
   };
   const stagingUrls = pending.flatMap((item) => (item.kind === 'production_release' ? [item.payload.stagingUrl] : []));
-  const limits = usage.ok ? usage.data.limits : null;
-  const spend = limits ? { spentTodayUsd: limits.organizationSpentTodayUsd, limitUsd: limits.organizationDailyLimitUsd } : null;
 
   return (
     <>
@@ -422,14 +416,14 @@ export default async function ApprovalsPage({ searchParams }: Props) {
       <div className="grid gap-6">
         <LiveLine className="-mt-4" />
         <LoopbackWarning urls={stagingUrls} />
-        {limits && !limits.requirePlanApproval ? (
+        {settings.ok && !settings.data.requirePlanApproval ? (
           <p className="text-sm text-muted-foreground">
             Plan approval is turned off, so new project plans and technical plans run without waiting. Quality gates and production releases follow their own policies.
             {owner ? (
               <>
                 {' '}
-                <Link href="/budget#limits-heading" className={LINK}>
-                  Change on Budget and Usage
+                <Link href="/settings/plans#plan-approval-heading" className={`inline-block py-0.5 ${LINK}`}>
+                  Change in Settings
                 </Link>
               </>
             ) : null}
@@ -453,7 +447,6 @@ export default async function ApprovalsPage({ searchParams }: Props) {
                 key={approval.id}
                 approval={approval}
                 manage={manage}
-                spend={spend}
                 readiness={readiness}
                 production={production}
                 nextApprovalId={pending[index + 1]?.id ?? pending[index - 1]?.id ?? null}

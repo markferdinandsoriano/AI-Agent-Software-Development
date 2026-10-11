@@ -32,7 +32,7 @@ describe('Phase 2A contract additions', () => {
       enabled: false,
       archivedAt: null,
       suspendedAt: now,
-      suspendedReason: 'daily_cost_limit',
+      suspendedReason: 'max_tokens_per_run',
       department: { id, name: 'Executive Office' },
       currentConfig: {
         id,
@@ -44,15 +44,15 @@ describe('Phase 2A contract additions', () => {
         capabilities: [],
         skills: [],
         maxTokensPerRun: null,
-        dailyCostLimitUsd: '1.00',
         createdAt: now,
         createdBy: { id, name: 'Owner' },
       },
       createdAt: now,
       updatedAt: now,
     });
-    expect(agent.suspendedReason).toBe('daily_cost_limit');
-    expect(AGENT_SUSPENDED_REASONS).toEqual(['daily_cost_limit', 'max_tokens_per_run']);
+    expect(agent.suspendedReason).toBe('max_tokens_per_run');
+    // Phase 7: daily_cost_limit was removed with the dollar limits.
+    expect(AGENT_SUSPENDED_REASONS).toEqual(['max_tokens_per_run']);
   });
 
   it('reports archived agents separately on departments', () => {
