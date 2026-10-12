@@ -10,7 +10,7 @@ import { FakeSandboxRunner } from '@aico/execution-sandbox';
 import { GitHubGitProvider, LocalGitProvider } from '@aico/git-provider';
 import { createCompany, createProject, testArtifactStore, uniqueQueue } from '@aico/orchestration/testing';
 import { ARTIFACT_GC_GRACE_MS, runArtifactsGc } from './artifacts-gc.ts';
-import { codexIoMaxAgeMs, createGitProvider, engineeringDirectories, prepareEngineering, sandboxCapacityWarning, startLeftoverSweep, sweepCodexIo, sweepWorkspaces, workerInstanceId } from './engineering.ts';
+import { codexIoMaxAgeMs, engineeringDirectories, prepareEngineering, sandboxCapacityWarning, startLeftoverSweep, sweepCodexIo, sweepWorkspaces, workerInstanceId } from './engineering.ts';
 import { loadWorkerEnv } from './env.ts';
 
 const prisma = createPrismaClient(TEST_DATABASE_URL);
@@ -38,7 +38,6 @@ describe('Phase 4 worker configuration (AC-16, REQ-13, REQ-17, REQ-23)', () => {
       WORKER_SANDBOX_IMAGE: 'docker.io/library/node:24-alpine',
       WORKER_SANDBOX_CONCURRENCY: 2,
       WORKER_SANDBOX_STEP_TIMEOUT_SECONDS: 300,
-      WORKER_GIT_PROVIDER: 'local',
       WORKER_CODING_RUN_TIMEOUT_SECONDS: 7200,
       WORKER_CODING_CALL_TIMEOUT_SECONDS: 900,
       WORKER_REVIEW_CALL_TIMEOUT_SECONDS: 600,
@@ -54,18 +53,6 @@ describe('Phase 4 worker configuration (AC-16, REQ-13, REQ-17, REQ-23)', () => {
     expect(refusal({ WORKER_GIT_REPOS_DIR: 'relative/repos' })).toMatch(/absolute/);
   });
 
-  it('refuses github without GITHUB_TOKEN and GITHUB_OWNER, and under NODE_ENV=test; never prints the token', () => {
-    const missing = refusal({ NODE_ENV: 'development', WORKER_GIT_PROVIDER: 'github' });
-    expect(missing).toMatch(/GITHUB_TOKEN/);
-    expect(missing).toMatch(/GITHUB_OWNER/);
-    const underTest = refusal({ NODE_ENV: 'test', WORKER_GIT_PROVIDER: 'github', GITHUB_TOKEN: TOKEN, GITHUB_OWNER: 'aico' });
-    expect(underTest).toMatch(/refused under NODE_ENV=test/);
-    expect(underTest).not.toContain(TOKEN);
-    const ok = loadWorkerEnv({ ...base, NODE_ENV: 'development', WORKER_GIT_PROVIDER: 'github', GITHUB_TOKEN: TOKEN, GITHUB_OWNER: 'aico' });
-    const provider = createGitProvider(ok, engineeringDirectories(ok));
-    expect(provider).toBeInstanceOf(GitHubGitProvider);
-    expect(JSON.stringify(provider)).not.toContain(TOKEN);
-  });
 
   it('WORKER_GITHUB_PUBLIC_REPOSITORIES: false by default, only true or false, and creates public repositories when true (GH-1)', async () => {
     expect(loadWorkerEnv({ ...base, NODE_ENV: 'test' }).WORKER_GITHUB_PUBLIC_REPOSITORIES).toBe(false);
@@ -85,15 +72,9 @@ describe('Phase 4 worker configuration (AC-16, REQ-13, REQ-17, REQ-23)', () => {
         return url.endsWith('/users/aico') ? json(200, { type: 'User' }) : json(404, {});
       });
       try {
-        const env = loadWorkerEnv({
-          ...base,
-          NODE_ENV: 'development',
-          WORKER_GIT_PROVIDER: 'github',
-          GITHUB_TOKEN: TOKEN,
-          GITHUB_OWNER: 'aico',
-          ...(value === undefined ? {} : { WORKER_GITHUB_PUBLIC_REPOSITORIES: value }),
-        });
-        const provider = createGitProvider(env, engineeringDirectories(env));
+        const env = loadWorkerEnv({ ...base, NODE_ENV: 'development', ...(value === undefined ? {} : { WORKER_GITHUB_PUBLIC_REPOSITORIES: value }) });
+        // A connection's provider is built with the same visibility (createGitProviderRegistry).
+        const provider = new GitHubGitProvider({ token: TOKEN, owner: 'aico', templateDir: engineeringDirectories(env).templateDir, privateRepositories: !env.WORKER_GITHUB_PUBLIC_REPOSITORIES });
         await expect(provider.ensureRepository({ projectId: randomUUID(), projectName: 'Briefs' })).rejects.toThrow();
       } finally {
         vi.unstubAllGlobals();

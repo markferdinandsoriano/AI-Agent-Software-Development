@@ -8,7 +8,7 @@ import { encryptSecret, GitHubGitProvider, LocalGitProvider, tokenLast4 } from '
 import { FakeGitHub, TEST_CREDENTIAL_KEY, TEST_CREDENTIAL_KEY_BASE64 } from '@aico/git-provider/testing';
 import { GitProviderResolutionError } from '@aico/orchestration';
 import { createCompany } from '@aico/orchestration/testing';
-import { loadWorkerEnv } from './env.ts';
+import { deprecatedConfigWarnings, loadWorkerEnv } from './env.ts';
 import { createGitProviderRegistry } from './engineering.ts';
 import { assertWorkerCredentialKey, WorkerGitProviderRegistry } from './git-registry.ts';
 
@@ -35,7 +35,6 @@ function registry(github: FakeGitHub, extra: Partial<ConstructorParameters<typeo
     testMode: true,
     fakeGitHub: true,
     privateRepositories: true,
-    envGitHub: null,
     logger: { warn: (_data, message) => warnings.push(message) },
     fetch: github.fetch,
     ...extra,
@@ -109,13 +108,12 @@ describe('WorkerGitProviderRegistry (REQ-25)', () => {
   it('gives pipeline providers 30 s per GitHub request and lane providers 10 s', async () => {
     const c = await company();
     await connect(c.organizationId, c.userId);
-    const env = loadWorkerEnv({ DATABASE_URL: 'postgresql://localhost/x', NODE_ENV: 'test', GITHUB_API_URL: 'http://fake-github.test', GIT_CREDENTIALS_KEY: TEST_CREDENTIAL_KEY_BASE64 });
+    const env = loadWorkerEnv({ DATABASE_URL: 'postgresql://localhost/x', NODE_ENV: 'test', GITHUB_API_URL: 'http://fake-github.test', INTEGRATION_CREDENTIALS_KEY: TEST_CREDENTIAL_KEY_BASE64 });
     const github = new FakeGitHub().token('octo', TOKEN);
     const pipeline = await createGitProviderRegistry(env, { prisma, logger: { warn: () => undefined }, fetch: github.fetch }).forRepository(repo(c.organizationId, 'octo'));
     const lane = await createGitProviderRegistry(env, { prisma, logger: { warn: () => undefined }, fetch: github.fetch }, 'lane').forRepository(repo(c.organizationId, 'octo'));
     expect((pipeline as GitHubGitProvider).requestTimeoutMs).toBe(30_000);
     expect((lane as GitHubGitProvider).requestTimeoutMs).toBe(10_000);
-    expect((await registry(github, { envGitHub: { token: 'github_pat_ENV_TOKEN_0123456789012345', owner: 'env-owner' } }).instance.forRepository(repo(c.organizationId, 'env-owner'))) as GitHubGitProvider).toMatchObject({ requestTimeoutMs: 30_000 });
   });
 
   it('decrypts a token still under the previous key during a rotation, without rewriting it (S6)', async () => {
@@ -131,7 +129,7 @@ describe('WorkerGitProviderRegistry (REQ-25)', () => {
     expect((await prisma.gitHubConnection.findUniqueOrThrow({ where: { organizationId: c.organizationId } })).keyVersion).toBe(1);
   });
 
-  it('without a connection: github repositories fail github_not_connected (not retried), new ones are local; the env fallback warns once', async () => {
+  it('without a connection: github repositories fail github_not_connected (not retried) and new ones are local; no env fallback exists', async () => {
     const c = await company();
     const github = new FakeGitHub();
     const plain = registry(github).instance;
@@ -139,12 +137,14 @@ describe('WorkerGitProviderRegistry (REQ-25)', () => {
     expect(error).toBeInstanceOf(GitProviderResolutionError);
     expect(error).toMatchObject({ detail: 'github_not_connected' });
     expect(await plain.forNewRepository(c.organizationId)).toBeInstanceOf(LocalGitProvider);
-    const withEnv = registry(github, { envGitHub: { token: 'github_pat_ENV_TOKEN_0123456789012345', owner: 'env-owner' } });
-    const env = await withEnv.instance.forRepository(repo(c.organizationId, 'ENV-OWNER'));
-    expect(env.owner).toBe('env-owner');
-    expect(await withEnv.instance.forNewRepository(c.organizationId)).toBe(env);
-    expect(withEnv.warnings.filter((w) => w.includes('deprecated'))).toHaveLength(1);
-    await expect(withEnv.instance.forRepository(repo(c.organizationId, 'other'))).rejects.toMatchObject({ detail: 'github_not_connected' });
+    // ADR 0020: the removed WORKER_GIT_PROVIDER/GITHUB_TOKEN/GITHUB_OWNER are ignored with a warning, never used.
+    const removed = { WORKER_GIT_PROVIDER: 'github', GITHUB_TOKEN: 'github_pat_ENV_TOKEN_0123456789012345', GITHUB_OWNER: 'env-owner', GIT_CREDENTIALS_KEY: 'x' };
+    const warnings = deprecatedConfigWarnings(removed);
+    expect(warnings).toHaveLength(4);
+    expect(warnings.join('\n')).toContain('Settings → Integrations');
+    expect(warnings.join('\n')).toContain('INTEGRATION_CREDENTIALS_KEY');
+    expect(warnings.join('\n')).not.toContain('github_pat_ENV_TOKEN');
+    expect(loadWorkerEnv({ DATABASE_URL: 'postgresql://localhost/x', NODE_ENV: 'test', ...removed })).not.toHaveProperty('GITHUB_TOKEN');
   });
 
   it('caches per organization until the connection changes (AC-31)', async () => {
@@ -236,21 +236,21 @@ describe('WorkerGitProviderRegistry (REQ-25)', () => {
 describe('worker credentials configuration (REQ-9, REQ-10, AC-12, AC-13)', () => {
   const base = { DATABASE_URL: 'postgresql://localhost/x' };
   it('validates the key, honours GITHUB_API_URL under test only, and refuses production without a key while connections exist', async () => {
-    expect(loadWorkerEnv({ ...base, NODE_ENV: 'test' })).toMatchObject({ GIT_CREDENTIALS_KEY_VERSION: 1, WORKER_REPOSITORY_QUEUE: 'repositories' });
-    expect(() => loadWorkerEnv({ ...base, GIT_CREDENTIALS_KEY: 'not-base64-32' })).toThrow(/GIT_CREDENTIALS_KEY/);
+    expect(loadWorkerEnv({ ...base, NODE_ENV: 'test' })).toMatchObject({ INTEGRATION_CREDENTIALS_KEY_VERSION: 1, WORKER_REPOSITORY_QUEUE: 'repositories' });
+    expect(() => loadWorkerEnv({ ...base, INTEGRATION_CREDENTIALS_KEY: 'not-base64-32' })).toThrow(/INTEGRATION_CREDENTIALS_KEY/);
     expect(() => loadWorkerEnv({ ...base, NODE_ENV: 'production', GITHUB_API_URL: 'http://fake', WORKER_MODEL_TRANSPORT: 'claude-cli' })).toThrow(/GITHUB_API_URL/);
     expect(loadWorkerEnv({ ...base, NODE_ENV: 'test', GITHUB_API_URL: 'http://127.0.0.1:9999' }).GITHUB_API_URL).toBe('http://127.0.0.1:9999');
     // S4: the published test key is refused in production; S6: the previous key needs its version; F3: lane concurrency.
-    expect(() => loadWorkerEnv({ ...base, NODE_ENV: 'production', GIT_CREDENTIALS_KEY: TEST_CREDENTIAL_KEY_BASE64 })).toThrow(/test key/);
-    expect(() => loadWorkerEnv({ ...base, GIT_CREDENTIALS_KEY_PREVIOUS: Buffer.alloc(32, 4).toString('base64') })).toThrow(/GIT_CREDENTIALS_KEY_PREVIOUS_VERSION/);
+    expect(() => loadWorkerEnv({ ...base, NODE_ENV: 'production', INTEGRATION_CREDENTIALS_KEY: TEST_CREDENTIAL_KEY_BASE64 })).toThrow(/test key/);
+    expect(() => loadWorkerEnv({ ...base, INTEGRATION_CREDENTIALS_KEY_PREVIOUS: Buffer.alloc(32, 4).toString('base64') })).toThrow(/INTEGRATION_CREDENTIALS_KEY_PREVIOUS_VERSION/);
     expect(loadWorkerEnv({ ...base, NODE_ENV: 'test' }).WORKER_REPOSITORY_CONCURRENCY).toBe(1);
     // CR-1: empty values (KEY= in .env) count as unset, like the API.
     expect(
-      loadWorkerEnv({ ...base, NODE_ENV: 'test', GIT_CREDENTIALS_KEY: '', GIT_CREDENTIALS_KEY_VERSION: '', GIT_CREDENTIALS_KEY_PREVIOUS: ' ', GIT_CREDENTIALS_KEY_PREVIOUS_VERSION: '' }),
-    ).toMatchObject({ GIT_CREDENTIALS_KEY: undefined, GIT_CREDENTIALS_KEY_VERSION: 1, GIT_CREDENTIALS_KEY_PREVIOUS: undefined, GIT_CREDENTIALS_KEY_PREVIOUS_VERSION: undefined });
+      loadWorkerEnv({ ...base, NODE_ENV: 'test', INTEGRATION_CREDENTIALS_KEY: '', INTEGRATION_CREDENTIALS_KEY_VERSION: '', INTEGRATION_CREDENTIALS_KEY_PREVIOUS: ' ', INTEGRATION_CREDENTIALS_KEY_PREVIOUS_VERSION: '' }),
+    ).toMatchObject({ INTEGRATION_CREDENTIALS_KEY: undefined, INTEGRATION_CREDENTIALS_KEY_VERSION: 1, INTEGRATION_CREDENTIALS_KEY_PREVIOUS: undefined, INTEGRATION_CREDENTIALS_KEY_PREVIOUS_VERSION: undefined });
     expect(loadWorkerEnv({ ...base, NODE_ENV: 'test', WORKER_REPOSITORY_CONCURRENCY: '3' }).WORKER_REPOSITORY_CONCURRENCY).toBe(3);
     expect(() => loadWorkerEnv({ ...base, WORKER_REPOSITORY_CONCURRENCY: '9' })).toThrow(/WORKER_REPOSITORY_CONCURRENCY/);
-    await expect(assertWorkerCredentialKey({ NODE_ENV: 'production' }, null, async () => 1)).rejects.toThrow(/GIT_CREDENTIALS_KEY/);
+    await expect(assertWorkerCredentialKey({ NODE_ENV: 'production' }, null, async () => 1)).rejects.toThrow(/INTEGRATION_CREDENTIALS_KEY/);
     await expect(assertWorkerCredentialKey({ NODE_ENV: 'production' }, null, async () => 0)).resolves.toBeUndefined();
     await expect(assertWorkerCredentialKey({ NODE_ENV: 'production' }, TEST_CREDENTIAL_KEY, async () => 1)).resolves.toBeUndefined();
     await expect(assertWorkerCredentialKey({ NODE_ENV: 'development' }, null, async () => 1)).resolves.toBeUndefined();

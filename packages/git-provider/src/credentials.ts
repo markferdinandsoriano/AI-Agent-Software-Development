@@ -46,12 +46,12 @@ const KEY_BYTES = 32;
 /** Strict base64 (standard alphabet, padded). */
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
-/** True when `value` is base64 of exactly 32 bytes (GIT_CREDENTIALS_KEY). */
+/** True when `value` is base64 of exactly 32 bytes (INTEGRATION_CREDENTIALS_KEY). */
 export function isCredentialKeyText(value: string): boolean {
   return BASE64.test(value) && Buffer.from(value, 'base64').length === KEY_BYTES;
 }
 
-/** The key from GIT_CREDENTIALS_KEY (base64 of 32 bytes) and GIT_CREDENTIALS_KEY_VERSION; null when missing or malformed. */
+/** The key from INTEGRATION_CREDENTIALS_KEY (base64 of 32 bytes) and INTEGRATION_CREDENTIALS_KEY_VERSION; null when missing or malformed. */
 export function parseCredentialKey(base64: string | undefined, version: number): CredentialKey | null {
   if (base64 === undefined || !isCredentialKeyText(base64.trim())) return null;
   if (!Number.isInteger(version) || version < 1) return null;
@@ -87,7 +87,7 @@ export function tokenLast4(token: string): string {
 
 /**
  * S4: the fixed test key lives in `@aico/git-provider/testing` only; production code knows just its SHA-256, so the API
- * and the worker can refuse it as GIT_CREDENTIALS_KEY when NODE_ENV=production.
+ * and the worker can refuse it as INTEGRATION_CREDENTIALS_KEY when NODE_ENV=production.
  */
 const TEST_CREDENTIAL_KEY_SHA256 = '55ce6108599b4698840a9e1ad79348c7d0cdf4df0be592a38c6a22417f7992d0';
 

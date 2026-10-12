@@ -16,7 +16,7 @@ const E2E_MAX_ENVIRONMENTS_PER_ORG = '3';
  * worker share a fixed test credentials key and a private repositories queue (link and retarget jobs).
  */
 const E2E_REPOSITORY_QUEUE = 'repositories-e2e';
-const GITHUB_E2E_ENV = { GITHUB_API_URL: FAKE_GITHUB_URL, GIT_CREDENTIALS_KEY: E2E_CREDENTIALS_KEY, WORKER_REPOSITORY_QUEUE: E2E_REPOSITORY_QUEUE };
+const GITHUB_E2E_ENV = { GITHUB_API_URL: FAKE_GITHUB_URL, INTEGRATION_CREDENTIALS_KEY: E2E_CREDENTIALS_KEY, WORKER_REPOSITORY_QUEUE: E2E_REPOSITORY_QUEUE };
 
 export default defineConfig({
   testDir: './e2e',
@@ -85,7 +85,6 @@ export default defineConfig({
         // repositories on this host), each in its own e2e directory. github is refused under NODE_ENV=test anyway.
         WORKER_SANDBOX_DRIVER: 'fake',
         WORKER_FAKE_SANDBOX_DELAY_MS: '300',
-        WORKER_GIT_PROVIDER: 'local',
         WORKER_GIT_REPOS_DIR: E2E_GIT_REPOS_DIR,
         WORKER_WORKSPACE_DIR: E2E_WORKSPACE_DIR,
         // Phase 5 test knobs of the fake transport and sandbox (refused outside tests). Scenarios are keyed by the fake

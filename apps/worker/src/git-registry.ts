@@ -16,9 +16,8 @@ import type { RepositoryProvider } from '@aico/shared';
  * The worker's git providers per organization and GitHub owner (ADR 0020, REQ-25, REQ-26, C-17, C-33):
  * - a `local` repository gets the local provider;
  * - a `github` repository gets a provider built from its organization's connection when the connection's owner is the
- *   repository's `githubOwner` (case-insensitive), else the deprecated env configuration when `GITHUB_OWNER` matches
- *   (one warning per process), else `github_not_connected`;
- * - a new repository: the active connection, else the env configuration, else local.
+ *   repository's `githubOwner` (case-insensitive), else `github_not_connected`;
+ * - a new repository: the active connection, else local.
  * The token is decrypted here (AES-256-GCM, AAD = organization id) and lives only in the provider's private field.
  * Providers are cached per organization under the connection's `updatedAt`, so a reconnect, replace or disconnect takes
  * effect at the next run. An invalid connection is never used. A 401 or a named missing permission marks the connection
@@ -28,9 +27,9 @@ import type { RepositoryProvider } from '@aico/shared';
 
 export interface WorkerGitProviderRegistryOptions {
   prisma: PrismaClient;
-  /** GIT_CREDENTIALS_KEY / GIT_CREDENTIALS_KEY_VERSION (null: connections can't be used). */
+  /** INTEGRATION_CREDENTIALS_KEY / INTEGRATION_CREDENTIALS_KEY_VERSION (null: connections can't be used). */
   credentialKey: CredentialKey | null;
-  /** S6: GIT_CREDENTIALS_KEY_PREVIOUS during a rotation: decrypt-only (the API re-encrypts on verify; the worker never writes). */
+  /** S6: INTEGRATION_CREDENTIALS_KEY_PREVIOUS during a rotation: decrypt-only (the API re-encrypts on verify; the worker never writes). */
   previousKey?: CredentialKey | null;
   /**
    * Deadline of one GitHub request made by these providers. Default 30 s (pipeline: pull requests, statuses, merges,
@@ -47,8 +46,6 @@ export interface WorkerGitProviderRegistryOptions {
   fakeGitHub: boolean;
   /** WORKER_GITHUB_PUBLIC_REPOSITORIES. */
   privateRepositories: boolean;
-  /** The deprecated env configuration (WORKER_GIT_PROVIDER=github with GITHUB_TOKEN and GITHUB_OWNER); null otherwise. */
-  envGitHub: { token: string; owner: string } | null;
   logger: { warn: (data: Record<string, unknown>, message: string) => void };
   /** Tests inject a fake GitHub at the fetch layer. */
   fetch?: FetchLike;
@@ -76,8 +73,6 @@ const sameOwner = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 export class WorkerGitProviderRegistry implements GitProviderResolver {
   readonly local: LocalGitProvider;
-  private envProvider: GitHubGitProvider | null = null;
-  private warnedEnvFallback = false;
   /** One entry per organization: the provider built from the connection as of `updatedAt`. */
   private readonly cache = new Map<string, { connectionId: string; updatedAt: number; provider: GitHubGitProvider }>();
 
@@ -93,10 +88,8 @@ export class WorkerGitProviderRegistry implements GitProviderResolver {
   async forRepository(repository: { organizationId: string; provider: RepositoryProvider; githubOwner: string | null }): Promise<GitProvider> {
     if (repository.provider === 'local') return this.local;
     const connection = await this.connection(repository.organizationId);
-    // A row created before owners were recorded (null) is served by whichever configuration created it.
+    // A row created before owners were recorded (null) is served by the organization's connection.
     if (connection && (repository.githubOwner === null || sameOwner(connection.ownerLogin, repository.githubOwner))) return this.fromConnection(connection);
-    const env = this.options.envGitHub;
-    if (env && (repository.githubOwner === null || sameOwner(env.owner, repository.githubOwner))) return this.envFallback();
     throw new GitProviderResolutionError(
       'github_not_connected',
       'GitHub is not connected for this repository’s owner: connect it in Settings → Integrations, then retry the task.',
@@ -106,7 +99,6 @@ export class WorkerGitProviderRegistry implements GitProviderResolver {
   async forNewRepository(organizationId: string): Promise<GitProvider> {
     const connection = await this.connection(organizationId);
     if (connection) return this.fromConnection(connection);
-    if (this.options.envGitHub) return this.envFallback();
     return this.local;
   }
 
@@ -120,25 +112,6 @@ export class WorkerGitProviderRegistry implements GitProviderResolver {
     return row;
   }
 
-  private envFallback(): GitHubGitProvider {
-    const env = this.options.envGitHub as { token: string; owner: string };
-    if (!this.warnedEnvFallback) {
-      this.warnedEnvFallback = true;
-      this.options.logger.warn(
-        { gitProvider: 'github', owner: env.owner },
-        'Using the deprecated WORKER_GIT_PROVIDER=github configuration (GITHUB_TOKEN, GITHUB_OWNER); connect GitHub per organization in Settings → Integrations instead.',
-      );
-    }
-    this.envProvider ??= new GitHubGitProvider({
-      token: env.token,
-      owner: env.owner,
-      templateDir: this.options.templateDir,
-      privateRepositories: this.options.privateRepositories,
-      requestTimeoutMs: this.options.requestTimeoutMs ?? PIPELINE_REQUEST_TIMEOUT_MS,
-      ...(this.options.fetch ? { fetch: this.options.fetch } : {}),
-    });
-    return this.envProvider;
-  }
 
   private async fromConnection(connection: ConnectionRow): Promise<GitHubGitProvider> {
     if (connection.status === 'invalid') {
@@ -152,7 +125,7 @@ export class WorkerGitProviderRegistry implements GitProviderResolver {
     }
     const key = this.options.credentialKey;
     if (!key) {
-      throw new GitProviderResolutionError('github_connection_invalid', 'The worker has no credentials key (GIT_CREDENTIALS_KEY), so it can’t use the GitHub connection.', 'key_unavailable');
+      throw new GitProviderResolutionError('github_connection_invalid', 'The worker has no credentials key (INTEGRATION_CREDENTIALS_KEY), so it can’t use the GitHub connection.', 'key_unavailable');
     }
     let token: string;
     const previous = this.options.previousKey;
@@ -190,16 +163,16 @@ export class WorkerGitProviderRegistry implements GitProviderResolver {
 }
 
 /**
- * REQ-9: in production the worker refuses to start without a valid GIT_CREDENTIALS_KEY while any connection exists (its
+ * REQ-9: in production the worker refuses to start without a valid INTEGRATION_CREDENTIALS_KEY while any connection exists (its
  * tokens could not be used). Elsewhere a missing key only makes connections unusable.
  */
 export async function assertWorkerCredentialKey(
-  env: { NODE_ENV: string; GIT_CREDENTIALS_KEY?: string | undefined },
+  env: { NODE_ENV: string; INTEGRATION_CREDENTIALS_KEY?: string | undefined },
   credentialKey: CredentialKey | null,
   countConnections: () => Promise<number>,
 ): Promise<void> {
   if (env.NODE_ENV !== 'production' || credentialKey) return;
   if ((await countConnections()) > 0) {
-    throw new Error('GIT_CREDENTIALS_KEY is required in production: organizations have GitHub connections whose tokens it decrypts.');
+    throw new Error('INTEGRATION_CREDENTIALS_KEY is required in production: organizations have GitHub connections whose tokens it decrypts.');
   }
 }

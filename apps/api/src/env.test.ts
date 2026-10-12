@@ -97,32 +97,32 @@ describe('loadEnv malformed WEB_ORIGIN', () => {
 describe('loadEnv GitHub connection (ADR 0020, AC-12, AC-13)', () => {
   const key = Buffer.alloc(32, 9).toString('base64');
   it('reads the credentials key, its version and the repository queue', () => {
-    expect(loadEnv(minimal)).toMatchObject({ GIT_CREDENTIALS_KEY_VERSION: 1, WORKER_REPOSITORY_QUEUE: 'repositories' });
-    expect(loadEnv(minimal).GIT_CREDENTIALS_KEY).toBeUndefined();
-    expect(loadEnv({ ...minimal, GIT_CREDENTIALS_KEY: key, GIT_CREDENTIALS_KEY_VERSION: '3' })).toMatchObject({ GIT_CREDENTIALS_KEY: key, GIT_CREDENTIALS_KEY_VERSION: 3 });
-    expect(loadEnv({ ...minimal, GIT_CREDENTIALS_KEY: '' }).GIT_CREDENTIALS_KEY).toBeUndefined();
+    expect(loadEnv(minimal)).toMatchObject({ INTEGRATION_CREDENTIALS_KEY_VERSION: 1, WORKER_REPOSITORY_QUEUE: 'repositories' });
+    expect(loadEnv(minimal).INTEGRATION_CREDENTIALS_KEY).toBeUndefined();
+    expect(loadEnv({ ...minimal, INTEGRATION_CREDENTIALS_KEY: key, INTEGRATION_CREDENTIALS_KEY_VERSION: '3' })).toMatchObject({ INTEGRATION_CREDENTIALS_KEY: key, INTEGRATION_CREDENTIALS_KEY_VERSION: 3 });
+    expect(loadEnv({ ...minimal, INTEGRATION_CREDENTIALS_KEY: '' }).INTEGRATION_CREDENTIALS_KEY).toBeUndefined();
   });
 
   it('refuses a malformed key or version', () => {
-    expect(() => loadEnv({ ...minimal, GIT_CREDENTIALS_KEY: Buffer.alloc(16).toString('base64') })).toThrow(/GIT_CREDENTIALS_KEY/);
-    expect(() => loadEnv({ ...minimal, GIT_CREDENTIALS_KEY: 'not base64!' })).toThrow(/GIT_CREDENTIALS_KEY/);
-    expect(() => loadEnv({ ...minimal, GIT_CREDENTIALS_KEY_VERSION: '0' })).toThrow(/GIT_CREDENTIALS_KEY_VERSION/);
+    expect(() => loadEnv({ ...minimal, INTEGRATION_CREDENTIALS_KEY: Buffer.alloc(16).toString('base64') })).toThrow(/INTEGRATION_CREDENTIALS_KEY/);
+    expect(() => loadEnv({ ...minimal, INTEGRATION_CREDENTIALS_KEY: 'not base64!' })).toThrow(/INTEGRATION_CREDENTIALS_KEY/);
+    expect(() => loadEnv({ ...minimal, INTEGRATION_CREDENTIALS_KEY_VERSION: '0' })).toThrow(/INTEGRATION_CREDENTIALS_KEY_VERSION/);
   });
 
   it('refuses the published test key in production, and checks the previous key pair (S4, S6)', () => {
     const prod = { ...minimal, NODE_ENV: 'production', WEB_ORIGIN: 'https://app.example.com' };
-    expect(() => loadEnv({ ...prod, GIT_CREDENTIALS_KEY: TEST_CREDENTIAL_KEY_BASE64 })).toThrow(/GIT_CREDENTIALS_KEY/);
-    expect(() => loadEnv({ ...prod, GIT_CREDENTIALS_KEY: Buffer.alloc(32, 3).toString('base64'), GIT_CREDENTIALS_KEY_PREVIOUS: TEST_CREDENTIAL_KEY_BASE64, GIT_CREDENTIALS_KEY_PREVIOUS_VERSION: '2' })).toThrow(/GIT_CREDENTIALS_KEY_PREVIOUS/);
-    expect(loadEnv({ ...prod, GIT_CREDENTIALS_KEY: Buffer.alloc(32, 3).toString('base64') }).GIT_CREDENTIALS_KEY).toBeDefined();
-    expect(loadEnv({ ...minimal, GIT_CREDENTIALS_KEY: TEST_CREDENTIAL_KEY_BASE64 }).GIT_CREDENTIALS_KEY).toBe(TEST_CREDENTIAL_KEY_BASE64);
-    expect(() => loadEnv({ ...minimal, GIT_CREDENTIALS_KEY_PREVIOUS: Buffer.alloc(32, 4).toString('base64') })).toThrow(/GIT_CREDENTIALS_KEY_PREVIOUS_VERSION/);
-    expect(loadEnv({ ...minimal, GIT_CREDENTIALS_KEY: '', GIT_CREDENTIALS_KEY_VERSION: '', GIT_CREDENTIALS_KEY_PREVIOUS: '', GIT_CREDENTIALS_KEY_PREVIOUS_VERSION: '' })).toMatchObject({
-      GIT_CREDENTIALS_KEY: undefined,
-      GIT_CREDENTIALS_KEY_VERSION: 1,
-      GIT_CREDENTIALS_KEY_PREVIOUS: undefined,
-      GIT_CREDENTIALS_KEY_PREVIOUS_VERSION: undefined,
+    expect(() => loadEnv({ ...prod, INTEGRATION_CREDENTIALS_KEY: TEST_CREDENTIAL_KEY_BASE64 })).toThrow(/INTEGRATION_CREDENTIALS_KEY/);
+    expect(() => loadEnv({ ...prod, INTEGRATION_CREDENTIALS_KEY: Buffer.alloc(32, 3).toString('base64'), INTEGRATION_CREDENTIALS_KEY_PREVIOUS: TEST_CREDENTIAL_KEY_BASE64, INTEGRATION_CREDENTIALS_KEY_PREVIOUS_VERSION: '2' })).toThrow(/INTEGRATION_CREDENTIALS_KEY_PREVIOUS/);
+    expect(loadEnv({ ...prod, INTEGRATION_CREDENTIALS_KEY: Buffer.alloc(32, 3).toString('base64') }).INTEGRATION_CREDENTIALS_KEY).toBeDefined();
+    expect(loadEnv({ ...minimal, INTEGRATION_CREDENTIALS_KEY: TEST_CREDENTIAL_KEY_BASE64 }).INTEGRATION_CREDENTIALS_KEY).toBe(TEST_CREDENTIAL_KEY_BASE64);
+    expect(() => loadEnv({ ...minimal, INTEGRATION_CREDENTIALS_KEY_PREVIOUS: Buffer.alloc(32, 4).toString('base64') })).toThrow(/INTEGRATION_CREDENTIALS_KEY_PREVIOUS_VERSION/);
+    expect(loadEnv({ ...minimal, INTEGRATION_CREDENTIALS_KEY: '', INTEGRATION_CREDENTIALS_KEY_VERSION: '', INTEGRATION_CREDENTIALS_KEY_PREVIOUS: '', INTEGRATION_CREDENTIALS_KEY_PREVIOUS_VERSION: '' })).toMatchObject({
+      INTEGRATION_CREDENTIALS_KEY: undefined,
+      INTEGRATION_CREDENTIALS_KEY_VERSION: 1,
+      INTEGRATION_CREDENTIALS_KEY_PREVIOUS: undefined,
+      INTEGRATION_CREDENTIALS_KEY_PREVIOUS_VERSION: undefined,
     });
-    expect(() => loadEnv({ ...minimal, GIT_CREDENTIALS_KEY_PREVIOUS: Buffer.alloc(32, 4).toString('base64'), GIT_CREDENTIALS_KEY_PREVIOUS_VERSION: '1' })).toThrow(/must differ/i);
+    expect(() => loadEnv({ ...minimal, INTEGRATION_CREDENTIALS_KEY_PREVIOUS: Buffer.alloc(32, 4).toString('base64'), INTEGRATION_CREDENTIALS_KEY_PREVIOUS_VERSION: '1' })).toThrow(/must differ/i);
   });
 
   it('honours GITHUB_API_URL under NODE_ENV=test only', () => {

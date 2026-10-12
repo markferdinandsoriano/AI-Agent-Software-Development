@@ -226,7 +226,7 @@ export type GitHubNotFoundReason = (typeof GITHUB_NOT_FOUND_REASONS)[number];
 /** 429 RATE_LIMITED reasons (`details.retryAfterSeconds` with each): GitHub's own limit, the proxied-read limit, the connect limit. */
 export const GITHUB_RATE_LIMIT_REASONS = ['github_rate_limited', 'github_proxy_limit', 'github_connect_limit'] as const;
 export type GitHubRateLimitReason = (typeof GITHUB_RATE_LIMIT_REASONS)[number];
-/** 503 SERVICE_UNAVAILABLE reasons: GitHub failed or timed out; the server has no GIT_CREDENTIALS_KEY. */
+/** 503 SERVICE_UNAVAILABLE reasons: GitHub failed or timed out; the server has no INTEGRATION_CREDENTIALS_KEY. */
 export const GITHUB_UNAVAILABLE_REASONS = ['github_unavailable', 'credentials_key_missing'] as const;
 export type GitHubUnavailableReason = (typeof GITHUB_UNAVAILABLE_REASONS)[number];
 /** 400 GITHUB_OWNER_INVALID reasons. */

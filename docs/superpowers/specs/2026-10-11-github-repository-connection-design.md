@@ -34,7 +34,7 @@ GitHub App and OAuth (the token sits behind the same interface; ADR 0011 already
 | Decision | Choice |
 |---|---|
 | Credential | Fine-grained personal access token, one per organization. Required repository permissions: Contents RW, Pull requests RW, Commit statuses RW, Administration RW (create repositories, branch protection), Metadata R. Verified on connect and on "Verify again". |
-| Encryption | AES-256-GCM, 12-byte random IV, 16-byte tag, key from `GIT_CREDENTIALS_KEY` (base64, 32 bytes) with `GIT_CREDENTIALS_KEY_VERSION` (int, default 1) stored per row so keys can rotate. AAD = `organizationId`, so a ciphertext copied to another org fails to decrypt. Implemented once in `packages/git-provider/src/credentials.ts`, used by API (encrypt, verify) and worker (decrypt). |
+| Encryption | AES-256-GCM, 12-byte random IV, 16-byte tag, key from `INTEGRATION_CREDENTIALS_KEY` (base64, 32 bytes) with `INTEGRATION_CREDENTIALS_KEY_VERSION` (int, default 1) stored per row so keys can rotate. AAD = `organizationId`, so a ciphertext copied to another org fails to decrypt. Implemented once in `packages/git-provider/src/credentials.ts`, used by API (encrypt, verify) and worker (decrypt). |
 | Who calls GitHub | The worker keeps every pipeline write (push, PR, status, merge, protection, tags, releases). The API gets a narrow `GitHubClient` for interactive calls only: verify token, list accessible repositories, list branches, create a branch. ADR 0020. |
 | Provider selection | Per organization, not per process: `GitProviderRegistry.forOrganization(orgId)` → GitHub provider built from the org's active connection; else the env GitHub provider when configured (deprecated fallback, logs a one-time warning); else `local`. Providers are cached per org with the connection's `updatedAt` as the cache key, so a reconnect or disconnect takes effect on the next run. |
 | Target branch | New `Repository.targetBranch` (backfilled from `defaultBranch`). Every orchestration caller that today passes `repository.defaultBranch` as the PR base, merge compare-and-swap branch, release base or protection branch passes `targetBranch`. `defaultBranch` keeps meaning GitHub's default branch (display only). `mainSha` keeps its column name and now means "target branch head". |
@@ -149,7 +149,7 @@ Phase 4 guardrails (`.git/**`, `.github/**`, dependency manifests and lockfiles,
 ## Security
 
 - Token: request body only on `PUT`; zod-validated (`github_pat_` or `ghp_` prefix, ≤ 255 chars); never logged (logger redaction paths added for `token`, `tokenCiphertext`); Prisma read paths in the API use an explicit `select` without ciphertext columns; the decrypt function lives only in `credentials.ts` and is imported by the worker and by the API's verify/branches service.
-- `GIT_CREDENTIALS_KEY` required in production when any connection exists; API and worker refuse to start in production without it; tests use a fixed test key.
+- `INTEGRATION_CREDENTIALS_KEY` required in production when any connection exists; API and worker refuse to start in production without it; tests use a fixed test key.
 - Decryption failure (wrong key version, tampered row) → connection `invalid` with `statusDetail = key_unavailable`, never a crash.
 - GitHub base URL fixed (no SSRF surface); owner and repository names validated against GitHub's character rules before use in paths and URL-encoded.
 - Branch creation and retargeting are audit-logged; branch names are rendered as text, never HTML.

@@ -26,9 +26,24 @@ export const WORKER_MODEL_TRANSPORTS = ['cli', 'fake', 'claude-cli', 'anthropic-
 /** Removed in Phase 7 (dollar limits, ADR 0018): still accepted, ignored, with one warning each (REQ-3, A-8). */
 export const REMOVED_WORKER_VARIABLES = REMOVED_DOLLAR_LIMIT_VARIABLES;
 
+/**
+ * Removed with ADR 0020: GitHub is connected per organization in Settings → Integrations, its token stored encrypted
+ * under INTEGRATION_CREDENTIALS_KEY. Still accepted and ignored, with one warning each.
+ */
+export const REMOVED_GITHUB_ENV_VARIABLES = ['WORKER_GIT_PROVIDER', 'GITHUB_TOKEN', 'GITHUB_OWNER', 'GIT_CREDENTIALS_KEY'] as const;
+
 /** Startup warnings about configuration that is accepted but no longer used (REQ-3, REQ-17). */
 export function deprecatedConfigWarnings(source: Record<string, string | undefined>): string[] {
   const warnings = REMOVED_WORKER_VARIABLES.filter((name) => source[name] !== undefined && source[name] !== '').map(removedDollarVariableWarning);
+  for (const name of REMOVED_GITHUB_ENV_VARIABLES) {
+    if (source[name] !== undefined && source[name] !== '') {
+      warnings.push(
+        name === 'GIT_CREDENTIALS_KEY'
+          ? 'GIT_CREDENTIALS_KEY is no longer used: set INTEGRATION_CREDENTIALS_KEY (the one key for every integration secret, ADR 0020) and remove it.'
+          : `${name} is no longer used: connect GitHub per organization in Settings → Integrations (ADR 0020). Remove it from the environment.`,
+      );
+    }
+  }
   if (source.WORKER_MODEL_TRANSPORT === 'claude-cli') {
     warnings.push('WORKER_MODEL_TRANSPORT=claude-cli is an alias of cli: each agent now runs through its provider’s CLI. Set WORKER_MODEL_TRANSPORT=cli.');
   }
@@ -132,31 +147,19 @@ export const workerEnvSchema = z
     WORKER_NPM_CACHE_DIR: absolutePath.optional(),
     /** Simulated duration of each fake sandbox step (e2e). */
     WORKER_FAKE_SANDBOX_DELAY_MS: int(0, 600_000).default(0),
-    /**
-     * ADR 0020: providers are per organization (its GitHub connection, else this setting, else local). `github` here is
-     * the deprecated process-wide fallback for organizations without a connection (needs GITHUB_TOKEN and GITHUB_OWNER).
-     */
-    WORKER_GIT_PROVIDER: z.enum(['local', 'github']).default('local'),
     /** ADR 0020: base64 of 32 bytes; decrypts organizations' GitHub tokens. Must match the API's. Required in production when a connection exists. */
-    GIT_CREDENTIALS_KEY: credentialKey,
+    INTEGRATION_CREDENTIALS_KEY: credentialKey,
     /** The key's version stored with each encrypted token (rotation). Must match the API's. */
-    GIT_CREDENTIALS_KEY_VERSION: z.preprocess(blankAsUnset, int(1, 1_000_000).default(1)),
+    INTEGRATION_CREDENTIALS_KEY_VERSION: z.preprocess(blankAsUnset, int(1, 1_000_000).default(1)),
     /** S6: the previous key during a rotation, decrypt-only (the API re-encrypts on verify). Must match the API's. */
-    GIT_CREDENTIALS_KEY_PREVIOUS: credentialKey,
-    GIT_CREDENTIALS_KEY_PREVIOUS_VERSION: z.preprocess(blankAsUnset, int(1, 1_000_000).optional()),
+    INTEGRATION_CREDENTIALS_KEY_PREVIOUS: credentialKey,
+    INTEGRATION_CREDENTIALS_KEY_PREVIOUS_VERSION: z.preprocess(blankAsUnset, int(1, 1_000_000).optional()),
     /** ADR 0020 (F3): repository link and retarget operations at once on the repository lane. */
     WORKER_REPOSITORY_CONCURRENCY: int(1, 4).default(DEFAULT_REPOSITORY_CONCURRENCY),
     /** Test-only: a fake GitHub REST server for connection-based providers (refused unless NODE_ENV=test). */
     GITHUB_API_URL: z.string().optional(),
     /** ADR 0020 (C-3): the repository lane's queue (link and retarget jobs). Must match the API's; tests use a private one. */
     WORKER_REPOSITORY_QUEUE: queueName.default(REPOSITORIES_QUEUE),
-    /** Fine-grained token for the github provider: read by the worker only, never logged, never given to agents. */
-    GITHUB_TOKEN: z.string().min(1).optional(),
-    /** User or organization that owns the project repositories (github provider). */
-    GITHUB_OWNER: z
-      .string()
-      .regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/, 'A GitHub user or organization name')
-      .optional(),
     /**
      * github provider: create project repositories public (`true`) instead of private (default `false`). On GitHub
      * Free, protecting `main` on a private repository is refused, so set it for throwaway sandbox repositories only.
@@ -252,24 +255,17 @@ export const workerEnvSchema = z
     if (env.WORKER_SANDBOX_DRIVER === 'fake' && env.NODE_ENV === 'production') {
       ctx.addIssue({ code: 'custom', path: ['WORKER_SANDBOX_DRIVER'], message: 'fake runs no checks and is refused in production' });
     }
-    if (env.WORKER_GIT_PROVIDER === 'github') {
-      if (env.NODE_ENV === 'test') {
-        ctx.addIssue({ code: 'custom', path: ['WORKER_GIT_PROVIDER'], message: 'github creates real repositories and is refused under NODE_ENV=test' });
-      }
-      if (!env.GITHUB_TOKEN) ctx.addIssue({ code: 'custom', path: ['GITHUB_TOKEN'], message: 'Required when WORKER_GIT_PROVIDER=github' });
-      if (!env.GITHUB_OWNER) ctx.addIssue({ code: 'custom', path: ['GITHUB_OWNER'], message: 'Required when WORKER_GIT_PROVIDER=github' });
-    }
     // S4: the published test key never protects real tokens.
-    for (const name of ['GIT_CREDENTIALS_KEY', 'GIT_CREDENTIALS_KEY_PREVIOUS'] as const) {
+    for (const name of ['INTEGRATION_CREDENTIALS_KEY', 'INTEGRATION_CREDENTIALS_KEY_PREVIOUS'] as const) {
       if (env.NODE_ENV === 'production' && isTestCredentialKey(env[name])) {
         ctx.addIssue({ code: 'custom', path: [name], message: 'The test key is refused in production' });
       }
     }
-    if (env.GIT_CREDENTIALS_KEY_PREVIOUS !== undefined) {
-      if (env.GIT_CREDENTIALS_KEY_PREVIOUS_VERSION === undefined) {
-        ctx.addIssue({ code: 'custom', path: ['GIT_CREDENTIALS_KEY_PREVIOUS_VERSION'], message: 'Required with GIT_CREDENTIALS_KEY_PREVIOUS' });
-      } else if (env.GIT_CREDENTIALS_KEY_PREVIOUS_VERSION === env.GIT_CREDENTIALS_KEY_VERSION) {
-        ctx.addIssue({ code: 'custom', path: ['GIT_CREDENTIALS_KEY_PREVIOUS_VERSION'], message: 'Must differ from GIT_CREDENTIALS_KEY_VERSION' });
+    if (env.INTEGRATION_CREDENTIALS_KEY_PREVIOUS !== undefined) {
+      if (env.INTEGRATION_CREDENTIALS_KEY_PREVIOUS_VERSION === undefined) {
+        ctx.addIssue({ code: 'custom', path: ['INTEGRATION_CREDENTIALS_KEY_PREVIOUS_VERSION'], message: 'Required with INTEGRATION_CREDENTIALS_KEY_PREVIOUS' });
+      } else if (env.INTEGRATION_CREDENTIALS_KEY_PREVIOUS_VERSION === env.INTEGRATION_CREDENTIALS_KEY_VERSION) {
+        ctx.addIssue({ code: 'custom', path: ['INTEGRATION_CREDENTIALS_KEY_PREVIOUS_VERSION'], message: 'Must differ from INTEGRATION_CREDENTIALS_KEY_VERSION' });
       }
     }
     if (env.GITHUB_API_URL !== undefined && env.GITHUB_API_URL !== '') {

@@ -84,7 +84,7 @@ describe('connectGitHubAction (ux §7.1, §14.1)', () => {
       [{ code: 'CONFLICT', details: { reason: 'github_owner_change_blocked' } }, { fieldErrors: { owner: [expect.stringContaining('under beta, so the GitHub owner can’t change')] } }],
       [{ code: 'RATE_LIMITED', details: { reason: 'github_connect_limit', retryAfterSeconds: 1200 } }, { message: expect.stringContaining('Try again in 20 minutes. Nothing was saved.') }],
       [{ code: 'RATE_LIMITED', details: { reason: 'github_rate_limited', retryAfterSeconds: 30 } }, { message: 'GitHub asked to slow down. Try again in 30 seconds. Nothing was saved.' }],
-      [{ code: 'SERVICE_UNAVAILABLE', details: { reason: 'credentials_key_missing' } }, { message: expect.stringContaining('GIT_CREDENTIALS_KEY') }],
+      [{ code: 'SERVICE_UNAVAILABLE', details: { reason: 'credentials_key_missing' } }, { message: expect.stringContaining('INTEGRATION_CREDENTIALS_KEY') }],
       [{ code: 'SERVICE_UNAVAILABLE', details: { reason: 'github_unavailable' } }, { message: 'GitHub didn’t respond. Nothing was saved; try again.' }],
       [{ code: 'API_TIMEOUT' }, { message: expect.stringContaining('we don’t know whether the connection was saved'), reload: true }],
       [{ code: 'API_UNREACHABLE' }, { message: 'Can’t reach the API. Nothing was saved. Paste the token again and retry.' }],

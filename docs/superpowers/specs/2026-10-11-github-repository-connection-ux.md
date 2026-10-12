@@ -724,7 +724,7 @@ Errors are shown in the form alert of the form or dialog that sent the request (
 | `RATE_LIMITED` (route limit) | "Too many connection attempts for this organization in the last hour. Try again {in {retry}\|later this hour}. Nothing was saved." | form |
 | `RATE_LIMITED` (`github_rate_limited`) | "GitHub asked to slow down. Try again in {retry}. Nothing was saved." | form |
 | `SERVICE_UNAVAILABLE` (`github_unavailable`) | "GitHub didn't respond. Nothing was saved; try again." | form |
-| `SERVICE_UNAVAILABLE` (`credentials_key_missing`) | "AI Company can't store GitHub tokens yet: the server has no encryption key. Whoever runs AI Company must set `GIT_CREDENTIALS_KEY` on the API and the worker. Nothing was saved." | form |
+| `SERVICE_UNAVAILABLE` (`credentials_key_missing`) | "AI Company can't store GitHub tokens yet: the server has no encryption key. Whoever runs AI Company must set `INTEGRATION_CREDENTIALS_KEY` on the API and the worker. Nothing was saved." | form |
 | `NOT_FOUND` (verify, disconnect) | "The GitHub connection was already removed, perhaps by another admin. The page has been refreshed." | form/page |
 | timeout (write) | "GitHub didn't answer in time, so we don't know whether the connection was saved. Reload the page to see it." + "Reload" | form |
 | `FORBIDDEN` | "Only owners and admins can manage the GitHub connection. Your role may have changed; reload the page." | form |

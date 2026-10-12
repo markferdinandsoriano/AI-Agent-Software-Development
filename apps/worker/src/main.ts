@@ -41,7 +41,7 @@ const prisma = createPrismaClient(env.DATABASE_URL, { poolSize: workerPoolSize(e
 
 // ADR 0020 (REQ-9): in production, no start without the credentials key while organizations have GitHub connections.
 try {
-  await assertWorkerCredentialKey(env, parseCredentialKey(env.GIT_CREDENTIALS_KEY, env.GIT_CREDENTIALS_KEY_VERSION), () => prisma.gitHubConnection.count());
+  await assertWorkerCredentialKey(env, parseCredentialKey(env.INTEGRATION_CREDENTIALS_KEY, env.INTEGRATION_CREDENTIALS_KEY_VERSION), () => prisma.gitHubConnection.count());
 } catch (error) {
   process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
   await prisma.$disconnect().catch(() => undefined);
@@ -197,8 +197,7 @@ try {
       sandboxImage: engineering.sandboxImage,
       // ADR 0020 (C-24): providers are per organization; the env GitHub configuration is a deprecated fallback.
       gitProvider: 'per-organization',
-      githubEnvFallback: env.WORKER_GIT_PROVIDER === 'github',
-      credentialsKey: env.GIT_CREDENTIALS_KEY !== undefined,
+      credentialsKey: env.INTEGRATION_CREDENTIALS_KEY !== undefined,
       repositoryQueue: env.WORKER_REPOSITORY_QUEUE,
       repositoryConcurrency: env.WORKER_REPOSITORY_CONCURRENCY,
       deployDriver: env.WORKER_DEPLOY_DRIVER,

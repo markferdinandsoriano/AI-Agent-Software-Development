@@ -34,7 +34,7 @@ export function testEnv(overrides: Record<string, string> = {}): Env {
     AUTH_RATE_LIMIT_MAX: '1000',
     // ADR 0020: the fixed test key (overridable with '' to test a missing key). S4: refused in production, so a
     // production-mode test app gets none unless it passes its own.
-    ...(overrides.NODE_ENV === 'production' ? {} : { GIT_CREDENTIALS_KEY: TEST_CREDENTIAL_KEY_BASE64 }),
+    ...(overrides.NODE_ENV === 'production' ? {} : { INTEGRATION_CREDENTIALS_KEY: TEST_CREDENTIAL_KEY_BASE64 }),
     ...overrides,
   });
 }

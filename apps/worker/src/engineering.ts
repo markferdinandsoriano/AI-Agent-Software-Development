@@ -17,7 +17,7 @@ import {
   type SandboxRunner,
   sweepManagedContainers,
 } from '@aico/execution-sandbox';
-import { type GitProvider, GitHubGitProvider, LocalGitProvider, parseCredentialKey, removeWorkspace, resolveGitHubApiUrl } from '@aico/git-provider';
+import { parseCredentialKey, removeWorkspace, resolveGitHubApiUrl } from '@aico/git-provider';
 import type { EngineeringOptions } from '@aico/orchestration';
 import type { WorkerEnv } from './env.ts';
 import { LANE_REQUEST_TIMEOUT_MS, PIPELINE_REQUEST_TIMEOUT_MS, WorkerGitProviderRegistry } from './git-registry.ts';
@@ -39,20 +39,6 @@ export function engineeringDirectories(env: Pick<WorkerEnv, 'WORKER_GIT_REPOS_DI
     // The template ships with the repository (the bundle does not copy it).
     templateDir: path.join(repoRoot, 'packages', 'git-provider', 'template'),
   };
-}
-
-/** The deprecated process-wide provider (WORKER_GIT_PROVIDER): the env GitHub fallback, else local. */
-export function createGitProvider(env: WorkerEnv, dirs: { reposDir: string; templateDir: string }): GitProvider {
-  if (env.WORKER_GIT_PROVIDER === 'github') {
-    // Env validation guarantees both; the token stays in the provider's private field.
-    return new GitHubGitProvider({
-      token: env.GITHUB_TOKEN ?? '',
-      owner: env.GITHUB_OWNER ?? '',
-      templateDir: dirs.templateDir,
-      privateRepositories: !env.WORKER_GITHUB_PUBLIC_REPOSITORIES,
-    });
-  }
-  return new LocalGitProvider({ reposDir: dirs.reposDir, templateDir: dirs.templateDir });
 }
 
 /**
@@ -78,7 +64,7 @@ export function sandboxCapacityWarning(
   );
 }
 
-/** ADR 0020: the per-organization provider registry (connections, the deprecated env fallback, local). */
+/** ADR 0020: the per-organization provider registry (each organization's GitHub connection, else local). */
 export function createGitProviderRegistry(
   env: WorkerEnv,
   input: { prisma: PrismaClient; logger: { warn: (data: Record<string, unknown>, message: string) => void }; fetch?: ConstructorParameters<typeof WorkerGitProviderRegistry>[0]['fetch'] },
@@ -88,9 +74,9 @@ export function createGitProviderRegistry(
   const dirs = engineeringDirectories(env);
   return new WorkerGitProviderRegistry({
     prisma: input.prisma,
-    credentialKey: parseCredentialKey(env.GIT_CREDENTIALS_KEY, env.GIT_CREDENTIALS_KEY_VERSION),
+    credentialKey: parseCredentialKey(env.INTEGRATION_CREDENTIALS_KEY, env.INTEGRATION_CREDENTIALS_KEY_VERSION),
     previousKey:
-      env.GIT_CREDENTIALS_KEY_PREVIOUS && env.GIT_CREDENTIALS_KEY_PREVIOUS_VERSION ? parseCredentialKey(env.GIT_CREDENTIALS_KEY_PREVIOUS, env.GIT_CREDENTIALS_KEY_PREVIOUS_VERSION) : null,
+      env.INTEGRATION_CREDENTIALS_KEY_PREVIOUS && env.INTEGRATION_CREDENTIALS_KEY_PREVIOUS_VERSION ? parseCredentialKey(env.INTEGRATION_CREDENTIALS_KEY_PREVIOUS, env.INTEGRATION_CREDENTIALS_KEY_PREVIOUS_VERSION) : null,
     requestTimeoutMs: purpose === 'lane' ? LANE_REQUEST_TIMEOUT_MS : PIPELINE_REQUEST_TIMEOUT_MS,
     reposDir: dirs.reposDir,
     templateDir: dirs.templateDir,
@@ -98,7 +84,6 @@ export function createGitProviderRegistry(
     testMode: env.NODE_ENV === 'test',
     fakeGitHub: env.NODE_ENV === 'test' && Boolean(env.GITHUB_API_URL),
     privateRepositories: !env.WORKER_GITHUB_PUBLIC_REPOSITORIES,
-    envGitHub: env.WORKER_GIT_PROVIDER === 'github' && env.GITHUB_TOKEN && env.GITHUB_OWNER ? { token: env.GITHUB_TOKEN, owner: env.GITHUB_OWNER } : null,
     logger: input.logger,
     ...(input.fetch ? { fetch: input.fetch } : {}),
   });
@@ -117,7 +102,7 @@ export async function prepareEngineering(
     throw new Error(`The project template is missing (${dirs.templateDir}).`);
   }
   await mkdir(dirs.workspaceRoot, { recursive: true, mode: 0o700 });
-  // C-24: any organization without a connection uses the local provider, whatever WORKER_GIT_PROVIDER says.
+  // C-24: any organization without a GitHub connection uses the local provider.
   await mkdir(dirs.reposDir, { recursive: true, mode: 0o700 });
   const registry = createGitProviderRegistry(env, input);
   let sandbox: SandboxRunner;
