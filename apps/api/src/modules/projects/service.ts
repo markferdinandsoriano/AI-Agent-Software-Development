@@ -50,7 +50,7 @@ import {
 const noCeoAgent = () =>
   new AppError(409, 'NO_CEO_AGENT', 'Register an enabled CEO agent before creating a project.');
 
-async function loadDetail(db: Prisma.TransactionClient, ctx: OrgContext, id: string): Promise<ProjectDetail> {
+export async function loadDetail(db: Prisma.TransactionClient, ctx: OrgContext, id: string): Promise<ProjectDetail> {
   const project = await db.project.findFirst({ where: { id, organizationId: ctx.organizationId }, include: projectInclude });
   if (!project) throw notFound('Project');
   const where = { projectId: id, organizationId: ctx.organizationId };
@@ -151,9 +151,77 @@ export async function listProjects(
 }
 
 /**
- * Creates the project, its root task for the CEO and the job that runs it, in one transaction with the audit row.
+ * Creates the project, its root task for the CEO and the job that runs it, with the `project.created` audit row, in the
+ * caller's transaction (the organization lock serializes the CEO and open-project checks). Shared by POST /projects
+ * and the board import (ADR 0019, REQ-27), which adds its own rows in the same transaction.
  * The worker picks the job up; from here on only the orchestrator changes task status.
  */
+export async function createProjectInTx(
+  tx: Prisma.TransactionClient,
+  ctx: OrgContext,
+  body: { name: string; brief: string },
+  ip: string | null,
+): Promise<{ projectId: string }> {
+  await lockOrganization(tx, ctx.organizationId);
+  const ceo = await tx.agent.findFirst({
+    where: { organizationId: ctx.organizationId, role: 'CEO', enabled: true, archivedAt: null, suspendedAt: null },
+    select: { id: true },
+    orderBy: { id: 'asc' },
+  });
+  if (!ceo) throw noCeoAgent();
+  // Serialized by the organization lock above, so concurrent requests cannot both pass the check.
+  // Paused and cancelling projects count too (A-13): pausing must not get around the cap.
+  const open = await tx.project.count({ where: { organizationId: ctx.organizationId, status: { in: [...OPEN_PROJECT_STATUSES] } } });
+  if (open >= MAX_ACTIVE_PROJECTS_PER_ORGANIZATION) {
+    throw new AppError(
+      409,
+      'TOO_MANY_ACTIVE_PROJECTS',
+      `This organization already has ${MAX_ACTIVE_PROJECTS_PER_ORGANIZATION} open projects. Wait for one to finish (or cancel one) before starting another.`,
+      { limit: MAX_ACTIVE_PROJECTS_PER_ORGANIZATION },
+    );
+  }
+  const project = await tx.project.create({
+    data: { organizationId: ctx.organizationId, name: body.name, brief: body.brief, createdById: ctx.userId },
+  });
+  const task = await tx.task.create({
+    data: {
+      organizationId: ctx.organizationId,
+      projectId: project.id,
+      title: body.name,
+      objective: body.brief,
+      acceptanceCriteria: [],
+      assigneeRole: 'CEO',
+      assigneeAgentId: ceo.id,
+      status: 'queued',
+      outputSchemaId: ROLE_OUTPUT_SCHEMA_IDS.CEO,
+      maxAttempts: TASK_MAX_ATTEMPTS,
+    },
+  });
+  await tx.job.create({
+    data: {
+      organizationId: ctx.organizationId,
+      queue: ORCHESTRATION_QUEUE,
+      kind: 'run_task',
+      payload: { taskId: task.id },
+      // Phase 6 (ADR 0017): the fair claim ranks jobs per project.
+      projectId: project.id,
+      idempotencyKey: taskIdempotencyKey(task.id),
+      maxAttempts: TASK_MAX_ATTEMPTS,
+    },
+  });
+  await recordAudit(tx, {
+    organizationId: ctx.organizationId,
+    actorUserId: ctx.userId,
+    action: AUDIT_ACTIONS.PROJECT_CREATED,
+    targetType: 'project',
+    targetId: project.id,
+    metadata: { name: project.name },
+    ip,
+  });
+  return { projectId: project.id };
+}
+
+/** POST /projects: `createProjectInTx` and the detail, in one transaction. */
 export async function createProject(
   prisma: PrismaClient,
   ctx: OrgContext,
@@ -161,63 +229,8 @@ export async function createProject(
   ip: string | null,
 ): Promise<ProjectDetail> {
   return prisma.$transaction(async (tx) => {
-    await lockOrganization(tx, ctx.organizationId);
-    const ceo = await tx.agent.findFirst({
-      where: { organizationId: ctx.organizationId, role: 'CEO', enabled: true, archivedAt: null, suspendedAt: null },
-      select: { id: true },
-      orderBy: { id: 'asc' },
-    });
-    if (!ceo) throw noCeoAgent();
-    // Serialized by the organization lock above, so concurrent requests cannot both pass the check.
-    // Paused and cancelling projects count too (A-13): pausing must not get around the cap.
-    const open = await tx.project.count({ where: { organizationId: ctx.organizationId, status: { in: [...OPEN_PROJECT_STATUSES] } } });
-    if (open >= MAX_ACTIVE_PROJECTS_PER_ORGANIZATION) {
-      throw new AppError(
-        409,
-        'TOO_MANY_ACTIVE_PROJECTS',
-        `This organization already has ${MAX_ACTIVE_PROJECTS_PER_ORGANIZATION} open projects. Wait for one to finish (or cancel one) before starting another.`,
-        { limit: MAX_ACTIVE_PROJECTS_PER_ORGANIZATION },
-      );
-    }
-    const project = await tx.project.create({
-      data: { organizationId: ctx.organizationId, name: body.name, brief: body.brief, createdById: ctx.userId },
-    });
-    const task = await tx.task.create({
-      data: {
-        organizationId: ctx.organizationId,
-        projectId: project.id,
-        title: body.name,
-        objective: body.brief,
-        acceptanceCriteria: [],
-        assigneeRole: 'CEO',
-        assigneeAgentId: ceo.id,
-        status: 'queued',
-        outputSchemaId: ROLE_OUTPUT_SCHEMA_IDS.CEO,
-        maxAttempts: TASK_MAX_ATTEMPTS,
-      },
-    });
-    await tx.job.create({
-      data: {
-        organizationId: ctx.organizationId,
-        queue: ORCHESTRATION_QUEUE,
-        kind: 'run_task',
-        payload: { taskId: task.id },
-        // Phase 6 (ADR 0017): the fair claim ranks jobs per project.
-        projectId: project.id,
-        idempotencyKey: taskIdempotencyKey(task.id),
-        maxAttempts: TASK_MAX_ATTEMPTS,
-      },
-    });
-    await recordAudit(tx, {
-      organizationId: ctx.organizationId,
-      actorUserId: ctx.userId,
-      action: AUDIT_ACTIONS.PROJECT_CREATED,
-      targetType: 'project',
-      targetId: project.id,
-      metadata: { name: project.name },
-      ip,
-    });
-    return loadDetail(tx, ctx, project.id);
+    const { projectId } = await createProjectInTx(tx, ctx, body, ip);
+    return loadDetail(tx, ctx, projectId);
   });
 }
 

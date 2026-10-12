@@ -12,6 +12,9 @@ describe('SidebarNav', () => {
     expect(screen.getByRole('link', { name: /Company Overview/ })).not.toHaveAttribute('aria-current');
     expect(screen.getByRole('link', { name: /^Projects$/ })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /^Task Board$/ })).toHaveAttribute('href', '/tasks');
+    expect(screen.getByRole('link', { name: /^MCP Servers$/ })).toHaveAttribute('href', '/mcp');
+    const links = screen.getAllByRole('link').map((link) => link.textContent);
+    expect(links.indexOf('MCP Servers')).toBe(links.indexOf('Task Board') + 1);
     expect(screen.getByRole('link', { name: /^Agent Conversations$/ })).toHaveAttribute('href', '/conversations');
     expect(screen.getByRole('link', { name: /^Approvals$/ })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /^Artifacts$/ })).toHaveAttribute('href', '/artifacts');

@@ -56,4 +56,15 @@ describe('proxy', () => {
     expect(url.pathname).toBe('/login');
     expect(url.searchParams.get('next')).toBe(`/releases/${id}`);
   });
+
+  it('sends an OAuth callback without a session to the failed banner, never to sign in with the code or state (C-5)', () => {
+    const response = call('/mcp/oauth/callback?state=secret-state&code=secret-code');
+    expect([303, 307]).toContain(response.status);
+    const location = response.headers.get('location')!;
+    const url = new URL(location);
+    expect(url.pathname).toBe('/mcp');
+    expect(url.search).toBe('?oauth=failed');
+    expect(location).not.toContain('secret');
+    expect(call('/mcp/oauth/callback?state=s&code=c', 'aico_session=tok').headers.get('location')).toBeNull();
+  });
 });

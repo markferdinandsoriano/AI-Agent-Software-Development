@@ -314,7 +314,10 @@ export async function applyRepositoryJobFailure(
   }
 }
 
-/** Extends a lane job's lease (deploy and repository jobs); false when it is gone. */
+/**
+ * Extends any held lane job lease (the deployments, integrations and repository lanes use it); false when the lease is
+ * gone (expired and reclaimed, or finished elsewhere). The task lane uses `renewLease`, which also reads the project status.
+ */
 export async function renewJobLease(prisma: PrismaClient, job: { id: string; leaseToken: string }, leaseMs: number): Promise<boolean> {
   const count = await prisma.$executeRaw`
     UPDATE "Job" SET "leaseExpiresAt" = now() + ${leaseMs} * interval '1 millisecond', "updatedAt" = now()

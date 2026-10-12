@@ -29,6 +29,14 @@ import {
   type ReleaseSnapshot,
   type ReleasesSnapshot,
 } from '@/lib/live/delivery-announcements';
+import {
+  describeImportChanges,
+  describeMcpConnectionChanges,
+  describeMcpListChanges,
+  type ImportSnapshot,
+  type McpConnectionSnapshot,
+  type McpListSnapshot,
+} from '@/lib/live/mcp-announcements';
 import { describeStatusChanges, type StatusSnapshot } from '@/lib/projects/announce';
 import {
   describePullRequestChanges,
@@ -77,6 +85,9 @@ export type LiveRegionProps = Reset &
     | { scope: 'release'; releaseId: string; projectId: string | undefined; snapshot: ReleaseSnapshot | null }
     | { scope: 'environments'; projectId: string | undefined; snapshot: EnvironmentsSnapshot | null }
     | { scope: 'environment'; environmentId: string; projectId: string | undefined; snapshot: EnvironmentSnapshot | null }
+    | { scope: 'mcp'; snapshot: McpListSnapshot | null }
+    | { scope: 'mcpConnection'; connectionId: string; snapshot: McpConnectionSnapshot | null }
+    | { scope: 'importBoard'; connectionId: string | undefined; boardId: string | undefined; snapshot: ImportSnapshot | null }
   );
 
 function describe(props: LiveRegionProps, previous: unknown): string {
@@ -114,6 +125,12 @@ function describe(props: LiveRegionProps, previous: unknown): string {
       return describeEnvironmentListChanges(previous as EnvironmentsSnapshot, props.snapshot);
     case 'environment':
       return describeEnvironmentChanges(previous as EnvironmentSnapshot, props.snapshot);
+    case 'mcp':
+      return describeMcpListChanges(previous as McpListSnapshot, props.snapshot);
+    case 'mcpConnection':
+      return describeMcpConnectionChanges(previous as McpConnectionSnapshot, props.snapshot);
+    case 'importBoard':
+      return describeImportChanges(previous as ImportSnapshot, props.snapshot);
   }
 }
 
@@ -146,6 +163,9 @@ export function LiveRegion(props: LiveRegionProps) {
     ...(props.scope === 'defect' ? { defectId: props.defectId } : {}),
     ...(props.scope === 'release' ? { releaseId: props.releaseId } : {}),
     ...(props.scope === 'environment' ? { environmentId: props.environmentId } : {}),
+    ...(props.scope === 'mcpConnection' ? { connectionId: props.connectionId } : {}),
+    ...(props.scope === 'importBoard' && props.connectionId ? { connectionId: props.connectionId } : {}),
+    ...(props.scope === 'importBoard' && props.boardId ? { boardId: props.boardId } : {}),
     ...props.live,
   });
   const signature = JSON.stringify(props.snapshot);

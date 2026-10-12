@@ -7,11 +7,16 @@ const MARKDOWN_DOWNLOAD = /^\/api\/artifacts\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{
 /** Release report downloads (Phase 6) are navigations too: back to the release page after signing in. */
 const REPORT_DOWNLOAD = /^\/api\/releases\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/report$/i;
 
+/** The MCP OAuth redirect URI (a route handler): without a session it can't finish sign-in. */
+const OAUTH_CALLBACK = '/mcp/oauth/callback';
+
 /** Fast redirect for visitors without a session cookie. The API remains the authority on session validity. */
 export function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
   const isPublic = PUBLIC_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
   if (isPublic || request.cookies.has(sessionCookieName())) return NextResponse.next();
+  // The OAuth redirect carries a code and state: never forward them to sign in (MCP UX §5.5, C-5).
+  if (pathname === OAUTH_CALLBACK) return NextResponse.redirect(new URL('/mcp?oauth=failed', request.url), 303);
   const download = MARKDOWN_DOWNLOAD.exec(pathname);
   if (download) {
     const loginUrl = new URL('/login', request.url);

@@ -61,6 +61,7 @@ describe('project response schemas', () => {
       repository: null,
       linkable: true,
       releaseTaskId: null,
+      source: null,
       tasks: [
         {
           id,

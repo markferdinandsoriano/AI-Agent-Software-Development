@@ -59,8 +59,8 @@ describe('Phase 6 worker env', () => {
   it('runs two deploy operations at once by default, and sizes the pool for them (F4)', () => {
     const env = loadWorkerEnv({ ...base, WORKER_CONCURRENCY: '2' });
     expect(env.WORKER_DEPLOY_CONCURRENCY).toBe(2);
-    expect(workerPoolSize(env)).toBe(2 + 2 + 1 + 4);
-    expect(workerPoolSize({ WORKER_CONCURRENCY: 2 })).toBe(9);
+    expect(workerPoolSize(env)).toBe(2 + 2 + 2 + 1 + 4);
+    expect(workerPoolSize({ WORKER_CONCURRENCY: 2 })).toBe(11);
   });
 
   it('caps organizations without their own run cap at half the worker, rounded up (S6-3)', () => {

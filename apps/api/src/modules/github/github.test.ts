@@ -2,7 +2,10 @@ import { Writable } from 'node:stream';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { decryptSecret } from '@aico/git-provider/github';
-import { TEST_CREDENTIAL_KEY, TEST_CREDENTIAL_KEY_BASE64 } from '@aico/git-provider/testing';
+import { TEST_CREDENTIAL_KEY as TEST_CREDENTIAL_KEY_BASE64 } from '@aico/credentials/testing';
+
+/** The key testEnv() seals with (`@aico/credentials/testing`, ADR 0020: one key for every integration secret). */
+const TEST_CREDENTIAL_KEY = { version: 1, key: Buffer.from(TEST_CREDENTIAL_KEY_BASE64, 'base64') };
 import {
   auditLogListResponseSchema,
   errorResponseSchema,

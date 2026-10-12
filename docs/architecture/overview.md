@@ -25,7 +25,9 @@ apps/api  ── Fastify: authentication, authorization, domain services, audit 
    │      └── delivery: release task, release image, local staging/production
    │          environments, deployments lane, fair scheduling (ADRs 0015–0017) [Phase 6]
    ├── artifact store (filesystem; s3 reserved, ADR 0009)                       [Phase 3]
-   └── SSE live updates (LISTEN/NOTIFY triggers, ADR 0008)                    [Phase 2B]
+   ├── SSE live updates (LISTEN/NOTIFY triggers, ADR 0008)                    [Phase 2B]
+   └── worker integrations lane → remote MCP servers (ClickUp, …): tool sync,
+       OAuth, board snapshot, ticket details; import → new project (ADR 0019)  [MCP]
 ```
 
 ## Modules and responsibilities
@@ -46,14 +48,17 @@ apps/api  ── Fastify: authentication, authorization, domain services, audit 
 | `packages/execution-sandbox` | `SandboxRunner`: install, build and test of agent code in rootless Podman (read-only root, non-root user, no capabilities, no network for build and test, CPU/memory/process/time limits, image pinned by digest) or a fake; capped logs; container sweeps. Node built-ins only | Phase 4 |
 | `packages/git-provider` | `GitProvider` (local bare repositories with a pre-receive hook; GitHub with a fine-grained token), hardened git workspaces with the git dir outside the agent's directory, diff guardrails, PR bodies, the versioned project template (`template/`, outside the monorepo's tooling). Node built-ins only | Phase 4 |
 | `packages/observability` | OpenTelemetry tracing and structured logging shared by api and worker | Phase 2 |
+| `packages/credentials` | AES-256-GCM secret box for credentials stored in the database (`INTEGRATION_CREDENTIALS_KEY`, versioned keys, AAD bound to purpose, organization and record). Node built-ins only | MCP (ADR 0019) |
+| `packages/mcp-client` | Remote MCP sessions (Streamable HTTP, SSE fallback) behind an SSRF-guarded fetch (https only, resolved-address deny list with the connection pinned to the checked address, no cross-origin redirects, time and size caps); OAuth discovery, dynamic registration, PKCE exchange and refresh; a fake MCP and OAuth server for tests (`./testing`). Worker only | MCP (ADR 0019) |
 
 ## Dependency rules
 
 - `apps/web` → `@aico/shared`, `@aico/ui`. Never the database. (`@aico/database` is a devDependency used only by the E2E reset script.)
 - `apps/api` → `@aico/shared`, `@aico/database`, `@aico/orchestration/control` (control, approval and retry transitions it runs inside its own transactions) and `@aico/artifact-store` (read-only: it is given an `ArtifactReader` and never writes or creates the store root). It never imports `@aico/agent-runtime` or the orchestration root; an ESLint `no-restricted-imports` rule enforces this (Phase 2B), and `import-boundary.test.ts` asserts the store is allowed (Phase 3).
-- `apps/worker` → `@aico/orchestration`, `@aico/agent-runtime`, `@aico/artifact-store`, `@aico/execution-sandbox`, `@aico/git-provider`, `@aico/database`, `@aico/shared`, `@aico/observability`.
+- `apps/worker` → `@aico/orchestration`, `@aico/agent-runtime`, `@aico/artifact-store`, `@aico/execution-sandbox`, `@aico/git-provider`, `@aico/mcp-client`, `@aico/credentials`, `@aico/database`, `@aico/shared`, `@aico/observability`.
 - `@aico/orchestration` (root) → `@aico/agent-runtime`, `@aico/artifact-store`, `@aico/execution-sandbox`, `@aico/git-provider`, `@aico/database`, `@aico/shared`, `@aico/observability`. Its `control` subpath must not import any of the runtime, store, sandbox or git packages (`control-boundary.test.ts`).
 - `@aico/artifact-store` and `@aico/execution-sandbox` depend on Node built-ins only, and `@aico/git-provider` on Node built-ins and `@aico/shared` (guardrail limits, secret rule ids) (`git-provider` uses `execution-sandbox` in a test only).
+- `apps/api` never imports `@aico/mcp-client` (ESLint `no-restricted-imports`, `import-boundary.test.ts`): every MCP and OAuth request, including sign-in discovery and code exchange, runs in the worker's integrations lane (ADR 0019); the API encrypts submitted tokens with `@aico/credentials`, enqueues jobs and reads the board snapshot.
 - `apps/api` never imports `@aico/execution-sandbox` or `@aico/git-provider` (ESLint `no-restricted-imports`, `import-boundary.test.ts`): only the worker runs git and podman; the API reads repository, pull request and check state from the database and logs from the store. One exception (ADR 0020): `@aico/git-provider/github` (credential encryption, the GitHub REST client and the compatibility check, no git or workspace code) for interactive GitHub calls — verify a token, list repositories and branches, create a branch. Every pipeline write (push, pull request, status, merge, protection, tag, release) stays in the worker (`github-entry-boundary.test.ts`).
 - No package imports from `apps/*`.
 - From Phase 2: only `apps/worker` talks to model providers and sandboxes; the API enqueues work and reads state.

@@ -2,6 +2,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 import { ARTIFACT_STORE_DRIVERS } from '@aico/artifact-store';
+import { type CredentialKeys, CredentialKeyError, INTEGRATION_CREDENTIALS_KEY_PREFIX, loadOptionalCredentialKeys } from '@aico/credentials';
 import { parseFakeScenarios, parseFakeUsage } from '@aico/agent-runtime';
 import { parsePortRange, PLATFORM_PORTS, portRangeProblem } from '@aico/execution-sandbox';
 import { isCredentialKeyText, isTestCredentialKey, resolveGitHubApiUrl } from '@aico/git-provider';
@@ -9,6 +10,7 @@ import { DEFAULT_DEPLOY_CONCURRENCY, DEFAULT_REPOSITORY_CONCURRENCY } from '@aic
 import {
   defaultEnvironmentsPerOrganization,
   DEPLOYMENTS_QUEUE,
+  INTEGRATIONS_QUEUE,
   ORCHESTRATION_QUEUE,
   REMOVED_DOLLAR_LIMIT_VARIABLES,
   REPOSITORIES_QUEUE,
@@ -51,6 +53,9 @@ export function deprecatedConfigWarnings(source: Record<string, string | undefin
 }
 
 const int = (min: number, max: number) => z.coerce.number().int().min(min).max(max);
+
+/** WORKER_INTEGRATIONS_CONCURRENCY's default (REQ-42). */
+export const DEFAULT_INTEGRATIONS_CONCURRENCY = 2;
 /** CR-1: an empty value (KEY= in a .env file) counts as unset, like the API. */
 const blankAsUnset = (value: unknown) => (typeof value === 'string' && value.trim() === '' ? undefined : value);
 const credentialKey = z.preprocess(
@@ -222,6 +227,27 @@ export const workerEnvSchema = z
     WORKER_FAKE_DEPLOY: z.enum(['healthy', 'unhealthy', 'smoke_fail']).default('healthy'),
     /** Absolute directory of the environments' edge run directories; default `<repo>/.data/environments`. */
     WORKER_ENV_DIR: absolutePath.optional(),
+    // ---- MCP connections and board import (ADR 0019) ----
+    /** The integrations lane's queue: `integrations` everywhere; tests use a private one. Must match the API's. */
+    WORKER_INTEGRATIONS_QUEUE: queueName.default(INTEGRATIONS_QUEUE),
+    /** MCP and OAuth jobs at once on the integrations lane (REQ-42). */
+    WORKER_INTEGRATIONS_CONCURRENCY: int(1, 4).default(DEFAULT_INTEGRATIONS_CONCURRENCY),
+    /**
+     * Development and e2e only: MCP servers on loopback addresses (and plain http to them) are allowed. Refused under
+     * NODE_ENV=production (REQ-38).
+     */
+    WORKER_MCP_ALLOW_LOOPBACK: z
+      .enum(['true', 'false'], 'Expected true or false')
+      .default('false')
+      .transform((value) => value === 'true'),
+    /**
+     * The web app's origin (C-13): the OAuth redirect URI is `${WEB_ORIGIN}/mcp/oauth/callback`. Must equal the API's
+     * WEB_ORIGIN. Required in production when the credential key is set; defaults to http://localhost:3000 elsewhere.
+     */
+    WEB_ORIGIN: z
+      .url()
+      .refine((value) => URL.canParse(value) && ['http:', 'https:'].includes(new URL(value).protocol) && new URL(value).origin !== 'null', 'Must be an http(s) origin')
+      .optional(),
   })
   .transform((env) => ({
     ...env,
@@ -319,6 +345,12 @@ export const workerEnvSchema = z
         ctx.addIssue({ code: 'custom', path: ['WORKER_RESERVED_PORTS'], message: 'reserves every port of WORKER_ENV_PORT_RANGE' });
       }
     }
+    if (env.WORKER_MCP_ALLOW_LOOPBACK && env.NODE_ENV === 'production') {
+      ctx.addIssue({ code: 'custom', path: ['WORKER_MCP_ALLOW_LOOPBACK'], message: 'lets MCP traffic reach this host and is refused in production' });
+    }
+    if (env.NODE_ENV === 'production' && env.WEB_ORIGIN !== undefined && new URL(env.WEB_ORIGIN).protocol !== 'https:') {
+      ctx.addIssue({ code: 'custom', path: ['WEB_ORIGIN'], message: 'must be https in production' });
+    }
     if (env.WORKER_MODEL_TRANSPORT === 'fake' && env.NODE_ENV === 'production') {
       ctx.addIssue({
         code: 'custom',
@@ -328,7 +360,13 @@ export const workerEnvSchema = z
     }
   });
 
-export type WorkerEnv = z.output<typeof workerEnvSchema>;
+/**
+ * ADR 0019 (REQ-41, C-14): `integrationCredentialKeys` are the keys sealing MCP credentials, from
+ * INTEGRATION_CREDENTIALS_KEY, INTEGRATION_CREDENTIALS_KEY_VERSION and INTEGRATION_CREDENTIALS_KEY_V<n> (read by
+ * @aico/credentials, so the schema never holds them). Required in production; elsewhere null when unset, and the worker
+ * runs without the integrations lane.
+ */
+export type WorkerEnv = z.output<typeof workerEnvSchema> & { integrationCredentialKeys: CredentialKeys | null };
 
 /** The `codex-io` directory next to the workspaces (outside every workspace, outside the OS temp directory; REQ-19). */
 export function codexIoDir(env: Pick<WorkerEnv, 'WORKER_CODEX_IO_DIR' | 'WORKER_GIT_REPOS_DIR' | 'WORKER_WORKSPACE_DIR' | 'WORKER_NPM_CACHE_DIR'>): string {
@@ -358,7 +396,28 @@ export function codexIoDirProblem(ioDir: string, workspaceRoot: string, tempDirs
 export function loadWorkerEnv(source: Record<string, string | undefined> = process.env): WorkerEnv {
   const result = workerEnvSchema.safeParse(source);
   if (!result.success) throw new Error(`Invalid worker configuration:\n${z.prettifyError(result.error)}`);
-  return result.data;
+  let integrationCredentialKeys: CredentialKeys | null;
+  try {
+    integrationCredentialKeys = loadOptionalCredentialKeys(source, INTEGRATION_CREDENTIALS_KEY_PREFIX);
+  } catch (error) {
+    // The message names the variable, never its value.
+    if (error instanceof CredentialKeyError) throw new Error(`Invalid worker configuration:\n✖ ${error.message}`);
+    throw error;
+  }
+  if (integrationCredentialKeys === null && result.data.NODE_ENV === 'production') {
+    throw new Error(
+      `Invalid worker configuration:\n✖ ${INTEGRATION_CREDENTIALS_KEY_PREFIX} is required in production (32 bytes, base64; generate one with: openssl rand -base64 32)`,
+    );
+  }
+  if (integrationCredentialKeys !== null && result.data.NODE_ENV === 'production' && result.data.WEB_ORIGIN === undefined) {
+    throw new Error('Invalid worker configuration:\n✖ WEB_ORIGIN is required in production (the OAuth redirect URI of MCP sign-in)');
+  }
+  return { ...result.data, integrationCredentialKeys };
+}
+
+/** The OAuth redirect URI of MCP sign-in (served by the web app, which forwards to the API). */
+export function mcpOAuthRedirectUri(env: Pick<WorkerEnv, 'WEB_ORIGIN'>): string {
+  return new URL('/mcp/oauth/callback', env.WEB_ORIGIN ?? 'http://localhost:3000').href;
 }
 
 /** The ports an environment range must not contain (REQ-39): the platform's, the health port and the database's. */
@@ -385,12 +444,22 @@ export function envPortRange(env: Pick<WorkerEnv, 'WORKER_ENV_PORT_RANGE'>): { f
 }
 
 /**
- * One connection per in-flight run's transactions and per deploy operation, plus headroom for the poll loops, the
- * reapers, heartbeats and the health monitor (Phase 6: concurrency + deploy concurrency + 4).
+ * One connection per in-flight run's transactions, per deploy operation and per integration job, plus headroom for the
+ * poll loops, the reapers, heartbeats and the health monitor (ADR 0017, C-11: concurrency + deploy concurrency +
+ * integrations concurrency + 4).
  */
-export function workerPoolSize(env: Pick<WorkerEnv, 'WORKER_CONCURRENCY'> & Partial<Pick<WorkerEnv, 'WORKER_DEPLOY_CONCURRENCY' | 'WORKER_REPOSITORY_CONCURRENCY'>>): number {
-  // ADR 0020: plus the repository lane's operations.
-  return env.WORKER_CONCURRENCY + (env.WORKER_DEPLOY_CONCURRENCY ?? DEFAULT_DEPLOY_CONCURRENCY) + (env.WORKER_REPOSITORY_CONCURRENCY ?? DEFAULT_REPOSITORY_CONCURRENCY) + 4;
+export function workerPoolSize(
+  env: Pick<WorkerEnv, 'WORKER_CONCURRENCY'> &
+    Partial<Pick<WorkerEnv, 'WORKER_DEPLOY_CONCURRENCY' | 'WORKER_INTEGRATIONS_CONCURRENCY' | 'WORKER_REPOSITORY_CONCURRENCY'>>,
+): number {
+  // ADR 0019: plus the integrations lane; ADR 0020: plus the repository lane's operations.
+  return (
+    env.WORKER_CONCURRENCY +
+    (env.WORKER_DEPLOY_CONCURRENCY ?? DEFAULT_DEPLOY_CONCURRENCY) +
+    (env.WORKER_INTEGRATIONS_CONCURRENCY ?? DEFAULT_INTEGRATIONS_CONCURRENCY) +
+    (env.WORKER_REPOSITORY_CONCURRENCY ?? DEFAULT_REPOSITORY_CONCURRENCY) +
+    4
+  );
 }
 
 /**

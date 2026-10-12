@@ -13,6 +13,7 @@ const card = (overrides: Partial<BoardTask> = {}): BoardTask => ({
   kind: 'work',
   projectId: uuid(),
   projectName: 'Spring launch',
+  projectSource: null,
   parentTaskId: null,
   title: 'Specify requirements',
   assigneeRole: 'BUSINESS_ANALYST',
@@ -153,5 +154,14 @@ describe('TaskBoard', () => {
     expect(replace).toHaveBeenCalledWith('/tasks?projectId=p&column=blocked', { scroll: false });
     const shown = screen.getAllByRole('heading', { level: 2 }).filter((heading) => heading.closest('section')!.classList.contains('flex'));
     expect(shown.map((heading) => heading.getAttribute('aria-label'))).toEqual(['Blocked, 0 tasks']);
+  });
+
+  it('marks a card from an imported project with the provider icon', () => {
+    const imported = card({ title: 'Imported task', projectSource: 'clickup' });
+    const plain = card({ title: 'Plain task' });
+    render(<TaskBoard columns={{ ...empty, running: [imported, plain] }} counts={{ ...zero, running: 2 }} initialColumn="running" />);
+    expect(screen.getAllByRole('img', { name: 'Imported from ClickUp' })).toHaveLength(1);
+    const article = screen.getByRole('article', { name: 'Imported task' });
+    expect(within(article).getByRole('img', { name: 'Imported from ClickUp' })).toBeInTheDocument();
   });
 });

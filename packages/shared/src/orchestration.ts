@@ -764,6 +764,8 @@ export const RELEASE_REVIEW_SKIP_REASONS = ['policy_off'] as const;
 /** Deployment operations run on their own queue and worker lane (ADR 0017). */
 export const DEPLOYMENTS_QUEUE = 'deployments';
 
+/** MCP connection and board jobs run on their own queue and worker lane (ADR 0019). */
+export const INTEGRATIONS_QUEUE = 'integrations';
 /** ADR 0020 (C-3): link and retarget jobs (JobKind `repository`) run on their own queue and worker lane. */
 export const REPOSITORIES_QUEUE = 'repositories';
 export const REPOSITORY_JOB_OPERATIONS = ['link', 'retarget'] as const;

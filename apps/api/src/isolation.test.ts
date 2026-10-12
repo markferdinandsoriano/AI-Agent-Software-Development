@@ -9,6 +9,7 @@ import {
   DEFAULT_QUALITY_POLICY,
   DEFAULT_RELEASE_POLICY,
   departmentListResponseSchema,
+  mcpConnectionDetailSchema,
   memberListResponseSchema,
   overviewResponseSchema,
   projectDetailSchema,
@@ -31,6 +32,7 @@ import {
 import { runEngineeringWork, runProjectWork } from '../test/orchestration.ts';
 import { gatedProject } from '../test/phase5.ts';
 import { deliveredProject, deliveryStack } from '../test/phase6.ts';
+import { addBearerConnection, markConnected, markDiscovered, pendingState, seedBoard, seedItems, TEST_TOKEN } from '../test/integrations.ts';
 import { FakeGitHub } from '../test/github.ts';
 import { connectedOrganization, githubApp, project as githubProject } from '../test/github-fixtures.ts';
 
@@ -552,6 +554,106 @@ describe('Phase 6 isolation, role and read sweeps (REQ-112)', () => {
       }
     } finally {
       await delivery.close();
+    }
+  });
+});
+
+describe('MCP connections and board import isolation, role and read sweeps (ADR 0019, C-17, AC-46)', () => {
+  it('returns 404 for another organization’s connections, tools, boards, items and imports, 403 for viewer mutations, and lets viewers read', async () => {
+    const owner = await signUp(app, { organizationName: 'A-MCP' });
+    await createAgentViaApi(app, owner, 'CEO');
+    const connection = await addBearerConnection(app, owner);
+    await markConnected(owner.organizationId, connection.id);
+    const tool = await testPrisma.mcpTool.findFirstOrThrow({ where: { connectionId: connection.id } });
+    const board = await seedBoard(owner.organizationId, connection.id);
+    const itemIds = await seedItems(owner.organizationId, board.id, [{}, { detailsFetchedAt: null }]);
+    const imported = projectDetailSchema.parse(
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/imports',
+          headers: authed(owner.cookie),
+          payload: { boardId: board.id, itemIds: [itemIds[0]], projectName: 'Imported', idempotencyKey: randomUUID() },
+        })
+      ).json(),
+    );
+    const oauth = mcpConnectionDetailSchema.parse(
+      (await app.inject({ method: 'POST', url: '/api/v1/mcp-connections', headers: authed(owner.cookie), payload: { name: 'OAuth A', url: 'https://mcp.linear.app/mcp', authType: 'oauth' } })).json(),
+    );
+    const state = await pendingState(owner.organizationId, oauth.id);
+    await markDiscovered(oauth.id, state);
+
+    const b = await signUp(app, { organizationName: 'B-MCP' });
+    await createAgentViaApi(app, b, 'CEO');
+    const preview = { boardId: board.id, itemIds: [itemIds[0]] };
+    const foreign = [
+      { method: 'GET', url: `/api/v1/mcp-connections/${connection.id}` },
+      { method: 'GET', url: `/api/v1/mcp-connections/${connection.id}/tools/${tool.id}` },
+      { method: 'PATCH', url: `/api/v1/mcp-connections/${connection.id}`, payload: { name: 'Taken over' } },
+      { method: 'PATCH', url: `/api/v1/mcp-connections/${connection.id}`, payload: { token: TEST_TOKEN } },
+      { method: 'POST', url: `/api/v1/mcp-connections/${connection.id}/test` },
+      { method: 'POST', url: `/api/v1/mcp-connections/${oauth.id}/reauthorize` },
+      { method: 'DELETE', url: `/api/v1/mcp-connections/${connection.id}` },
+      { method: 'GET', url: `/api/v1/external-boards?connectionId=${connection.id}` },
+      { method: 'GET', url: `/api/v1/external-boards/${board.id}/items` },
+      { method: 'POST', url: `/api/v1/external-boards/${board.id}/sync` },
+      { method: 'POST', url: `/api/v1/external-boards/${board.id}/details`, payload: { itemIds: [itemIds[1]] } },
+      { method: 'POST', url: '/api/v1/imports/preview', payload: preview },
+      { method: 'POST', url: '/api/v1/imports', payload: { ...preview, projectName: 'Stolen', idempotencyKey: randomUUID() } },
+      { method: 'GET', url: `/api/v1/projects/${imported.id}` },
+    ] as const;
+    for (const attempt of foreign) {
+      const response = await app.inject({ ...attempt, headers: authed(b.cookie) });
+      expect(response.statusCode, `${attempt.method} ${attempt.url}`).toBe(404);
+    }
+    // A's sign-in state is useless to B's admin: the generic refusal, nothing queued.
+    const callback = await app.inject({ method: 'POST', url: '/api/v1/mcp-connections/oauth/callback', headers: authed(b.cookie), payload: { state, code: 'c0de' } });
+    expect(callback.statusCode).toBe(400);
+    expect(await testPrisma.job.count({ where: { organizationId: b.organizationId } })).toBe(0);
+    for (const url of ['/api/v1/mcp-connections', '/api/v1/tasks', '/api/v1/projects', '/api/v1/audit-logs']) {
+      const body = (await app.inject({ method: 'GET', url, headers: authed(b.cookie) })).body;
+      for (const id of [connection.id, oauth.id, board.id, imported.id, ...itemIds]) expect(body, url).not.toContain(id);
+    }
+    expect((await testPrisma.mcpConnection.findUniqueOrThrow({ where: { id: connection.id } })).name).toBe(connection.name);
+
+    const viewer = await createMemberSession(app, owner.organizationId, 'VIEWER');
+    const mutations = [
+      { method: 'POST', url: '/api/v1/mcp-connections', payload: { name: 'V', url: 'https://x.example', authType: 'bearer', token: TEST_TOKEN } },
+      { method: 'PATCH', url: `/api/v1/mcp-connections/${connection.id}`, payload: { enabled: false } },
+      { method: 'POST', url: `/api/v1/mcp-connections/${connection.id}/test` },
+      { method: 'POST', url: `/api/v1/mcp-connections/${oauth.id}/reauthorize` },
+      { method: 'DELETE', url: `/api/v1/mcp-connections/${connection.id}` },
+      { method: 'POST', url: '/api/v1/mcp-connections/oauth/callback', payload: { state, code: 'c0de' } },
+      { method: 'POST', url: `/api/v1/external-boards/${board.id}/sync` },
+      { method: 'POST', url: `/api/v1/external-boards/${board.id}/details`, payload: { itemIds: [itemIds[1]] } },
+      { method: 'POST', url: '/api/v1/imports/preview', payload: preview },
+      { method: 'POST', url: '/api/v1/imports', payload: { ...preview, projectName: 'V', idempotencyKey: randomUUID() } },
+    ] as const;
+    for (const mutation of mutations) {
+      const response = await app.inject({ ...mutation, headers: authed(viewer.cookie) });
+      expect(response.statusCode, `${mutation.method} ${mutation.url}`).toBe(403);
+    }
+    for (const url of [
+      '/api/v1/mcp-connections',
+      `/api/v1/mcp-connections/${connection.id}`,
+      `/api/v1/mcp-connections/${connection.id}/tools/${tool.id}`,
+      `/api/v1/external-boards?connectionId=${connection.id}`,
+      `/api/v1/external-boards/${board.id}/items`,
+      `/api/v1/projects/${imported.id}`,
+    ]) {
+      const response = await app.inject({ method: 'GET', url, headers: authed(viewer.cookie) });
+      expect(response.statusCode, url).toBe(200);
+      expect(response.body, url).not.toContain(TEST_TOKEN);
+      expect(response.body, url).not.toContain(state);
+    }
+    // No other mutation routes exist on the new resources.
+    for (const [method, url] of [
+      ['PUT', `/api/v1/mcp-connections/${connection.id}`],
+      ['PATCH', `/api/v1/external-boards/${board.id}`],
+      ['DELETE', `/api/v1/external-boards/${board.id}`],
+      ['GET', `/api/v1/imports/${imported.id}`],
+    ] as const) {
+      expect((await app.inject({ method, url, headers: authed(owner.cookie) })).statusCode, `${method} ${url}`).toBe(404);
     }
   });
 });

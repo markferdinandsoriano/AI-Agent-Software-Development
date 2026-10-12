@@ -4,9 +4,9 @@ A platform where a human company owner runs a software development company staff
 
 ## Status
 
-**Phases 1–6.** The owner submits a project brief and an AI company plans it (CEO, Business Analyst, Product Manager, Engineering Lead), builds it (UI/UX, frontend and backend agents editing a real repository, with every change built and tested in rootless Podman and merged through pull requests), gates it on quality (secret scan, lint, dependency audit, Security and QA reviews, defects and bounded fix rounds), and delivers it (a versioned release, staging verification, and production on local hardened Podman environments, with approval policies, rollback and a release report). The owner watches and controls everything from the dashboard: projects, tasks, agent activity, approvals, budget, repositories, defects, releases and environments.
+**Phases 1–6, plus MCP connections.** The owner submits a project brief and an AI company plans it (CEO, Business Analyst, Product Manager, Engineering Lead), builds it (UI/UX, frontend and backend agents editing a real repository, with every change built and tested in rootless Podman and merged through pull requests), gates it on quality (secret scan, lint, dependency audit, Security and QA reviews, defects and bounded fix rounds), and delivers it (a versioned release, staging verification, and production on local hardened Podman environments, with approval policies, rollback and a release report). The owner watches and controls everything from the dashboard: projects, tasks, agent activity, approvals, budget, repositories, defects, releases and environments. From **MCP Servers** the owner connects remote MCP servers (API token or OAuth) and imports tickets from a ClickUp board as a new project (ADR 0019).
 
-Verified on 2026-10-11: unit and integration tests pass (api 282, orchestration 251, shared 211, git-provider 127, agent-runtime 71, execution-sandbox 61 including real-Podman tests, database 56, worker 47, artifact-store 19, observability 8, ui 6, test-support 5, web 890) and 29 end-to-end tests pass (desktop and mobile), including axe accessibility scans in both themes.
+Verified on 2026-10-12: unit and integration tests pass (web 1071, api 350, orchestration 265, shared 246, git-provider 127, worker 108, mcp-client 99, agent-runtime 71, database 69, execution-sandbox 62 including real-Podman tests, credentials 22, artifact-store 19, observability 10, ui 6, test-support 5) and 34 end-to-end tests pass, including axe accessibility scans in both themes and the MCP connection and board import flow against a fake MCP server.
 
 See [`docs/backlog.md`](docs/backlog.md) for what comes next and [`docs/architecture/overview.md`](docs/architecture/overview.md) for the target architecture.
 
@@ -128,6 +128,12 @@ The test and e2e helpers drop and recreate the `public` schema before each run. 
 | `WORKER_CODING_RUN_TIMEOUT_SECONDS` | worker | `7200` | Whole deadline of a coding run (frontend, backend, security or QA): model calls, checks, reviews, remediation rounds and merge (60–14,400) |
 | `WORKER_REVIEW_CALL_TIMEOUT_SECONDS` | worker | `600` | Cap of one Security or QA review call within that deadline (30–3,600) |
 | `WORKER_CODING_CALL_TIMEOUT_SECONDS` | worker | `900` | Cap of one coding model call within that deadline |
+| `INTEGRATION_CREDENTIALS_KEY` | api, worker | unset | 32 random bytes, base64 (`openssl rand -base64 32`), identical in api and worker. Encrypts MCP server tokens and OAuth credentials at rest (AES-256-GCM, ADR 0019). Required in production; elsewhere, without it, MCP servers can't be added (the MCP Servers page says so) and the worker runs without the integrations lane. Never logged or returned |
+| `INTEGRATION_CREDENTIALS_KEY_VERSION` | api, worker | `1` | Version stored with each encrypted secret. To rotate: set the new key and version, and keep the old key as `INTEGRATION_CREDENTIALS_KEY_V<old version>` so existing secrets still decrypt |
+| `WORKER_INTEGRATIONS_QUEUE` | worker, api | `integrations` | The integrations lane's queue (MCP tool sync, OAuth sign-in, board sync, ticket details); both must match (tests use a private one) |
+| `WORKER_INTEGRATIONS_CONCURRENCY` | worker | `2` | MCP jobs at once on the integrations lane (1–4), outside the run and deploy lanes |
+| `WORKER_MCP_ALLOW_LOOPBACK` | worker | `false` | `true` lets the worker reach MCP servers on `127.0.0.1`/`localhost` over http (local fake servers in development and e2e). Refused in production. Private, link-local and other internal addresses are always refused |
+| `WEB_ORIGIN` | worker | `http://localhost:3000` | The web app's origin, for the OAuth redirect URI `${WEB_ORIGIN}/mcp/oauth/callback`; must equal the API's `WEB_ORIGIN` |
 | `API_URL` | web | `http://127.0.0.1:4001` | Where the web server reaches the API |
 | `WEB_TRUST_PROXY` | web | unset (false) | Whether the web server forwards a client IP to the API. See below |
 
@@ -172,6 +178,9 @@ docs/             Architecture, decisions (ADRs), backlog, specs and plans
 - The web app sends a Content-Security-Policy, `X-Frame-Options: DENY` and related headers. The policy currently allows inline scripts (`'unsafe-inline'`); nonces are in the backlog.
 
 ## Known limitations
+
+- **e2e and MCP:** the e2e suite fronts the fake MCP server with HTTPS (the API accepts `https:` server URLs only), using a self-signed certificate generated with the `openssl` CLI into `.data/mcp-tls-e2e`; e2e ports can be moved with `E2E_WEB_PORT`, `E2E_API_PORT`, `E2E_WORKER_PORT` and `E2E_FAKE_MCP_PORT`.
+- **MCP Servers and task board import (ADR 0019):** only remote MCP servers over HTTPS (no local `stdio` servers). Importing works for **ClickUp** only in this release; Linear, Jira and GitHub Issues servers connect as "Tools only" until their responses are recorded and their adapters enabled. Imports are one-way and create a new project; nothing is written back to the external board, and tickets can't be added to an existing project. Boards refresh on demand (at most every 15 minutes while someone browses); there is no background sync or webhook. Ticket text from outside the organization reaches agents through the project brief, quoted as data; the plan approval sits between it and any code. Agents can't use MCP tools yet (next sub-project).
 
 - Email delivery is not configured. Invitations are not emailed: the inviter copies a single-use link that is shown once in the UI and shares it manually.
 - There is no password reset yet (it needs email delivery).

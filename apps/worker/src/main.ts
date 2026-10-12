@@ -7,9 +7,11 @@ import { parseCredentialKey } from '@aico/git-provider';
 import { DeploymentLane, HealthMonitor, Orchestrator, reconcileEnvironments, RepositoryLane } from '@aico/orchestration';
 import { prepareDelivery } from './delivery.ts';
 import { codexIoMaxAgeMs, createGitProviderRegistry, engineeringDirectories, prepareEngineering, sandboxCapacityWarning, startLeftoverSweep, sweepCodexIo, sweepContainers, sweepWorkspaces } from './engineering.ts';
+import { createBoardAdapterRegistry } from './boards/registry.ts';
 import { assertWorkerCredentialKey } from './git-registry.ts';
-import { codexIoDir, defaultOrganizationRunCap, deprecatedConfigWarnings, type WorkerEnv, loadWorkerEnv, maxEnvironmentsPerOrganization, workerPoolSize } from './env.ts';
+import { codexIoDir, defaultOrganizationRunCap, deprecatedConfigWarnings, type WorkerEnv, loadWorkerEnv, maxEnvironmentsPerOrganization, mcpOAuthRedirectUri, workerPoolSize } from './env.ts';
 import { type HealthServer, startHealthServer } from './health.ts';
+import { IntegrationsLane } from './integrations/lane.ts';
 import { createWorkerArtifactStore } from './store.ts';
 import { cliVersionWarnings, createCodexRateLimitReader, createTransports, detectCliVersions, readCodexWindowsAtStart, transportWarning, windowRecorder } from './transport.ts';
 import { Worker } from './worker.ts';
@@ -111,6 +113,25 @@ const lane = new DeploymentLane({
   maxRunningEnvironments: env.WORKER_MAX_RUNNING_ENVIRONMENTS,
   maxEnvironmentsPerOrganization: maxEnvironmentsPerOrganization(env),
 });
+// ADR 0019 (REQ-42): the integrations lane, a third poll loop for MCP and OAuth jobs. Without the credential key
+// (allowed outside production, REQ-41) it does not run: nothing could open a stored credential.
+const integrations = env.integrationCredentialKeys
+  ? new IntegrationsLane({
+      context: {
+        prisma,
+        keys: env.integrationCredentialKeys,
+        logger,
+        queue: env.WORKER_INTEGRATIONS_QUEUE,
+        allowLoopback: env.WORKER_MCP_ALLOW_LOOPBACK,
+        redirectUri: mcpOAuthRedirectUri(env),
+        registry: createBoardAdapterRegistry(),
+      },
+      workerId,
+      concurrency: env.WORKER_INTEGRATIONS_CONCURRENCY,
+      pollIntervalMs: env.WORKER_POLL_INTERVAL_MS,
+    })
+  : null;
+
 // ADR 0020 (C-3): the repository lane (link and retarget jobs), its own queue, claim and reaper.
 const repositoryLane = new RepositoryLane({
   prisma,
@@ -139,7 +160,7 @@ async function shutdown(signal: string): Promise<void> {
     await leftoverSweep?.stop();
     await monitor.stop();
     // An operation in flight finishes (REQ-85): the lane stops claiming and waits for it.
-    await Promise.all([worker.stop(), lane.stop(), repositoryLane.stop()]);
+    await Promise.all([worker.stop(), lane.stop(), repositoryLane.stop(), integrations?.stop()]);
     if (env.WORKER_SANDBOX_DRIVER === 'podman') await sweepContainers(prisma, engineering.instanceId).catch(() => undefined);
     await health?.close();
   } catch (error) {
@@ -170,6 +191,8 @@ try {
   worker.start();
   lane.start();
   repositoryLane.start();
+  integrations?.start();
+  if (!integrations) logger.warn({ variable: 'INTEGRATION_CREDENTIALS_KEY' }, 'MCP connections are off: set INTEGRATION_CREDENTIALS_KEY to run the integrations lane');
   monitor.start();
   // While running (QA-1): leftovers of runs reaped after their worker stopped, every 10 minutes.
   leftoverSweep = startLeftoverSweep({
@@ -207,6 +230,8 @@ try {
       maxRunningEnvironments: env.WORKER_MAX_RUNNING_ENVIRONMENTS,
       maxEnvironmentsPerOrganization: maxEnvironmentsPerOrganization(env),
       defaultOrganizationRunCap: defaultOrganizationRunCap(env),
+      integrationsQueue: integrations ? env.WORKER_INTEGRATIONS_QUEUE : null,
+      integrationsConcurrency: integrations ? env.WORKER_INTEGRATIONS_CONCURRENCY : null,
     },
     'Worker started',
   );

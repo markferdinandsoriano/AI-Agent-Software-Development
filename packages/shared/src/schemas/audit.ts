@@ -50,6 +50,20 @@ export const AUDIT_ACTIONS = {
   ORGANIZATION_RELEASE_POLICY_UPDATED: 'organization.release_policy_updated',
   /** Phase 6: a run cap changed (metadata `from`, `to`). */
   ORGANIZATION_SCHEDULING_UPDATED: 'organization.scheduling_updated',
+  /** ADR 0019: an Admin added an MCP server (metadata `connectionId`, `name`, `host`, `authType`). */
+  MCP_CONNECTION_CREATED: 'mcp_connection.created',
+  /** Renamed, token replaced, provider overridden, enabled or disabled (metadata `changes`: field names only). */
+  MCP_CONNECTION_UPDATED: 'mcp_connection.updated',
+  MCP_CONNECTION_DELETED: 'mcp_connection.deleted',
+  MCP_CONNECTION_TEST_REQUESTED: 'mcp_connection.test_requested',
+  MCP_CONNECTION_REAUTHORIZE_REQUESTED: 'mcp_connection.reauthorize_requested',
+  /** Written by the worker when the OAuth exchange succeeds; the actor is the admin who started sign-in. */
+  MCP_CONNECTION_AUTHORIZED: 'mcp_connection.authorized',
+  EXTERNAL_BOARD_SYNC_REQUESTED: 'external_board.sync_requested',
+  /** Amendment 2: ticket descriptions requested for an import (metadata `itemCount`). */
+  EXTERNAL_BOARD_DETAILS_REQUESTED: 'external_board.details_requested',
+  /** A project was created from external tickets (metadata `importId`, `connectionId`, `provider`, `itemCount`). */
+  PROJECT_IMPORTED: 'project.imported',
   /** ADR 0020: GitHub connection (metadata `ownerLogin`, `ownerType`, `tokenLast4`; hidden from viewers). Never the token. */
   GITHUB_CONNECTED: 'github.connected',
   GITHUB_RECONNECTED: 'github.reconnected',
@@ -90,6 +104,8 @@ export const AUDIT_TARGET_TYPES = [
   'release',
   'environment',
   'deployment',
+  'mcp_connection',
+  'external_board',
   'github_connection',
   'repository',
 ] as const;

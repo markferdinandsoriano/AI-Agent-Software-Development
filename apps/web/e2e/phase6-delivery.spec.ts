@@ -15,6 +15,7 @@ import {
   switchTheme,
   uniqueEmail,
 } from './helpers';
+import { WEB_PORT } from './ports';
 
 // Phase 6 end to end on the fake transport, sandbox and deployment driver (playwright.config.ts: a quota of 3 running
 // environments per organization). Release and Scheduling settings (owner edits, admin reads). Beacon: the release
@@ -317,7 +318,7 @@ test('a release goes through staging verification to production; environments ro
     const loopback = await browser.newContext({ viewport: { width: 1280, height: 720 } });
     await loopback.addCookies(state.cookies.map((cookie) => ({ ...cookie, domain: '127.0.0.1' })));
     const other = await loopback.newPage();
-    await other.goto('http://127.0.0.1:3100/environments');
+    await other.goto(`http://127.0.0.1:${WEB_PORT}/environments`);
     await expect(other.getByRole('heading', { level: 1, name: 'Environments' })).toBeVisible();
     await expect(environmentCard(other, 'Beacon', 'Production').getByRole('link', { name: /^Open Beacon production at / })).toBeVisible();
     await expect(other.getByText('Open this dashboard at localhost, not 127.0.0.1')).toHaveCount(0);

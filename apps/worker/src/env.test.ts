@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
+import { testCredentialEnv } from '@aico/credentials/testing';
 import { codexIoDir, codexIoDirProblem, deprecatedConfigWarnings, loadWorkerEnv, workerPoolSize } from './env.ts';
 import { cliVersionWarnings, createCodexRateLimitReader, createTransports, readCodexWindowsAtStart, transportWarning } from './transport.ts';
 
@@ -87,15 +88,16 @@ describe('loadWorkerEnv', () => {
 
   it('refuses the fake transport in production', () => {
     expect(() => loadWorkerEnv({ ...base, NODE_ENV: 'production', WORKER_MODEL_TRANSPORT: 'fake' })).toThrow(/production/);
-    expect(loadWorkerEnv({ ...base, NODE_ENV: 'production' }).WORKER_MODEL_TRANSPORT).toBe('cli');
+    expect(loadWorkerEnv({ ...base, ...testCredentialEnv(), WEB_ORIGIN: 'https://app.example.com', NODE_ENV: 'production' }).WORKER_MODEL_TRANSPORT).toBe('cli');
   });
 });
 
 describe('workerPoolSize', () => {
-  it('sizes the database pool to the run, deploy and repository concurrency plus headroom for polling, heartbeats and the monitor', () => {
-    expect(workerPoolSize(loadWorkerEnv({ ...base, WORKER_CONCURRENCY: '8' }))).toBe(15);
-    expect(workerPoolSize(loadWorkerEnv({ ...base, WORKER_CONCURRENCY: '2', WORKER_DEPLOY_CONCURRENCY: '4' }))).toBe(11);
-    expect(workerPoolSize(loadWorkerEnv({ ...base, WORKER_CONCURRENCY: '2', WORKER_DEPLOY_CONCURRENCY: '4', WORKER_REPOSITORY_CONCURRENCY: '3' }))).toBe(13);
+  it('sizes the database pool to the run, deploy, integrations and repository concurrency plus headroom for polling, heartbeats and the monitor', () => {
+    expect(workerPoolSize(loadWorkerEnv({ ...base, WORKER_CONCURRENCY: '8' }))).toBe(17);
+    expect(workerPoolSize(loadWorkerEnv({ ...base, WORKER_CONCURRENCY: '2', WORKER_DEPLOY_CONCURRENCY: '4' }))).toBe(13);
+    expect(workerPoolSize(loadWorkerEnv({ ...base, WORKER_CONCURRENCY: '2', WORKER_INTEGRATIONS_CONCURRENCY: '4' }))).toBe(13);
+    expect(workerPoolSize(loadWorkerEnv({ ...base, WORKER_CONCURRENCY: '2', WORKER_DEPLOY_CONCURRENCY: '4', WORKER_REPOSITORY_CONCURRENCY: '3' }))).toBe(15);
   });
 });
 

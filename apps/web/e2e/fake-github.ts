@@ -15,8 +15,6 @@ export const FAKE_GITHUB_URL = `http://127.0.0.1:${FAKE_GITHUB_PORT}`;
 /** The organization the token reaches, and the token itself (fine-grained shape; accepted only by this fake). */
 export const FAKE_GITHUB_OWNER = 'acme-e2e';
 export const FAKE_GITHUB_TOKEN = `github_pat_${'E2eFakeToken0'.repeat(4)}`;
-/** A fixed 32-byte test key for the API and the worker (INTEGRATION_CREDENTIALS_KEY); e2e only. */
-export const E2E_CREDENTIALS_KEY = Buffer.alloc(32, 0x5a).toString('base64');
 /** A repository that passes the npm compatibility check, and one that uses pnpm (fails it as `not_npm`). */
 export const FAKE_REPOSITORY = { id: 4_242_001, name: 'todo-app' } as const;
 export const FAKE_PNPM_REPOSITORY = { id: 4_242_002, name: 'pnpm-site' } as const;

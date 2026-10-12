@@ -64,7 +64,7 @@ export interface LiveOptions {
  */
 export function useLiveEvents(scope: LiveScope, options: LiveTarget & LiveOptions = {}): void {
   const controller = useContext(LiveContext);
-  const { projectId, repositoryId, pullRequestId, taskIds, defectId, releaseId, environmentId, poll = true, timing } = options;
+  const { projectId, repositoryId, pullRequestId, taskIds, defectId, releaseId, environmentId, connectionId, boardId, poll = true, timing } = options;
   const debounceMs = timing?.debounceMs;
   const maxWaitMs = timing?.maxWaitMs;
   // The task ids arrive as a new array on each render; subscribe again only when their values change.
@@ -79,13 +79,15 @@ export function useLiveEvents(scope: LiveScope, options: LiveTarget & LiveOption
       ...(defectId ? { defectId } : {}),
       ...(releaseId ? { releaseId } : {}),
       ...(environmentId ? { environmentId } : {}),
+      ...(connectionId ? { connectionId } : {}),
+      ...(boardId ? { boardId } : {}),
     };
     return controller.subscribe({
       matches: liveFilter(scope, target),
       poll,
       ...(debounceMs !== undefined && maxWaitMs !== undefined ? { timing: { debounceMs, maxWaitMs } } : {}),
     });
-  }, [controller, scope, projectId, repositoryId, pullRequestId, taskKey, defectId, releaseId, environmentId, poll, debounceMs, maxWaitMs]);
+  }, [controller, scope, projectId, repositoryId, pullRequestId, taskKey, defectId, releaseId, environmentId, connectionId, boardId, poll, debounceMs, maxWaitMs]);
 }
 
 /** Renders nothing; keeps the layout (the Approvals nav badge) current on `approval.status`. */
