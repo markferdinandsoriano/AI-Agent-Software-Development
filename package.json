@@ -6,6 +6,7 @@
   "engines": { "node": ">=24" },
   "scripts": {
     "dev": "turbo run dev --filter=@aico/api --filter=@aico/web --filter=@aico/worker",
+    "dev:all": "node scripts/dev-all.mjs",
     "build": "turbo run build",
     "typecheck": "turbo run typecheck",
     "lint": "turbo run lint",

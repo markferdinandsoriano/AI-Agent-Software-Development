@@ -35,6 +35,7 @@ Open http://localhost:4000.
 
 | Command | What it does |
 |---|---|
+| `pnpm dev:all` | **One command for local development:** starts PostgreSQL (or reuses one already running) and waits for it, regenerates the Prisma client, applies migrations to the dev database (`prisma migrate deploy`), seeds the development data, then runs the API, web and worker in watch mode. Ctrl+C stops the servers, then PostgreSQL if this command started it. `pnpm dev:all --setup-only` stops after the seed |
 | `pnpm db:start` | Start embedded PostgreSQL on port 54329 (data in `.data/pg`) and create the `ai_company`, `ai_company_test` and `ai_company_e2e` databases |
 | `pnpm db:migrate` | Apply (and, if the schema changed, create) Prisma migrations on the dev database |
 | `pnpm db:generate` | Regenerate the Prisma client. Turbo also does this before typecheck, lint, test, build and dev |
