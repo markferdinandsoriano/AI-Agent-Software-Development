@@ -11,7 +11,8 @@ import {
 import { notFound } from '../../lib/errors.ts';
 import { toPage } from '../../lib/pagination.ts';
 import type { OrgContext } from '../../plugins/auth.ts';
-import { agentRefSelect, EMPTY_USAGE, engineeringRunFields, formatUsd, type RunUsage, storageFailureOf, toAgentRef } from '../projects/mappers.ts';
+import { costView, runDeferral } from '../../lib/usage-windows.ts';
+import { agentRefSelect, EMPTY_USAGE, engineeringRunFields, type RunUsage, storageFailureOf, toAgentRef, toRunUsage, USAGE_AGGREGATE } from '../projects/mappers.ts';
 
 const runSelect = {
   id: true,
@@ -21,6 +22,9 @@ const runSelect = {
   status: true,
   model: true,
   transport: true,
+  provider: true,
+  deferralWindow: true,
+  deferralResetsAt: true,
   startedAt: true,
   finishedAt: true,
   failureCategory: true,
@@ -72,20 +76,9 @@ export async function listRuns(prisma: PrismaClient, ctx: OrgContext, query: Run
       : await prisma.costRecord.groupBy({
           by: ['runId'],
           where: { organizationId: ctx.organizationId, runId: { in: page.items.map((r) => r.id) } },
-          _sum: { inputTokens: true, outputTokens: true, cacheReadTokens: true, cacheWriteTokens: true, costUsd: true },
+          ...USAGE_AGGREGATE,
         });
-  const usageByRun = new Map<string, RunUsage>(
-    usage.map((row) => [
-      row.runId,
-      {
-        inputTokens: row._sum.inputTokens ?? 0,
-        outputTokens: row._sum.outputTokens ?? 0,
-        cacheReadTokens: row._sum.cacheReadTokens ?? 0,
-        cacheWriteTokens: row._sum.cacheWriteTokens ?? 0,
-        costUsd: row._sum.costUsd ?? EMPTY_USAGE.costUsd,
-      },
-    ]),
-  );
+  const usageByRun = new Map<string, RunUsage>(usage.map((row) => [row.runId, toRunUsage(row)]));
   const items = page.items.map((row): ActivityRun => {
     const totals = usageByRun.get(row.id) ?? EMPTY_USAGE;
     return {
@@ -98,6 +91,7 @@ export async function listRuns(prisma: PrismaClient, ctx: OrgContext, query: Run
       attempt: row.attempt,
       maxAttempts: row.task.maxAttempts,
       status: row.status,
+      provider: row.provider,
       model: row.model,
       transport: row.transport as ActivityRun['transport'],
       startedAt: row.startedAt?.toISOString() ?? null,
@@ -106,11 +100,12 @@ export async function listRuns(prisma: PrismaClient, ctx: OrgContext, query: Run
       outputTokens: totals.outputTokens,
       cacheReadTokens: totals.cacheReadTokens,
       cacheWriteTokens: totals.cacheWriteTokens,
-      costUsd: formatUsd(totals.costUsd),
+      ...costView(totals.costUsd, totals.calls, totals.reportedCalls),
       failureCategory: row.failureCategory,
       failureMessage: row.failureMessage,
       storageFailure: storageFailureOf(row),
       costUnknown: row.costUnknown,
+      deferral: runDeferral(row),
       createdAt: row.createdAt.toISOString(),
       ...engineeringRunFields(row, approvalByTask.get(row.taskId) ?? null),
     };

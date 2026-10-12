@@ -27,6 +27,7 @@ import { AppError, notFound } from '../../lib/errors.ts';
 import { lockOrganization } from '../../lib/locks.ts';
 import { toPage } from '../../lib/pagination.ts';
 import { readAll } from '../../lib/queries.ts';
+import { loadExhaustion, taskWaitingFor } from '../../lib/usage-windows.ts';
 import type { OrgContext } from '../../plugins/auth.ts';
 import { isCodingOrReleaseTask, LINKABLE_PROJECT_STATUSES } from '../github/eligibility.ts';
 import { latestTaskReleases } from '../releases/task-release.ts';
@@ -34,7 +35,6 @@ import { pendingApprovalKinds, taskPullRequests } from '../repositories/pull-req
 import { Prisma as PrismaNamespace } from '@aico/database';
 import {
   EMPTY_USAGE,
-  formatUsd,
   projectInclude,
   type RunUsage,
   runInclude,
@@ -42,7 +42,8 @@ import {
   taskOmit,
   toProjectDetail,
   toProjectSummary,
-  ZERO_USD,
+  toRunUsage,
+  USAGE_AGGREGATE,
 } from './mappers.ts';
 
 
@@ -58,11 +59,7 @@ async function loadDetail(db: Prisma.TransactionClient, ctx: OrgContext, id: str
     () => db.task.findMany({ where, include: taskInclude, omit: taskOmit, orderBy: { id: 'asc' } }),
     // Top-level runs (one per attempt, REQ-55); review runs are counted on their coding run.
     () => db.agentRun.findMany({ where: { ...where, parentRunId: null }, include: runInclude, orderBy: { id: 'asc' } }),
-    () => db.costRecord.groupBy({
-      by: ['runId'],
-      where,
-      _sum: { inputTokens: true, outputTokens: true, cacheReadTokens: true, cacheWriteTokens: true, costUsd: true },
-    }),
+    () => db.costRecord.groupBy({ by: ['runId'], where, ...USAGE_AGGREGATE }),
     () => db.approval.findFirst({
       where: { organizationId: ctx.organizationId, projectId: id, status: 'pending' },
       select: { id: true, kind: true, payload: true, createdAt: true },
@@ -76,18 +73,7 @@ async function loadDetail(db: Prisma.TransactionClient, ctx: OrgContext, id: str
     () => db.agentRun.findMany({ where: { ...where, parentRunId: { not: null } }, select: { id: true, parentRunId: true } }),
     () => db.approval.findMany({ where: { organizationId: ctx.organizationId, projectId: id, kind: 'quality_gate' }, select: { id: true, subjectId: true }, orderBy: { id: 'asc' } }),
   ] as const);
-  const usageByRun = new Map<string, RunUsage>(
-    usage.map((row) => [
-      row.runId,
-      {
-        inputTokens: row._sum.inputTokens ?? 0,
-        outputTokens: row._sum.outputTokens ?? 0,
-        cacheReadTokens: row._sum.cacheReadTokens ?? 0,
-        cacheWriteTokens: row._sum.cacheWriteTokens ?? 0,
-        costUsd: row._sum.costUsd ?? EMPTY_USAGE.costUsd,
-      },
-    ]),
-  );
+  const usageByRun = new Map<string, RunUsage>(usage.map((row) => [row.runId, toRunUsage(row)]));
   const pending: PendingApproval | null = !pendingApproval
     ? null
     : pendingApproval.kind === 'technical_plan'
@@ -113,14 +99,24 @@ async function loadDetail(db: Prisma.TransactionClient, ctx: OrgContext, id: str
     reviewsByRun.set(review.parentRunId, entry);
   }
   const qualityGateApprovals = new Map(gateApprovals.map((a) => [a.subjectId, a.id]));
-  const releases = await latestTaskReleases(db, ctx.organizationId, tasks.filter((t) => t.kind === 'release').map((t) => t.id));
+  // Phase 7 (REQ-51, REQ-53): one window query, only when a task could be waiting (queued, or a release waiting).
+  const needsWindows = tasks.some((t) => t.status === 'queued');
+  // A release task waiting for a usage window is queued too, so the same lookup serves its release.
+  const exhaustion = needsWindows ? await loadExhaustion(db) : null;
+  const releases = await latestTaskReleases(db, ctx.organizationId, tasks.filter((t) => t.kind === 'release').map((t) => t.id), exhaustion);
+  const waiting = new Map(
+    tasks.flatMap((t) => {
+      const waitingFor = taskWaitingFor(t, t.assignee?.currentConfigVersion?.provider, exhaustion);
+      return waitingFor ? [[t.id, waitingFor] as const] : [];
+    }),
+  );
   // ADR 0020 (REQ-39): linkable while open, without a repository and before any coding or release run (C-5).
   const codingStarted = runs.some((run) => {
     const task = byId.get(run.taskId);
     return task !== undefined && isCodingOrReleaseTask(task);
   });
   const linkable = LINKABLE_PROJECT_STATUSES.includes(project.status) && repository === null && !codingStarted;
-  return toProjectDetail(project, tasks, runs, usageByRun, pending, { pullRequests, approvalKinds, parentRoles, qualityGateApprovals, reviewsByRun, releases }, repository, linkable);
+  return toProjectDetail(project, tasks, runs, usageByRun, pending, { pullRequests, approvalKinds, parentRoles, qualityGateApprovals, reviewsByRun, releases, waiting }, repository, linkable);
 }
 
 export function getProject(prisma: PrismaClient, ctx: OrgContext, id: string): Promise<ProjectDetail> {
@@ -145,11 +141,11 @@ export async function listProjects(
       : await prisma.costRecord.groupBy({
           by: ['projectId'],
           where: { organizationId: ctx.organizationId, projectId: { in: page.items.map((p) => p.id) } },
-          _sum: { costUsd: true },
+          ...USAGE_AGGREGATE,
         });
-  const costByProject = new Map(costs.map((row) => [row.projectId, formatUsd(row._sum.costUsd)]));
+  const usageByProject = new Map(costs.map((row) => [row.projectId, toRunUsage(row)]));
   return {
-    items: page.items.map((row) => toProjectSummary(row, costByProject.get(row.id) ?? ZERO_USD)),
+    items: page.items.map((row) => toProjectSummary(row, usageByProject.get(row.id) ?? EMPTY_USAGE)),
     nextCursor: page.nextCursor,
   };
 }

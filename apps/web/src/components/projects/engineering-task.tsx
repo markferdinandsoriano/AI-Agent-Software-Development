@@ -4,7 +4,8 @@ import { AGENT_ROLE_LABELS, isCodingRole, isEngineeringRunnableRole, type Projec
 import { AnchorLink } from '@/components/artifacts/anchor';
 import { LabelledList, type RefContext, RefList } from '@/components/artifacts/ref-list';
 import { artifactRefLabel, estimateLabel } from '@/lib/artifacts/format';
-import { formatUsd, sumUsd, taskAnchorId } from '@/lib/projects/format';
+import { WaitingNote } from '@/components/usage/waiting-note';
+import { apiEquivalentLine, runCostItems, taskAnchorId } from '@/lib/projects/format';
 import { retryView } from '@/lib/projects/retry';
 import { mergeShort, pullRequestStatusWord } from '@/lib/repositories/format';
 import { CheckSummaryText } from '@/components/repositories/parts';
@@ -96,6 +97,7 @@ function StatusLine({ task, ctx, runs }: { task: ProjectTask; ctx: EngineeringCo
       return waiting.length > 0 ? <p className="text-sm">Waiting for: {joinLinks(waiting)}.</p> : <p className="text-sm">Waiting to start.</p>;
     }
     case 'queued':
+      if (task.waitingFor) return <WaitingNote waitingFor={task.waitingFor} manage={ctx.manage} />;
       return <p className="text-sm">Queued. It starts when the worker picks it up.</p>;
     case 'running': {
       let detail = '';
@@ -301,10 +303,10 @@ export function EngineeringTaskBlock({ task, ctx }: { task: ProjectTask; ctx: En
             <span>{task.estimate ? estimateLabel(task.estimate) : <EstimateText estimate={null} />}</span>
           </>
         ) : null}
-        {runs.length > 0 ? (
+        {apiEquivalentLine(runCostItems(runs)) ? (
           <>
             <span aria-hidden="true">·</span>
-            <span className="tabular-nums">Cost {formatUsd(sumUsd(runs.flatMap((run) => [run.costUsd, run.reviewCostUsd])))}</span>
+            <span className="tabular-nums">{apiEquivalentLine(runCostItems(runs))}</span>
           </>
         ) : null}
       </p>

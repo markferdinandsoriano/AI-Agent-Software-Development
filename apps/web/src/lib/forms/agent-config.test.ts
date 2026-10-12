@@ -17,15 +17,27 @@ describe('agent config form parsing', () => {
     expect(Number.isNaN(optionalInteger('5k'))).toBe(true);
   });
 
-  it('produces input the shared schema accepts, with empty limits as null', () => {
+  it('produces input the shared schema accepts, with an empty token limit as null and no dollar limit', () => {
     const data = new FormData();
     data.set('model', 'claude-sonnet-5-5');
     data.set('systemInstructions', 'Be helpful.');
     data.set('capabilities', 'planning');
     data.set('maxTokensPerRun', '');
-    data.set('dailyCostLimitUsd', '');
+    data.set('dailyCostLimitUsd', '5');
     const parsed = agentConfigInputSchema.parse(agentConfigFromForm(data));
-    expect(parsed).toMatchObject({ provider: 'anthropic', maxTokensPerRun: null, dailyCostLimitUsd: null });
+    expect(parsed).toMatchObject({ provider: 'anthropic', maxTokensPerRun: null });
+    expect(parsed).not.toHaveProperty('dailyCostLimitUsd');
+  });
+
+  it('derives the provider from the chosen model (REQ-15), and words an id outside the catalog', () => {
+    const data = new FormData();
+    data.set('model', 'gpt-5.6-terra');
+    data.set('systemInstructions', 'Plan.');
+    expect(agentConfigInputSchema.parse(agentConfigFromForm(data))).toMatchObject({ provider: 'openai', model: 'gpt-5.6-terra' });
+    data.set('model', 'gpt-unknown');
+    const result = agentConfigInputSchema.safeParse(agentConfigFromForm(data));
+    if (result.success) throw new Error('expected a validation error');
+    expect(agentConfigErrorState(result.error, {})).toMatchObject({ fieldErrors: { model: ['Choose a model from the list.'] } });
   });
 
   it('explains a non-numeric token limit in the field error', () => {
@@ -52,7 +64,6 @@ describe('agent config form parsing', () => {
     data.set('capabilities', '');
     data.set('skills', 'https://example.com/a');
     data.set('maxTokensPerRun', '');
-    data.set('dailyCostLimitUsd', '');
     expect(agentConfigInputSchema.parse(agentConfigFromForm(data)).skills).toEqual(['https://example.com/a']);
   });
 });

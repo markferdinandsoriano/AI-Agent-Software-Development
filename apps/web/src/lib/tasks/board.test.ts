@@ -31,7 +31,8 @@ describe('board columns', () => {
     expect(parseColumn(undefined)).toBeNull();
   });
   it('words blocked reasons briefly', () => {
-    expect(blockedShortLabel('org_budget_exceeded')).toBe('Organization daily limit reached');
+    expect(blockedShortLabel('org_budget_exceeded')).toBe('Stopped by a removed limit');
+    expect(blockedShortLabel('budget_exceeded')).toBe('Run limit reached');
     expect(blockedShortLabel('role_not_runnable_until_phase_3')).toBe('Recorded before its role could run');
     expect(blockedShortLabel('role_not_runnable_until_phase_4')).toBe('Recorded before its role could run');
     expect(blockedShortLabel('dependency_not_runnable_until_phase_5')).toBe('Waits on an earlier-recorded task');

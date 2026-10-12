@@ -33,7 +33,6 @@ const agent = (id: string, departmentId: string): Agent => ({
     capabilities: [],
     skills: [],
     maxTokensPerRun: null,
-    dailyCostLimitUsd: null,
     createdAt: at,
     createdBy: { id: 'u', name: 'U' },
   },
@@ -93,7 +92,7 @@ describe('toAgentSummary', () => {
       suspended: false,
       departmentId: 'fe',
     });
-    expect(toAgentSummary({ ...agent('a2', 'fe'), enabled: false, suspendedAt: at, suspendedReason: 'daily_cost_limit' })).toMatchObject({
+    expect(toAgentSummary({ ...agent('a2', 'fe'), enabled: false, suspendedAt: at, suspendedReason: 'max_tokens_per_run' })).toMatchObject({
       enabled: false,
       suspended: true,
     });

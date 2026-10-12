@@ -35,6 +35,7 @@ import { qaReleaseVerificationOutputSchema, securityReleaseReviewOutputSchema } 
 import { hasNoNullCharacters, isoDateTimeSchema, NULL_CHARACTER_MESSAGE, paginationQuerySchema, repeatableQueryParam } from './common.ts';
 import { deploymentSchema } from './environments.ts';
 import { checkRunSchema } from './repositories.ts';
+import { waitingForSchema } from './waiting.ts';
 
 /**
  * Phase 6 releases (ADR 0016): the release policy, release candidates, their reviews and the release report. The
@@ -119,6 +120,8 @@ export const releaseSummarySchema = z.object({
   finalTag: z.string().nullable(),
   status: z.enum(RELEASE_STATUSES),
   phase: z.enum(RELEASE_PHASES).nullable(),
+  /** Phase 7 (REQ-47): set while `phase` is `waiting_for_usage_window` and a reviewer's provider is still exhausted. */
+  waitingFor: waitingForSchema.nullable(),
   commitSha: shaSchema,
   commitShort: z.string().length(7),
   verdict: z.enum(RELEASE_VERDICTS).nullable(),

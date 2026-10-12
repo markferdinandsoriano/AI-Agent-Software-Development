@@ -8,6 +8,7 @@ import { TechnicalPlanCard } from '@/components/approvals/technical-plan-card';
 import { ProjectRepositorySection } from '@/components/github/project-repository-section';
 import { HashFocus } from '@/components/artifacts/anchor';
 import { LiveLine } from '@/components/live/live-line';
+import { RefreshAt } from '@/components/live/live-events';
 import { LiveRegion } from '@/components/live/live-region';
 import { NoReleasePanel, showsNoReleasePanel } from '@/components/projects/no-release-panel';
 import { ProjectControls } from '@/components/projects/project-controls';
@@ -17,7 +18,6 @@ import { ProjectStatusBadge } from '@/components/projects/status-badges';
 import { TaskTree } from '@/components/projects/task-tree';
 import { ApiErrorState } from '@/components/states/api-error-state';
 import { PageHeader } from '@/components/states/page-header';
-import { getUsage } from '@/lib/data/live-pages';
 import { getGitHubConnection } from '@/lib/data/github';
 import { getOrganizationSettings } from '@/lib/data/organization';
 import { getProject } from '@/lib/data/projects';
@@ -29,6 +29,8 @@ import { releaseFailureShort } from '@/lib/releases/format';
 import { loadDefects } from '@/lib/data/defects';
 import { outcomeNote } from '@/lib/projects/format';
 import { getMe } from '@/lib/session';
+import { waitingKey } from '@/lib/usage/format';
+import { earliestFuture, TASK_RESET_OFFSET_MS } from '@/lib/usage/schedule';
 
 type Props = { params: Promise<{ projectId: string }> };
 
@@ -97,9 +99,6 @@ export default async function ProjectPage({ params }: Props) {
     project.repository,
   );
   const technicalPlan = showsTechnicalPlanCard(project) && project.pendingApproval?.kind === 'technical_plan' ? project.pendingApproval : null;
-  // Today's spend for the card's cost note, only when the card shows (2B spend line; never estimated).
-  const usage = technicalPlan ? await getUsage('today') : null;
-  const limits = usage?.ok ? usage.data.limits : null;
   const snapshot = {
     project: project.status,
     tasks: project.tasks.map((task) => ({
@@ -112,6 +111,7 @@ export default async function ProjectPage({ params }: Props) {
       assigneeName: task.assignee?.name ?? null,
       pullRequest: task.latestPullRequest ? { number: task.latestPullRequest.number, status: task.latestPullRequest.status } : null,
       approvalKind: task.approvalKind,
+      waiting: waitingKey(task.waitingFor),
     })),
     release: release ? { name: project.name, tag: candidateTag(release.version, release.candidate), status: release.status, phase: release.phase } : null,
   };
@@ -122,6 +122,11 @@ export default async function ProjectPage({ params }: Props) {
     <>
       <LiveRegion scope="project" projectId={project.id} snapshot={snapshot} />
       <HashFocus />
+      {/* Phase 7 ux §2.3: no event is sent when a window resets, so the page refreshes once after the earliest reset. */}
+      <RefreshAt
+        at={earliestFuture(project.tasks.flatMap((task) => [task.waitingFor?.resetsAt, task.release?.waitingFor?.resetsAt]), new Date())}
+        offsetMs={TASK_RESET_OFFSET_MS}
+      />
       <PageHeader
         wrapTitle
         title={project.name}
@@ -170,7 +175,6 @@ export default async function ProjectPage({ params }: Props) {
               createdAt={technicalPlan.createdAt}
               payload={technicalPlan.payload}
               manage={manage}
-              spend={limits ? { spentTodayUsd: limits.organizationSpentTodayUsd, limitUsd: limits.organizationDailyLimitUsd } : null}
               nextApprovalId={null}
               headingLevel="h2"
               focusAfter="tasks"

@@ -455,7 +455,7 @@ export function AboutRelease({ release, previous, testTransport }: { release: Re
             Current policy
           </Link>
         </dd>
-        <dt className="text-muted-foreground">Review cost</dt>
+        <dt className="text-muted-foreground">Review API-equivalent cost</dt>
         <dd className="flex flex-wrap items-center gap-2 tabular-nums">
           {release.reviews.length === 0 ? 'None yet' : formatUsd(release.cost.reviewUsd)}
           {testTransport && release.reviews.length > 0 ? <TestTransportBadge /> : null}

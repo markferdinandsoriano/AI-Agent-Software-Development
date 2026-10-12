@@ -454,7 +454,7 @@ describe('disconnect while a coding run is queued (Review Focus 4, AC-30)', () =
     expect(runs).toHaveLength(1);
     expect(runs[0]).toMatchObject({ failureDetail: 'github_not_connected', retryable: false });
     await connect(s.organizationId, s.userId);
-    await prisma.$transaction((tx: Prisma.TransactionClient) => retryTask(tx, { organizationId: s.organizationId, taskId: api.id, defaultDailyLimitUsd: null, queue: s.orch.queue }));
+    await prisma.$transaction((tx: Prisma.TransactionClient) => retryTask(tx, { organizationId: s.organizationId, taskId: api.id, queue: s.orch.queue }));
     await s.orch.drain();
     expect((await s.byKey('api')).status).toBe('succeeded');
     expect((await prisma.pullRequest.findFirstOrThrow({ where: { taskId: api.id, status: 'merged' } })).baseBranch).toBe('aico/todo-app');

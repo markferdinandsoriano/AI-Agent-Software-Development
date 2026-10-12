@@ -19,6 +19,7 @@ export * from './quality.ts';
 export * from './runs.ts';
 export * from './tasks.ts';
 export * from './usage.ts';
+export * from './waiting.ts';
 export * from './defects.ts';
 export * from './reviews.ts';
 export * from './releases.ts';

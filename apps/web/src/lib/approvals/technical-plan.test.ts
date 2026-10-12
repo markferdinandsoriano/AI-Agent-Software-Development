@@ -59,14 +59,14 @@ describe('technical-plan card wording (Phase 5 ux §8)', () => {
     expect(nextSteps([t('FRONTEND')], { maxRounds: 1, reviewsOn: false })).not.toContain(expect.stringContaining('review each pull request'));
   });
 
-  it('names only the roles that run in the cost note', () => {
+  it('names only the roles that run in the usage note, with no money language (Phase 7 ux §8.15)', () => {
     expect(costNote([plan(), t('UI_UX'), t('FRONTEND'), t('BACKEND')])).toBe(
-      'Approving starts paid runs for the QA, UI/UX, frontend and backend agents. Each pull request also starts a security and a QA review run, and each fix round adds a coding run and two more reviews, so a task can cost several times one coding run. No estimate is shown because cost depends on what each agent changes and finds.',
+      'Approving starts runs for the QA, UI/UX, frontend and backend agents. Each pull request also starts a security and a QA review run, and each fix round adds a coding run and two more reviews, so one task can use several times the usage of one coding run. No estimate is shown because usage depends on what each agent changes and finds.',
     );
-    expect(costNote([t('BACKEND')])).toMatch(/^Approving starts paid runs for the backend agent\./);
+    expect(costNote([t('BACKEND')])).toMatch(/^Approving starts runs for the backend agent\./);
     expect(costNote([t('QA', false)])).toBeNull();
     expect(costNote([t('BACKEND')], { maxRounds: 2, reviewsOn: false })).toBe(
-      'Approving starts paid runs for the backend agent. No estimate is shown because cost depends on what each agent changes.',
+      'Approving starts runs for the backend agent. No estimate is shown because usage depends on what each agent changes.',
     );
   });
 });

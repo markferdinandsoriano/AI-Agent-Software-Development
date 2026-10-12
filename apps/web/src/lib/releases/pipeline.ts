@@ -68,6 +68,8 @@ export function releasePipeline(release: ReleaseDetail, ctx: PipelineContext = {
   const policyOff = release.policy !== null && !release.policy.securityReview && !release.policy.qaVerification;
   let reviews = 'Not started';
   if (phase === 'reviewing') reviews = 'Running';
+  // Phase 7 (REQ-47): a reviewer's subscription window is exhausted; the reviews continue after the reset.
+  else if (phase === 'waiting_for_usage_window') reviews = 'Waiting for a usage window';
   else if (policyOff || (verdicts.length > 0 && verdicts.every((v) => v === 'skipped'))) reviews = 'Off by policy';
   else if (verdicts.includes('changes_requested')) reviews = 'Blocking findings';
   else if (verdicts.includes('error')) reviews = 'Couldn’t complete';

@@ -1,6 +1,7 @@
 import { TEST_CREDENTIAL_KEY_BASE64 } from '@aico/git-provider/testing';
 import { describe, expect, it } from 'vitest';
-import { loadEnv } from './env.ts';
+import { REMOVED_DOLLAR_LIMIT_VARIABLES, removedDollarVariableWarning } from '@aico/shared';
+import { loadEnv, removedEnvWarnings } from './env.ts';
 
 const minimal = {
   DATABASE_URL: 'postgresql://u:p@localhost:5432/db',
@@ -16,13 +17,26 @@ describe('loadEnv', () => {
       SESSION_COOKIE_NAME: 'aico_session',
       TRUST_PROXY: false,
       AUTH_RATE_LIMIT_MAX: 10,
-      WORKER_DEFAULT_DAILY_LIMIT_USD: '5.00',
     });
+    expect(env).not.toHaveProperty('WORKER_DEFAULT_DAILY_LIMIT_USD');
   });
 
-  it('reads the worker default daily limit it reports (A-7) and validates it', () => {
-    expect(loadEnv({ ...minimal, WORKER_DEFAULT_DAILY_LIMIT_USD: '2.50' }).WORKER_DEFAULT_DAILY_LIMIT_USD).toBe('2.50');
-    expect(() => loadEnv({ ...minimal, WORKER_DEFAULT_DAILY_LIMIT_USD: 'lots' })).toThrow(/WORKER_DEFAULT_DAILY_LIMIT_USD/);
+  it('still starts with the removed dollar variable set, and warns once (Phase 7, REQ-3, AC-3)', () => {
+    expect(() => loadEnv({ ...minimal, WORKER_DEFAULT_DAILY_LIMIT_USD: 'lots' })).not.toThrow();
+    expect(removedEnvWarnings({ WORKER_DEFAULT_DAILY_LIMIT_USD: '5.00' })).toEqual([expect.stringMatching(/no longer used/)]);
+    expect(removedEnvWarnings({})).toEqual([]);
+  });
+
+  it('warns for every removed dollar variable, the same set as the worker (QA-2)', () => {
+    expect(() => loadEnv({ ...minimal, WORKER_DEFAULT_RUN_BUDGET_USD: '0.50' })).not.toThrow();
+    expect(removedEnvWarnings({ WORKER_DEFAULT_RUN_BUDGET_USD: '0.50' })).toEqual([
+      'WORKER_DEFAULT_RUN_BUDGET_USD is no longer used: dollar limits were removed (ADR 0018). Remove it from the environment.',
+    ]);
+    const both = removedEnvWarnings({ WORKER_DEFAULT_DAILY_LIMIT_USD: '5', WORKER_DEFAULT_RUN_BUDGET_USD: '0.50', OTHER: 'x' });
+    expect(both).toHaveLength(REMOVED_DOLLAR_LIMIT_VARIABLES.length);
+    // The worker warns from the same shared list (apps/worker deprecatedConfigWarnings).
+    expect(both).toEqual(REMOVED_DOLLAR_LIMIT_VARIABLES.map(removedDollarVariableWarning));
+    expect(removedEnvWarnings({ WORKER_DEFAULT_RUN_BUDGET_USD: '' })).toEqual([]);
   });
 
   it('parses booleans and numbers from strings', () => {

@@ -17,29 +17,27 @@ describe('/organization/settings', () => {
     const owner = await signUp(app);
     const viewer = await createMemberSession(app, owner.organizationId, 'VIEWER');
     const read = await app.inject({ method: 'GET', url: '/api/v1/organization/settings', headers: authed(viewer.cookie) });
-    expect(organizationSettingsSchema.parse(read.json())).toEqual({ dailyCostLimitUsd: null, requirePlanApproval: true, qualityPolicy: DEFAULT_QUALITY_POLICY, ...PHASE6_DEFAULTS });
+    expect(organizationSettingsSchema.parse(read.json())).toEqual({ requirePlanApproval: true, qualityPolicy: DEFAULT_QUALITY_POLICY, ...PHASE6_DEFAULTS });
 
     const patch = await app.inject({
       method: 'PATCH',
       url: '/api/v1/organization/settings',
       headers: authed(owner.cookie),
-      payload: { dailyCostLimitUsd: '12.5', requirePlanApproval: false },
+      payload: { requirePlanApproval: false },
     });
     expect(patch.statusCode, patch.body).toBe(200);
-    expect(organizationSettingsSchema.parse(patch.json())).toEqual({ dailyCostLimitUsd: '12.50', requirePlanApproval: false, qualityPolicy: DEFAULT_QUALITY_POLICY, ...PHASE6_DEFAULTS });
+    expect(organizationSettingsSchema.parse(patch.json())).toEqual({ requirePlanApproval: false, qualityPolicy: DEFAULT_QUALITY_POLICY, ...PHASE6_DEFAULTS });
     const audit = await testPrisma.auditLog.findFirstOrThrow({ where: { organizationId: owner.organizationId, action: 'organization.settings_updated' } });
     expect(audit).toMatchObject({ actorUserId: owner.userId, targetType: 'organization', targetId: owner.organizationId });
     expect(audit.metadata).toEqual({
-      changedFields: ['dailyCostLimitUsd', 'requirePlanApproval'],
-      from: { dailyCostLimitUsd: null, requirePlanApproval: true },
-      to: { dailyCostLimitUsd: '12.50', requirePlanApproval: false },
+      changedFields: ['requirePlanApproval'],
+      from: { requirePlanApproval: true },
+      to: { requirePlanApproval: false },
     });
-
-    const clear = await app.inject({ method: 'PATCH', url: '/api/v1/organization/settings', headers: authed(owner.cookie), payload: { dailyCostLimitUsd: null } });
-    expect(organizationSettingsSchema.parse(clear.json()).dailyCostLimitUsd).toBeNull();
+    expect(read.json()).not.toHaveProperty('dailyCostLimitUsd');
   });
 
-  it('refuses admins and viewers (403) and invalid amounts (400)', async () => {
+  it('refuses admins and viewers (403), and the removed dollar limit or unknown keys (400, Phase 7 REQ-1, AC-1)', async () => {
     const owner = await signUp(app);
     const admin = await createMemberSession(app, owner.organizationId, 'ADMIN');
     const viewer = await createMemberSession(app, owner.organizationId, 'VIEWER');
@@ -47,7 +45,7 @@ describe('/organization/settings', () => {
       const response = await app.inject({ method: 'PATCH', url: '/api/v1/organization/settings', headers: authed(session.cookie), payload: { requirePlanApproval: false } });
       expect(response.statusCode).toBe(403);
     }
-    for (const payload of [{}, { dailyCostLimitUsd: '1.234' }, { dailyCostLimitUsd: 5 }, { other: true }]) {
+    for (const payload of [{}, { dailyCostLimitUsd: '5' }, { dailyCostLimitUsd: null }, { requirePlanApproval: true, dailyCostLimitUsd: '5' }, { other: true }]) {
       const response = await app.inject({ method: 'PATCH', url: '/api/v1/organization/settings', headers: authed(owner.cookie), payload });
       expect(response.statusCode, JSON.stringify(payload)).toBe(400);
     }

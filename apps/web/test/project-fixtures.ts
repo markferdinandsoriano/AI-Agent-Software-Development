@@ -32,6 +32,7 @@ export function task(overrides: Partial<ProjectTask> = {}): ProjectTask {
     earlierPullRequests: [],
     approvalKind: null,
     release: null,
+    waitingFor: null,
     attempts: 0,
     maxAttempts: 3,
     createdAt: at,
@@ -48,6 +49,7 @@ export function run(taskId: string, overrides: Partial<ProjectRun> = {}): Projec
     agent: ceo,
     agentConfigVersionId: uuid(),
     configVersion: 1,
+    provider: 'anthropic',
     model: 'claude-haiku-5-5',
     transport: 'claude-cli',
     attempt: 1,
@@ -59,10 +61,12 @@ export function run(taskId: string, overrides: Partial<ProjectRun> = {}): Projec
     cacheReadTokens: 0,
     cacheWriteTokens: 0,
     costUsd: '0.000312',
+    costPartial: false,
     failureCategory: null,
     failureMessage: null,
     storageFailure: null,
     retryable: null,
+    deferral: null,
     costUnknown: false,
     failureDetail: null,
     guardrailReasons: [],
@@ -87,6 +91,8 @@ export function project(overrides: Partial<ProjectDetail> = {}): ProjectDetail {
     name: 'Launch plan',
     status: 'active',
     totalCostUsd: '0.000000',
+    totalCostPartial: false,
+    totalTokens: 0,
     createdAt: at,
     updatedAt: at,
     brief: 'Build a launch plan.',
@@ -105,7 +111,7 @@ export function project(overrides: Partial<ProjectDetail> = {}): ProjectDetail {
     releaseTaskId: null,
     tasks: [],
     runs: [],
-    totals: { runCount: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: '0.000000' },
+    totals: { runCount: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: '0.000000', costPartial: false },
     ...overrides,
   };
 }
@@ -170,7 +176,7 @@ export function completedProject(): ProjectDetail {
     completedAt: at,
     tasks: [root, requirements, backlog],
     runs,
-    totals: { runCount: 2, inputTokens: 3000, outputTokens: 1250, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: '0.013200' },
+    totals: { runCount: 2, inputTokens: 3000, outputTokens: 1250, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: '0.013200', costPartial: false },
   });
 }
 

@@ -11,15 +11,19 @@ export const AUDIT_ACTIONS = {
   DEPARTMENT_UPDATED: 'department.updated',
   DEPARTMENT_DELETED: 'department.deleted',
   AGENT_CREATED: 'agent.created',
+  /**
+   * Phase 7: the migration that removed dollar limits re-enabled each agent suspended for `daily_cost_limit` with one
+   * `agent.updated` entry, actor null, metadata `{ reason: 'dollar_limits_removed', from: {...}, to: {...} }`.
+   */
   AGENT_UPDATED: 'agent.updated',
   AGENT_CONFIG_VERSION_CREATED: 'agent.config_version_created',
   /** Historical: agents were hard-deleted before Phase 2A. Kept so existing audit rows still describe. */
   AGENT_DELETED: 'agent.deleted',
   AGENT_ARCHIVED: 'agent.archived',
-  /** Written by the orchestrator (actor null) when budget enforcement suspends an agent. */
+  /** Written by the orchestrator (actor null) when a run goes over the agent's tokens-per-run limit (before Phase 7 also a daily cost limit). */
   AGENT_SUSPENDED: 'agent.suspended',
   PROJECT_CREATED: 'project.created',
-  /** Actor null with metadata.reason 'org_daily_limit' when the orchestrator pauses on the organization limit. */
+  /** Legacy: actor null with metadata.reason 'org_daily_limit' when the removed organization limit paused a project. */
   PROJECT_PAUSED: 'project.paused',
   PROJECT_RESUMED: 'project.resumed',
   PROJECT_CANCELLED: 'project.cancelled',

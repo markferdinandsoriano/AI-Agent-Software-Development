@@ -30,13 +30,13 @@ const SWITCHES: { key: SwitchKey; label: string; hint: string; off: string }[] =
   {
     key: 'securityReview',
     label: 'Security review',
-    hint: 'A Security agent reads each change and reports vulnerabilities. Each review is a paid run.',
+    hint: 'A Security agent reads each change and reports vulnerabilities. Each review is a model run on your AI subscription.',
     off: 'Pull requests merge without a security review.',
   },
   {
     key: 'qaReview',
     label: 'QA review',
-    hint: 'A QA agent checks each change against its acceptance criteria and test plan. Each review is a paid run.',
+    hint: 'A QA agent checks each change against its acceptance criteria and test plan. Each review is a model run on your AI subscription.',
     off: 'Pull requests merge without a QA review.',
   },
 ];

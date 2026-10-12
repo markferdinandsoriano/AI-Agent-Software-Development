@@ -91,14 +91,14 @@ export function nextSteps(tasks: readonly Task[], policy: PlanPolicy | null, tar
   return steps;
 }
 
-/** The cost note (§8), naming only the roles that will run; null when nothing runs. Without reviews, no review runs. */
+/** The usage note (§8; Phase 7 ux §8.15), naming only the roles that will run; null when nothing runs. Without reviews, no review runs. */
 export function costNote(tasks: readonly Task[], policy: PlanPolicy | null = null): string | null {
   const roles = [
     ...(tasks.some((task) => task.runnable && isTestPlanTask(task)) && runnableOf(tasks, 'QA') === 0 ? ['QA'] : []),
     ...LEAD_WORDS.filter(([role]) => runnableOf(tasks, role) > 0).map(([, word]) => word),
   ];
   if (roles.length === 0) return null;
-  const lead = `Approving starts paid runs for the ${joinWords(roles)} ${roles.length === 1 ? 'agent' : 'agents'}.`;
-  if (policy && !policy.reviewsOn) return `${lead} No estimate is shown because cost depends on what each agent changes.`;
-  return `${lead} Each pull request also starts a security and a QA review run, and each fix round adds a coding run and two more reviews, so a task can cost several times one coding run. No estimate is shown because cost depends on what each agent changes and finds.`;
+  const lead = `Approving starts runs for the ${joinWords(roles)} ${roles.length === 1 ? 'agent' : 'agents'}.`;
+  if (policy && !policy.reviewsOn) return `${lead} No estimate is shown because usage depends on what each agent changes.`;
+  return `${lead} Each pull request also starts a security and a QA review run, and each fix round adds a coding run and two more reviews, so one task can use several times the usage of one coding run. No estimate is shown because usage depends on what each agent changes and finds.`;
 }

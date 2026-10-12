@@ -83,7 +83,7 @@ export function WhereItIs({
     formatDate: formatDateTime,
     targetBranch: release.repository.targetBranch,
   });
-  const phase = release.phase && IN_FLIGHT_STATUSES.includes(release.status) ? phaseSentence(release.phase, phaseContext) : null;
+  const phase = release.phase && IN_FLIGHT_STATUSES.includes(release.status) ? phaseSentence(release.phase, { ...phaseContext, waitingFor: release.waitingFor }) : null;
   const verdict = release.status === 'verified' && release.verdict ? verdictClause(release.verdict, release.defectCounts.blockingOpen) : null;
   const ended = failedIndex !== null && failedIndex < 6 && !IN_FLIGHT_STATUSES.includes(release.status);
   const taskHref = `/projects/${release.project.id}#${taskAnchorId(release.taskId)}`;

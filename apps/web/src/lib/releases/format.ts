@@ -1,7 +1,8 @@
-import { RELEASE_FIX_TASK_PREFIX, type ReleasePhase, type ReleaseStatus, type ReleaseVerdict } from '@aico/shared';
+import { RELEASE_FIX_TASK_PREFIX, type ReleasePhase, type ReleaseStatus, type ReleaseVerdict, type WaitingFor } from '@aico/shared';
 import type { StatusBadge } from '../projects/format';
 import { blockScope, plural } from '../quality/format';
 import { branchOr, latestOf, stepLabel } from '../repositories/format';
+import { formatResetUtc, providerWord, windowSentence } from '../usage/format';
 
 /**
  * The Phase 6 release vocabulary (ux spec §1.1–1.3, §1.6, §1.8, §1.11). Every status, phase and verdict is a word
@@ -63,6 +64,9 @@ export interface PhaseContext {
   approverRole?: 'ADMIN' | 'OWNER';
   askedBecause?: string | null;
   askedCount?: number;
+  /** Phase 7 (REQ-47): what a release in `waiting_for_usage_window` waits for, and the clock for its reset time. */
+  waitingFor?: WaitingFor | null;
+  now?: Date;
 }
 
 const PHASE_SHORT: Record<Exclude<ReleasePhase, 'waiting_for_window' | 'fixing'>, string> = {
@@ -73,6 +77,7 @@ const PHASE_SHORT: Record<Exclude<ReleasePhase, 'waiting_for_window' | 'fixing'>
   reviewing: 'Security and QA reviews',
   awaiting_approval: 'Waiting for a production decision',
   waiting_for_capacity: 'Waiting for a free slot',
+  waiting_for_usage_window: 'Waiting for a usage window',
   deploying_production: 'Deploying to production',
   finalizing: 'Recording the release',
 };
@@ -116,6 +121,13 @@ export function phaseSentence(phase: string, ctx: PhaseContext = {}): string | n
     case 'waiting_for_window':
       if (ctx.freezeActive) return `Ready for production, but production deploys are frozen: “${ctx.freezeReason ?? ''}”. It deploys when the freeze is lifted.`;
       return ctx.nextWindow ? `Ready for production. It deploys at the next deploy window: ${ctx.nextWindow}.` : 'Ready for production. It deploys at the next deploy window.';
+    case 'waiting_for_usage_window': {
+      // Phase 7 ux §1.6: the reviews wait for a reviewer's subscription window, then continue on their own.
+      const wait = ctx.waitingFor;
+      return wait
+        ? `Staging is ready. The reviews wait for the ${providerWord(wait.provider)} ${windowSentence(wait.window)} to reset at ${formatResetUtc(wait.resetsAt, ctx.now ?? new Date())}, then continue on their own.`
+        : 'Staging is ready. The reviews wait for an AI subscription’s usage window to reset, then continue on their own.';
+    }
     case 'waiting_for_capacity':
       return ctx.capacity
         ? `Waiting for a free environment slot: ${ctx.capacity}. It checks again every 5 minutes.`

@@ -14,7 +14,7 @@ export function AgentConfigForm({ agent }: { agent: Agent }) {
     <ActionForm action={formAction} state={state}>
       <p className="text-xs text-muted-foreground">Fields marked * are required.</p>
       <input type="hidden" name="agentId" value={agent.id} />
-      <AgentConfigFields state={state} errorPrefix="" defaults={agent.currentConfig} />
+      <AgentConfigFields state={state} errorPrefix="" defaults={agent.currentConfig} agentRole={agent.role} />
       <div>
         <SubmitButton pending={pending} pendingLabel="Saving…">
           Save as version {agent.currentConfig.version + 1}

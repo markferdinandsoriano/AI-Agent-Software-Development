@@ -15,11 +15,11 @@ export function AgentStateNote({ agent, manage }: { agent: Pick<Agent, 'archived
   }
   if (agent.suspendedAt) {
     return (
-      <Alert variant="warning" title="Suspended by a budget limit" className="mb-6">
+      <Alert variant="warning" title="Suspended by a run limit" className="mb-6">
         {suspensionReasonText(agent.suspendedReason)}. Suspended <time dateTime={agent.suspendedAt}>{formatDateTime(agent.suspendedAt)}</time>. It gets
         no new tasks until it’s re-enabled.{' '}
         {manage
-          ? 'Re-enabling clears the suspension. Daily limits reset at 00:00 UTC; if today’s spend is still at the limit, the next run suspends it again.'
+          ? 'Re-enabling clears the suspension. If Max tokens per run is still too low, the next large run suspends it again.'
           : 'An owner or admin can re-enable it.'}
       </Alert>
     );

@@ -1,0 +1,5 @@
+{"type":"aico.fixture","synthetic":true,"note":"SYNTHETIC codex exec --json failure (codex-cli 0.154.0): the event types match the recorded success stream (codex-cli-0.154.0-exec-success.jsonl); the usage-limit error text and code follow Codex's documented vocabulary. No real usage-limit stream has been recorded (it needs an exhausted subscription). The stream carries no window report: windows come from codex app-server."}
+{"type":"thread.started","thread_id":"00000000-0000-4000-8000-000000000000"}
+{"type":"turn.started"}
+{"type":"error","message":"You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again later."}
+{"type":"turn.failed","error":{"message":"You've hit your usage limit.","codex_error_info":"usage_limit_exceeded","code":"usage_limit_reached"}}

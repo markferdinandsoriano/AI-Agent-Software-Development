@@ -14,9 +14,10 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const scratch = mkdtempSync(path.join(tmpdir(), 'aico-runtime-p5-'));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
-const base = { model: 'claude-haiku-5-5', system: 'S', outputJsonSchema: { type: 'object' }, maxBudgetUsd: '0.5' };
-const COMMON = ['-p', '--output-format', 'json', '--model', 'claude-haiku-5-5', '--system-prompt', 'S', '--json-schema', '{"type":"object"}'];
-const TAIL = ['--strict-mcp-config', '--setting-sources', '', '--no-session-persistence', '--max-budget-usd', '0.5'];
+const base = { model: 'claude-haiku-5-5', system: 'S', outputJsonSchema: { type: 'object' } };
+// Phase 7: stream-json with --verbose (the window report), and no --max-budget-usd.
+const COMMON = ['-p', '--output-format', 'stream-json', '--verbose', '--model', 'claude-haiku-5-5', '--system-prompt', 'S', '--json-schema', '{"type":"object"}'];
+const TAIL = ['--strict-mcp-config', '--setting-sources', '', '--no-session-persistence'];
 
 describe('reviewer argv (REQ-36, AC-28)', () => {
   it('gives a read-mode workspace exactly Read,Glob,Grep, no permission mode and no --add-dir', () => {
@@ -77,14 +78,14 @@ describe('role-aware output schemas and contracts (REQ-13, REQ-15, REQ-16, REQ-3
     requiredInputs: inputs,
     expectedOutput: { schemaId, schemaVersion: AGENT_OUTPUT_SCHEMAS[schemaId].version },
     acceptanceCriteria,
-    limits: { maxIterations: 2, timeoutSeconds: 60, maxTokens: null, maxCostUsd: '1.00' },
+    limits: { maxIterations: 2, timeoutSeconds: 60, maxTokens: null },
     idempotencyKey: 'task:t',
   });
 
   it('sends noChangeRationale in the schema to SECURITY and QA only, and rejects it from FRONTEND', async () => {
     const transport = new FakeTransport({ respond: () => ({ kind: 'output', output: { summary: 'S', approach: 'A', testsAdded: [], followUps: [], noChangeRationale: 'x'.repeat(40) } }) });
     const run = (role: 'FRONTEND' | 'SECURITY') =>
-      runAgentTask({ handoff: handoff('engineer.code_change'), role, systemInstructions: 'x', model: 'm', transport, maxBudgetUsd: '1', timeoutMs: 10_000, signal: new AbortController().signal });
+      runAgentTask({ handoff: handoff('engineer.code_change'), role, systemInstructions: 'x', model: 'm', transport, timeoutMs: 10_000, signal: new AbortController().signal });
     const fe = await run('FRONTEND');
     expect(fe.status).toBe('failed');
     expect(fe.failure?.category).toBe('validation_error');

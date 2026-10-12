@@ -7,7 +7,6 @@ export const DIFFABLE_CONFIG_FIELDS = [
   'capabilities',
   'skills',
   'maxTokensPerRun',
-  'dailyCostLimitUsd',
 ] as const;
 export type DiffableConfigField = (typeof DIFFABLE_CONFIG_FIELDS)[number];
 export type DiffableConfig = Pick<AgentConfigInput, DiffableConfigField>;
@@ -26,17 +25,10 @@ const FIELD_LABELS: Record<DiffableConfigField, string> = {
   capabilities: 'Capabilities',
   skills: 'Skills',
   maxTokensPerRun: 'Max tokens per run',
-  dailyCostLimitUsd: 'Daily cost limit (USD)',
 };
 
-// "25" and "25.00" are the same limit; the API stores and returns two decimals.
-function formatUsd(value: string): string {
-  return Number(value).toFixed(2);
-}
-
-function comparable(field: DiffableConfigField, value: DiffableConfig[DiffableConfigField]): string {
+function comparable(value: DiffableConfig[DiffableConfigField]): string {
   if (value === null) return 'null';
-  if (field === 'dailyCostLimitUsd' && typeof value === 'string') return JSON.stringify(formatUsd(value));
   return JSON.stringify(value);
 }
 
@@ -45,22 +37,21 @@ function displayCapability(item: string): string {
   return /[,"]/.test(item) ? JSON.stringify(item) : item;
 }
 
-function display(field: DiffableConfigField, value: DiffableConfig[DiffableConfigField]): string {
+function display(value: DiffableConfig[DiffableConfigField]): string {
   if (value === null) return 'Not set';
   if (Array.isArray(value)) return value.length === 0 ? 'None' : value.map(displayCapability).join(', ');
-  if (field === 'dailyCostLimitUsd' && typeof value === 'string') return formatUsd(value);
   return String(value);
 }
 
 export function diffAgentConfig(before: DiffableConfig, after: DiffableConfig): ConfigFieldChange[] {
   return DIFFABLE_CONFIG_FIELDS.flatMap((field) => {
-    if (comparable(field, before[field]) === comparable(field, after[field])) return [];
+    if (comparable(before[field]) === comparable(after[field])) return [];
     return [
       {
         field,
         label: FIELD_LABELS[field],
-        before: display(field, before[field]),
-        after: display(field, after[field]),
+        before: display(before[field]),
+        after: display(after[field]),
       },
     ];
   });

@@ -26,6 +26,7 @@ export function releaseSummary(overrides: Partial<ReleaseSummary> = {}): Release
     finalTag: null,
     status: 'verifying',
     phase: 'smoke',
+    waitingFor: null,
     commitSha: sha('c'),
     commitShort: 'ccccccc',
     verdict: null,

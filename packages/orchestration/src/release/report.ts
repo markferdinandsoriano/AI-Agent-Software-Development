@@ -125,12 +125,14 @@ export async function buildReleaseReport(prisma: PrismaClient, store: ArtifactSt
   const byRole = new Map<string, Prisma.Decimal>();
   let total = new Prisma.Decimal(0);
   for (const c of costs) {
-    total = total.plus(c.costUsd);
-    byRole.set(c.agent.role, (byRole.get(c.agent.role) ?? new Prisma.Decimal(0)).plus(c.costUsd));
-    if (c.run.purpose === 'release_security_review' || c.run.purpose === 'release_qa_verification') byStage.releaseReviews = byStage.releaseReviews.plus(c.costUsd);
-    else if (isReleaseFixTaskKey(c.task.delegationKey)) byStage.fixRounds = byStage.fixRounds.plus(c.costUsd);
-    else if (PLANNING_ROLES.has(c.task.assigneeRole) && c.task.kind !== 'release') byStage.planning = byStage.planning.plus(c.costUsd);
-    else byStage.engineering = byStage.engineering.plus(c.costUsd);
+    // Reported costs only (Phase 7: a call without one, Codex, adds nothing).
+    const cost = c.costUsd ?? new Prisma.Decimal(0);
+    total = total.plus(cost);
+    byRole.set(c.agent.role, (byRole.get(c.agent.role) ?? new Prisma.Decimal(0)).plus(cost));
+    if (c.run.purpose === 'release_security_review' || c.run.purpose === 'release_qa_verification') byStage.releaseReviews = byStage.releaseReviews.plus(cost);
+    else if (isReleaseFixTaskKey(c.task.delegationKey)) byStage.fixRounds = byStage.fixRounds.plus(cost);
+    else if (PLANNING_ROLES.has(c.task.assigneeRole) && c.task.kind !== 'release') byStage.planning = byStage.planning.plus(cost);
+    else byStage.engineering = byStage.engineering.plus(cost);
   }
   const plan = approvals.find((a) => a.kind === 'technical_plan' && a.status === 'approved');
   const releasedAt = release.releasedAt;

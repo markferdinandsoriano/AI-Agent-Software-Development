@@ -4,7 +4,8 @@ import { AGENT_ROLE_LABELS, isTerminalTaskStatus, type ProjectDetail, type Proje
 import { Badge } from '@aico/ui';
 import type { RefContext } from '@/components/artifacts/ref-list';
 import { artifactRefLabel, projectEngineeringIntro } from '@/lib/artifacts/format';
-import { formatUsd, sumUsd, taskAnchorId } from '@/lib/projects/format';
+import { WaitingNote } from '@/components/usage/waiting-note';
+import { apiEquivalentLine, runCostItems, taskAnchorId } from '@/lib/projects/format';
 import { BlockedNote, isTestPlanProjectTask } from './blocked-note';
 import { EngineeringTaskBlock } from './engineering-task';
 import { ReleaseBlock } from './release-block';
@@ -57,6 +58,7 @@ function StatusLine({ task, ctx }: { task: ProjectTask; ctx: TreeContext }) {
       return waiting.length > 0 ? <p className="text-sm">Waiting for: {joinLinks(waiting)}.</p> : <p className="text-sm">Waiting to start.</p>;
     }
     case 'queued':
+      if (task.waitingFor) return <WaitingNote waitingFor={task.waitingFor} manage={ctx.manage} />;
       return <p className="text-sm">Queued. It starts when the worker picks it up.</p>;
     case 'running': {
       // A shutdown requeue refunds the job attempt but the task's attempt number keeps counting, so it can exceed the
@@ -140,6 +142,7 @@ function TaskBlock({ task, ctx }: { task: ProjectTask; ctx: TreeContext }) {
   const isChild = task.parentTaskId !== null;
   const dependencies = task.dependsOnTaskIds.map((id) => ctx.tasksById.get(id)).filter((t): t is ProjectTask => t !== undefined);
   const delegated = ctx.childrenOf.get(task.id) ?? [];
+  const cost = apiEquivalentLine(runCostItems(runs.map(({ costUsd, costPartial }) => ({ costUsd, costPartial }))));
   return (
     <article
       id={anchor}
@@ -156,10 +159,10 @@ function TaskBlock({ task, ctx }: { task: ProjectTask; ctx: TreeContext }) {
         <Assignee task={task} />
         <span aria-hidden="true">·</span>
         <TaskStatusBadge status={task.status} />
-        {runs.length > 0 ? (
+        {cost ? (
           <>
             <span aria-hidden="true">·</span>
-            <span className="tabular-nums">Cost {formatUsd(sumUsd(runs.map((run) => run.costUsd)))}</span>
+            <span className="tabular-nums">{cost}</span>
           </>
         ) : null}
       </p>

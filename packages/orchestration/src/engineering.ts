@@ -5,12 +5,12 @@ import {
   type AgentRunResult,
   type CallRecord,
   capRepositoryFileList,
-  type ModelTransport,
   type PostValidateResult,
   type RunFailure,
   runAgentTask,
   type RuntimeEvent,
   type TaskHandoff,
+  type TransportSet,
 } from '@aico/agent-runtime';
 import { type ArtifactStore, checkLogStorageKey, uuidv7 } from '@aico/artifact-store';
 import { Prisma, type PrismaClient, type Repository } from '@aico/database';
@@ -36,7 +36,7 @@ import {
 import { capEventPayload, type Logger, runLogger } from '@aico/observability';
 import {
   AGENT_OUTPUT_SCHEMAS,
-  type AgentSuspendedReason,
+  type ModelProvider,
   type CheckRunStatus,
   type CheckRunTrigger,
   type CheckStep,
@@ -70,19 +70,16 @@ import {
   severityAtLeast,
   type TestCase,
 } from '@aico/shared';
-import { checkPreCall, orgLimitReached, runBudgetUsd } from './budget.ts';
 import { capabilitiesOf, type CheckSupport, checkSupport } from './check-support.ts';
 import { describeError } from './describe-error.ts';
 import { cancelled, Fatal } from './fatal.ts';
 import { type GitProviderResolver, GitProviderResolutionError } from './git-providers.ts';
-import { lockProject, orgSpentTodayUsd, spentTodayUsd } from './queue.ts';
 import { runDependencyAudit } from './quality/audit-run.ts';
 import type { CheckRunRecord } from './quality/check-records.ts';
 import { severityCounts } from './quality/defects.ts';
 import { recordSecrets } from './quality/secrets.ts';
 import { capText, LOG_TAIL_FOR_QA_BYTES, parseTestResults, REVIEW_DIFF_MAX_BYTES, type TestEvidence, TEST_RESULTS_MAX_BYTES } from './quality/evidence.ts';
 import { type ReviewOutcome, type ReviewerPick, ReviewRunner } from './quality/reviews.ts';
-import { suspendAgent, writeEvents } from './workflow.ts';
 
 /** Worker configuration of engineering (coding) runs: Phase 4 (ADRs 0010, 0011) and Phase 5 (ADRs 0012, 0013). */
 export interface EngineeringOptions {
@@ -112,13 +109,6 @@ export interface EngineeringOptions {
   maxWorkspaceBytes?: number;
 }
 
-/** Budget defaults and the organization-limit hook the orchestrator gives the pipeline (Phase 5 nested calls). */
-export interface PipelineBudget {
-  defaultRunBudgetUsd: string;
-  defaultDailyLimitUsd: string | null;
-  enforceOrganizationLimit: (organizationId: string, calls: readonly CallRecord[]) => Promise<unknown>;
-}
-
 /** The quality-gate decision a coding run ends with (REQ-46): written atomically with the run's end by completion. */
 export interface QualityGateDecision {
   pullRequestId: string;
@@ -145,8 +135,8 @@ export interface CodingOutcome {
   noChange: { rationale: string } | null;
   /** Phase 5: the run stopped for an owner decision (awaiting_decision, needs_input). */
   decision: QualityGateDecision | null;
-  /** Phase 5: a reviewer or the organization could not pay: the task is blocked with this reason (REQ-41). */
-  block: 'agent_unavailable' | 'org_budget_exceeded' | null;
+  /** Phase 5: a required reviewer was unusable: the task is blocked with this reason (REQ-41). */
+  block: 'agent_unavailable' | null;
   /** Phase 5: the merged change's quality record (REQ-50). */
   quality: CodeChangeQuality | null;
 }
@@ -161,15 +151,15 @@ export interface CodingRunInput {
   attempt: number;
   role: CodingRole;
   model: string;
+  /** Phase 7: the coding agent's provider (its transport, REQ-16). */
+  provider: ModelProvider;
   systemInstructions: string;
-  budgetUsd: string;
   handoff: TaskHandoff;
   acceptanceContext: OutputAcceptanceContext;
   timeoutMs: number;
   /** The coding agent (its pre-call checks before each remediation round, REQ-51). */
   agentId: string;
   agentConfigVersionId: string;
-  dailyLimitUsd: string | null;
   /** The organization's quality policy snapshot taken when the run started (REQ-9). */
   policy: QualityPolicy;
   /** The reviewers chosen at preflight (REQ-32); a kind off by policy is absent. */
@@ -194,7 +184,6 @@ const DEFAULT_REVIEW_CALL_TIMEOUT_MS = 600_000;
 const DEFAULT_DECISION_RESERVE_MS = 300_000;
 const DEFAULT_MERGE_LEASE_MS = 120_000;
 const LOG_TAIL_BYTES = 8 * 1024;
-const TX_OPTIONS = { timeout: 15_000, maxWait: 10_000 } as const;
 
 /**
  * A provider failure as the run's failure (ADR 0020, C-16, C-21): a rejected token is `github_connection_invalid`, a
@@ -203,7 +192,7 @@ const TX_OPTIONS = { timeout: 15_000, maxWait: 10_000 } as const;
  */
 export function providerFatal(error: unknown, fallback: string): Fatal {
   if (error instanceof GitProviderResolutionError) {
-    return new Fatal({ category: 'tool_error', message: error.message, retryable: false }, error.detail, 'failed', null, null, {
+    return new Fatal({ category: 'tool_error', message: error.message, retryable: false }, error.detail, 'failed', null, null, null, false, {
       statusDetail: error.detail === 'github_connection_invalid' ? error.statusDetail : null,
     });
   }
@@ -211,13 +200,13 @@ export function providerFatal(error: unknown, fallback: string): Fatal {
     const failure = { category: 'tool_error' as const, message: error.message, retryable: error.retryable };
     switch (error.reason) {
       case 'token_rejected':
-        return new Fatal({ ...failure, retryable: false }, 'github_connection_invalid', 'failed', null, null, { statusDetail: 'token_rejected' });
+        return new Fatal({ ...failure, retryable: false }, 'github_connection_invalid', 'failed', null, null, null, false, { statusDetail: 'token_rejected' });
       case 'permission_missing':
-        return new Fatal({ ...failure, retryable: false }, 'github_permission_missing', 'failed', null, null, { permission: error.permission });
+        return new Fatal({ ...failure, retryable: false }, 'github_permission_missing', 'failed', null, null, null, false, { permission: error.permission });
       case 'branch_exists':
-        return new Fatal({ ...failure, retryable: false }, 'provider_refused', 'failed', null, null, { reason: 'branch_exists' });
+        return new Fatal({ ...failure, retryable: false }, 'provider_refused', 'failed', null, null, null, false, { reason: 'branch_exists' });
       case 'link_incompatible':
-        return new Fatal({ ...failure, retryable: false }, 'link_incompatible', 'failed', null, null, { incompatibleReason: error.incompatibleReason });
+        return new Fatal({ ...failure, retryable: false }, 'link_incompatible', 'failed', null, null, null, false, { incompatibleReason: error.incompatibleReason });
       default:
         return new Fatal(failure, error.failure);
     }
@@ -303,7 +292,6 @@ export class EngineeringPipeline {
     private readonly artifactStore: ArtifactStore,
     private readonly logger: Logger,
     readonly options: EngineeringOptions,
-    private readonly budget: PipelineBudget = { defaultRunBudgetUsd: '0.50', defaultDailyLimitUsd: '5.00', enforceOrganizationLimit: async () => 0 },
   ) {
     this.stepTimeoutMs = options.stepTimeoutMs ?? DEFAULT_STEP_TIMEOUT_MS;
     this.callTimeoutMs = options.callTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS;
@@ -315,14 +303,12 @@ export class EngineeringPipeline {
       prisma,
       artifactStore,
       logger,
-      defaultRunBudgetUsd: this.budget.defaultRunBudgetUsd,
-      defaultDailyLimitUsd: this.budget.defaultDailyLimitUsd,
       reviewCallTimeoutMs: this.reviewCallTimeoutMs,
-      enforceOrganizationLimit: this.budget.enforceOrganizationLimit,
     });
   }
 
-  async run(input: CodingRunInput, transport: ModelTransport, signal: AbortSignal): Promise<{ result: AgentRunResult; outcome: CodingOutcome }> {
+  async run(input: CodingRunInput, transports: TransportSet, signal: AbortSignal): Promise<{ result: AgentRunResult; outcome: CodingOutcome }> {
+    const transport = transports.forProvider(input.provider);
     const deadline = Date.now() + input.timeoutMs;
     const log = runLogger(this.logger, { organizationId: input.organizationId, runId: input.runId, traceId: input.traceId });
     const pre: RuntimeEvent[] = [];
@@ -351,7 +337,6 @@ export class EngineeringPipeline {
       acc.events.push(...r.events);
       acc.costUnknown ||= r.costUnknown;
     };
-    const pendingCost = () => acc.calls.reduce((sum, call) => sum.plus(call.costUsd), new Prisma.Decimal(0));
     let workspace: GitWorkspace | null = null;
     let result: AgentRunResult = { status: 'failed', calls: [], events: [], costUnknown: false };
     /** The failure the run ended with (the catch below), for the resume rule of the finally (CR-2). */
@@ -640,7 +625,7 @@ export class EngineeringPipeline {
             outcome.failureIncompatibleReason = error.extra.incompatibleReason ?? null;
             outcome.failureStatusDetail = error.extra.statusDetail ?? null;
             if (error.failedStep) outcome.failedStep = error.failedStep;
-            return { ok: false, fatal: true, failure: error.failure, status: error.status };
+            return { ok: false, fatal: true, failure: error.failure, status: error.status === 'deferred' ? 'failed' : error.status };
           }
           if (signal.aborted) return { ok: false, fatal: true, failure: cancelled().failure, status: 'cancelled' };
           log.error({ error: describeError(error) }, 'Engineering step failed');
@@ -673,8 +658,8 @@ export class EngineeringPipeline {
         role: input.role,
         systemInstructions: input.systemInstructions,
         model: input.model,
+        provider: input.provider,
         transport,
-        maxBudgetUsd: input.budgetUsd,
         timeoutMs: Math.max(0, deadline - Date.now()),
         callTimeoutMs: this.callTimeoutMs,
         signal,
@@ -700,7 +685,7 @@ export class EngineeringPipeline {
           outcome.decision = await this.decision(input, { pullRequestId: prId, stoppedBecause: 'time_exhausted', task, blocking });
           return finish({ ...result, output: state.codeChange });
         }
-        const reviewed = await this.reviewRound(input, ws, transport, {
+        const reviewed = await this.reviewRound(input, ws, transports, {
           provider,
           round,
           pullRequestId: prId,
@@ -712,7 +697,6 @@ export class EngineeringPipeline {
           testEvidence: state.testEvidence,
           testLogTail: state.testLogTail,
           addressed: state.addressed,
-          pendingCost: pendingCost(),
           deadline,
           signal,
           ownerCancelled,
@@ -728,7 +712,6 @@ export class EngineeringPipeline {
         else if (pr.remediationRounds >= input.policy.maxRemediationRounds) stopped = 'rounds_exhausted';
         // P-1: a remediation round is followed by a review round; without time for it, stop for the owner now.
         else if (!this.timeForRound(deadline)) stopped = 'time_exhausted';
-        else stopped = await this.remediationBudgetBlock(input, pendingCost());
         if (stopped) {
           outcome.decision = await this.decision(input, { pullRequestId: prId, stoppedBecause: stopped, task, blocking });
           return finish({ ...result, output: state.codeChange });
@@ -769,8 +752,8 @@ export class EngineeringPipeline {
           role: input.role,
           systemInstructions: input.systemInstructions,
           model: input.model,
+          provider: input.provider,
           transport,
-          maxBudgetUsd: await this.remediationBudgetUsd(input, pendingCost()),
           timeoutMs: Math.max(0, deadline - Date.now()),
           callTimeoutMs: this.callTimeoutMs,
           signal,
@@ -819,7 +802,7 @@ export class EngineeringPipeline {
       if (fatal.block) outcome.block = fatal.block;
       outcome.decision = null;
       ended = fatal;
-      return finish({ ...result, status: fatal.status, output: undefined, failure: fatal.failure });
+      return finish({ ...result, status: fatal.status, output: undefined, failure: fatal.failure, ...(fatal.deferral ? { deferral: fatal.deferral, ...(fatal.deferralPreflight ? { deferralPreflight: true } : {}) } : {}) });
     } finally {
       // A pull request waiting for an owner decision stays open (REQ-46), and so does an accepted one whose resume run
       // failed retryably (CR-2): back to awaiting_decision, the retry merges it without a model call. Every other
@@ -880,7 +863,7 @@ export class EngineeringPipeline {
   private async reviewRound(
     input: CodingRunInput,
     ws: GitWorkspace,
-    transport: ModelTransport,
+    transports: TransportSet,
     ctx: {
       provider: GitProvider;
       round: number;
@@ -893,7 +876,6 @@ export class EngineeringPipeline {
       testEvidence: TestEvidence | null;
       testLogTail: string | null;
       addressed: Map<string, { resolution: 'fixed' | 'disputed'; note: string }>;
-      pendingCost: Prisma.Decimal;
       deadline: number;
       signal: AbortSignal;
       ownerCancelled: () => boolean;
@@ -980,15 +962,14 @@ export class EngineeringPipeline {
               addressed: ctx.addressed,
               exportDir: reviewDir,
               trackedFiles,
-              pendingCostUsd: ctx.pendingCost,
               deadline: ctx.deadline,
               signal: reviewSignal,
               ownerCancelled: ctx.ownerCancelled,
               siblingStopped: () => siblings.signal.aborted && !ctx.signal.aborted,
             },
-            transport,
+            transports,
           );
-          if (outcome.kind === 'unavailable' || outcome.kind === 'invalid' || outcome.kind === 'failed' || outcome.kind === 'too_large') siblings.abort('sibling_review_failed');
+          if (outcome.kind !== 'done' && outcome.kind !== 'cancelled') siblings.abort('sibling_review_failed');
           return outcome;
         }),
       );
@@ -1000,15 +981,31 @@ export class EngineeringPipeline {
           'review_unavailable',
         );
       }
+      const unsupported = outcomes.find((o) => o.kind === 'unsupported');
+      if (unsupported) {
+        // A-1: a reviewer on a provider that cannot review (Codex): no model call; retrying won't help.
+        throw new Fatal(
+          { category: 'policy_violation', message: 'Codex agents can’t review code yet on this computer, so no model call was made. Move the reviewer to a Claude model, then retry.', retryable: false },
+          'provider_unsupported_for_purpose',
+        );
+      }
+      const deferrals = outcomes.filter((o): o is Extract<ReviewOutcome, { kind: 'deferred' }> => o.kind === 'deferred');
+      const deferred = deferrals.find((o) => o.signal) ?? deferrals[0];
+      if (deferred) {
+        // REQ-46: the reviewer's usage window is exhausted: the coding run defers with it (never a failure).
+        throw new Fatal(
+          { category: 'provider_rate_limited', message: 'A reviewer’s usage window was exhausted; the task runs again after the reset.', retryable: true },
+          null,
+          'deferred',
+          null,
+          null,
+          deferred.deferral,
+          !deferred.signal,
+        );
+      }
       const blocked = outcomes.find((o): o is Extract<ReviewOutcome, { kind: 'unavailable' }> => o.kind === 'unavailable');
       if (blocked) {
-        throw new Fatal(
-          { category: 'tool_error', message: blocked.block === 'org_budget_exceeded' ? "The organization's daily cost limit was reached before a review." : 'A reviewer was unavailable or over its budget.', retryable: false },
-          'review_unavailable',
-          'failed',
-          null,
-          blocked.block,
-        );
+        throw new Fatal({ category: 'tool_error', message: 'A reviewer was unavailable (disabled, archived or suspended).', retryable: false }, 'review_unavailable', 'failed', null, blocked.block);
       }
       if (outcomes.some((o) => o.kind === 'invalid')) {
         throw new Fatal({ category: 'validation_error', message: 'A review output was invalid, also after its correction.', retryable: false }, 'review_invalid');
@@ -1048,47 +1045,6 @@ export class EngineeringPipeline {
       },
       select: { id: true, source: true, severity: true, category: true, cwe: true, title: true, description: true, recommendation: true, path: true, line: true, remediable: true },
       orderBy: { id: 'asc' },
-    });
-  }
-
-  /**
-   * The pre-call checks before a remediation call (REQ-51, A-8): the coding agent's daily limit (the run's unrecorded
-   * calls count) suspends it like the existing pre-call rule; the organization's limit blocks without suspension.
-   */
-  private async remediationBudgetBlock(input: CodingRunInput, pending: Prisma.Decimal): Promise<QualityGateStopReason | null> {
-    return this.prisma.$transaction(async (tx) => {
-      const organization = await tx.organization.findUniqueOrThrow({ where: { id: input.organizationId }, select: { dailyCostLimitUsd: true } });
-      if (organization.dailyCostLimitUsd !== null) {
-        const orgSpent = (await orgSpentTodayUsd(tx, input.organizationId)).plus(pending);
-        if (orgLimitReached(orgSpent, organization.dailyCostLimitUsd)) return 'org_budget';
-      }
-      await lockProject(tx, input.projectId);
-      const spent = (await spentTodayUsd(tx, input.organizationId, input.agentId)).plus(pending);
-      const limit = input.dailyLimitUsd === null ? null : new Prisma.Decimal(input.dailyLimitUsd);
-      const reason: AgentSuspendedReason | null = checkPreCall({ spentTodayUsd: spent, dailyLimitUsd: limit });
-      if (!reason) return null;
-      await writeEvents(tx, { organizationId: input.organizationId, runId: input.runId, traceId: input.traceId }, [
-        { type: 'budget.blocked', payload: { phase: 'pre', scope: 'agent', reason, spentTodayUsd: spent.toFixed(6), dailyLimitUsd: input.dailyLimitUsd } },
-      ]);
-      await suspendAgent(tx, { organizationId: input.organizationId, agentId: input.agentId, reason, runId: input.runId, projectId: input.projectId });
-      return 'agent_budget';
-    }, TX_OPTIONS);
-  }
-
-  /** The transport cap of a remediation call, recomputed from what the agent and the organization have left (REQ-44). */
-  private async remediationBudgetUsd(input: CodingRunInput, pending: Prisma.Decimal): Promise<string> {
-    const [spent, organization] = await Promise.all([
-      spentTodayUsd(this.prisma, input.organizationId, input.agentId),
-      this.prisma.organization.findUniqueOrThrow({ where: { id: input.organizationId }, select: { dailyCostLimitUsd: true } }),
-    ]);
-    const orgSpent = organization.dailyCostLimitUsd === null ? null : (await orgSpentTodayUsd(this.prisma, input.organizationId)).plus(pending);
-    const config = await this.prisma.agentConfigVersion.findUniqueOrThrow({ where: { id: input.agentConfigVersionId }, select: { dailyCostLimitUsd: true } });
-    return runBudgetUsd({
-      spentTodayUsd: spent.plus(pending),
-      dailyLimitUsd: config.dailyCostLimitUsd,
-      defaultRunBudgetUsd: this.budget.defaultRunBudgetUsd,
-      defaultDailyLimitUsd: this.budget.defaultDailyLimitUsd,
-      orgRemainingUsd: organization.dailyCostLimitUsd !== null && orgSpent !== null ? organization.dailyCostLimitUsd.minus(orgSpent) : null,
     });
   }
 
@@ -1274,7 +1230,7 @@ export class EngineeringPipeline {
       if (row.status === 'failed') {
         const detail = RUN_FAILURE_DETAILS.find((d) => d === row?.failureDetail) ?? 'link_incompatible';
         const incompatibleReason = INCOMPATIBLE_REASONS.find((r) => r === row?.incompatibleReason) ?? null;
-        throw new Fatal({ category: 'tool_error', message: 'The linked repository did not pass its check; an admin must fix it first.', retryable: false }, detail, 'failed', null, null, {
+        throw new Fatal({ category: 'tool_error', message: 'The linked repository did not pass its check; an admin must fix it first.', retryable: false }, detail, 'failed', null, null, null, false, {
           incompatibleReason: detail === 'link_incompatible' ? incompatibleReason : null,
         });
       }

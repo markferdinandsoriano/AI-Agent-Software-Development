@@ -11,7 +11,7 @@ describe('EnabledSwitch', () => {
   it('explains that turning a suspended agent on clears the suspension', () => {
     render(<EnabledSwitch state={{ status: 'idle' }} defaultChecked={false} suspended />);
     expect(screen.getByRole('switch', { name: 'Enabled' })).toHaveAccessibleDescription(
-      'Suspended by a budget limit. Turning this on clears the suspension.',
+      'Suspended: a run went over its token limit. Turning this on clears the suspension.',
     );
   });
 });

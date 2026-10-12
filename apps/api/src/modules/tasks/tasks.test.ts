@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { FakeTransport } from '@aico/agent-runtime';
-import { boardTaskSchema, errorResponseSchema, retryTaskResponseSchema, taskListResponseSchema } from '@aico/shared';
+import { boardTaskSchema, errorResponseSchema, projectDetailSchema, retryTaskResponseSchema, runListResponseSchema, taskListResponseSchema } from '@aico/shared';
 import {
   authed,
   createAgentViaApi,
@@ -187,5 +187,50 @@ describe('POST /tasks/:id/retry: the Phase 5 extension (REQ-17)', () => {
     const refused = await retry(owner, ba.id);
     expect(refused.statusCode).toBe(409);
     expect(errorResponseSchema.parse(refused.json()).error).toMatchObject({ code: 'TASK_NOT_RETRYABLE', details: { reason: 'not_engineering_task' } });
+  });
+});
+
+describe('Phase 7: deferred runs (REQ-45, REQ-51)', () => {
+  it('serves a deferred run with its provider, deferral and a null (not reported) cost', async () => {
+    const owner = await signUp(app);
+    await setOrganization(owner.organizationId, { requirePlanApproval: false });
+    const ceo = await createAgentViaApi(app, owner, 'CEO', { provider: 'openai', model: 'gpt-5.6-terra' });
+    const project = await startProject(app, owner);
+    const agent = await testPrisma.agent.findUniqueOrThrow({ where: { id: ceo.id } });
+    const resetsAt = new Date(Date.now() + 3_600_000);
+    const run = await testPrisma.agentRun.create({
+      data: {
+        organizationId: owner.organizationId,
+        projectId: project.id,
+        taskId: project.rootTaskId,
+        agentId: ceo.id,
+        agentConfigVersionId: agent.currentConfigVersionId!,
+        attempt: 1,
+        status: 'deferred',
+        failureCategory: 'provider_rate_limited',
+        retryable: true,
+        idempotencyKey: `task:${project.rootTaskId}`,
+        traceId: '0'.repeat(31) + '3',
+        model: 'gpt-5.6-terra',
+        transport: 'codex-cli',
+        provider: 'openai',
+        deferralWindow: 'five_hour',
+        deferralResetsAt: resetsAt,
+      },
+    });
+    const runs = runListResponseSchema.parse((await app.inject({ method: 'GET', url: '/api/v1/runs', headers: authed(owner.cookie) })).json());
+    expect(runs.items.find((r) => r.id === run.id)).toMatchObject({
+      status: 'deferred',
+      provider: 'openai',
+      transport: 'codex-cli',
+      costUsd: null,
+      costPartial: false,
+      deferral: { provider: 'openai', window: 'five_hour', resetsAt: resetsAt.toISOString() },
+    });
+    const detail = projectDetailSchema.parse((await app.inject({ method: 'GET', url: `/api/v1/projects/${project.id}`, headers: authed(owner.cookie) })).json());
+    expect(detail.runs.find((r) => r.id === run.id)).toMatchObject({ status: 'deferred', deferral: { window: 'five_hour' }, costUsd: null });
+    expect(detail.totals).toMatchObject({ costUsd: null, costPartial: false });
+    const summary = (await app.inject({ method: 'GET', url: '/api/v1/projects', headers: authed(owner.cookie) })).json() as { items: { id: string; totalCostUsd: string | null; totalTokens: number }[] };
+    expect(summary.items.find((p) => p.id === project.id)).toMatchObject({ totalCostUsd: null, totalTokens: 0 });
   });
 });

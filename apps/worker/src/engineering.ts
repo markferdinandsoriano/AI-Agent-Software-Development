@@ -1,8 +1,9 @@
 import { existsSync } from 'node:fs';
 import { availableParallelism, totalmem } from 'node:os';
-import { mkdir, readdir, rm } from 'node:fs/promises';
+import { lstat, mkdir, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { CODEX_IO_PREFIX } from '@aico/agent-runtime';
 import type { PrismaClient } from '@aico/database';
 import {
   CLEAN_AUDIT_REPORT,
@@ -199,6 +200,36 @@ export async function sweepWorkspaces(prisma: PrismaClient, workspaceRoot: strin
   return removed;
 }
 
+/**
+ * CR-6: the longest a Codex call's I/O directory can legitimately live: no call outlives its run, so the longest run
+ * deadline plus a 10-minute margin. An older `aico-codex-io-*` entry is a crash leftover.
+ */
+export function codexIoMaxAgeMs(
+  env: Pick<WorkerEnv, 'WORKER_RUN_TIMEOUT_SECONDS' | 'WORKER_PLANNING_RUN_TIMEOUT_SECONDS' | 'WORKER_CODING_RUN_TIMEOUT_SECONDS' | 'WORKER_RELEASE_RUN_TIMEOUT_SECONDS'>,
+): number {
+  return Math.max(env.WORKER_RUN_TIMEOUT_SECONDS, env.WORKER_PLANNING_RUN_TIMEOUT_SECONDS, env.WORKER_CODING_RUN_TIMEOUT_SECONDS, env.WORKER_RELEASE_RUN_TIMEOUT_SECONDS) * 1000 + 10 * 60_000;
+}
+
+/**
+ * CR-6: removes leftover per-call Codex I/O directories (output schema, last message holding model output, catalog,
+ * TMPDIR) that a crash left under the I/O root. Only `aico-codex-io-*` entries older than `maxAgeMs` go: a call in flight
+ * (this worker's or another worker's sharing the directory) is younger than any run deadline. Symlinks are removed, never
+ * followed. Returns the names removed.
+ */
+export async function sweepCodexIo(ioRoot: string, maxAgeMs: number, now = Date.now()): Promise<string[]> {
+  const entries = await readdir(ioRoot).catch(() => [] as string[]);
+  const removed: string[] = [];
+  for (const name of entries) {
+    if (!name.startsWith(CODEX_IO_PREFIX)) continue;
+    const target = path.join(ioRoot, name);
+    const stats = await lstat(target).catch(() => null);
+    if (!stats || now - stats.mtimeMs < maxAgeMs) continue;
+    await rm(target, { recursive: true, force: true }).catch(() => undefined);
+    removed.push(name);
+  }
+  return removed;
+}
+
 /** Kills and removes this instance's containers whose run is not running (startup and shutdown, AC-20, S-L2). */
 export function sweepContainers(prisma: PrismaClient, instanceId: string): Promise<string[]> {
   return sweepManagedContainers({ instanceId, isRunning: (ids) => runningRunIds(prisma, ids) });
@@ -219,14 +250,17 @@ export function startLeftoverSweep(input: {
   instanceId: string | null;
   logger: { warn: (data: Record<string, unknown>, message: string) => void };
   intervalMs?: number;
+  /** CR-6: the Codex I/O root and the age past which an entry is a crash leftover. */
+  codexIo?: { dir: string; maxAgeMs: number };
 }): { stop: () => Promise<void> } {
   let current: Promise<void> | null = null;
   const sweep = async () => {
     try {
       const containers = input.instanceId ? await sweepContainers(input.prisma, input.instanceId) : [];
       const workspaces = await sweepWorkspaces(input.prisma, input.workspaceRoot);
-      if (containers.length + workspaces.length > 0) {
-        input.logger.warn({ containers: containers.length, workspaces: workspaces.length }, 'Removed leftovers of runs that are no longer running');
+      const codexIo = input.codexIo ? await sweepCodexIo(input.codexIo.dir, input.codexIo.maxAgeMs) : [];
+      if (containers.length + workspaces.length + codexIo.length > 0) {
+        input.logger.warn({ containers: containers.length, workspaces: workspaces.length, codexIo: codexIo.length }, 'Removed leftovers of runs that are no longer running');
       }
     } catch (error) {
       input.logger.warn({ error: error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300) }, 'The leftover sweep failed');

@@ -169,7 +169,8 @@ describe('Defect detail (Phase 5 ux §6.4–6.5)', () => {
       .mockResolvedValueOnce({ status: 'success', message: '', announced: true });
     const d = detail();
     render(<DefectResolution defect={d} manage />);
-    const user = userEvent.setup();
+    // No delay between keystrokes: the same events, without 18 timer turns that a loaded CPU stretches out.
+    const user = userEvent.setup({ delay: null });
     const group = screen.getByRole('radiogroup', { name: 'Decision' });
     expect(within(group).getAllByRole('radio').every((radio) => !(radio as HTMLInputElement).checked)).toBe(true);
     await user.type(screen.getByLabelText(/^Reason/), 'Logs are internal.');
@@ -177,19 +178,20 @@ describe('Defect detail (Phase 5 ux §6.4–6.5)', () => {
     const submit = screen.getByRole('button', { name: `Record decision for “${d.title}”` });
     await user.click(submit);
     // The fields remount for each action state (ActionForm); the typed reason and the choice live outside them.
-    await waitFor(() => expect(screen.getByRole('radio', { name: 'Accept the risk' })).toHaveFocus());
-    expect(screen.getByText('Choose accept the risk or won’t fix.')).toBeInTheDocument();
+    // Wait for the error state itself (it renders after the action resolves), then for focus on the first choice.
+    expect(await screen.findByText('Choose accept the risk or won’t fix.', {}, { timeout: 5_000 })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'Accept the risk' })).toHaveFocus(), { timeout: 5_000 });
     expect(screen.getByLabelText(/^Reason/)).toHaveValue('Logs are internal.');
     await user.click(screen.getByRole('radio', { name: 'Won’t fix' }));
     await user.click(screen.getByRole('button', { name: /^Record decision/ }));
-    // The action runs in a transition after the click: wait for the call instead of reading it at once (flaky under load).
-    await waitFor(() => expect(resolveDefectAction).toHaveBeenCalledTimes(2));
+    // The action runs in a transition: wait for the second call instead of reading it straight after the click.
+    await waitFor(() => expect(resolveDefectAction).toHaveBeenCalledTimes(2), { timeout: 5_000 });
     const data = vi.mocked(resolveDefectAction).mock.calls[1]![1] as FormData;
     expect(data.get('status')).toBe('wont_fix');
     expect(data.get('reason')).toBe('Logs are internal.');
     expect(data.get('pullRequestId')).toBe(prId);
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'Resolution' })).toHaveFocus());
-  });
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Resolution' })).toHaveFocus(), { timeout: 5_000 });
+  }, 20_000);
 
   it('focuses the Resolution heading when the saved decision replaces the form before the result commits (QA D1)', async () => {
     const d = detail();
@@ -206,7 +208,7 @@ describe('Defect detail (Phase 5 ux §6.4–6.5)', () => {
     await user.click(screen.getByRole('radio', { name: 'Won’t fix' }));
     await user.type(screen.getByLabelText(/^Reason/), 'Logs are internal.');
     await user.click(screen.getByRole('button', { name: /^Record decision/ }));
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'Resolution' })).toHaveFocus());
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Resolution' })).toHaveFocus(), { timeout: 5_000 });
     expect(screen.queryByRole('button', { name: /^Record decision/ })).not.toBeInTheDocument();
-  });
+  }, 20_000);
 });

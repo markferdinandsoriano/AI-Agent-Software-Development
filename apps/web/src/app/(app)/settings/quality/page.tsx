@@ -43,7 +43,7 @@ export default async function QualitySettingsPage() {
               {manage ? (
                 <>
                   {' '}
-                  <Link href="/organization/agents/new" className="inline-block py-0.5 underline underline-offset-4">
+                  <Link href="/organization/agents/new" className="inline-block min-h-6 py-0.5 underline underline-offset-4">
                     Register an agent
                   </Link>
                 </>

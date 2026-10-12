@@ -102,15 +102,16 @@ export async function registerAgent(
     name: string;
     role: 'CEO' | 'BUSINESS_ANALYST' | 'PRODUCT_MANAGER' | 'ENGINEERING_LEAD' | 'UI_UX' | 'FRONTEND' | 'BACKEND' | 'SECURITY' | 'QA';
     department: string;
+    /** A catalog model id; the provider follows from it (Phase 7). Defaults to Claude Haiku. */
+    model?: string;
   },
 ): Promise<string> {
   await page.goto('/organization/agents/new');
   await page.getByLabel('Name').fill(input.name);
   await page.getByLabel('Role').selectOption(input.role);
   await page.getByLabel('Department').selectOption({ label: input.department });
-  await page.getByLabel('Model').selectOption('claude-haiku-5-5');
+  await page.getByLabel('Model').selectOption(input.model ?? 'claude-haiku-5-5');
   await page.getByLabel('System instructions').fill(`Act as the ${input.role} of this company.`);
-  await page.getByLabel('Daily cost limit (USD)').fill('1');
   await page.getByRole('button', { name: 'Register agent' }).click();
   await expect(page.getByRole('heading', { level: 1, name: input.name })).toBeVisible();
   return page.url();
@@ -208,7 +209,7 @@ export async function waitForProjectToFinish(page: Page): Promise<void> {
   )).toBeVisible({ timeout: 120_000 });
 }
 
-/** The chain's fake costs: CEO $0.004200 + BA $0.009000 + PM $0.011000 + Eng Lead $0.014000. */
+/** The chain's fake API-equivalent costs (Phase 7: a secondary figure, never a limit): CEO $0.004200 + BA $0.009000 + PM $0.011000 + Eng Lead $0.014000. */
 export const CHAIN_COST = '$0.038200';
 /**
  * Plus the engineering runs with reviews off: UI/UX $0.012000, the QA test plan $0.013000, and Backend, Frontend,
@@ -222,16 +223,17 @@ export function liveRegion(page: Page) {
 }
 
 /**
- * Sets the organization's plan-approval setting on Budget and Usage (owner only). e2e organizations start with it on
- * (the safe default); 2A flows that expect the CEO's delegations to run unattended turn it off (A-21).
+ * Sets the organization's plan-approval setting on Settings → Plans (owner only; Phase 7 moved it off the retired
+ * Budget page). e2e organizations start with it on (the safe default); 2A flows that expect the CEO's delegations to
+ * run unattended turn it off (A-21).
  */
 export async function setPlanApproval(page: Page, on: boolean): Promise<void> {
-  await page.goto('/budget');
-  await expect(page.getByRole('heading', { level: 1, name: 'Budget and Usage' })).toBeVisible();
+  await page.goto('/settings/plans');
+  await expect(page.getByRole('heading', { level: 2, name: 'Plan approval' })).toBeVisible();
   const toggle = page.getByRole('switch', { name: 'Require approval before delegated tasks run' });
   if ((await toggle.getAttribute('aria-checked')) !== String(on)) await toggle.click();
   await page.getByRole('button', { name: 'Save' }).click();
-  await expect(page.getByText('Limits saved.')).toBeVisible();
+  await expect(page.getByText('Plan approval saved.')).toBeVisible();
   await expect(toggle).toHaveAttribute('aria-checked', String(on));
 }
 

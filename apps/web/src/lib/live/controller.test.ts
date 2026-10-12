@@ -221,6 +221,46 @@ describe('LiveEventsController', () => {
     expect(refresh).toHaveBeenCalledTimes(1);
   });
 
+  it('refreshes a slow subscriber 10 s after events settle and at least every 30 s, never at the default pace', async () => {
+    const slow = { debounceMs: 10_000, maxWaitMs: 30_000 };
+    controller.start();
+    latest().open();
+    controller.subscribe({ matches: (e) => e.type === 'run.cost', poll: false, timing: slow });
+    latest().emit('run.cost', event({ type: 'run.cost' }));
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(refresh).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    // A continuous trickle (an event every 2 s) still refreshes once the 30 s maximum wait is reached, not before.
+    refresh.mockClear();
+    for (let t = 0; t < 29_000; t += 2_000) {
+      latest().emit('run.cost', event({ type: 'run.cost' }));
+      await vi.advanceTimersByTimeAsync(2_000);
+    }
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses the fastest timing among the matching pages, and a slow request never delays a pending one', async () => {
+    const slow = { debounceMs: 10_000, maxWaitMs: 30_000 };
+    controller.start();
+    latest().open();
+    controller.subscribe({ matches: (e) => e.type === 'run.cost', poll: false, timing: slow });
+    controller.subscribe({ matches: (e) => e.type === 'task.status', poll: true });
+    // Both match nothing in common: a task event refreshes at the default pace even with a slow page subscribed.
+    latest().emit('task.status', event());
+    await vi.advanceTimersByTimeAsync(300);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    // A slow request arriving while a fast refresh is pending keeps that refresh within its 2 s maximum wait.
+    refresh.mockClear();
+    latest().emit('task.status', event());
+    await vi.advanceTimersByTimeAsync(200);
+    for (let t = 0; t < 1_800; t += 200) {
+      latest().emit('run.cost', event({ type: 'run.cost' }));
+      await vi.advanceTimersByTimeAsync(200);
+    }
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
   it('never polls while the stream is healthy', async () => {
     controller.subscribe({ matches: () => true, poll: true });
     controller.start();

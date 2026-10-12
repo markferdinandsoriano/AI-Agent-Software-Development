@@ -92,7 +92,8 @@ describe('ApprovalActions', () => {
     await user.paste('x'.repeat(1001));
     expect(screen.getByText('1,001 / 1,000 characters — too long')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Reject plan' }));
-    await waitFor(() => expect(screen.getByLabelText(/^Reason/)).toHaveAccessibleDescription(/Must be at most 1000 characters/));
-    expect(screen.getByLabelText(/^Reason/)).toHaveFocus();
-  });
+    // Generous waits: under full-suite load the action's commit, and the focus effect after it, can take over a second.
+    await waitFor(() => expect(screen.getByLabelText(/^Reason/)).toHaveAccessibleDescription(/Must be at most 1000 characters/), { timeout: 5_000 });
+    await waitFor(() => expect(screen.getByLabelText(/^Reason/)).toHaveFocus(), { timeout: 5_000 });
+  }, 20_000);
 });

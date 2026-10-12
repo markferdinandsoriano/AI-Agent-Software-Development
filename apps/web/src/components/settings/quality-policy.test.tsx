@@ -19,7 +19,7 @@ describe('QualityPolicyForm (Phase 5 ux §11.3)', () => {
     expect(screen.getByRole('group', { name: 'Checks and reviews' })).toBeInTheDocument();
     expect(screen.getByRole('group', { name: 'Blocking and fixes' })).toBeInTheDocument();
     const review = screen.getByRole('switch', { name: 'Security review' });
-    expect(review).toHaveAccessibleDescription('A Security agent reads each change and reports vulnerabilities. Each review is a paid run.');
+    expect(review).toHaveAccessibleDescription('A Security agent reads each change and reports vulnerabilities. Each review is a model run on your AI subscription.');
     expect(screen.getByLabelText('Block merging at')).toHaveDisplayValue('High and above (recommended)');
     expect(screen.getByLabelText('Fix rounds')).toHaveDisplayValue('2 (recommended)');
     expect(screen.queryByText('Pull requests merge without a security review.')).not.toBeInTheDocument();

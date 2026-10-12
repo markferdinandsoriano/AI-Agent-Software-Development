@@ -8,6 +8,7 @@ import {
   taskListResponseSchema,
   type UsageRange,
   usageResponseSchema,
+  usageSubscriptionsResponseSchema,
 } from '@aico/shared';
 import { apiGet } from '../api/client';
 import type { ApiResult } from '../api/request';
@@ -20,6 +21,9 @@ export const getPendingApprovalCount = cache(async (): Promise<number | null> =>
 });
 
 export const getUsage = cache((range: UsageRange) => apiGet(`/api/v1/usage?range=${range}`, usageResponseSchema));
+
+/** GET /usage/subscriptions (Owner and Admin only: a Viewer page never calls it, so it never sees a 403; ux §0.7). */
+export const getUsageSubscriptions = cache(() => apiGet('/api/v1/usage/subscriptions', usageSubscriptionsResponseSchema));
 
 /** Newest 100 projects for filter options (A-23: no paging UI for filters). */
 export const getProjectOptions = cache(() => apiGet('/api/v1/projects?limit=100', projectListResponseSchema));

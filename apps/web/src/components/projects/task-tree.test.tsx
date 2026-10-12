@@ -103,10 +103,51 @@ describe('TaskTree', () => {
     expect(within(block).queryByRole('status')).not.toBeInTheDocument();
   });
 
+  it('says what a queued task waits for, with “See usage” for owners and admins only (Phase 7 ux §7.1)', () => {
+    const reset = new Date(Date.now() + 3 * 86_400_000);
+    reset.setUTCHours(14, 0, 0, 0);
+    const weekday = new Intl.DateTimeFormat('en-US', { weekday: 'short', timeZone: 'UTC' }).format(reset);
+    const waiting = task({ status: 'queued', waitingFor: { provider: 'anthropic', window: 'five_hour', resetsAt: reset.toISOString() } });
+    const { unmount } = render(<TaskTree project={project({ tasks: [waiting] })} manage />);
+    const block = screen.getByRole('article', { name: 'Launch plan' });
+    expect(block).toHaveTextContent(new RegExp(`Waiting for the Claude 5-hour window to reset at ${weekday} 14:00 UTC( \\([^)]+ your time\\))?\\. It starts on its own after that\\.`));
+    expect(within(block).getByRole('link', { name: 'See usage' })).toHaveAttribute('href', '/usage#subscriptions-heading');
+    // A 24 px minimum target (SC 2.5.8).
+    expect(within(block).getByRole('link', { name: 'See usage' })).toHaveClass('inline-block', 'min-h-6');
+    expect(within(block).queryByRole('note')).not.toBeInTheDocument();
+    unmount();
+    render(<TaskTree project={project({ tasks: [waiting] })} manage={false} />);
+    expect(screen.getByRole('article', { name: 'Launch plan' })).toHaveTextContent('Waiting for the Claude 5-hour window');
+    expect(screen.queryByRole('link', { name: 'See usage' })).not.toBeInTheDocument();
+  });
+
+  it('explains a deferred run in the run history with its window and reset (Phase 7 ux §7.3)', () => {
+    const root = task({ status: 'queued', attempts: 1 });
+    const reset = new Date(Date.now() + 3 * 86_400_000);
+    reset.setUTCHours(9, 0, 0, 0);
+    const deferred = run(root.id, {
+      status: 'deferred',
+      failureCategory: 'provider_rate_limited',
+      deferral: { provider: 'openai', window: 'seven_day', resetsAt: reset.toISOString() },
+      costUsd: null,
+    });
+    render(<TaskTree project={project({ tasks: [root], runs: [deferred] })} manage />);
+    const block = screen.getByRole('article', { name: 'Launch plan' });
+    expect(within(block).getByText('Waiting for usage window')).toBeInTheDocument();
+    expect(block).toHaveTextContent('Why it stopped: Codex’s weekly window reached its limit. Nothing failed and the attempt isn’t counted.');
+    expect(block).not.toHaveTextContent('Why it failed');
+    expect(within(block).getByRole('link', { name: 'See usage' })).toBeInTheDocument();
+    expect(within(block).getByText('Not reported')).toBeInTheDocument();
+    // On a phone the wide table scrolls inside its own named, focusable region; min-w-0 keeps its width from widening the
+    // card's grid and scrolling the page sideways (SC 1.4.10; measured in Chromium at 375 px: 533 px before, 375 after).
+    expect(block.querySelector('details')).toHaveClass('min-w-0');
+    expect(within(block).getByRole('region', { name: 'Runs for Launch plan' })).toHaveAttribute('tabindex', '0');
+  });
+
   it('shows each run with tokens, cost and the test-transport label', () => {
     render(<TaskTree project={completedProject()} manage />);
     const block = screen.getByRole('article', { name: 'Launch plan' });
-    expect(within(block).getByText('Cost $0.004200')).toBeInTheDocument();
+    expect(within(block).getByText('API-equivalent $0.004200')).toBeInTheDocument();
     const runs = within(block).getByText('Runs (1)').closest('details');
     expect(runs).not.toHaveAttribute('open');
     const table = within(runs!).getByRole('table');
@@ -218,10 +259,14 @@ describe('TaskTree', () => {
     expect(archivedBlock).toHaveTextContent('Bea Analyst was archived before this task started.');
     expect(within(archivedBlock).getByText('Archived')).toBeInTheDocument();
     const budgetBlock = screen.getByRole('article', { name: 'Budget case' });
-    expect(budgetBlock).toHaveTextContent('Bea Analyst reached a budget limit (daily cost or tokens per run), so the run was stopped and the agent was suspended. Its output was not used.');
+    expect(budgetBlock).toHaveTextContent(
+      'Bea Analyst reached a run limit, so the run was stopped and its output wasn’t used: its tokens-per-run limit, or a daily cost limit before those were removed.',
+    );
     expect(within(budgetBlock).getByRole('link', { name: 'Review Bea Analyst' })).toHaveAttribute('href', `/organization/agents/${ba.id}`);
     expect(within(budgetBlock).getByText('Runs (1)').closest('details')).toHaveAttribute('open');
-    expect(within(budgetBlock).getByText('Stopped by a budget limit. The output was not used.')).toBeInTheDocument();
+    expect(
+      within(budgetBlock).getByText('Stopped by a run limit: the agent’s tokens per run, or a daily cost limit before those were removed. The output was not used.'),
+    ).toBeInTheDocument();
   });
 
   it('shows the output disclosure only for succeeded tasks with output, and keeps the loaded output', async () => {
@@ -287,8 +332,10 @@ describe('TaskTree', () => {
     const detail = project({ status: 'failed', tasks: [root, org, off, gone] });
     const { unmount } = render(<TaskTree project={detail} manage />);
     const orgBlock = screen.getByRole('article', { name: 'Org' });
-    expect(orgBlock).toHaveTextContent('The organization reached its daily cost limit before this task could run, so no model call was made. The limit resets at 00:00 UTC.');
-    expect(within(orgBlock).getByRole('link', { name: 'Budget and Usage' })).toHaveAttribute('href', '/budget');
+    expect(orgBlock).toHaveTextContent(
+      'The organization had reached its daily cost limit before this task could run, so no model call was made. Dollar limits no longer exist. Retry the task to run it.',
+    );
+    expect(within(orgBlock).queryByRole('link', { name: /Budget/ })).not.toBeInTheDocument();
     expect(within(orgBlock).getByRole('button', { name: 'Retry “Org”' })).toBeInTheDocument();
     const offBlock = screen.getByRole('article', { name: 'Off' });
     expect(offBlock).toHaveTextContent('Re-enable Bea Analyst before retrying this task.');

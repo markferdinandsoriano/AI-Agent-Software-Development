@@ -234,7 +234,7 @@ export function QualityGateCard({
               ) : (
                 'the latest commit of the target branch'
               )}{' '}
-              and is paid again.
+              and runs its model calls again.
             </dd>
           </div>
         </dl>

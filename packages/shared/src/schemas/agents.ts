@@ -43,11 +43,6 @@ const skillLinkSchema = z
       ctx.addIssue({ code: 'custom', message: 'Links must not contain credentials' });
   });
 
-export const usdAmountSchema = z
-  .string()
-  .trim()
-  .regex(/^\d{1,8}(\.\d{1,2})?$/, 'Enter an amount like 25 or 25.50');
-
 const skillsSchema = z
   .array(skillLinkSchema)
   .max(20, 'At most 20 skills')
@@ -68,14 +63,18 @@ const agentConfigFields = {
     .refine((items) => new Set(items.map((c) => c.toLowerCase())).size === items.length, {
       message: 'Capabilities must be unique',
     }),
+  /** A per-run size guard (not money): input, output and cache tokens of one run, checked after each model call. */
   maxTokensPerRun: z.number().int().min(1).max(2_000_000).nullable(),
-  dailyCostLimitUsd: usdAmountSchema.nullable(),
 };
 
 const knownModel = (config: { provider: (typeof MODEL_PROVIDERS)[number]; model: string }) => isKnownModel(config.provider, config.model);
 const UNKNOWN_MODEL = { message: 'Unknown model for provider', path: ['model'] };
 
-/** An agent's configuration at creation (`POST /agents`, `config`): omitted `skills` means none. */
+/**
+ * An agent's configuration at creation (`POST /agents`, `config`): omitted `skills` means none. Unknown keys (such as
+ * the removed `dailyCostLimitUsd`) are stripped, never stored. `provider` must match the model's catalog entry; a role
+ * the provider cannot run is refused by the API with 422 PROVIDER_ROLE_UNSUPPORTED (see PROVIDER_UNSUPPORTED_ROLES).
+ */
 export const agentConfigInputSchema = z
   .object({ ...agentConfigFields, skills: skillsSchema.default([]) })
   .refine(knownModel, UNKNOWN_MODEL);
@@ -102,7 +101,6 @@ export const agentConfigVersionSchema = z.object({
   capabilities: z.array(z.string()),
   skills: z.array(z.string()),
   maxTokensPerRun: z.number().int().nullable(),
-  dailyCostLimitUsd: z.string().nullable(),
   createdAt: isoDateTimeSchema,
   createdBy: actorSchema,
 });
@@ -115,7 +113,7 @@ export const agentSchema = z.object({
   enabled: z.boolean(),
   /** Set when the agent was archived (DELETE /agents/:id). Archived agents are read-only and receive no tasks. */
   archivedAt: isoDateTimeSchema.nullable(),
-  /** Set by budget enforcement (which also sets enabled=false); cleared by PATCH { enabled: true }. */
+  /** Set when a run went over the agent's tokens-per-run limit (which also sets enabled=false); cleared by PATCH { enabled: true }. */
   suspendedAt: isoDateTimeSchema.nullable(),
   suspendedReason: z.enum(AGENT_SUSPENDED_REASONS).nullable(),
   department: z.object({ id: z.uuid(), name: z.string() }),

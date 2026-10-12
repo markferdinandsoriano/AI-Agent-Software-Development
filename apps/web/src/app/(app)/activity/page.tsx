@@ -71,6 +71,8 @@ export default async function ActivityPage({ searchParams }: Props) {
   const snapshot = {
     running: runningRuns.map((run) => ({ id: run.id, agent: run.agent.name, task: run.taskTitle, purpose: run.purpose })),
     statuses: Object.fromEntries([...runningRuns, ...recentRuns].map((run) => [run.id, run.status])),
+    // Phase 7 ux §2.4: a deferred run is announced as waiting, with its provider and window.
+    deferrals: Object.fromEntries(recentRuns.flatMap((run) => (run.deferral ? [[run.id, { provider: run.deferral.provider, window: run.deferral.window }]] : []))),
   };
   const groups = agentGroups(agents.ok ? agents.data.agents : [], [...runningRuns, ...recentRuns].map((run) => ({ assignee: run.agent })));
   const projectOptions = projects.ok ? projects.data.items : [];

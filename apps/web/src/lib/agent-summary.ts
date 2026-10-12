@@ -7,7 +7,7 @@ export interface AgentSummary {
   role: Agent['role'];
   model: string;
   enabled: boolean;
-  /** Suspended by budget enforcement (implies disabled). */
+  /** Suspended because a run went over its token limit (implies disabled). */
   suspended: boolean;
   departmentId: string;
 }

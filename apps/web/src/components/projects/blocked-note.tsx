@@ -164,8 +164,8 @@ function reasonContent(task: ProjectTask, tasksById: ReadonlyMap<string, Project
     case 'budget_exceeded':
       return (
         <>
-          {agentName} reached a budget limit (daily cost or tokens per run), so the run was stopped and the agent was suspended. Its output was not
-          used.
+          {agentName} reached a run limit, so the run was stopped and its output wasn’t used: its tokens-per-run limit, or a daily cost limit
+          before those were removed.
           {task.assignee ? (
             <>
               {' '}
@@ -180,17 +180,8 @@ function reasonContent(task: ProjectTask, tasksById: ReadonlyMap<string, Project
     case 'org_budget_exceeded':
       return (
         <>
-          The organization reached its daily cost limit before this task could run, so no model call was made. The limit resets at 00:00 UTC.
-          {manage ? (
-            <>
-              {' '}
-              The owner can raise the limit on{' '}
-              <Link href="/budget" className="underline underline-offset-4">
-                Budget and Usage
-              </Link>
-              .
-            </>
-          ) : null}
+          The organization had reached its daily cost limit before this task could run, so no model call was made. Dollar limits no longer exist.
+          {manage ? ' Retry the task to run it.' : null}
         </>
       );
     default:

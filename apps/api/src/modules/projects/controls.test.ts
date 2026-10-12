@@ -94,16 +94,15 @@ describe('POST /projects/:id/pause, /resume, /cancel', () => {
     }
   });
 
-  it('refuses resume with 409 ORG_BUDGET_EXCEEDED while the organization is over its limit', async () => {
+  it('resumes whatever the spend, including a project the removed organization limit paused (Phase 7, REQ-9, AC-8)', async () => {
     const owner = await company();
     const project = await startProject(app, owner);
     await runProjectWork(project.id);
     const second = await startProject(app, owner, 'Second');
-    await control(owner, second.id, 'pause');
-    await setOrganization(owner.organizationId, { dailyCostLimitUsd: '0.01' });
+    await testPrisma.project.update({ where: { id: second.id }, data: { status: 'paused', pausedAt: new Date(), pausedReason: 'org_budget_exceeded' } });
     const response = await control(owner, second.id, 'resume');
-    expect(response.statusCode).toBe(409);
-    expect(errorResponseSchema.parse(response.json()).error).toMatchObject({ code: 'ORG_BUDGET_EXCEEDED', details: { reason: 'org_budget_exceeded' } });
+    expect(response.statusCode, response.body).toBe(200);
+    expect((await testPrisma.project.findUniqueOrThrow({ where: { id: second.id } })).status).toBe('active');
   });
 
   it('forbids viewers (403) and hides other organizations’ projects (404)', async () => {

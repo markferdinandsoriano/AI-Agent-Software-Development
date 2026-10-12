@@ -16,8 +16,9 @@ describe('agentStatusBadge', () => {
 
 describe('suspensionReasonText', () => {
   it('explains each known reason and falls back for others', () => {
-    expect(suspensionReasonText('daily_cost_limit')).toBe('It reached its daily cost limit');
-    expect(suspensionReasonText('max_tokens_per_run')).toBe('A run used more tokens than its per-run limit');
-    expect(suspensionReasonText(null)).toBe('It reached a budget limit');
+    expect(suspensionReasonText('max_tokens_per_run')).toBe('It went over its tokens-per-run limit');
+    // Phase 7 ux §8.4: the removed daily cost limit and unknown values read neutrally.
+    expect(suspensionReasonText('daily_cost_limit')).toBe('It was suspended');
+    expect(suspensionReasonText(null)).toBe('It was suspended');
   });
 });
