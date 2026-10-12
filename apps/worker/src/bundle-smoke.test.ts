@@ -142,7 +142,15 @@ describe('built worker bundle', () => {
   });
 
   it('exits 1 in production without the credential key or with the loopback flag, never printing a key (REQ-41, AC-45)', async () => {
-    const production = { NODE_ENV: 'production', WORKER_SANDBOX_DRIVER: 'podman', WORKER_DEPLOY_DRIVER: 'podman', WORKER_MODEL_TRANSPORT: 'claude-cli', WEB_ORIGIN: 'https://app.example.com' };
+    // Phase 7 (S4): the cli transport refuses a Codex I/O directory under /tmp, where the scratch workspaces live.
+    const production = {
+      NODE_ENV: 'production',
+      WORKER_SANDBOX_DRIVER: 'podman',
+      WORKER_DEPLOY_DRIVER: 'podman',
+      WORKER_MODEL_TRANSPORT: 'claude-cli',
+      WEB_ORIGIN: 'https://app.example.com',
+      WORKER_CODEX_IO_DIR: '/srv/aico/codex-io',
+    };
     const missing = await runToExit(baseEnv(production));
     expect(missing.code).toBe(1);
     expect(missing.stderr).toMatch(/INTEGRATION_CREDENTIALS_KEY is required in production/);
