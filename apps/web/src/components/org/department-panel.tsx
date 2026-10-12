@@ -3,7 +3,8 @@
 import Link from 'next/link';
 import { useId } from 'react';
 import { AGENT_ROLE_LABELS, type Department, MODEL_CATALOG } from '@aico/shared';
-import { Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitle } from '@aico/ui';
+import { Button, Card, CardContent, CardDescription, CardHeader, CardTitle } from '@aico/ui';
+import { AgentStatusBadge } from '@/components/agents/agent-status-badge';
 import { blockedReasonFor, type DepartmentNode } from '@/lib/org-tree';
 import { DeleteDepartmentDialog } from './delete-department-dialog';
 import { DepartmentDialog } from './department-dialog';
@@ -82,7 +83,7 @@ export function DepartmentPanel({
                 </Link>
                 <span className="text-muted-foreground">{AGENT_ROLE_LABELS[agent.role]}</span>
                 <span className="text-muted-foreground">{modelLabel(agent.model)}</span>
-                <Badge variant={agent.enabled ? 'success' : 'neutral'}>{agent.enabled ? 'Enabled' : 'Disabled'}</Badge>
+                <AgentStatusBadge enabled={agent.enabled} suspended={agent.suspended} archived={false} />
               </li>
             ))}
           </ul>

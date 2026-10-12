@@ -1,10 +1,10 @@
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import {
-  agentConfigInputSchema,
   agentConfigVersionSchema,
   agentListQuerySchema,
   agentListResponseSchema,
   agentSchema,
+  configVersionInputSchema,
   configVersionListResponseSchema,
   createAgentBodySchema,
   idParamsSchema,
@@ -12,9 +12,9 @@ import {
 } from '@aico/shared';
 import { requireOrg } from '../../plugins/auth.ts';
 import {
+  archiveAgent,
   createAgent,
   createConfigVersion,
-  deleteAgent,
   getAgent,
   listAgents,
   listConfigVersions,
@@ -43,7 +43,7 @@ export const agentRoutes: FastifyPluginAsyncZod = async (app) => {
   );
 
   app.delete('/:id', { schema: { params: idParamsSchema } }, async (request, reply) => {
-    await deleteAgent(prisma, requireOrg(request, 'ADMIN'), request.params.id, request.ip);
+    await archiveAgent(prisma, requireOrg(request, 'ADMIN'), request.params.id, request.ip);
     return reply.status(204).send();
   });
 
@@ -55,7 +55,7 @@ export const agentRoutes: FastifyPluginAsyncZod = async (app) => {
 
   app.post(
     '/:id/config-versions',
-    { schema: { params: idParamsSchema, body: agentConfigInputSchema, response: { 201: agentConfigVersionSchema } } },
+    { schema: { params: idParamsSchema, body: configVersionInputSchema, response: { 201: agentConfigVersionSchema } } },
     async (request, reply) =>
       reply
         .status(201)

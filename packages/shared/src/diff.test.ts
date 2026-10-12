@@ -6,8 +6,8 @@ const base: DiffableConfig = {
   model: 'claude-sonnet-5-5',
   systemInstructions: 'A',
   capabilities: ['planning'],
+  skills: [],
   maxTokensPerRun: null,
-  dailyCostLimitUsd: '10.00',
 };
 
 describe('diffAgentConfig', () => {
@@ -15,8 +15,8 @@ describe('diffAgentConfig', () => {
     expect(diffAgentConfig(base, { ...base, capabilities: ['planning'] })).toEqual([]);
   });
 
-  it('treats equal USD amounts with different formatting as unchanged', () => {
-    expect(diffAgentConfig(base, { ...base, dailyCostLimitUsd: '10' })).toEqual([]);
+  it('reports a provider change (Phase 7)', () => {
+    expect(diffAgentConfig(base, { ...base, provider: 'openai', model: 'gpt-5.6-terra' }).map((c) => c.field)).toEqual(['provider', 'model']);
   });
 
   it('reports each changed field with display values', () => {
@@ -25,13 +25,11 @@ describe('diffAgentConfig', () => {
       model: 'claude-opus-5-5',
       capabilities: ['planning', 'reporting'],
       maxTokensPerRun: 5000,
-      dailyCostLimitUsd: null,
     });
     expect(changes).toEqual([
       { field: 'model', label: 'Model', before: 'claude-sonnet-5-5', after: 'claude-opus-5-5' },
       { field: 'capabilities', label: 'Capabilities', before: 'planning', after: 'planning, reporting' },
       { field: 'maxTokensPerRun', label: 'Max tokens per run', before: 'Not set', after: '5000' },
-      { field: 'dailyCostLimitUsd', label: 'Daily cost limit (USD)', before: '10.00', after: 'Not set' },
     ]);
   });
 
@@ -45,12 +43,9 @@ describe('diffAgentConfig', () => {
     expect(changes.map((c) => c.field)).toEqual(['capabilities']);
   });
 
-  it('distinguishes an unset cost limit from zero in both directions', () => {
-    expect(diffAgentConfig({ ...base, dailyCostLimitUsd: null }, { ...base, dailyCostLimitUsd: '0' })).toEqual([
-      { field: 'dailyCostLimitUsd', label: 'Daily cost limit (USD)', before: 'Not set', after: '0.00' },
-    ]);
-    expect(diffAgentConfig({ ...base, dailyCostLimitUsd: '0' }, { ...base, dailyCostLimitUsd: null })).toEqual([
-      { field: 'dailyCostLimitUsd', label: 'Daily cost limit (USD)', before: '0.00', after: 'Not set' },
+  it('has no dollar field (Phase 7: dollar limits removed)', () => {
+    expect(diffAgentConfig({ ...base, maxTokensPerRun: null }, { ...base, maxTokensPerRun: 0 })).toEqual([
+      { field: 'maxTokensPerRun', label: 'Max tokens per run', before: 'Not set', after: '0' },
     ]);
   });
 
@@ -58,5 +53,17 @@ describe('diffAgentConfig', () => {
     const [change] = diffAgentConfig({ ...base, capabilities: ['a, b'] }, { ...base, capabilities: ['a', 'b'] });
     expect(change?.before).toBe('"a, b"');
     expect(change?.after).toBe('a, b');
+  });
+
+  it('reports skill changes with the Skills label, order-sensitively', () => {
+    const a = 'https://example.com/a';
+    const b = 'https://example.com/b';
+    expect(diffAgentConfig({ ...base, skills: [] }, { ...base, skills: [] })).toEqual([]);
+    expect(diffAgentConfig({ ...base, skills: [] }, { ...base, skills: [a] })).toEqual([
+      { field: 'skills', label: 'Skills', before: 'None', after: a },
+    ]);
+    expect(diffAgentConfig({ ...base, skills: [a, b] }, { ...base, skills: [b, a] }).map((c) => c.field)).toEqual([
+      'skills',
+    ]);
   });
 });

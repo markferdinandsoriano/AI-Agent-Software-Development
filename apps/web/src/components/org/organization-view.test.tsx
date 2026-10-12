@@ -19,15 +19,25 @@ const dept = (id: string, name: string, parentDepartmentId: string | null = null
   parentDepartmentId,
   description: null,
   agentCount,
+  archivedAgentCount: 0,
   createdAt: at,
   updatedAt: at,
 });
 const departments = [dept('eng', 'Engineering'), dept('fe', 'Frontend', 'eng'), dept('ops', 'Ops')];
-const agents = [{ id: 'a1', name: 'Ada', role: 'QA' as const, model: 'claude-haiku-5-5', enabled: true, departmentId: 'ops' }];
+const agents = [{ id: 'a1', name: 'Ada', role: 'QA' as const, model: 'claude-haiku-5-5', enabled: true, suspended: false, departmentId: 'ops' }];
 
 describe('OrganizationView', () => {
   beforeEach(() => {
     cancelMainFocus();
+  });
+
+  it('shows Suspended instead of Disabled for an agent suspended by a budget limit', async () => {
+    const user = userEvent.setup();
+    const suspended = [{ ...agents[0]!, enabled: false, suspended: true }];
+    render(<OrganizationView departments={departments} agents={suspended} canManage={false} />);
+    await user.click(screen.getByRole('treeitem', { name: 'Ops, 1 agent' }));
+    expect(screen.getByText('Suspended')).toBeInTheDocument();
+    expect(screen.queryByText('Disabled')).not.toBeInTheDocument();
   });
 
   it('announces selection changes but not the initial selection', async () => {

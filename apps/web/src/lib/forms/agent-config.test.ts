@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { agentConfigInputSchema } from '@aico/shared';
-import { agentConfigErrorState, agentConfigFromForm, optionalInteger, parseCapabilities } from './agent-config';
+import { agentConfigErrorState, agentConfigFromForm, optionalInteger, parseCapabilities, parseSkills } from './agent-config';
 
 describe('agent config form parsing', () => {
   it('splits capabilities on new lines only and drops blanks', () => {
@@ -17,15 +17,27 @@ describe('agent config form parsing', () => {
     expect(Number.isNaN(optionalInteger('5k'))).toBe(true);
   });
 
-  it('produces input the shared schema accepts, with empty limits as null', () => {
+  it('produces input the shared schema accepts, with an empty token limit as null and no dollar limit', () => {
     const data = new FormData();
     data.set('model', 'claude-sonnet-5-5');
     data.set('systemInstructions', 'Be helpful.');
     data.set('capabilities', 'planning');
     data.set('maxTokensPerRun', '');
-    data.set('dailyCostLimitUsd', '');
+    data.set('dailyCostLimitUsd', '5');
     const parsed = agentConfigInputSchema.parse(agentConfigFromForm(data));
-    expect(parsed).toMatchObject({ provider: 'anthropic', maxTokensPerRun: null, dailyCostLimitUsd: null });
+    expect(parsed).toMatchObject({ provider: 'anthropic', maxTokensPerRun: null });
+    expect(parsed).not.toHaveProperty('dailyCostLimitUsd');
+  });
+
+  it('derives the provider from the chosen model (REQ-15), and words an id outside the catalog', () => {
+    const data = new FormData();
+    data.set('model', 'gpt-5.6-terra');
+    data.set('systemInstructions', 'Plan.');
+    expect(agentConfigInputSchema.parse(agentConfigFromForm(data))).toMatchObject({ provider: 'openai', model: 'gpt-5.6-terra' });
+    data.set('model', 'gpt-unknown');
+    const result = agentConfigInputSchema.safeParse(agentConfigFromForm(data));
+    if (result.success) throw new Error('expected a validation error');
+    expect(agentConfigErrorState(result.error, {})).toMatchObject({ fieldErrors: { model: ['Choose a model from the list.'] } });
   });
 
   it('explains a non-numeric token limit in the field error', () => {
@@ -37,5 +49,21 @@ describe('agent config form parsing', () => {
     if (result.success) throw new Error('expected a validation error');
     const state = agentConfigErrorState(result.error, { maxTokensPerRun: '5k' });
     expect(state).toMatchObject({ status: 'error', fieldErrors: { maxTokensPerRun: ['Enter a whole number, for example 5000.'] } });
+  });
+
+  it('splits skill links on new lines, trims, drops blanks and removes duplicates', () => {
+    expect(
+      parseSkills('  https://example.com/a  \r\n\r\nhttps://example.com/b\nhttps://example.com/a\n'),
+    ).toEqual(['https://example.com/a', 'https://example.com/b']);
+  });
+
+  it('includes skills in the parsed config', () => {
+    const data = new FormData();
+    data.set('model', 'claude-sonnet-5-5');
+    data.set('systemInstructions', 'Be helpful.');
+    data.set('capabilities', '');
+    data.set('skills', 'https://example.com/a');
+    data.set('maxTokensPerRun', '');
+    expect(agentConfigInputSchema.parse(agentConfigFromForm(data)).skills).toEqual(['https://example.com/a']);
   });
 });

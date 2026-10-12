@@ -15,7 +15,7 @@ export function AgentDetailsForm({
   agent,
   departments,
 }: {
-  agent: { id: string; name: string; enabled: boolean; departmentId: string };
+  agent: { id: string; name: string; enabled: boolean; suspended: boolean; departmentId: string };
   departments: Department[];
 }) {
   const [state, formAction, pending] = useActionState(updateAgentDetailsAction, idleState);
@@ -35,7 +35,7 @@ export function AgentDetailsForm({
         errors={errorsFor(state, 'name')}
       />
       <DepartmentSelectField departments={departments} state={state} defaultValue={agent.departmentId} />
-      <EnabledSwitch state={state} defaultChecked={agent.enabled} />
+      <EnabledSwitch state={state} defaultChecked={agent.enabled} suspended={agent.suspended} />
       <div>
         <SubmitButton pending={pending} pendingLabel="Saving…">
           Save details

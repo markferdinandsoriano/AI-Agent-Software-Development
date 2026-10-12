@@ -29,3 +29,9 @@ describe('security headers', () => {
     expect((await headersFor(path))['Referrer-Policy']).toBe('strict-origin-when-cross-origin');
   });
 });
+
+describe('redirects', () => {
+  it('sends the retired /budget to /usage permanently (308, query kept by Next.js)', async () => {
+    expect(await nextConfig.redirects?.()).toEqual([{ source: '/budget', destination: '/usage', permanent: true }]);
+  });
+});

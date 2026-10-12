@@ -1,0 +1,31 @@
+{
+  "name": "@aico/orchestration",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./control": "./src/control.ts",
+    "./testing": "./test/fixtures.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "eslint .",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@aico/agent-runtime": "workspace:*",
+    "@aico/artifact-store": "workspace:*",
+    "@aico/database": "workspace:*",
+    "@aico/execution-sandbox": "workspace:*",
+    "@aico/git-provider": "workspace:*",
+    "@aico/observability": "workspace:*",
+    "@aico/shared": "workspace:*",
+    "zod": "4.6.5"
+  },
+  "devDependencies": {
+    "@aico/config": "workspace:*",
+    "@aico/test-support": "workspace:*",
+    "@types/node": "24.19.1",
+    "vitest": "5.0.3"
+  }
+}

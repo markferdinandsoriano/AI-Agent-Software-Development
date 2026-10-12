@@ -18,10 +18,13 @@ export function ActionForm({
   action,
   state,
   children,
+  autoComplete,
 }: {
   action: (formData: FormData) => void;
   state: ActionState;
   children: ReactNode;
+  /** `off` on forms that take a secret (the GitHub token form, ux §7.1). */
+  autoComplete?: 'off';
 }) {
   const ref = useRef<HTMLFormElement>(null);
   const [generation, setGeneration] = useState({ state, count: 0 });
@@ -30,7 +33,8 @@ export function ActionForm({
     const form = ref.current;
     if (!form || state.status === 'idle') return;
     if (state.status === 'error') {
-      const target = form.querySelector<HTMLElement>('[aria-invalid="true"]') ?? form.querySelector<HTMLElement>('[data-form-alert]');
+      // `data-invalid` marks controls that can't carry aria-invalid (a radio group's first radio), in document order.
+      const target = form.querySelector<HTMLElement>('[aria-invalid="true"], [data-invalid="true"]') ?? form.querySelector<HTMLElement>('[data-form-alert]');
       target?.focus();
       return;
     }
@@ -38,7 +42,7 @@ export function ActionForm({
     if (!active || active === document.body) form.querySelector<HTMLElement>('button[type="submit"]')?.focus();
   }, [state]);
   return (
-    <form ref={ref} action={action} noValidate className="grid gap-4">
+    <form ref={ref} action={action} noValidate autoComplete={autoComplete} className="grid gap-4">
       <FormMessage state={state} />
       <Fragment key={generation.count}>{children}</Fragment>
     </form>

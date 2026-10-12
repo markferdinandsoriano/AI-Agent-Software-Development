@@ -5,7 +5,8 @@
   "packageManager": "pnpm@12.10.1",
   "engines": { "node": ">=24" },
   "scripts": {
-    "dev": "turbo run dev --filter=@aico/api --filter=@aico/web",
+    "dev": "turbo run dev --filter=@aico/api --filter=@aico/web --filter=@aico/worker",
+    "dev:all": "node scripts/dev-all.mjs",
     "build": "turbo run build",
     "typecheck": "turbo run typecheck",
     "lint": "turbo run lint",
@@ -14,7 +15,9 @@
     "db:start": "pnpm --filter @aico/database db:start",
     "db:migrate": "pnpm --filter @aico/database db:migrate",
     "db:generate": "pnpm --filter @aico/database generate",
-    "db:seed": "pnpm --filter @aico/api db:seed"
+    "db:seed": "pnpm --filter @aico/api db:seed",
+    "artifacts:gc": "pnpm --filter @aico/worker artifacts:gc",
+    "template:audit": "pnpm --filter @aico/git-provider template:audit"
   },
   "devDependencies": {
     "@eslint/js": "9.39.5",

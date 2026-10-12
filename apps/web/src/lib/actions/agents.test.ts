@@ -5,7 +5,7 @@ import { apiGet, apiSend, apiSendNoContent } from '../api/client';
 import {
   createAgentAction,
   createConfigVersionAction,
-  deleteAgentAction,
+  archiveAgentAction,
   toggleAgentEnabledAction,
   updateAgentDetailsAction,
 } from './agents';
@@ -24,15 +24,15 @@ const config = {
   model: 'claude-sonnet-5-5',
   systemInstructions: 'Be helpful.',
   capabilities: ['planning'],
+  skills: [],
   maxTokensPerRun: null,
-  dailyCostLimitUsd: null,
   createdAt: '2026-10-09T12:00:00.000Z',
   createdBy: { id, name: 'Ada' },
 };
 
 function configForm(overrides: Record<string, string> = {}) {
   const data = new FormData();
-  const fields = { agentId: id, model: 'claude-sonnet-5-5', systemInstructions: 'Be helpful.', capabilities: 'planning', maxTokensPerRun: '', dailyCostLimitUsd: '', ...overrides };
+  const fields = { agentId: id, model: 'claude-sonnet-5-5', systemInstructions: 'Be helpful.', capabilities: 'planning', maxTokensPerRun: '', ...overrides };
   for (const [key, value] of Object.entries(fields)) data.set(key, value);
   return data;
 }
@@ -52,14 +52,45 @@ describe('agent actions', () => {
     expect(apiSend).not.toHaveBeenCalled();
   });
 
-  it('reports a field error for an invalid daily limit without calling the API', async () => {
-    const state = await createConfigVersionAction(idleState, configForm({ dailyCostLimitUsd: '10.123' }));
-    expect(state).toMatchObject({ status: 'error', fieldErrors: { dailyCostLimitUsd: ['Enter an amount like 25 or 25.50'] } });
+  it('asks for a listed model when the id is outside the catalog, without calling the API (Phase 7 ux §4.1)', async () => {
+    const state = await createConfigVersionAction(idleState, configForm({ model: 'gpt-unknown' }));
+    expect(state).toMatchObject({ status: 'error', fieldErrors: { model: ['Choose a model from the list.'] } });
     expect(apiGet).not.toHaveBeenCalled();
   });
 
+  it('derives the provider from the model and never sends a dollar limit', async () => {
+    vi.mocked(apiGet).mockResolvedValue({ ok: true, data: { role: 'CEO', currentConfig: config } } as never);
+    vi.mocked(apiSend).mockResolvedValue({ ok: true, data: config } as never);
+    await createConfigVersionAction(idleState, configForm({ model: 'gpt-5.6-terra', dailyCostLimitUsd: '5' }));
+    const body = vi.mocked(apiSend).mock.calls[0]?.[2] as Record<string, unknown>;
+    expect(body).toMatchObject({ provider: 'openai', model: 'gpt-5.6-terra' });
+    expect(body).not.toHaveProperty('dailyCostLimitUsd');
+  });
+
+  it('refuses Codex for a Backend agent before asking the API, and maps the API’s 422 to the model field (master decision Q-1)', async () => {
+    vi.mocked(apiGet).mockResolvedValue({ ok: true, data: { role: 'BACKEND', currentConfig: config } } as never);
+    const message = 'Backend Developer agents can’t work on Codex yet. Choose a Claude model.';
+    expect(await createConfigVersionAction(idleState, configForm({ model: 'gpt-5.6-terra' }))).toMatchObject({ status: 'error', fieldErrors: { model: [message] } });
+    expect(apiSend).not.toHaveBeenCalled();
+    const data = configForm({ model: 'gpt-6-sol' });
+    data.set('name', 'Front');
+    data.set('role', 'FRONTEND');
+    data.set('departmentId', '0190a000-0000-7000-8000-0000000000dd');
+    expect(await createAgentAction(idleState, data)).toMatchObject({
+      fieldErrors: { 'config.model': ['Frontend Developer agents can’t work on Codex yet. Choose a Claude model.'] },
+      values: { model: 'gpt-6-sol', role: 'FRONTEND' },
+    });
+    expect(apiSend).not.toHaveBeenCalled();
+    vi.mocked(apiSend).mockResolvedValue({ ok: false, error: { status: 422, code: 'PROVIDER_ROLE_UNSUPPORTED', message: 'no', details: { provider: 'openai', role: 'QA' } } } as never);
+    const qa = configForm({ model: 'gpt-6-sol' });
+    qa.set('name', 'Quinn');
+    qa.set('role', 'QA');
+    qa.set('departmentId', '0190a000-0000-7000-8000-0000000000dd');
+    expect(await createAgentAction(idleState, qa)).toMatchObject({ fieldErrors: { 'config.model': ['QA Engineer agents can’t work on Codex yet. Choose a Claude model.'] } });
+  });
+
   it('does not create a version when nothing changed', async () => {
-    vi.mocked(apiGet).mockResolvedValue({ ok: true, data: { currentConfig: config } } as never);
+    vi.mocked(apiGet).mockResolvedValue({ ok: true, data: { role: 'CEO', currentConfig: config } } as never);
     const state = await createConfigVersionAction(idleState, configForm());
     expect(state).toMatchObject({ status: 'error', message: 'No changes to save. The configuration matches version 3.' });
     expect(apiSend).not.toHaveBeenCalled();
@@ -100,7 +131,7 @@ describe('agent actions', () => {
   });
 
   it('creates a config version when the configuration changed', async () => {
-    vi.mocked(apiGet).mockResolvedValue({ ok: true, data: { currentConfig: config } } as never);
+    vi.mocked(apiGet).mockResolvedValue({ ok: true, data: { role: 'CEO', currentConfig: config } } as never);
     vi.mocked(apiSend).mockResolvedValue({ ok: true, data: config } as never);
     await createConfigVersionAction(idleState, configForm({ model: 'claude-opus-5-5' }));
     expect(apiSend).toHaveBeenCalledWith('POST', `/api/v1/agents/${id}/config-versions`, expect.objectContaining({ model: 'claude-opus-5-5' }), expect.anything());
@@ -109,16 +140,18 @@ describe('agent actions', () => {
     expect(redirect).toHaveBeenCalledWith(`/organization/agents/${id}?notice=version-created`);
   });
 
-  it('deletes an agent and redirects, or returns the API error', async () => {
+  it('archives an agent and redirects, or returns the API error', async () => {
     vi.mocked(apiSendNoContent).mockResolvedValueOnce({ ok: true, data: null, sessionToken: null });
     const form = new FormData();
     form.set('agentId', id);
-    await deleteAgentAction(idleState, form);
+    await archiveAgentAction(idleState, form);
     expect(apiSendNoContent).toHaveBeenCalledWith('DELETE', `/api/v1/agents/${id}`);
-    expect(redirect).toHaveBeenCalledWith('/organization?notice=agent-deleted');
+    expect(revalidatePath).toHaveBeenCalledWith('/organization');
+    expect(revalidatePath).toHaveBeenCalledWith(`/organization/agents/${id}`);
+    expect(redirect).toHaveBeenCalledWith('/organization?notice=agent-archived');
     vi.mocked(redirect).mockReset();
     vi.mocked(apiSendNoContent).mockResolvedValueOnce({ ok: false, error: { code: 'NOT_FOUND', message: 'Agent not found', status: 404 } } as never);
-    expect(await deleteAgentAction(idleState, form)).toMatchObject({ status: 'error', message: 'Agent not found' });
+    expect(await archiveAgentAction(idleState, form)).toMatchObject({ status: 'error', message: 'Agent not found' });
     expect(redirect).not.toHaveBeenCalled();
   });
 
@@ -129,6 +162,16 @@ describe('agent actions', () => {
     form.set('enabled', 'false');
     expect(await toggleAgentEnabledAction(idleState, form)).toEqual({ status: 'success', message: 'Agent disabled.' });
     expect(apiSend).toHaveBeenCalledWith('PATCH', `/api/v1/agents/${id}`, { enabled: false }, expect.anything());
+  });
+
+  it('says the suspension was cleared when re-enabling a suspended agent', async () => {
+    vi.mocked(apiSend).mockResolvedValue({ ok: true, data: {} } as never);
+    const form = new FormData();
+    form.set('agentId', id);
+    form.set('enabled', 'true');
+    form.set('suspended', 'true');
+    expect(await toggleAgentEnabledAction(idleState, form)).toEqual({ status: 'success', message: 'Agent re-enabled. Suspension cleared.' });
+    expect(apiSend).toHaveBeenCalledWith('PATCH', `/api/v1/agents/${id}`, { enabled: true }, expect.anything());
   });
 
   describe('updateAgentDetailsAction', () => {

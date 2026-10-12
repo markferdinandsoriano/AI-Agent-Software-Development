@@ -16,6 +16,16 @@ export async function lockAgent(tx: Prisma.TransactionClient, organizationId: st
   return rows.length === 1;
 }
 
+/**
+ * Locks one MCP connection row of the organization (ADR 0019); false when it is not there. Lock order: organization,
+ * then connection (the same order as `enqueueIntegrationJob`, which re-takes this lock).
+ */
+export async function lockMcpConnection(tx: Prisma.TransactionClient, organizationId: string, connectionId: string): Promise<boolean> {
+  const rows = await tx.$queryRaw<{ id: string }[]>`
+    SELECT id FROM "McpConnection" WHERE id = ${connectionId}::uuid AND "organizationId" = ${organizationId}::uuid FOR NO KEY UPDATE`;
+  return rows.length === 1;
+}
+
 /** Re-reads the actor's role inside the locked transaction (the session's copy may be stale).
  * Throws 403 when the actor is no longer an admin of the organization. */
 export async function lockedActorRole(
@@ -28,4 +38,14 @@ export async function lockedActorRole(
   });
   if (!membership || !hasAtLeastRole(membership.role, 'ADMIN')) throw forbidden();
   return membership.role;
+}
+
+/**
+ * Serializes changes to one project's repository (link, retry, remove, target branch) with the orchestrator, which takes
+ * the same lock before it creates a repository or starts runs. Lock order: organization → project → repository.
+ */
+export async function lockProject(tx: Prisma.TransactionClient, organizationId: string, projectId: string): Promise<boolean> {
+  const rows = await tx.$queryRaw<{ id: string }[]>`
+    SELECT id FROM "Project" WHERE id = ${projectId}::uuid AND "organizationId" = ${organizationId}::uuid FOR NO KEY UPDATE`;
+  return rows.length === 1;
 }

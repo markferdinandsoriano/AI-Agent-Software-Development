@@ -7,9 +7,9 @@ export function Card({ className, ...props }: ComponentProps<'section'>) {
 export function CardHeader({ className, ...props }: ComponentProps<'div'>) {
   return <div className={cn('grid gap-1 p-5 pb-3', className)} {...props} />;
 }
-export function CardTitle({ className, ...props }: ComponentProps<'h2'>) {
-  // eslint-disable-next-line jsx-a11y/heading-has-content -- content is supplied by callers as children
-  return <h2 className={cn('text-base font-semibold', className)} {...props} />;
+/** A card's heading: h2 by default; `as` sets the level where the card sits under another heading (h3 inside a section). */
+export function CardTitle({ as: Heading = 'h2', className, ...props }: ComponentProps<'h2'> & { as?: 'h2' | 'h3' | 'h4' }) {
+  return <Heading className={cn('text-base font-semibold', className)} {...props} />;
 }
 export function CardDescription({ className, ...props }: ComponentProps<'p'>) {
   return <p className={cn('text-sm text-muted-foreground', className)} {...props} />;

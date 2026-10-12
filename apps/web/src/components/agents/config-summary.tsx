@@ -1,13 +1,24 @@
 import { type AgentConfigVersion, MODEL_CATALOG } from '@aico/shared';
+import { providerTitle } from '@/lib/usage/format';
 import { Badge } from '@aico/ui';
 
-/** All user-supplied strings (capabilities, system instructions) are rendered as text. */
+/** Stored links are validated as https on write; this guards legacy or hand-edited rows. */
+function isHttpsLink(value: string): boolean {
+  try {
+    return new URL(value).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+/** All user-supplied strings (capabilities, skills, system instructions) are rendered as text. */
 export function ConfigSummary({ config }: { config: AgentConfigVersion }) {
   const model = MODEL_CATALOG.find((m) => m.id === config.model)?.label ?? config.model;
+  // Phase 7 ux §4.3, §8.3: the provider before the model; no dollar limit.
   const rows: [string, string][] = [
+    ['Provider', providerTitle(config.provider) ?? config.provider],
     ['Model', model],
     ['Max tokens per run', config.maxTokensPerRun?.toLocaleString('en-US') ?? 'Not set'],
-    ['Daily cost limit', config.dailyCostLimitUsd ? `$${config.dailyCostLimitUsd}` : 'Not set'],
   ];
   return (
     <div className="grid gap-4">
@@ -37,6 +48,33 @@ export function ConfigSummary({ config }: { config: AgentConfigVersion }) {
           </dd>
         </div>
         <div className="grid min-w-0 gap-1 sm:col-span-2">
+          <dt className="text-muted-foreground">Skills</dt>
+          <dd>
+            {config.skills.length > 0 ? (
+              <ul className="grid gap-1">
+                {config.skills.map((skill, index) => (
+                  <li key={`${index}-${skill}`} className="[overflow-wrap:anywhere]">
+                    {isHttpsLink(skill) ? (
+                      <a
+                        href={skill}
+                        target="_blank"
+                        rel="noopener noreferrer nofollow"
+                        className="text-primary underline underline-offset-2"
+                      >
+                        {skill}
+                      </a>
+                    ) : (
+                      skill
+                    )}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              'None'
+            )}
+          </dd>
+        </div>
+        <div className="grid min-w-0 gap-1 sm:col-span-2">
           <dt className="text-muted-foreground">System instructions</dt>
           <dd>
             <pre
@@ -51,7 +89,7 @@ export function ConfigSummary({ config }: { config: AgentConfigVersion }) {
           </dd>
         </div>
       </dl>
-      <p className="text-xs text-muted-foreground">Execution limits are stored and will be enforced when agent execution is enabled (Phase 2).</p>
+      <p className="text-xs text-muted-foreground">The token limit is checked after every model call.</p>
     </div>
   );
 }

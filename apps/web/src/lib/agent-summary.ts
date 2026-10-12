@@ -7,6 +7,8 @@ export interface AgentSummary {
   role: Agent['role'];
   model: string;
   enabled: boolean;
+  /** Suspended because a run went over its token limit (implies disabled). */
+  suspended: boolean;
   departmentId: string;
 }
 
@@ -17,6 +19,7 @@ export function toAgentSummary(agent: Agent): AgentSummary {
     role: agent.role,
     model: agent.currentConfig.model,
     enabled: agent.enabled,
+    suspended: agent.suspendedAt !== null,
     departmentId: agent.department.id,
   };
 }

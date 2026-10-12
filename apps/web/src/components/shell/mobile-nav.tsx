@@ -5,7 +5,7 @@ import { useState } from 'react';
 import { Button, Dialog, DialogTrigger, DrawerContent } from '@aico/ui';
 import { SidebarNav } from './sidebar-nav';
 
-export function MobileNav() {
+export function MobileNav({ pendingApprovals = null }: { pendingApprovals?: number | null }) {
   const [open, setOpen] = useState(false);
   return (
     <Dialog open={open} onOpenChange={setOpen}>
@@ -15,7 +15,7 @@ export function MobileNav() {
         </Button>
       </DialogTrigger>
       <DrawerContent title="Navigation">
-        <SidebarNav onNavigate={() => setOpen(false)} />
+        <SidebarNav onNavigate={() => setOpen(false)} pendingApprovals={pendingApprovals} />
       </DrawerContent>
     </Dialog>
   );

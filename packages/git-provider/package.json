@@ -1,0 +1,26 @@
+{
+  "name": "@aico/git-provider",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./github": "./src/github-entry.ts",
+    "./testing": "./test/testing.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "template:audit": "npm audit --prefix template --audit-level=high"
+  },
+  "dependencies": {
+    "@aico/shared": "workspace:*"
+  },
+  "devDependencies": {
+    "@aico/config": "workspace:*",
+    "@aico/execution-sandbox": "workspace:*",
+    "@aico/test-support": "workspace:*",
+    "@types/node": "24.19.1",
+    "vitest": "5.0.3"
+  }
+}

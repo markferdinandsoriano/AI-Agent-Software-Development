@@ -8,7 +8,7 @@ import { EnabledSwitch } from '@/components/agents/enabled-switch';
 import { ActionForm } from './action-form';
 
 const at = '2026-10-09T00:00:00.000Z';
-const dept = (id: string, name: string): Department => ({ id, name, parentDepartmentId: null, description: null, agentCount: 0, createdAt: at, updatedAt: at });
+const dept = (id: string, name: string): Department => ({ id, name, parentDepartmentId: null, description: null, agentCount: 0, archivedAgentCount: 0, createdAt: at, updatedAt: at });
 const departments = [dept('a', 'Alpha'), dept('b', 'Beta')];
 const noop = () => {};
 

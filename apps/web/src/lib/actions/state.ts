@@ -5,13 +5,27 @@ export type FieldErrors = Record<string, string[]>;
 export type ActionState =
   | { status: 'idle' }
   | { status: 'success'; message: string; data?: Record<string, string>; announced?: boolean }
-  | { status: 'error'; message: string; fieldErrors: FieldErrors; values: Record<string, string> };
+  | {
+      status: 'error';
+      message: string;
+      fieldErrors: FieldErrors;
+      values: Record<string, string>;
+      /** An optional next step rendered inside the form alert (for example "Register agent"). */
+      link?: { href: string; label: string };
+      /** Machine-readable outcome for the calling component (for example `reason`, or ids to drop from a selection). */
+      details?: Record<string, string>;
+      /** The outcome is unknown (a write timed out): the alert offers "Reload" (GitHub ux §0.8). */
+      reload?: boolean;
+      /** The API's `details.reason`, for forms that recover in place (for example `branch_exists`). */
+      reason?: string;
+    };
 
 export const BAD_SUBMISSION = 'That submission could not be read. Reload the page and try again.';
 
 export const idleState: ActionState = { status: 'idle' };
 
-const SECRET_FIELDS = new Set(['password']);
+/** Never echoed back into action state (and so never into the RSC payload): passwords and GitHub tokens (C-25). */
+const SECRET_FIELDS = new Set(['password', 'token']);
 
 export function formText(formData: FormData, name: string): string {
   const value = formData.get(name);

@@ -46,6 +46,16 @@ const VIEWER_VISIBLE_METADATA_KEYS = new Set([
   'agentId',
   'superseded',
   'fromOrganizationId',
+  'reason',
+  'projectId',
+  // Work content, visible to every member like briefs (A-22).
+  'projectName',
+  'taskTitle',
+  // ADR 0019 (C-18): MCP connections and imports. Not `host`: a URL may carry tenant identifiers (C-24).
+  'provider',
+  'itemCount',
+  'authType',
+  'changes',
 ]);
 
 /** Viewers get a redacted view: no client IP and no personal identifiers in metadata. */

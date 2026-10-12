@@ -3,16 +3,16 @@ import { describe, expect, it } from 'vitest';
 import type { AgentConfigVersion } from '@aico/shared';
 import { VersionHistory } from './version-history';
 
-const version = (n: number, model: string, systemInstructions = 'Same'): AgentConfigVersion => ({
+const version = (n: number, model: string, systemInstructions = 'Same', provider: AgentConfigVersion['provider'] = 'anthropic'): AgentConfigVersion => ({
   id: `0190a000-0000-7000-8000-00000000000${n}`,
   agentId: '0190a000-0000-7000-8000-0000000000aa',
   version: n,
-  provider: 'anthropic',
+  provider,
   model,
   systemInstructions,
   capabilities: [],
+  skills: [],
   maxTokensPerRun: null,
-  dailyCostLimitUsd: null,
   createdAt: '2026-10-09T12:00:00.000Z',
   createdBy: { id: '0190a000-0000-7000-8000-0000000000bb', name: 'Ada' },
 });
@@ -40,6 +40,12 @@ describe('VersionHistory', () => {
     );
     expect(container.querySelector('img')).toBeNull();
     expect(screen.getByRole('cell', { name: '<img src=x onerror=alert(1)>' })).toBeInTheDocument();
+  });
+
+  it('words a provider change with display names (Phase 7 ux §4.3)', () => {
+    render(<VersionHistory versions={[version(2, 'gpt-5.6-terra', 'Same', 'openai'), version(1, 'claude-sonnet-5-5')]} />);
+    const row = screen.getByRole('rowheader', { name: 'Provider' }).closest('tr')!;
+    expect(within(row).getAllByRole('cell').map((cell) => cell.textContent)).toEqual(['Claude', 'OpenAI Codex']);
   });
 
   it('opens only the newest version by default', () => {

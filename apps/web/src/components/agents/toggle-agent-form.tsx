@@ -9,15 +9,19 @@ import { idleState } from '@/lib/actions/state';
 
 const toggleWithToast = withSuccessToast(toggleAgentEnabledAction);
 
-export function ToggleAgentForm({ agentId, enabled }: { agentId: string; enabled: boolean }) {
+/** A suspended agent is disabled; its button reads "Re-enable", and re-enabling clears the suspension. */
+export function ToggleAgentForm({ agentId, enabled, suspended }: { agentId: string; enabled: boolean; suspended: boolean }) {
   const [state, formAction, pending] = useActionState(toggleWithToast, idleState);
+  const label = enabled ? 'Disable' : suspended ? 'Re-enable' : 'Enable';
+  const pendingLabel = enabled ? 'Disabling…' : suspended ? 'Re-enabling…' : 'Enabling…';
   return (
     <form action={formAction}>
       <input type="hidden" name="agentId" value={agentId} />
       {/* The target state, not a toggle: re-submitting from a stale page is idempotent. */}
       <input type="hidden" name="enabled" value={enabled ? 'false' : 'true'} />
-      <SubmitButton variant="outline" pending={pending} pendingLabel={enabled ? 'Disabling…' : 'Enabling…'}>
-        {enabled ? 'Disable' : 'Enable'}
+      <input type="hidden" name="suspended" value={String(suspended)} />
+      <SubmitButton variant="outline" pending={pending} pendingLabel={pendingLabel}>
+        {label}
       </SubmitButton>
       {/* Success is announced by the toast; only errors render inline. */}
       <FormMessage state={state.status === 'error' ? state : idleState} />
