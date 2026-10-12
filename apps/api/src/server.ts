@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { createArtifactStore, readOnlyArtifactStore, resolveArtifactStoreDir } from '@aico/artifact-store';
 import { createNotificationListener, createPrismaClient } from '@aico/database';
 import { buildApp } from './app.ts';
+import { assertCredentialKeyConfigured } from './lib/github.ts';
 import { EventHub } from './modules/events/hub.ts';
 import { type Env, loadEnv, removedEnvWarnings } from './env.ts';
 
@@ -19,6 +20,14 @@ try {
 }
 
 const prisma = createPrismaClient(env.DATABASE_URL);
+// ADR 0020 (REQ-9): production needs the credentials key once any organization has connected GitHub.
+try {
+  await assertCredentialKeyConfigured(env, () => prisma.gitHubConnection.count());
+} catch (error) {
+  process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+  await prisma.$disconnect().catch(() => undefined);
+  process.exit(1);
+}
 // Read-only use (REQ-17): the API never creates the root; a missing or unreadable object is a 500 at read time.
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
 // S3: the API holds only { get, exists }; no write, list or delete path is reachable from this process.

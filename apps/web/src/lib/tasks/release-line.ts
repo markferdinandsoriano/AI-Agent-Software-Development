@@ -28,7 +28,9 @@ export function releaseCardLine(task: BoardTask, column: string, ctx: { freezeAc
     case 'done':
       return release?.status === 'released' ? `Released v${release.version}` : 'Finished without a new release';
     case 'failed': {
-      const short = release ? releaseFailureShort(release.status === 'build_failed' ? 'release_build_failed' : release.status === 'verification_failed' ? 'verification_failed' : release.status === 'rejected' ? 'release_rejected' : null) : null;
+      // The board has no repository, so a build failure can't name the target branch (GitHub ux §13).
+      if (release?.status === 'build_failed') return 'Release didn’t build or pass its checks';
+      const short = release ? releaseFailureShort(release.status === 'verification_failed' ? 'verification_failed' : release.status === 'rejected' ? 'release_rejected' : null) : null;
       return short ? `Release ${short}` : null;
     }
     default:

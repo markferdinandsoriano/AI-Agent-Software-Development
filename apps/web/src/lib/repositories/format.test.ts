@@ -1,3 +1,4 @@
+import { INCOMPATIBLE_REASONS } from '@aico/shared';
 import { describe, expect, it } from 'vitest';
 import { PULL_REQUEST_CHECK_STEPS, GUARDRAIL_LIMITS, type CheckRun, type CheckSummary } from '@aico/shared';
 import {
@@ -19,6 +20,14 @@ import {
   pullRequestStatusBadge,
   pullRequestStatusWord,
   repositoryFailureText,
+  repositoryFailureShort,
+  retargetFailureText,
+  incompatibleSentence,
+  incompatibleShort,
+  originWord,
+  originSentence,
+  latestOf,
+  branchOr,
   repositoryStatusBadge,
   runningLine,
   shortSha,
@@ -142,18 +151,18 @@ describe('checkSummaryText (ux §1.5, first match wins)', () => {
 
 describe('mergeShort (ux §1.6)', () => {
   it('has one short word per merge state', () => {
-    expect(mergeShort('checks_running')).toBe('Checks running');
-    expect(mergeShort('fixing')).toBe('Fixing a failed check');
-    expect(mergeShort('waiting_for_dependencies')).toBe('Waiting for dependencies');
-    expect(mergeShort('waiting_for_merge')).toBe('Waiting for another merge');
-    expect(mergeShort('rebasing')).toBe('Updating with main');
-    expect(mergeShort('rerunning_checks')).toBe('Re-running checks');
-    expect(mergeShort('merged')).toBe('Merged');
-    expect(mergeShort('closed_conflict')).toBe('Closed: conflicted with main');
-    expect(mergeShort('closed_cancelled')).toBe('Closed: project cancelled');
-    expect(mergeShort('closed_failed')).toBe('Closed: run failed');
-    expect(mergeShort('closed')).toBe('Closed');
-    expect(mergeShort('mystery')).toBe('mystery');
+    expect(mergeShort('checks_running', 'main')).toBe('Checks running');
+    expect(mergeShort('fixing', 'main')).toBe('Fixing a failed check');
+    expect(mergeShort('waiting_for_dependencies', 'main')).toBe('Waiting for dependencies');
+    expect(mergeShort('waiting_for_merge', 'main')).toBe('Waiting for another merge');
+    expect(mergeShort('rebasing', 'main')).toBe('Updating with main');
+    expect(mergeShort('rerunning_checks', 'main')).toBe('Re-running checks');
+    expect(mergeShort('merged', 'main')).toBe('Merged');
+    expect(mergeShort('closed_conflict', 'main')).toBe('Closed: conflicted with main');
+    expect(mergeShort('closed_cancelled', 'main')).toBe('Closed: project cancelled');
+    expect(mergeShort('closed_failed', 'main')).toBe('Closed: run failed');
+    expect(mergeShort('closed', 'main')).toBe('Closed');
+    expect(mergeShort('mystery', 'main')).toBe('mystery');
   });
 });
 
@@ -174,11 +183,11 @@ describe('check groups (ux §5.4)', () => {
   });
 
   it('qualifies the current group and the groups after a fix or an update with main', () => {
-    expect(checkGroupQualifier({ trigger: 'initial', newest: true, prStatus: 'open' })).toBe('(current)');
-    expect(checkGroupQualifier({ trigger: 'rebased', newest: true, prStatus: 'merged' })).toBe('(current, after updating with main)');
-    expect(checkGroupQualifier({ trigger: 'corrected', newest: false, prStatus: 'open' })).toBe('(after the agent’s fix)');
-    expect(checkGroupQualifier({ trigger: 'initial', newest: true, prStatus: 'closed' })).toBeNull();
-    expect(checkGroupQualifier({ trigger: 'initial', newest: false, prStatus: 'open' })).toBeNull();
+    expect(checkGroupQualifier({ trigger: 'initial', newest: true, prStatus: 'open', baseBranch: 'main' })).toBe('(current)');
+    expect(checkGroupQualifier({ trigger: 'rebased', newest: true, prStatus: 'merged', baseBranch: 'main' })).toBe('(current, after updating with main)');
+    expect(checkGroupQualifier({ trigger: 'corrected', newest: false, prStatus: 'open', baseBranch: 'main' })).toBe('(after the agent’s fix)');
+    expect(checkGroupQualifier({ trigger: 'initial', newest: true, prStatus: 'closed', baseBranch: 'main' })).toBeNull();
+    expect(checkGroupQualifier({ trigger: 'initial', newest: false, prStatus: 'open', baseBranch: 'main' })).toBeNull();
   });
 
   it('says which steps didn’t run, and which step is running', () => {
@@ -204,7 +213,7 @@ describe('diffIntro (ux §5.5)', () => {
 
 describe('mergePath (ux §5.3)', () => {
   const passed = (headSha = sha('a')) => (['install', 'build', 'test'] as const).map((step) => check({ step, headSha }));
-  const base = { status: 'open' as const, mergeState: 'checks_running' as const, checkRuns: [] as CheckRun[], dependencies: [] as { status: string }[] };
+  const base = { status: 'open' as const, mergeState: 'checks_running' as const, checkRuns: [] as CheckRun[], dependencies: [] as { status: string }[], baseBranch: 'main' };
   const words = (input: Parameters<typeof mergePath>[0]) => mergePath(input).map((s) => `${s.label} — ${s.state}`);
 
   it('shows a fresh PR as checks in progress with no dependencies', () => {
@@ -259,16 +268,16 @@ describe('Phase 5 vocabulary (ux §1.1, §1.3, §1.9, §3.5)', () => {
     expect(stepLabel('audit')).toBe('Dependency audit');
     expect(stepLabel('secrets')).toBe('Secret scan');
     expect(checkStatusBadge('skipped')).toEqual({ label: 'Skipped', variant: 'neutral' });
-    expect(mergeShort('scanning')).toBe('Scanning');
-    expect(mergeShort('reviewing')).toBe('In review');
-    expect(mergeShort('remediating')).toBe('Fixing review findings');
-    expect(mergeShort('awaiting_decision')).toBe('Waiting for a decision');
-    expect(mergeShort('closed_gate_rejected')).toBe('Closed: quality gate rejected');
+    expect(mergeShort('scanning', 'main')).toBe('Scanning');
+    expect(mergeShort('reviewing', 'main')).toBe('In review');
+    expect(mergeShort('remediating', 'main')).toBe('Fixing review findings');
+    expect(mergeShort('awaiting_decision', 'main')).toBe('Waiting for a decision');
+    expect(mergeShort('closed_gate_rejected', 'main')).toBe('Closed: quality gate rejected');
   });
 
   it('qualifies check groups after a fix round and after an accepted gate', () => {
-    expect(checkGroupQualifier({ trigger: 'remediation', newest: false, prStatus: 'open', round: 2 })).toBe('(after fix round 2)');
-    expect(checkGroupQualifier({ trigger: 'resumed', newest: true, prStatus: 'merged' })).toBe('(current, after the quality gate was accepted)');
+    expect(checkGroupQualifier({ trigger: 'remediation', newest: false, prStatus: 'open', round: 2, baseBranch: 'main' })).toBe('(after fix round 2)');
+    expect(checkGroupQualifier({ trigger: 'resumed', newest: true, prStatus: 'merged', baseBranch: 'main' })).toBe('(current, after the quality gate was accepted)');
   });
 
   it('counts a six-step summary and treats skipped as passed', () => {
@@ -287,7 +296,7 @@ describe('Phase 5 vocabulary (ux §1.1, §1.3, §1.9, §3.5)', () => {
   });
 
   it('shows the quality-gate step for Phase 5 pull requests (§1.10)', () => {
-    const base = { status: 'open' as const, checkRuns: [] as CheckRun[], dependencies: [] as { status: string }[], prePhase5: false, mergeReady: false, acceptedGate: null, remediationRounds: 0, maxRounds: 2 };
+    const base = { status: 'open' as const, checkRuns: [] as CheckRun[], dependencies: [] as { status: string }[], prePhase5: false, mergeReady: false, acceptedGate: null, remediationRounds: 0, maxRounds: 2, baseBranch: 'main' };
     expect(mergePath({ ...base, mergeState: 'reviewing' })[0]).toEqual({ label: 'Quality gate passes', state: 'In progress', current: true });
     expect(mergePath({ ...base, mergeState: 'remediating', remediationRounds: 1 })[0]?.state).toBe('Fixing (round 1 of 2)');
     expect(mergePath({ ...base, mergeState: 'awaiting_decision' })[0]?.state).toBe('Waiting for a decision');
@@ -304,11 +313,60 @@ describe('Phase 5 vocabulary (ux §1.1, §1.3, §1.9, §3.5)', () => {
 
 describe('repositoryFailureText (ux §9.3)', () => {
   it('uses the first sentence of the provider failure, or a generic one', () => {
-    expect(repositoryFailureText('provider_not_found')).toBe('GitHub couldn’t find the repository or the owner set for the worker.');
-    expect(repositoryFailureText('provider_unavailable')).toBe('The Git provider didn’t respond or asked to slow down.');
+    expect(repositoryFailureText('provider_not_found', { githubOwner: 'acme' })).toBe(
+      'GitHub no longer finds this repository under acme. It was deleted or moved to another owner, or the token can’t reach it.',
+    );
+    expect(repositoryFailureText('provider_unavailable')).toBe('GitHub didn’t respond or asked to slow down.');
     expect(repositoryFailureText('repository_not_adopted')).toBe('A repository with this name already exists and wasn’t created by AI Company, so it wasn’t used.');
     expect(repositoryFailureText('provider_mismatch')).toBe('This project’s repository was created with a different Git provider than the worker now uses.');
     expect(repositoryFailureText('checks_failed')).toBe('Creating the repository failed.');
     expect(repositoryFailureText(null)).toBe('Creating the repository failed.');
+  });
+
+  it('words linked repository failures with the target branch and GitHub owner (GitHub ux §1.5–1.6)', () => {
+    const linked = { origin: 'linked', target: 'aico/shop', githubOwner: 'acme' };
+    expect(repositoryFailureText('link_incompatible', { ...linked, incompatibleReason: 'no_lockfile' })).toBe(
+      'There’s no package-lock.json at the root of aico/shop. Run npm install, commit the lockfile, then check again.',
+    );
+    expect(repositoryFailureText('link_incompatible', { ...linked, incompatibleReason: null })).toBe('The repository didn’t pass the compatibility check.');
+    expect(repositoryFailureText('branch_protection_unavailable', linked)).toContain('GitHub wouldn’t protect aico/shop, so agents can’t use it');
+    expect(repositoryFailureText('branch_protection_unavailable', { target: 'main' })).toContain('GitHub wouldn’t protect main on the new repository');
+    expect(repositoryFailureText('target_branch_missing', linked)).toBe(
+      'aico/shop no longer exists on GitHub. Create it again under GitHub branches below, then check again, or remove the link.',
+    );
+    expect(repositoryFailureText('github_not_connected', linked)).toBe('GitHub isn’t connected for acme, so AI Company can’t reach this repository.');
+    expect(repositoryFailureText('github_connection_invalid', { ...linked, connectionShort: 'GitHub rejected the token' })).toBe(
+      'The GitHub connection isn’t working: GitHub rejected the token.',
+    );
+    expect(repositoryFailureText(null, linked)).toBe('The repository didn’t pass its check.');
+    for (const reason of INCOMPATIBLE_REASONS) expect(incompatibleSentence(reason, 'x')).not.toBe('The repository didn’t pass the compatibility check.');
+    expect(incompatibleShort('not_npm')).toBe('uses pnpm or Yarn');
+    expect(repositoryFailureShort('link_incompatible', { incompatibleReason: 'missing_script_test' })).toBe('no test script');
+    expect(repositoryFailureShort('target_branch_missing', linked)).toBe('aico/shop no longer exists on GitHub');
+    expect(retargetFailureText('target_branch_busy')).toBe(
+      'an agent pull request opened before the switch, so it was cancelled to keep that pull request’s base',
+    );
+    expect(retargetFailureText('provider_unavailable')).toBe('GitHub didn’t respond or asked to slow down');
+    expect(retargetFailureText('target_branch_missing', { target: 'aico/y' })).toBe('aico/y no longer exists on GitHub. Create it again under GitHub branches below, then check again, or remove the link');
+  });
+
+  it('names the status by origin and pending target (GitHub ux §1.3–1.4)', () => {
+    expect(repositoryStatusBadge('provisioning', 'linked', null)).toEqual({ label: 'Checking', variant: 'outline' });
+    expect(repositoryStatusBadge('provisioning', 'linked', 'aico/x')).toEqual({ label: 'Switching branch', variant: 'outline' });
+    expect(repositoryStatusBadge('failed', 'linked')).toEqual({ label: 'Check failed', variant: 'destructive' });
+    expect(repositoryStatusBadge('failed', 'created')).toEqual({ label: 'Setup failed', variant: 'destructive' });
+    expect(originWord('linked')).toBe('Linked');
+    expect(originWord('created')).toBe('Created');
+    expect(originWord('mirrored')).toBe('mirrored');
+    expect(originSentence('created', 4)).toBe('Created by AI Company from the project template (version 4).');
+    expect(originSentence('linked', null)).toBe('An existing GitHub repository an owner or admin linked to this project.');
+  });
+
+  it('names the base branch in merge copy, or the target branch when unknown (GitHub ux §13)', () => {
+    expect(mergeShort('rebasing', 'aico/x')).toBe('Updating with aico/x');
+    expect(mergePath({ status: 'open', mergeState: 'checks_running', checkRuns: [], dependencies: [], baseBranch: 'aico/x' }).map((s) => s.label)).toContain('Merged into aico/x');
+    expect(latestOf('aico/x')).toBe('the latest aico/x');
+    expect(latestOf(null)).toBe('the latest commit of the target branch');
+    expect(branchOr(undefined)).toBe('the target branch');
   });
 });

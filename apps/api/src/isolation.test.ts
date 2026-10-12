@@ -31,6 +31,8 @@ import {
 import { runEngineeringWork, runProjectWork } from '../test/orchestration.ts';
 import { gatedProject } from '../test/phase5.ts';
 import { deliveredProject, deliveryStack } from '../test/phase6.ts';
+import { FakeGitHub } from '../test/github.ts';
+import { connectedOrganization, githubApp, project as githubProject } from '../test/github-fixtures.ts';
 
 let app: FastifyInstance;
 beforeAll(async () => {
@@ -550,6 +552,79 @@ describe('Phase 6 isolation, role and read sweeps (REQ-112)', () => {
       }
     } finally {
       await delivery.close();
+    }
+  });
+});
+
+describe('GitHub connection isolation, role and read sweeps (ADR 0020, TS-9, AC-2, AC-19, AC-26)', () => {
+  it('returns 404 for another organization’s repositories and projects before any GitHub call, 403 for viewer writes, and lets viewers read', async () => {
+    const fake = new FakeGitHub();
+    const gh = await githubApp(fake);
+    try {
+      const a = await connectedOrganization(gh, fake, 'iso-a');
+      const repo = fake.repository(a.login, 'app', { branches: ['develop'] });
+      const aProject = await githubProject(gh, a.owner);
+      const linked = await gh.inject({
+        method: 'POST',
+        url: `/api/v1/projects/${aProject.id}/repository/link`,
+        headers: authed(a.owner.cookie),
+        payload: { githubRepositoryId: String(repo.id), targetBranch: { existing: 'develop' } },
+      });
+      expect(linked.statusCode).toBe(201);
+      const repositoryId = (linked.json() as { id: string }).id;
+      await testPrisma.repository.update({ where: { id: repositoryId }, data: { status: 'failed', failureDetail: 'link_incompatible', incompatibleReason: 'not_npm' } });
+
+      const b = await connectedOrganization(gh, fake, 'iso-b');
+      const calls = fake.calls.length;
+      const foreign = [
+        { method: 'GET', url: `/api/v1/repositories/${repositoryId}/branches` },
+        { method: 'POST', url: `/api/v1/repositories/${repositoryId}/branches`, payload: { name: 'x', from: { branch: 'main' } } },
+        { method: 'PUT', url: `/api/v1/repositories/${repositoryId}/target-branch`, payload: { branch: 'main' } },
+        { method: 'POST', url: `/api/v1/repositories/${repositoryId}/link/retry` },
+        { method: 'POST', url: `/api/v1/projects/${aProject.id}/repository/link`, payload: { githubRepositoryId: String(repo.id), targetBranch: { existing: 'main' } } },
+        { method: 'DELETE', url: `/api/v1/projects/${aProject.id}/repository/link` },
+      ] as const;
+      for (const attempt of foreign) {
+        const response = await gh.inject({ ...attempt, headers: authed(b.owner.cookie) });
+        expect(response.statusCode, `${attempt.method} ${attempt.url}`).toBe(404);
+      }
+      expect(fake.calls.length).toBe(calls);
+      // B's own GitHub views never show A's connection or link.
+      const bConnection = (await gh.inject({ method: 'GET', url: '/api/v1/github/connection', headers: authed(b.owner.cookie) })).json() as { ownerLogin: string };
+      expect(bConnection.ownerLogin).toBe(b.login);
+      for (const url of ['/api/v1/github/linkable-projects', '/api/v1/repositories']) {
+        const body = (await gh.inject({ method: 'GET', url, headers: authed(b.owner.cookie) })).body;
+        expect(body, url).not.toContain(aProject.id);
+        expect(body, url).not.toContain(repositoryId);
+        expect(body, url).not.toContain(a.login);
+      }
+
+      const viewer = await createMemberSession(gh, a.owner.organizationId, 'VIEWER');
+      const writes = [
+        { method: 'PUT', url: '/api/v1/github/connection', payload: { owner: 'acme', token: `github_pat_${'v'.repeat(30)}` } },
+        { method: 'POST', url: '/api/v1/github/connection/verify' },
+        { method: 'DELETE', url: '/api/v1/github/connection' },
+        { method: 'POST', url: `/api/v1/repositories/${repositoryId}/branches`, payload: { name: 'x', from: { branch: 'main' } } },
+        { method: 'PUT', url: `/api/v1/repositories/${repositoryId}/target-branch`, payload: { branch: 'main' } },
+        { method: 'POST', url: `/api/v1/repositories/${repositoryId}/link/retry` },
+        { method: 'POST', url: `/api/v1/projects/${aProject.id}/repository/link`, payload: { githubRepositoryId: String(repo.id), targetBranch: { existing: 'main' } } },
+        { method: 'DELETE', url: `/api/v1/projects/${aProject.id}/repository/link` },
+        // ADMIN-only reads.
+        { method: 'GET', url: '/api/v1/github/repositories' },
+        { method: 'GET', url: `/api/v1/github/repositories/${repo.id}/branches` },
+        { method: 'GET', url: '/api/v1/github/linkable-projects' },
+      ] as const;
+      for (const mutation of writes) {
+        const response = await gh.inject({ ...mutation, headers: authed(viewer.cookie) });
+        expect(response.statusCode, `${mutation.method} ${mutation.url}`).toBe(403);
+      }
+      expect(await testPrisma.repository.count({ where: { id: repositoryId } })).toBe(1);
+      expect(await testPrisma.gitHubConnection.count({ where: { organizationId: a.owner.organizationId } })).toBe(1);
+      for (const url of ['/api/v1/github/connection', `/api/v1/repositories/${repositoryId}`, `/api/v1/repositories/${repositoryId}/branches`, '/api/v1/repositories']) {
+        expect((await gh.inject({ method: 'GET', url, headers: authed(viewer.cookie) })).statusCode, url).toBe(200);
+      }
+    } finally {
+      await gh.close();
     }
   });
 });

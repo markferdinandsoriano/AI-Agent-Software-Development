@@ -27,6 +27,19 @@ export function showsNoReleasePanel(project: ProjectDetail): boolean {
 export function NoReleasePanel({ project, manage, owner, releasesEnabled }: { project: ProjectDetail; manage: boolean; owner: boolean; releasesEnabled: boolean }) {
   const engineering = engineeringTasks(project);
   const failed = engineering.filter((task) => task.status !== 'succeeded');
+  // GitHub ux §1.8 (C-20): linked repositories get no releases yet, for any role, so there is nothing to offer.
+  if (project.repository?.origin === 'linked') {
+    return (
+      <section aria-labelledby="release-heading" className="grid gap-2 rounded-lg border border-border bg-card p-4">
+        <h2 id="release-heading" className="text-lg font-semibold">
+          Release
+        </h2>
+        <p className="max-w-prose text-sm">
+          This project’s repository was linked, and releases aren’t available for linked repositories yet, so nothing from it runs on staging or production.
+        </p>
+      </section>
+    );
+  }
   let action;
   if (!manage) action = <p className="text-sm">An owner or admin can create a release.</p>;
   else if (project.status === 'cancelled' || project.status === 'cancelling') action = <p className="text-sm">A cancelled project can’t be released.</p>;
@@ -65,7 +78,7 @@ export function NoReleasePanel({ project, manage, owner, releasesEnabled }: { pr
         ) : null}
       </p>
     );
-  } else action = <CreateReleaseButton projectId={project.id} projectName={project.name} owner={owner} />;
+  } else action = <CreateReleaseButton projectId={project.id} projectName={project.name} owner={owner} targetBranch={project.repository.targetBranch} />;
   return (
     <section aria-labelledby="release-heading" className="grid gap-2 rounded-lg border border-border bg-card p-4">
       <h2 id="release-heading" className="text-lg font-semibold">

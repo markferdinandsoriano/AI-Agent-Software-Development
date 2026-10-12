@@ -50,7 +50,7 @@ describe('technical-plan card wording (Phase 5 ux §8)', () => {
       'Frontend, backend, security and QA agents each change code on their own branch. QA agents change only test files.',
       'Before anything is pushed, the change is scanned for secrets. Then install, build, lint and test run in isolated containers, and the dependencies are audited.',
       'The Security and QA agents review each pull request. Blocking findings go back to the coding agent for up to 2 fix rounds; if any remain, an owner or admin decides.',
-      'A pull request merges into main automatically once its quality gate passes and the tasks it depends on have merged.',
+      'A pull request merges into the project’s target branch automatically once its quality gate passes and the tasks it depends on have merged.',
     ]);
     expect(nextSteps([t('UI_UX'), t('BACKEND', false)], null)).toEqual(['The UI/UX agent writes a design spec from the backlog and this technical plan.']);
     expect(nextSteps([t('FRONTEND')], null)[2]).toBe(

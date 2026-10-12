@@ -10,7 +10,7 @@ vi.mock('@/lib/actions/controls', () => ({ retryTaskAction: vi.fn() }));
 
 const lead = task({ title: 'Plan the code', assigneeRole: 'ENGINEERING_LEAD', status: 'succeeded' });
 const api = task({ title: 'Build the API', assigneeRole: 'BACKEND', parentTaskId: lead.id, status: 'succeeded', parentRole: 'ENGINEERING_LEAD' });
-const repository = { id: 'r0000000-0000-7000-8000-000000000000', name: 'beacon', provider: 'local' as const, status: 'ready' as const };
+const repository = { id: 'r0000000-0000-7000-8000-000000000000', name: 'beacon', provider: 'local' as const, status: 'ready' as const, origin: 'created' as const, targetBranch: 'main', githubOwner: null };
 
 describe('NoReleasePanel (Phase 6 ux §11.3)', () => {
   it('shows for a finished project without a release task, with Create release when the preconditions hold', () => {

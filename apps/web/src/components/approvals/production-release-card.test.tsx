@@ -130,4 +130,15 @@ describe('ProductionReleaseCard (Phase 6 ux §10)', () => {
     expect(screen.getByText('Reported fixed by a release reviewer (1)')).toBeInTheDocument();
     expect(screen.queryByText(/^Accepted earlier/)).not.toBeInTheDocument();
   });
+
+  it('names the target branch a rejected release would be cut from again, with the fallback for older payloads (ADR 0020)', async () => {
+    const user = userEvent.setup();
+    const { unmount } = render(<ProductionReleaseCard {...props({ payload: { ...approval.payload, targetBranch: 'aico/beacon' } })} />);
+    await user.click(screen.getByRole('button', { name: /^Reject/ }));
+    expect(screen.getByRole('dialog')).toHaveTextContent('that cuts a new candidate from the latest aico/beacon.');
+    unmount();
+    render(<ProductionReleaseCard {...props({ payload: { ...approval.payload, targetBranch: undefined } })} />);
+    await user.click(screen.getByRole('button', { name: /^Reject/ }));
+    expect(screen.getByRole('dialog')).toHaveTextContent('that cuts a new candidate from the latest commit of the target branch.');
+  });
 });

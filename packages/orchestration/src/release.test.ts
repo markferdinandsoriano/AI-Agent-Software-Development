@@ -26,6 +26,7 @@ import { cancelDeployment, cancelProject, createReleaseTask, decideApproval, onR
 import { makeWaitingProductionJobsDue } from './delivery-rules.ts';
 import { DEFAULT_DEPLOY_CONCURRENCY, DeploymentLane, HealthMonitor, reconcileEnvironments } from './deployments/lane.ts';
 import { DeploymentOperations, type DeploymentRuntimeOptions, SimulatedCrash } from './deployments/operations.ts';
+import { StaticGitProviderResolver } from './git-providers.ts';
 import { Orchestrator } from './orchestrator.ts';
 import { claimDeployJobs } from './queue.ts';
 import { writePendingFinalReports } from './release/report.ts';
@@ -117,7 +118,7 @@ async function setup(options: Setup = {}) {
     logger,
     queue,
     workerId: 'w1',
-    engineering: { gitProvider: local, sandbox, workspaceRoot: path.join(root, 'work'), stepTimeoutMs: 60_000, mergePollMs: 20, reviewCallTimeoutMs: 30_000, decisionReserveMs: 1_000 },
+    engineering: { gitProviders: new StaticGitProviderResolver(local), sandbox, workspaceRoot: path.join(root, 'work'), stepTimeoutMs: 60_000, mergePollMs: 20, reviewCallTimeoutMs: 30_000, decisionReserveMs: 1_000 },
     ...(options.releaseRunTimeoutMs ? { releaseRunTimeoutMs: options.releaseRunTimeoutMs } : {}),
     release: { operations, baseImage: BASE_IMAGE, gatewayScript: path.join(deployScriptsDir(), 'gateway.mjs'), maxRunningEnvironments, deployQueue, reviewCallTimeoutMs: 30_000, reviewReserveMs: 1_000, environmentPollMs: 50 },
   });
@@ -270,6 +271,8 @@ describe('production approval (REQ-65–REQ-68, AC-33, AC-34)', () => {
     expect(release).toMatchObject({ status: 'verified', phase: 'awaiting_approval' });
     const approval = await prisma.approval.findFirstOrThrow({ where: { projectId: s.project.id, kind: 'production_release', status: 'pending' } });
     const payload = productionReleasePayloadSchema.parse(approval.payload);
+    // ADR 0020: the branch the release was cut from.
+    expect(payload.targetBranch).toBe('main');
     expect(payload).toMatchObject({ askedBecause: 'always', trigger: 'release_pipeline', releaseId: release!.id, verdict: 'passed', openBlockingReleaseDefectIds: [], reportVersion: 1 });
     // S6-2: the staging link is the environment's own hostname on its port.
     expect(payload.stagingUrl).toBe(environmentUrl(s.project.id, 'staging', (await s.env('staging'))!.port!));

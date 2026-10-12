@@ -12,13 +12,18 @@ export type ActionState =
       values: Record<string, string>;
       /** An optional next step rendered inside the form alert (for example "Register agent"). */
       link?: { href: string; label: string };
+      /** The outcome is unknown (a write timed out): the alert offers "Reload" (GitHub ux §0.8). */
+      reload?: boolean;
+      /** The API's `details.reason`, for forms that recover in place (for example `branch_exists`). */
+      reason?: string;
     };
 
 export const BAD_SUBMISSION = 'That submission could not be read. Reload the page and try again.';
 
 export const idleState: ActionState = { status: 'idle' };
 
-const SECRET_FIELDS = new Set(['password']);
+/** Never echoed back into action state (and so never into the RSC payload): passwords and GitHub tokens (C-25). */
+const SECRET_FIELDS = new Set(['password', 'token']);
 
 export function formText(formData: FormData, name: string): string {
   const value = formData.get(name);

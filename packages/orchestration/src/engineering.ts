@@ -13,7 +13,7 @@ import {
   type TransportSet,
 } from '@aico/agent-runtime';
 import { type ArtifactStore, checkLogStorageKey, uuidv7 } from '@aico/artifact-store';
-import { Prisma, type PrismaClient } from '@aico/database';
+import { Prisma, type PrismaClient, type Repository } from '@aico/database';
 import { logTail, type SandboxRunner } from '@aico/execution-sandbox';
 import {
   agentTextLines,
@@ -46,6 +46,9 @@ import {
   type DerivedGate,
   type DiffStat,
   type EngineerCodeChangeOutput,
+  type GitHubPermission,
+  INCOMPATIBLE_REASONS,
+  type IncompatibleReason,
   type EngineerRemediationOutput,
   findOutputAcceptanceIssues,
   isDocumentationPath,
@@ -59,14 +62,18 @@ import {
   qualityPolicySchema,
   type ReviewKind,
   type RunFailureDetail,
+  type RunFailureReason,
+  RUN_FAILURE_DETAILS,
   SANDBOX_STEPS,
   type SandboxCheckStep,
   SEVERITIES,
   severityAtLeast,
   type TestCase,
 } from '@aico/shared';
+import { capabilitiesOf, type CheckSupport, checkSupport } from './check-support.ts';
 import { describeError } from './describe-error.ts';
 import { cancelled, Fatal } from './fatal.ts';
+import { type GitProviderResolver, GitProviderResolutionError } from './git-providers.ts';
 import { runDependencyAudit } from './quality/audit-run.ts';
 import type { CheckRunRecord } from './quality/check-records.ts';
 import { severityCounts } from './quality/defects.ts';
@@ -76,7 +83,8 @@ import { type ReviewOutcome, type ReviewerPick, ReviewRunner } from './quality/r
 
 /** Worker configuration of engineering (coding) runs: Phase 4 (ADRs 0010, 0011) and Phase 5 (ADRs 0012, 0013). */
 export interface EngineeringOptions {
-  gitProvider: GitProvider;
+  /** ADR 0020 (REQ-25): the git provider of each repository (per organization and GitHub owner), never one per process. */
+  gitProviders: GitProviderResolver;
   sandbox: SandboxRunner;
   /** Absolute root of run checkouts (`ws/<runId>`), their git dirs (`git/<runId>`) and review exports (`rv/<runId>`). */
   workspaceRoot: string;
@@ -113,6 +121,13 @@ export interface CodingOutcome {
   pullRequestId: string | null;
   merged: { sha: string; number: number; branch: string; diffStats: DiffStat[]; alreadyMerged: boolean } | null;
   failureDetail: RunFailureDetail | null;
+  /** ADR 0020 (C-18): `branch_exists` under `provider_refused`. */
+  failureReason: RunFailureReason | null;
+  /** ADR 0020: the token permission GitHub named under `github_permission_missing`. */
+  failurePermission: GitHubPermission | null;
+  /** ADR 0020: the compatibility rule under `link_incompatible`; the connection's status detail under `github_connection_invalid`. */
+  failureIncompatibleReason: IncompatibleReason | null;
+  failureStatusDetail: string | null;
   guardrailReasons: GuardrailReason[];
   /** The check step whose failure ended the run. */
   failedStep: CheckStep | null;
@@ -170,12 +185,37 @@ const DEFAULT_DECISION_RESERVE_MS = 300_000;
 const DEFAULT_MERGE_LEASE_MS = 120_000;
 const LOG_TAIL_BYTES = 8 * 1024;
 
-function providerFatal(error: unknown, fallback: string): Fatal {
+/**
+ * A provider failure as the run's failure (ADR 0020, C-16, C-21): a rejected token is `github_connection_invalid`, a
+ * missing permission `github_permission_missing` (with the permission), a missing target branch `target_branch_missing`,
+ * an existing task branch `provider_refused`/`branch_exists`. None of these is retried automatically.
+ */
+export function providerFatal(error: unknown, fallback: string): Fatal {
+  if (error instanceof GitProviderResolutionError) {
+    return new Fatal({ category: 'tool_error', message: error.message, retryable: false }, error.detail, 'failed', null, null, null, false, {
+      statusDetail: error.detail === 'github_connection_invalid' ? error.statusDetail : null,
+    });
+  }
   if (error instanceof GitProviderError) {
-    return new Fatal({ category: 'tool_error', message: error.message, retryable: error.retryable }, error.failure);
+    const failure = { category: 'tool_error' as const, message: error.message, retryable: error.retryable };
+    switch (error.reason) {
+      case 'token_rejected':
+        return new Fatal({ ...failure, retryable: false }, 'github_connection_invalid', 'failed', null, null, null, false, { statusDetail: 'token_rejected' });
+      case 'permission_missing':
+        return new Fatal({ ...failure, retryable: false }, 'github_permission_missing', 'failed', null, null, null, false, { permission: error.permission });
+      case 'branch_exists':
+        return new Fatal({ ...failure, retryable: false }, 'provider_refused', 'failed', null, null, null, false, { reason: 'branch_exists' });
+      case 'link_incompatible':
+        return new Fatal({ ...failure, retryable: false }, 'link_incompatible', 'failed', null, null, null, false, { incompatibleReason: error.incompatibleReason });
+      default:
+        return new Fatal(failure, error.failure);
+    }
   }
   return new Fatal({ category: 'tool_error', message: fallback, retryable: true }, 'provider_unavailable');
 }
+
+/** A repository row with the provider resolved for it (ADR 0020). */
+type RunRepository = Repository & { git: GitProvider };
 
 const STEP_WORDS: Record<CheckStep, string> = {
   install: 'Install',
@@ -279,6 +319,10 @@ export class EngineeringPipeline {
       pullRequestId: null,
       merged: null,
       failureDetail: null,
+      failureReason: null,
+      failurePermission: null,
+      failureIncompatibleReason: null,
+      failureStatusDetail: null,
       guardrailReasons: [],
       failedStep: null,
       noChange: null,
@@ -286,7 +330,6 @@ export class EngineeringPipeline {
       block: null,
       quality: null,
     };
-    const provider = this.options.gitProvider;
     // Every agent call of the run (initial, corrective, remediation rounds) accumulates here.
     const acc: { calls: CallRecord[]; events: RuntimeEvent[]; costUnknown: boolean } = { calls: [], events: [], costUnknown: false };
     const absorb = (r: AgentRunResult) => {
@@ -309,27 +352,30 @@ export class EngineeringPipeline {
         select: { title: true, delegationKey: true, traceIds: true, objective: true, acceptanceCriteria: true, project: { select: { name: true } } },
       });
       const repository = await this.ensureRepository(input, task.project.name, signal);
+      const provider = repository.git;
       if (signal.aborted) throw cancelled();
-      workspace = await GitWorkspace.create({
-        root: this.options.workspaceRoot,
-        runId: input.runId,
-        remoteUrl: provider.remoteUrl(repository.name),
-        protocol: provider.protocol,
-        defaultBranch: repository.defaultBranch,
-        authEnv: provider.gitAuthEnv(),
-        signal,
-      }).catch((error: unknown) => {
+      workspace = await (async () =>
+        GitWorkspace.create({
+          root: this.options.workspaceRoot,
+          runId: input.runId,
+          remoteUrl: provider.remoteUrl(repository.name),
+          protocol: provider.protocol,
+          // ADR 0020 (REQ-27): agents start from, and merge into, the target branch.
+          baseBranch: repository.targetBranch,
+          authEnv: provider.gitAuthEnv(),
+          signal,
+        }))().catch((error: unknown) => {
         if (signal.aborted) throw cancelled();
         throw providerFatal(error, 'The repository could not be fetched.');
       });
       const ws = workspace;
-      // GitWorkspace.create fetched the default branch already (P7).
-      const base = await ws.resolve(ws.remoteMainRef);
+      // GitWorkspace.create fetched the target branch already (P7).
+      const base = await ws.resolve(ws.remoteBaseRef);
 
       // Crash recovery (REQ-21): the task's squash commit is already on main, or GitHub reports its PR merged.
       const recovered = await this.recoverMerged(input, ws, repository, base);
       if (recovered) {
-        emitTo(post)('merge.finished', { mergedSha: recovered.sha, number: recovered.number, alreadyMerged: true });
+        emitTo(post)('merge.finished', { mergedSha: recovered.sha, number: recovered.number, alreadyMerged: true, baseBranch: repository.targetBranch });
         outcome.merged = recovered.merged;
         outcome.pullRequestId = recovered.pullRequestId;
         outcome.quality = await this.qualityRecord(recovered.pullRequestId);
@@ -349,7 +395,7 @@ export class EngineeringPipeline {
           throw providerFatal(error, 'The pull request branch could not be fetched.');
         });
         await ws.checkoutBranch(pr.branch, head);
-        emitTo(pre)('workspace.prepared', { baseSha: pr.baseSha });
+        emitTo(pre)('workspace.prepared', { baseSha: pr.baseSha, baseBranch: repository.targetBranch });
         const codeChange = pr.codeChange as unknown as EngineerCodeChangeOutput;
         outcome.merged = await this.merge(input, ws, repository, {
           pullRequestId: pr.id,
@@ -373,7 +419,7 @@ export class EngineeringPipeline {
       const branch = branchNameFor(delegationKey, input.attempt);
       await ws.checkoutBranch(branch, base);
       await this.supersedeOlderPullRequests(input);
-      emitTo(pre)('workspace.prepared', { baseSha: base });
+      emitTo(pre)('workspace.prepared', { baseSha: base, baseBranch: repository.targetBranch });
       const files = capRepositoryFileList((await ws.listFiles(100_000)).paths);
       const handoff: TaskHandoff = {
         ...input.handoff,
@@ -383,6 +429,14 @@ export class EngineeringPipeline {
       // Written by the postValidate hook (a closure), read after the agent finished.
       const state: {
         head: string | null;
+        /** The last head this run pushed to its branch: the first push creates the branch only (C-18). */
+        pushed: string | null;
+        /**
+         * The head this platform last recorded for this task's branch (an earlier run of the same attempt: a usage-window
+         * deferral spends no attempt, so the next run reuses the branch name). The first push may replace the branch only
+         * while it is still at this commit, so a branch anyone else changed is still never overwritten.
+         */
+        inherited: string | null;
         diffStats: DiffStat[];
         codeChange: EngineerCodeChangeOutput | null;
         hookFailure: RunFailure | null;
@@ -397,6 +451,10 @@ export class EngineeringPipeline {
         addressed: Map<string, { resolution: 'fixed' | 'disputed'; note: string }>;
       } = {
         head: null,
+        pushed: null,
+        inherited:
+          (await this.prisma.pullRequest.findFirst({ where: { repositoryId: repository.id, taskId: input.taskId, branch }, orderBy: { id: 'desc' }, select: { headSha: true } }))
+            ?.headSha ?? null,
         diffStats: [],
         codeChange: null,
         hookFailure: null,
@@ -507,9 +565,18 @@ export class EngineeringPipeline {
           const head = unchanged && state.head ? state.head : await ws.commit(`${task.title.replace(/\s+/g, ' ').slice(0, 200)}\n\nAICO-Run: ${input.runId}\n`);
           state.head = head;
           ctx.emit('commit.created', { sha: head, fileCount: changes.length });
-          await ws.pushBranch(branch, head, { force: true }).catch((error: unknown) => {
-            throw providerFatal(error, 'Pushing the branch failed.');
-          });
+          await ws
+            .pushBranch(branch, head, { expected: state.pushed ?? state.inherited })
+            .catch((error: unknown) => {
+              // The recorded branch may be gone (deleted on the remote): then create it, still refusing an existing one.
+              const gone = state.pushed === null && state.inherited !== null && error instanceof GitProviderError && error.reason === 'branch_exists';
+              if (gone) return ws.pushBranch(branch, head, { expected: null });
+              throw error;
+            })
+            .catch((error: unknown) => {
+              throw providerFatal(error, 'Pushing the branch failed.');
+            });
+          state.pushed = head;
           const pr = await this.upsertPullRequest(input, repository, { branch, head, base, title: task.title, diffStats, codeChange, traceIds: task.traceIds, delegationKey });
           if (pr.opened) ctx.emit('pr.opened', { pullRequestId: pr.id, number: pr.number });
           outcome.pullRequestId = pr.id;
@@ -522,19 +589,18 @@ export class EngineeringPipeline {
             trigger,
             findings,
           });
-          const checks = await this.runChecks(input, ws, repository.name, {
+          const checks = await this.runChecks(input, ws, repository, {
             pullRequestId: pr.id,
             head,
             trigger,
             deadline,
             signal,
             emit: ctx.emit,
-            templateVersion: repository.templateVersion,
           });
           state.testEvidence = checks.testEvidence;
           state.testLogTail = checks.testLogTail;
           if (checks.failed) {
-            await this.updateBody(pr.id, input, repository.name, { title: task.title, delegationKey, traceIds: task.traceIds, codeChange }, signal);
+            await this.updateBody(pr.id, input, repository, { title: task.title, delegationKey, traceIds: task.traceIds, codeChange }, signal);
             const failed = checks.failed;
             outcome.failedStep = failed.step;
             if (failed.status === 'error') {
@@ -564,13 +630,17 @@ export class EngineeringPipeline {
             return { ok: false, fatal: true, failure: { category: 'tool_error', message: 'The dependency audit could not run and no recent result exists; the task will be retried.', retryable: true } };
           }
           state.auditBlockingIds = audit.blockingIds;
-          await this.updateBody(pr.id, input, repository.name, { title: task.title, delegationKey, traceIds: task.traceIds, codeChange }, signal);
+          await this.updateBody(pr.id, input, repository, { title: task.title, delegationKey, traceIds: task.traceIds, codeChange }, signal);
           outcome.failureDetail = null;
           outcome.failedStep = null;
           return { ok: true };
         } catch (error) {
           if (error instanceof Fatal) {
             outcome.failureDetail = error.detail;
+            outcome.failureReason = error.extra.reason ?? null;
+            outcome.failurePermission = error.extra.permission ?? null;
+            outcome.failureIncompatibleReason = error.extra.incompatibleReason ?? null;
+            outcome.failureStatusDetail = error.extra.statusDetail ?? null;
             if (error.failedStep) outcome.failedStep = error.failedStep;
             return { ok: false, fatal: true, failure: error.failure, status: error.status === 'deferred' ? 'failed' : error.status };
           }
@@ -590,6 +660,10 @@ export class EngineeringPipeline {
         // schema, or the model call failed): the hook's details do not describe this failure (CR-6).
         if (!state.hookFailure || r.failure !== state.hookFailure) {
           outcome.failureDetail = null;
+          outcome.failureReason = null;
+          outcome.failurePermission = null;
+          outcome.failureIncompatibleReason = null;
+          outcome.failureStatusDetail = null;
           outcome.guardrailReasons = [];
           outcome.failedStep = null;
         }
@@ -629,6 +703,7 @@ export class EngineeringPipeline {
           return finish({ ...result, output: state.codeChange });
         }
         const reviewed = await this.reviewRound(input, ws, transports, {
+          provider,
           round,
           pullRequestId: prId,
           base,
@@ -644,7 +719,7 @@ export class EngineeringPipeline {
           ownerCancelled,
           emit: emitTo(post),
         });
-        if (reviewed) await this.updateBody(prId, input, repository.name, { title: task.title, delegationKey, traceIds: task.traceIds, codeChange: state.codeChange }, signal);
+        if (reviewed) await this.updateBody(prId, input, repository, { title: task.title, delegationKey, traceIds: task.traceIds, codeChange: state.codeChange }, signal);
         const blocking = await this.blockingDefects(prId, state.auditBlockingIds);
         if (blocking.length === 0) break;
         const pr = await this.prisma.pullRequest.findUniqueOrThrow({ where: { id: prId }, select: { remediationRounds: true } });
@@ -736,6 +811,10 @@ export class EngineeringPipeline {
             : new Fatal({ category: 'tool_error', message: 'A git or sandbox step failed.', retryable: true }, null);
       if (!(error instanceof Fatal)) log.error({ error: describeError(error) }, 'Engineering run failed');
       if (fatal.detail) outcome.failureDetail = fatal.detail;
+      if (fatal.detail) outcome.failureReason = fatal.extra.reason ?? null;
+      if (fatal.detail) outcome.failurePermission = fatal.extra.permission ?? null;
+      if (fatal.detail) outcome.failureIncompatibleReason = fatal.extra.incompatibleReason ?? null;
+      if (fatal.detail) outcome.failureStatusDetail = fatal.extra.statusDetail ?? null;
       if (fatal.failedStep) outcome.failedStep = fatal.failedStep;
       if (fatal.block) outcome.block = fatal.block;
       outcome.decision = null;
@@ -776,13 +855,15 @@ export class EngineeringPipeline {
   }
 
   /** After the decision commits (REQ-46): `aico/checks` failure "awaiting owner decision". Best effort. */
-  async publishDecision(decision: QualityGateDecision, repositoryName?: string): Promise<void> {
-    const name =
-      repositoryName ??
-      (await this.prisma.pullRequest.findUnique({ where: { id: decision.pullRequestId }, select: { repository: { select: { name: true } } } }))?.repository.name;
-    if (!name) return;
-    await this.options.gitProvider
-      .publishStatus({ name, sha: decision.headSha, state: 'failure', description: 'awaiting owner decision' })
+  async publishDecision(decision: QualityGateDecision): Promise<void> {
+    const pr = await this.prisma.pullRequest.findUnique({
+      where: { id: decision.pullRequestId },
+      select: { repository: { select: { name: true, organizationId: true, provider: true, githubOwner: true } } },
+    });
+    if (!pr) return;
+    await this.options.gitProviders
+      .forRepository(pr.repository)
+      .then((provider) => provider.publishStatus({ name: pr.repository.name, sha: decision.headSha, state: 'failure', description: 'awaiting owner decision' }))
       .catch((error: unknown) => this.logger.warn({ pullRequestId: decision.pullRequestId, error: describeError(error) }, 'Could not publish the decision status'));
   }
 
@@ -801,6 +882,7 @@ export class EngineeringPipeline {
     ws: GitWorkspace,
     transports: TransportSet,
     ctx: {
+      provider: GitProvider;
       round: number;
       pullRequestId: string;
       base: string;
@@ -843,7 +925,7 @@ export class EngineeringPipeline {
       }
       return true;
     }
-    const provider = this.options.gitProvider;
+    const provider = ctx.provider;
     const repo = await this.prisma.pullRequest.findUniqueOrThrow({ where: { id: ctx.pullRequestId }, select: { repository: { select: { name: true } } } });
     await provider
       .publishStatus({ name: repo.repository.name, sha: ctx.head, state: 'pending', description: `security and QA reviews are running (round ${ctx.round})` })
@@ -1033,7 +1115,7 @@ export class EngineeringPipeline {
         reviewedHeadSha: true,
         gatePolicy: true,
         diffStats: true,
-        repository: { select: { templateVersion: true } },
+        repository: { select: { origin: true, templateVersion: true, checkCapabilities: true } },
         checkRuns: { select: { id: true, step: true, status: true, headSha: true, durationMs: true, createdAt: true } },
         reviews: { select: { id: true, kind: true, round: true, headSha: true, verdict: true, skipReason: true, createdAt: true } },
       },
@@ -1049,7 +1131,9 @@ export class EngineeringPipeline {
     const diffStats = Array.isArray(pr.diffStats) ? (pr.diffStats as unknown as DiffStat[]) : [];
     return deriveGate({
       policy: policy.success ? policy.data : { v: 1, lint: true, audit: true, securityReview: true, qaReview: true, blockSeverity: 'high', maxRemediationRounds: 0 },
-      templateVersion: pr.repository.templateVersion,
+      // ADR 0020 (REQ-31): a linked repository's lint follows its scripts, a created one's its template version.
+      templateVersion: pr.repository.origin === 'linked' ? null : pr.repository.templateVersion,
+      checkCapabilities: capabilitiesOf(pr.repository.checkCapabilities),
       headSha: pr.headSha,
       reviewedHeadSha: pr.reviewedHeadSha,
       checkRuns: pr.checkRuns,
@@ -1123,34 +1207,56 @@ export class EngineeringPipeline {
   // ---------------------------------------------------------------------------------------------------------------
   // Repository provisioning (A-8): lazily, once, serialized by the repository row (unique projectId) and its lease.
 
-  private async ensureRepository(input: CodingRunInput, projectName: string, signal: AbortSignal) {
-    const provider = this.options.gitProvider;
-    await this.prisma.repository.createMany({
-      data: [
-        {
-          organizationId: input.organizationId,
-          projectId: input.projectId,
-          provider: provider.kind,
-          name: input.projectId,
-          templateVersion: TEMPLATE_VERSION,
-          provisioningTaskId: input.taskId,
-        },
-      ],
-      skipDuplicates: true,
-    });
-    let row = await this.prisma.repository.findUniqueOrThrow({ where: { projectId: input.projectId } });
-    // A repository made with another provider (the worker's configuration changed) is never used with this one (CR-3).
-    if (row.provider !== provider.kind) {
-      throw new Fatal(
-        {
-          category: 'tool_error',
-          message: `This project's repository was created with the ${row.provider} Git provider, but the worker now uses ${provider.kind}.`,
-          retryable: false,
-        },
-        'provider_mismatch',
-      );
+  /**
+   * The repository and its provider (ADR 0020). A project without one gets a `created` repository from the provider for
+   * new repositories of its organization (its connection's owner recorded, C-17). A `linked` one is never provisioned
+   * from the template (C-8): it must be `ready` (startRun defers runs while it is being checked or retargeted); a failed
+   * link fails the run with its detail. A ready GitHub repository recorded by id is resolved again, so a rename on GitHub
+   * refreshes its name and URL (REQ-35, Review Focus 2).
+   */
+  private async ensureRepository(input: CodingRunInput, projectName: string, signal: AbortSignal): Promise<RunRepository> {
+    const resolve = async <T>(fn: () => Promise<T>): Promise<T> => {
+      try {
+        return await fn();
+      } catch (error) {
+        throw providerFatal(error, 'The git provider of this repository could not be prepared.');
+      }
+    };
+    let row = await this.prisma.repository.findUnique({ where: { projectId: input.projectId } });
+    if (!row) {
+      const fresh = await resolve(() => this.options.gitProviders.forNewRepository(input.organizationId));
+      await this.prisma.repository.createMany({
+        data: [
+          {
+            organizationId: input.organizationId,
+            projectId: input.projectId,
+            provider: fresh.kind,
+            githubOwner: fresh.kind === 'github' ? (fresh.owner ?? null) : null,
+            name: input.projectId,
+            templateVersion: TEMPLATE_VERSION,
+            provisioningTaskId: input.taskId,
+          },
+        ],
+        skipDuplicates: true,
+      });
+      row = await this.prisma.repository.findUniqueOrThrow({ where: { projectId: input.projectId } });
     }
-    if (row.status === 'ready') return row;
+    const current = row;
+    const provider = await resolve(() => this.options.gitProviders.forRepository(current));
+    if (row.origin === 'linked') {
+      if (row.status === 'failed') {
+        const detail = RUN_FAILURE_DETAILS.find((d) => d === row?.failureDetail) ?? 'link_incompatible';
+        const incompatibleReason = INCOMPATIBLE_REASONS.find((r) => r === row?.incompatibleReason) ?? null;
+        throw new Fatal({ category: 'tool_error', message: 'The linked repository did not pass its check; an admin must fix it first.', retryable: false }, detail, 'failed', null, null, null, false, {
+          incompatibleReason: detail === 'link_incompatible' ? incompatibleReason : null,
+        });
+      }
+      if (row.status !== 'ready') {
+        throw new Fatal({ category: 'tool_error', message: 'The linked repository is being checked or switched; the task will be retried.', retryable: true }, null);
+      }
+      return { ...(await this.refreshFromGitHub(row, provider, signal)), git: provider };
+    }
+    if (row.status === 'ready') return { ...(await this.refreshFromGitHub(row, provider, signal)), git: provider };
     // Wait for the lease, but stop waiting as soon as another run has finished provisioning.
     const deadline = Date.now() + 10 * 60_000;
     let token: string | null = null;
@@ -1162,7 +1268,7 @@ export class EngineeringPipeline {
         break;
       }
       row = await this.prisma.repository.findUniqueOrThrow({ where: { projectId: input.projectId } });
-      if (row.status === 'ready') return row;
+      if (row.status === 'ready') return { ...row, git: provider };
       if (Date.now() >= deadline) throw new Fatal({ category: 'timeout', message: 'The run timed out waiting for the repository to be created.', retryable: true }, null, 'timed_out');
       await new Promise((resolve) => setTimeout(resolve, this.mergePollMs));
     }
@@ -1170,27 +1276,37 @@ export class EngineeringPipeline {
     const held = this.holdLease(row.id, token);
     try {
       row = await this.prisma.repository.findUniqueOrThrow({ where: { projectId: input.projectId } });
-      if (row.status === 'ready') return row;
+      if (row.status === 'ready') return { ...row, git: provider };
       if (row.status === 'failed') {
         await this.prisma.repository.update({ where: { id: row.id }, data: { status: 'provisioning', failureDetail: null, provisioningTaskId: input.taskId } });
       }
       // Stops when the run is cancelled or this run loses the lease (CR-1).
       const providerSignal = AbortSignal.any([signal, held.lost]);
       try {
-        const info = await provider.ensureRepository({ projectId: input.projectId, projectName, signal: providerSignal });
-        return await this.prisma.repository.update({
+        const info = await provider.ensureRepository({
+          projectId: input.projectId,
+          projectName,
+          githubRepositoryId: row.githubRepositoryId === null ? null : row.githubRepositoryId.toString(),
+          signal: providerSignal,
+        });
+        const updated = await this.prisma.repository.update({
           where: { id: row.id },
           data: {
             status: 'ready',
             name: info.name,
             defaultBranch: info.defaultBranch,
+            targetBranch: info.targetBranch,
             externalUrl: info.externalUrl,
             mainSha: info.mainSha,
+            // REQ-35: GitHub repositories record their id and owner, so renames are followed.
+            ...(info.githubRepositoryId ? { githubRepositoryId: BigInt(info.githubRepositoryId) } : {}),
+            ...(info.githubOwner ? { githubOwner: info.githubOwner } : {}),
             // An adopted repository keeps the version it was created with (template v1 repositories skip lint).
             ...(info.created ? { templateVersion: TEMPLATE_VERSION } : {}),
             failureDetail: null,
           },
         });
+        return { ...updated, git: provider };
       } catch (error) {
         // A cancel, a worker shutdown or a lost lease is not a provisioning failure: the row stays `provisioning` for the
         // next attempt (or for the run that took the lease).
@@ -1206,6 +1322,29 @@ export class EngineeringPipeline {
       held.stop();
       await this.releaseLease(row.id, token);
     }
+  }
+
+  /**
+   * REQ-35 (Review Focus 2): a GitHub repository recorded by id is looked up again; a rename refreshes its name and URL,
+   * one gone or moved to another owner fails the run `provider_not_found` (never used under another owner).
+   */
+  private async refreshFromGitHub(row: Repository, provider: GitProvider, signal: AbortSignal): Promise<Repository> {
+    if (row.provider !== 'github' || row.githubRepositoryId === null) return row;
+    let resolved;
+    try {
+      resolved = await provider.resolveRepository({ githubRepositoryId: row.githubRepositoryId.toString(), signal });
+    } catch (error) {
+      if (signal.aborted) throw cancelled();
+      throw providerFatal(error, 'The repository could not be looked up on GitHub.');
+    }
+    if (!resolved || (row.githubOwner !== null && resolved.owner.toLowerCase() !== row.githubOwner.toLowerCase())) {
+      throw new Fatal({ category: 'tool_error', message: 'GitHub no longer finds this repository under its owner.', retryable: false }, 'provider_not_found');
+    }
+    if (resolved.name === row.name && resolved.externalUrl === row.externalUrl && resolved.defaultBranch === row.defaultBranch) return row;
+    return this.prisma.repository.update({
+      where: { id: row.id },
+      data: { name: resolved.name, externalUrl: resolved.externalUrl, defaultBranch: resolved.defaultBranch },
+    });
   }
 
   // ---------------------------------------------------------------------------------------------------------------
@@ -1287,7 +1426,7 @@ export class EngineeringPipeline {
 
   private async upsertPullRequest(
     input: CodingRunInput,
-    repository: { id: string; name: string; defaultBranch: string },
+    repository: { id: string; name: string; targetBranch: string; git: GitProvider },
     pr: { branch: string; head: string; base: string; title: string; diffStats: DiffStat[]; codeChange: EngineerCodeChangeOutput; traceIds: string[]; delegationKey: string },
   ): Promise<{ id: string; number: number; opened: boolean }> {
     const body = renderPullRequestBody({
@@ -1315,8 +1454,8 @@ export class EngineeringPipeline {
       });
       return { ...existing, opened: false };
     }
-    const opened = await this.options.gitProvider
-      .openPullRequest({ name: repository.name, branch: pr.branch, title: pr.title, body, defaultBranch: repository.defaultBranch })
+    const opened = await repository.git
+      .openPullRequest({ name: repository.name, branch: pr.branch, title: pr.title, body, baseBranch: repository.targetBranch })
       .catch((error: unknown) => {
         throw providerFatal(error, 'Opening the pull request failed.');
       });
@@ -1335,6 +1474,8 @@ export class EngineeringPipeline {
           attempt: input.attempt,
           number,
           branch: pr.branch,
+          // ADR 0020 (C-27): the branch it targets, kept as history when the target changes later.
+          baseBranch: repository.targetBranch,
           title: pr.title.slice(0, 500),
           headSha: pr.head,
           baseSha: pr.base,
@@ -1360,7 +1501,7 @@ export class EngineeringPipeline {
   private async updateBody(
     pullRequestId: string,
     input: CodingRunInput,
-    repositoryName: string,
+    repository: { name: string; git: GitProvider },
     data: { title: string; delegationKey: string; traceIds: string[]; codeChange: EngineerCodeChangeOutput },
     signal?: AbortSignal,
   ): Promise<void> {
@@ -1391,8 +1532,8 @@ export class EngineeringPipeline {
     const { count } = await this.prisma.pullRequest.updateMany({ where: { id: pullRequestId, status: 'open' }, data: { body } });
     if (count === 0) return;
     const { number } = await this.prisma.pullRequest.findUniqueOrThrow({ where: { id: pullRequestId }, select: { number: true } });
-    await this.options.gitProvider
-      .updatePullRequestBody({ name: repositoryName, number, body, ...(signal ? { signal } : {}) })
+    await repository.git
+      .updatePullRequestBody({ name: repository.name, number, body, ...(signal ? { signal } : {}) })
       .catch((error: unknown) => this.logger.warn({ runId: input.runId, pullRequestId, error: describeError(error) }, 'Could not update the pull request body on the provider'));
   }
 
@@ -1411,11 +1552,14 @@ export class EngineeringPipeline {
 
   /** Closes a pull request the database already closed on GitHub too (best effort; local: the row is the pull request). */
   async closeOnProvider(pullRequestId: string): Promise<void> {
-    if (this.options.gitProvider.kind !== 'github') return;
-    const pr = await this.prisma.pullRequest.findUnique({ where: { id: pullRequestId }, select: { number: true, status: true, repository: { select: { name: true } } } });
-    if (!pr || pr.status !== 'closed') return;
-    await this.options.gitProvider
-      .closePullRequest({ name: pr.repository.name, number: pr.number })
+    const pr = await this.prisma.pullRequest.findUnique({
+      where: { id: pullRequestId },
+      select: { number: true, status: true, repository: { select: { name: true, organizationId: true, provider: true, githubOwner: true } } },
+    });
+    if (!pr || pr.status !== 'closed' || pr.repository.provider !== 'github') return;
+    await this.options.gitProviders
+      .forRepository(pr.repository)
+      .then((provider) => provider.closePullRequest({ name: pr.repository.name, number: pr.number }))
       .catch((error: unknown) => this.logger.warn({ pullRequestId, error: describeError(error) }, 'Could not close the pull request on GitHub'));
   }
 
@@ -1429,7 +1573,7 @@ export class EngineeringPipeline {
   private async runChecks(
     input: CodingRunInput,
     ws: GitWorkspace,
-    repositoryName: string,
+    repository: { name: string; git: GitProvider; origin: Repository['origin']; templateVersion: number | null; checkCapabilities: unknown },
     run: {
       pullRequestId: string;
       head: string;
@@ -1437,13 +1581,15 @@ export class EngineeringPipeline {
       deadline: number;
       signal: AbortSignal;
       emit: (t: RuntimeEvent['type'], p: Record<string, unknown>) => void;
-      templateVersion: number;
       /** Steps run while holding the merge lease go first (P3). */
       priority?: 'high' | 'normal';
     },
   ): Promise<CheckResults> {
-    const provider = this.options.gitProvider;
-    const lintOn = input.policy.lint && run.templateVersion >= 2;
+    const provider = repository.git;
+    const repositoryName = repository.name;
+    // REQ-31: lint follows the template version (created) or the repository's scripts (linked).
+    const support: CheckSupport = checkSupport(repository);
+    const lintOn = input.policy.lint && support.lint;
     const steps = lintOn ? 'install, build, lint and test are running' : 'install, build and test are running';
     await provider.publishStatus({ name: repositoryName, sha: run.head, state: 'pending', description: steps }).catch((error: unknown) => {
       throw providerFatal(error, 'Publishing the check status failed.');
@@ -1456,7 +1602,7 @@ export class EngineeringPipeline {
     try {
       for (const step of SANDBOX_STEPS as readonly SandboxCheckStep[]) {
         if (step === 'lint' && !lintOn) {
-          const summary = !input.policy.lint ? 'Off by policy.' : 'Template v1: this repository has no linter.';
+          const summary = !input.policy.lint ? 'Off by policy.' : support.lintSkipSummary;
           await this.storeCheckRun(
             input,
             { pullRequestId: run.pullRequestId, head: run.head, step, status: 'skipped', trigger: run.trigger, durationMs: 0, exitCode: null, timeoutSeconds: null, log: Buffer.from(`${summary}\n`), logTruncated: false, summary },
@@ -1526,7 +1672,7 @@ export class EngineeringPipeline {
   private async recoverMerged(
     input: CodingRunInput,
     ws: GitWorkspace,
-    repository: { id: string; name: string },
+    repository: { id: string; name: string; git: GitProvider },
     mainSha: string,
   ): Promise<{ sha: string; number: number; pullRequestId: string; output: unknown; merged: NonNullable<CodingOutcome['merged']> } | null> {
     const prs = await this.prisma.pullRequest.findMany({
@@ -1535,11 +1681,11 @@ export class EngineeringPipeline {
       select: { id: true, number: true, branch: true, status: true, mergedSha: true, codeChange: true, diffStats: true },
     });
     if (prs.length === 0) return null;
-    let mergedSha = await ws.findTaskCommit(ws.remoteMainRef, input.taskId);
+    let mergedSha = await ws.findTaskCommit(ws.remoteBaseRef, input.taskId);
     let pr = prs.find((p) => p.status === 'merged') ?? prs[0];
-    if (!mergedSha && this.options.gitProvider.kind === 'github') {
+    if (!mergedSha && repository.git.kind === 'github') {
       for (const candidate of prs) {
-        const state = await this.options.gitProvider.mergedState({ name: repository.name, number: candidate.number }).catch(() => null);
+        const state = await repository.git.mergedState({ name: repository.name, number: candidate.number }).catch(() => null);
         if (state?.merged && state.mergedSha) {
           mergedSha = state.mergedSha;
           pr = candidate;
@@ -1572,7 +1718,7 @@ export class EngineeringPipeline {
   private async merge(
     input: CodingRunInput,
     ws: GitWorkspace,
-    repository: { id: string; name: string; defaultBranch: string; templateVersion: number },
+    repository: RunRepository,
     pr: {
       pullRequestId: string;
       branch: string;
@@ -1590,7 +1736,7 @@ export class EngineeringPipeline {
       rebaseTrigger: 'rebased' | 'resumed';
     },
   ): Promise<NonNullable<CodingOutcome['merged']>> {
-    const provider = this.options.gitProvider;
+    const provider = repository.git;
     // Dependents start only after their dependencies succeeded (merged); kept as a guard (REQ-21).
     await this.setPhase(pr.pullRequestId, 'waiting_for_dependencies');
     const unmerged = await this.prisma.taskDependency.count({ where: { taskId: input.taskId, dependsOn: { status: { not: 'succeeded' } } } });
@@ -1604,11 +1750,13 @@ export class EngineeringPipeline {
     const leaseLost = () =>
       new Fatal({ category: 'tool_error', message: 'The merge lease was lost (renewal failed); the merge was not applied and the task will be retried.', retryable: true }, null);
     try {
-      const main = await ws.fetchDefaultBranch();
-      const already = await ws.findTaskCommit(ws.remoteMainRef, input.taskId);
+      const main = await ws.fetchBaseBranch().catch((error: unknown) => {
+        throw providerFatal(error, 'The target branch could not be fetched.');
+      });
+      const already = await ws.findTaskCommit(ws.remoteBaseRef, input.taskId);
       if (already) {
         await this.recordMerge(pr.pullRequestId, repository.id, already, main);
-        pr.emit('merge.finished', { mergedSha: already, number, alreadyMerged: true });
+        pr.emit('merge.finished', { mergedSha: already, number, alreadyMerged: true, baseBranch: repository.targetBranch });
         return { sha: already, number, branch: pr.branch, diffStats: pr.diffStats, alreadyMerged: true };
       }
       const message = squashMessage({ title: pr.title, summary: pr.codeChange.summary, taskId: input.taskId, pullRequestNumber: number });
@@ -1621,22 +1769,24 @@ export class EngineeringPipeline {
         await this.setPhase(pr.pullRequestId, 'rebasing');
         const merged = await ws.mergeTree(main, head);
         if (merged.conflict) {
-          pr.emit('merge.conflict', { number, baseSha: main });
+          pr.emit('merge.conflict', { number, baseSha: main, baseBranch: repository.targetBranch });
           throw new Fatal(
-            { category: 'tool_error', message: 'The change conflicted with work merged into main while this task ran; it reruns from the latest main.', retryable: true },
+            { category: 'tool_error', message: `The change conflicted with work merged into ${repository.targetBranch} while this task ran; it reruns from the latest ${repository.targetBranch}.`, retryable: true },
             'merge_conflict',
           );
         }
         squash = await ws.commitTree(merged.tree, main, message);
+        // The rebased head replaces the branch only while it is still the head this task pushed (C-18).
+        const pushedHead = head;
         head = squash;
-        await ws.pushBranch(pr.branch, head, { force: true }).catch((error: unknown) => {
+        await ws.pushBranch(pr.branch, head, { expected: pushedHead }).catch((error: unknown) => {
           throw providerFatal(error, 'Pushing the updated branch failed.');
         });
         // The reviewed head stays as it was: only install, build, lint and test rerun on the rebased head (REQ-49).
         await this.prisma.pullRequest.updateMany({ where: { id: pr.pullRequestId, status: 'open' }, data: { headSha: head, baseSha: main, phase: 'rerunning_checks' } });
         let checks: CheckResults;
         try {
-          checks = await this.runChecks(input, ws, repository.name, {
+          checks = await this.runChecks(input, ws, repository, {
             pullRequestId: pr.pullRequestId,
             head,
             trigger: pr.rebaseTrigger,
@@ -1644,17 +1794,16 @@ export class EngineeringPipeline {
             signal,
             emit: pr.emit,
             priority: 'high',
-            templateVersion: repository.templateVersion,
           });
         } catch (error) {
           if (held.lost.aborted && !pr.signal.aborted) throw leaseLost();
           throw error;
         }
         // The rerun checks are the results the merge rests on: the body shows them, here and on the provider.
-        await this.updateBody(pr.pullRequestId, input, repository.name, { title: pr.title, delegationKey: pr.delegationKey, traceIds: pr.traceIds, codeChange: pr.codeChange }, signal);
+        await this.updateBody(pr.pullRequestId, input, repository, { title: pr.title, delegationKey: pr.delegationKey, traceIds: pr.traceIds, codeChange: pr.codeChange }, signal);
         if (checks.failed) {
           throw new Fatal(
-            { category: 'tool_error', message: `${STEP_WORDS[checks.failed.step]} ${checks.failed.status === 'timed_out' ? 'timed out' : 'failed'} after updating the branch with main.`, retryable: true },
+            { category: 'tool_error', message: `${STEP_WORDS[checks.failed.step]} ${checks.failed.status === 'timed_out' ? 'timed out' : 'failed'} after updating the branch with ${repository.targetBranch}.`, retryable: true },
             checks.failed.status === 'error' ? 'check_infrastructure' : 'checks_failed',
             'failed',
             checks.failed.step,
@@ -1688,14 +1837,14 @@ export class EngineeringPipeline {
           expectedMainSha: main,
           title: pr.title,
           message,
-          defaultBranch: repository.defaultBranch,
+          baseBranch: repository.targetBranch,
           workspace: ws,
         }));
       } catch (error) {
         throw providerFatal(error, 'Merging the pull request failed.');
       }
       await this.recordMerge(pr.pullRequestId, repository.id, mergedSha, mergedSha);
-      pr.emit('merge.finished', { mergedSha, number, alreadyMerged: false });
+      pr.emit('merge.finished', { mergedSha, number, alreadyMerged: false, baseBranch: repository.targetBranch });
       // The merged branch is no longer needed (P7); the pull request row keeps its name.
       await provider.deleteBranch({ name: repository.name, branch: pr.branch, workspace: ws }).catch(() => undefined);
       return { sha: mergedSha, number, branch: pr.branch, diffStats: pr.diffStats, alreadyMerged: false };

@@ -1,5 +1,12 @@
 import { Prisma } from '@aico/database';
 import {
+  GITHUB_PERMISSIONS,
+  githubStatusDetailSchema,
+  INCOMPATIBLE_REASONS,
+  type IncompatibleReason,
+  type GitHubPermission,
+  RUN_FAILURE_REASONS,
+  type RunFailureReason,
   type ApprovalKind,
   type EngineeringRunFields,
   type GuardrailReasonCode,
@@ -69,6 +76,10 @@ export function engineeringRunFields(
     guardrailReasons: Prisma.JsonValue;
     runTimeoutSeconds: number | null;
     failedStep: EngineeringRunFields['failedStep'];
+    failureReason: string | null;
+    failurePermission: string | null;
+    failureIncompatibleReason?: string | null;
+    failureStatusDetail?: string | null;
     purpose: EngineeringRunFields['purpose'];
     parentRunId: string | null;
     round: number;
@@ -96,6 +107,15 @@ export function engineeringRunFields(
     }),
     runTimeoutSeconds: row.runTimeoutSeconds,
     failedStep: row.failedStep,
+    failureReason: (RUN_FAILURE_REASONS as readonly string[]).includes(row.failureReason ?? '') ? (row.failureReason as RunFailureReason) : null,
+    failurePermission: (GITHUB_PERMISSIONS as readonly string[]).includes(row.failurePermission ?? '') ? (row.failurePermission as GitHubPermission) : null,
+    // ADR 0020: the finer cause of a link_incompatible or github_connection_invalid run.
+    incompatibleReason:
+      row.failureDetail === 'link_incompatible' && (INCOMPATIBLE_REASONS as readonly string[]).includes(row.failureIncompatibleReason ?? '')
+        ? (row.failureIncompatibleReason as IncompatibleReason)
+        : null,
+    connectionStatusDetail:
+      row.failureDetail === 'github_connection_invalid' ? (githubStatusDetailSchema.safeParse(row.failureStatusDetail).data ?? null) : null,
     purpose: row.purpose,
     parentRunId: row.parentRunId,
     round: row.round,
@@ -288,6 +308,7 @@ export function toProjectDetail(
   pendingApproval: PendingApproval | null,
   engineering: TaskEngineering,
   repository: ProjectDetail['repository'],
+  linkable: boolean,
 ): ProjectDetail {
   // Totals cover every run of the project, review runs included (their cost records share the project).
   const totals = { ...EMPTY_USAGE };
@@ -307,6 +328,7 @@ export function toProjectDetail(
     pendingApproval,
     repositoryId: repository?.id ?? null,
     repository,
+    linkable,
     releaseTaskId: tasks.find((task) => task.kind === 'release')?.id ?? null,
     tasks: orderTasks(tasks).map((task) => toTask(task, engineering)),
     runs: mappedRuns,

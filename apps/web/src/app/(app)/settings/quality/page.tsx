@@ -30,7 +30,7 @@ export default async function QualitySettingsPage() {
           Quality policy
         </h2>
         <p className="max-w-prose text-sm text-muted-foreground">
-          What every pull request must pass before it merges into main. Install, build, test and the secret scan always run and can’t be turned off.
+          What every pull request must pass before it merges into its project’s target branch. Install, build, test and the secret scan always run and can’t be turned off.
         </p>
         <p className="max-w-prose text-sm text-muted-foreground">
           Changes apply to coding runs that start after you save. Pull requests already in progress keep the policy they started with.

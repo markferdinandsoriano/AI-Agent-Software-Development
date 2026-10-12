@@ -29,6 +29,7 @@ import { toPage } from '../../lib/pagination.ts';
 import { readAll } from '../../lib/queries.ts';
 import { loadExhaustion, taskWaitingFor } from '../../lib/usage-windows.ts';
 import type { OrgContext } from '../../plugins/auth.ts';
+import { isCodingOrReleaseTask, LINKABLE_PROJECT_STATUSES } from '../github/eligibility.ts';
 import { latestTaskReleases } from '../releases/task-release.ts';
 import { pendingApprovalKinds, taskPullRequests } from '../repositories/pull-requests.ts';
 import { Prisma as PrismaNamespace } from '@aico/database';
@@ -64,7 +65,7 @@ async function loadDetail(db: Prisma.TransactionClient, ctx: OrgContext, id: str
       select: { id: true, kind: true, payload: true, createdAt: true },
       orderBy: { id: 'asc' },
     }),
-    () => db.repository.findFirst({ where: { organizationId: ctx.organizationId, projectId: id }, select: { id: true, name: true, provider: true, status: true } }),
+    () => db.repository.findFirst({ where: { organizationId: ctx.organizationId, projectId: id }, select: { id: true, name: true, provider: true, status: true, origin: true, targetBranch: true, githubOwner: true } }),
     () => db.task.findMany({ where: { ...where, assigneeRole: { in: [...CODING_ROLES] } }, select: { id: true } }).then((rows) =>
       taskPullRequests(db, ctx.organizationId, rows.map((row) => row.id)),
     ),
@@ -109,7 +110,13 @@ async function loadDetail(db: Prisma.TransactionClient, ctx: OrgContext, id: str
       return waitingFor ? [[t.id, waitingFor] as const] : [];
     }),
   );
-  return toProjectDetail(project, tasks, runs, usageByRun, pending, { pullRequests, approvalKinds, parentRoles, qualityGateApprovals, reviewsByRun, releases, waiting }, repository);
+  // ADR 0020 (REQ-39): linkable while open, without a repository and before any coding or release run (C-5).
+  const codingStarted = runs.some((run) => {
+    const task = byId.get(run.taskId);
+    return task !== undefined && isCodingOrReleaseTask(task);
+  });
+  const linkable = LINKABLE_PROJECT_STATUSES.includes(project.status) && repository === null && !codingStarted;
+  return toProjectDetail(project, tasks, runs, usageByRun, pending, { pullRequests, approvalKinds, parentRoles, qualityGateApprovals, reviewsByRun, releases, waiting }, repository, linkable);
 }
 
 export function getProject(prisma: PrismaClient, ctx: OrgContext, id: string): Promise<ProjectDetail> {

@@ -1,3 +1,4 @@
+import { branchOr } from '@/lib/repositories/format';
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 import type { ApprovalKind, ProjectDetail } from '@aico/shared';
@@ -72,7 +73,7 @@ function bannerFor(project: ProjectDetail, manage: boolean): Banner | null {
             {byline('Cancelled', project.cancelledAt, project.cancelledBy)}
             No task in this project will run again. Results and costs recorded before the cancel are kept below.
             {stopped ? ' If a model call was stopped mid-way, its cost isn’t known and isn’t included.' : null}
-            {project.tasks.some((task) => task.latestPullRequest?.status === 'merged') ? ' Changes merged into main before the cancel stay there.' : null}
+            {project.tasks.some((task) => task.latestPullRequest?.status === 'merged') ? ` Changes merged into ${branchOr(project.repository?.targetBranch)} before the cancel stay there.` : null}
           </>
         ),
       };

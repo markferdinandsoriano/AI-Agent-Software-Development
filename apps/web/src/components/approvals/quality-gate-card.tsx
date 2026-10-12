@@ -9,6 +9,11 @@ import { formatDateTime } from '@/lib/format';
 import { taskAnchorId } from '@/lib/projects/format';
 import { defectSourceWord, defectStatusWord, gateLabel, gateResult, orderGates, stopReasonSentence, unreviewedNotice } from '@/lib/quality/format';
 import { shortSha } from '@/lib/repositories/format';
+
+/** The branch name in MONO, or "the target branch" when the approval predates ADR 0020 (GitHub ux §13 #15–16). */
+function Target({ name }: { name: string | undefined }) {
+  return name ? <code className={MONO}>{name}</code> : <>the target branch</>;
+}
 import { type FocusAfter, QualityGateActions } from './approval-actions';
 
 export const DECISION_HEADING_ID = 'decision-heading';
@@ -214,7 +219,7 @@ export function QualityGateCard({
             <dd className="max-w-prose">
               {unreviewed ? <span className="font-medium">{unreviewed} </span> : null}
               {n > 0 ? `The ${n} listed ${n === 1 ? 'defect is' : 'defects are'} marked accepted with your reason. ` : null}
-              The task runs again and merges commit <code className={MONO}>{sha7}</code> with no new model call. If main has moved, install, build, lint and test run again first.
+              The task runs again and merges commit <code className={MONO}>{sha7}</code> with no new model call. If <Target name={payload.targetBranch} /> has moved, install, build, lint and test run again first.
               {auditListed ? ' Accepted dependency advisories stay accepted for this repository.' : null}
             </dd>
           </div>
@@ -222,7 +227,14 @@ export function QualityGateCard({
             <dt className="font-medium">Reject</dt>
             <dd className="max-w-prose">
               The pull request closes without merging, its open defects are marked obsolete, and the task fails. An owner or admin can retry the task later; it
-              starts over from the latest main and runs its model calls again.
+              starts over from {payload.targetBranch ? (
+                <>
+                  the latest <Target name={payload.targetBranch} />
+                </>
+              ) : (
+                'the latest commit of the target branch'
+              )}{' '}
+              and runs its model calls again.
             </dd>
           </div>
         </dl>
@@ -249,6 +261,7 @@ export function QualityGateCard({
           unreviewed={unreviewed}
           nextApprovalId={nextApprovalId}
           focusAfter={focusAfter}
+          targetBranch={payload.targetBranch ?? null}
         />
       ) : (
         <p className="text-sm">An owner or admin can accept or reject this quality gate.</p>

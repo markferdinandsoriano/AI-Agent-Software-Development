@@ -89,7 +89,7 @@ test('technical-plan approval runs design, backend and frontend; pull requests m
   await expect(technical.getByText(/won’t run now/)).toHaveCount(0);
   await expect(technical.getByRole('heading', { name: 'What happens next' })).toBeVisible();
   await expect(technical).toContainText('Before anything is pushed, the change is scanned for secrets.');
-  await expect(technical).toContainText('A pull request merges into main automatically once its quality gate passes');
+  await expect(technical).toContainText('A pull request merges into the project’s target branch automatically once its quality gate passes');
   await expect(technical).not.toContainText('The Security and QA agents review each pull request.');
   await expect(technical).toContainText('Approving starts runs for the UI/UX, frontend, backend, security and QA agents.');
   await expect(technical).not.toContainText(/Today: \$|organization limit/);
@@ -165,8 +165,10 @@ test('technical-plan approval runs design, backend and frontend; pull requests m
   const prs = page.getByRole('region', { name: 'Pull requests' });
   await expect(prs.getByRole('row')).toHaveCount(4);
   await expect(prs.getByRole('row').nth(1)).toContainText('Merged');
-  await expect(page.getByRole('heading', { level: 2, name: 'Branches (4)' })).toBeVisible();
-  await expect(page.getByText('Default branch', { exact: true })).toBeVisible();
+  // GitHub ux §6.3–6.4: the target branch leads About and the agent branches; a local repository has no GitHub branches.
+  await expect(page.getByRole('heading', { level: 2, name: 'Agent branches (4)' })).toBeVisible();
+  await expect(page.getByText('Target branch', { exact: true })).toBeVisible();
+  await expect(page.getByText('Branch management is available for GitHub repositories only.')).toBeVisible();
   await expect(page.getByRole('link', { name: /Open on GitHub/ })).toHaveCount(0);
   await expect(mainNav(page).getByRole('link', { name: 'Repositories', exact: true })).toHaveAttribute('aria-current', 'page');
   await accessibleInBothThemes(page);

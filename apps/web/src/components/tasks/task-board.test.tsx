@@ -74,7 +74,7 @@ describe('TaskBoard', () => {
   });
 
   it('adds each coding task’s pull request and the technical-plan wait (Phase 4 ux §12)', () => {
-    const pr = (number: number, mergeState: 'waiting_for_dependencies' | 'merged' | 'closed_conflict') => ({ id: uuid(), number, mergeState });
+    const pr = (number: number, mergeState: 'waiting_for_dependencies' | 'merged' | 'closed_conflict') => ({ id: uuid(), number, mergeState, baseBranch: 'main' });
     const running = card({ title: 'Web', assigneeRole: 'FRONTEND', latestPullRequest: pr(4, 'waiting_for_dependencies') });
     const done = card({ title: 'API', status: 'succeeded', assigneeRole: 'BACKEND', latestPullRequest: pr(2, 'merged') });
     const failed = card({ title: 'Docs', status: 'failed', assigneeRole: 'FRONTEND', latestPullRequest: pr(5, 'closed_conflict') });
@@ -97,9 +97,15 @@ describe('TaskBoard', () => {
     expect(within(screen.getByRole('article', { name: 'Web' })).getAllByRole('link')).toHaveLength(1);
   });
 
+  it('names the pull request’s base branch in the merge words (ADR 0020)', () => {
+    const rebasing = card({ title: 'Shop web', assigneeRole: 'FRONTEND', latestPullRequest: { id: uuid(), number: 7, mergeState: 'rebasing', baseBranch: 'aico/shop' } });
+    render(<TaskBoard columns={{ ...empty, running: [rebasing] }} counts={{ ...zero, running: 1 }} initialColumn="running" />);
+    expect(screen.getByRole('article', { name: 'Shop web' })).toHaveTextContent('PR #7: Updating with aico/shop');
+  });
+
   it('shows the quality gate, review phases and a no-change result (Phase 5 ux §14)', () => {
-    const reviewing = card({ title: 'Web', assigneeRole: 'FRONTEND', latestPullRequest: { id: uuid(), number: 4, mergeState: 'reviewing' } });
-    const gate = card({ title: 'API', status: 'awaiting_approval', assigneeRole: 'BACKEND', approvalKind: 'quality_gate', latestPullRequest: { id: uuid(), number: 2, mergeState: 'awaiting_decision' } });
+    const reviewing = card({ title: 'Web', assigneeRole: 'FRONTEND', latestPullRequest: { id: uuid(), number: 4, mergeState: 'reviewing', baseBranch: 'main' } });
+    const gate = card({ title: 'API', status: 'awaiting_approval', assigneeRole: 'BACKEND', approvalKind: 'quality_gate', latestPullRequest: { id: uuid(), number: 2, mergeState: 'awaiting_decision', baseBranch: 'main' } });
     const noChange = card({ title: 'Audit', status: 'succeeded', assigneeRole: 'SECURITY', attempts: 1 });
     render(
       <TaskBoard

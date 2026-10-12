@@ -15,6 +15,8 @@ const TABS = [
   // Phase 6 ux §14.1: two tabs, audited separately; every role reads them (V-22).
   { href: '/settings/release', label: 'Release', manageOnly: false },
   { href: '/settings/scheduling', label: 'Scheduling', manageOnly: false },
+  // GitHub connection ux §2: every role reads the connection status (REQ-43).
+  { href: '/settings/integrations', label: 'Integrations', manageOnly: false },
 ];
 
 /** Viewers cannot manage invitations, so their tab is hidden. */

@@ -197,7 +197,7 @@ export function ReleasePolicyForm({ policy, singleApprover }: { policy: ReleaseP
         <PolicySwitch
           name="enabled"
           label="Release projects when their work is done"
-          hint="When every engineering task has merged, the system cuts a release from main, verifies it on staging and promotes it to production under the rules below."
+          hint="When every engineering task has merged, the system cuts a release from the project’s target branch, verifies it on staging and promotes it to production under the rules below."
           off="Projects finish when their pull requests merge; nothing is deployed. Projects already releasing finish without a release."
           on={switches.enabled}
           onToggle={toggle('enabled')}

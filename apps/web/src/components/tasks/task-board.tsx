@@ -33,7 +33,7 @@ function ColumnLine({ column, task, freezeActive, now }: { column: BoardColumnKe
         <p className="text-sm tabular-nums">
           Attempt {attempt}
           {attempt <= task.maxAttempts ? ` of ${task.maxAttempts}` : ''}
-          {pr ? ` · PR #${pr.number}: ${mergeShort(pr.mergeState)}` : null}
+          {pr ? ` · PR #${pr.number}: ${mergeShort(pr.mergeState, pr.baseBranch)}` : null}
         </p>
       );
     }

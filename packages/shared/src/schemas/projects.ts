@@ -9,6 +9,10 @@ import {
   PROJECT_STATUSES,
   REPOSITORY_PROVIDERS,
   REPOSITORY_STATUSES,
+  REPOSITORY_ORIGINS,
+  GITHUB_PERMISSIONS,
+  INCOMPATIBLE_REASONS,
+  RUN_FAILURE_REASONS,
   RUN_FAILURE_CATEGORIES,
   RUN_PURPOSES,
   RUN_STATUSES,
@@ -24,6 +28,7 @@ import {
 import { AGENT_OUTPUT_SCHEMA_IDS, ESTIMATES } from './agent-outputs.ts';
 import { artifactRefSchema } from './artifact-ref.ts';
 import { approvalKindSchema, pendingApprovalSchema } from './approvals.ts';
+import { githubStatusDetailSchema } from './github.ts';
 import { taskPullRequestRefSchema, taskPullRequestSchema } from './repositories.ts';
 import { runDeferralSchema, waitingForSchema } from './waiting.ts';
 import {
@@ -186,6 +191,14 @@ export const engineeringRunFieldsSchema = z.object({
   runTimeoutSeconds: z.number().int().positive().nullable(),
   /** The check step whose failure ended the run (`checks_failed`, `check_infrastructure`); null otherwise. */
   failedStep: z.enum(CHECK_STEPS).nullable(),
+  /** ADR 0020: a finer reason under `failureDetail` (`branch_exists` under provider_refused: a branch the run didn't create). */
+  failureReason: z.enum(RUN_FAILURE_REASONS).nullable(),
+  /** ADR 0020: `github_permission_missing` runs: the token permission GitHub refused. */
+  failurePermission: z.enum(GITHUB_PERMISSIONS).nullable(),
+  /** ADR 0020: `link_incompatible` runs: the compatibility rule the linked repository failed; null otherwise. */
+  incompatibleReason: z.enum(INCOMPATIBLE_REASONS).nullable().optional(),
+  /** ADR 0020: `github_connection_invalid` runs: why the connection was invalid (connection `statusDetail`); null otherwise. */
+  connectionStatusDetail: githubStatusDetailSchema.nullable().optional(),
   /** Phase 5 (ADR 0013): `task` for a top-level run, `security_review` or `qa_review` for a nested review run. */
   purpose: z.enum(RUN_PURPOSES),
   /** The coding run a review run belongs to; null for top-level runs. */
@@ -270,8 +283,22 @@ export const projectDetailSchema = projectSummarySchema.extend({
   repositoryId: z.uuid().nullable(),
   /** The project's repository (Phase 4), once the first coding run created it. */
   repository: z
-    .object({ id: z.uuid(), name: z.string(), provider: z.enum(REPOSITORY_PROVIDERS), status: z.enum(REPOSITORY_STATUSES) })
+    .object({
+      id: z.uuid(),
+      name: z.string(),
+      provider: z.enum(REPOSITORY_PROVIDERS),
+      status: z.enum(REPOSITORY_STATUSES),
+      /** ADR 0020. */
+      origin: z.enum(REPOSITORY_ORIGINS),
+      targetBranch: z.string(),
+      githubOwner: z.string().nullable(),
+    })
     .nullable(),
+  /**
+   * ADR 0020 (REQ-39): an Owner or Admin may link a GitHub repository to this project now (active or paused, no
+   * repository, no coding or release run yet). The web shows the link entry point to Owners and Admins only.
+   */
+  linkable: z.boolean(),
   /** Phase 6: the release task, once it exists (null for projects without one: POST /projects/:id/releases). */
   releaseTaskId: z.uuid().nullable(),
   /** Root task first, then children in creation order. */

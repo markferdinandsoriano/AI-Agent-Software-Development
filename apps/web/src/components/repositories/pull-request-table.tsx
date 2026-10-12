@@ -16,7 +16,7 @@ const updatedAt = (pr: PullRequestSummary) => pr.mergedAt ?? pr.closedAt ?? pr.c
  */
 function phoneStateLine(pr: PullRequestSummary): string {
   const status = pullRequestStatusBadge(pr.status).label;
-  const merge = mergeShort(pr.mergeState);
+  const merge = mergeShort(pr.mergeState, pr.baseBranch);
   const checks = checkSummaryText(pr.checks, pr.task.status === 'running');
   return (merge === status ? [status, checks] : [status, merge, checks]).join(' · ');
 }
@@ -60,7 +60,7 @@ export function PullRequestTable({ items }: { items: readonly PullRequestSummary
               <TableCell className={`${TABLET_UP} align-top`}>
                 <PullRequestStatusBadge status={pr.status} />
               </TableCell>
-              <TableCell className={`${TABLET_UP} align-top`}>{mergeShort(pr.mergeState)}</TableCell>
+              <TableCell className={`${TABLET_UP} align-top`}>{mergeShort(pr.mergeState, pr.baseBranch)}</TableCell>
               <TableCell className={`${TABLET_UP} align-top`}>
                 <CheckSummaryText summary={pr.checks} running={pr.task.status === 'running'} />
               </TableCell>
@@ -77,14 +77,17 @@ export function PullRequestTable({ items }: { items: readonly PullRequestSummary
   );
 }
 
-/** Branches derived from the pull requests (§4.3, U-2): `main` first, then one per pull request, newest first. */
-export function BranchList({ defaultBranch, branches, partial }: { defaultBranch: string; branches: readonly RepositoryBranch[]; partial: boolean }) {
+/**
+ * Agent branches (§4.3, U-2; GitHub ux §6.4, C-28): the target branch first, then one per pull request, newest first.
+ * Derived from the pull requests, not from GitHub (the GitHub branches section lists those).
+ */
+export function BranchList({ targetBranch, branches, partial }: { targetBranch: string; branches: readonly RepositoryBranch[]; partial: boolean }) {
   return (
     <div className="grid gap-2">
       <ul className="grid gap-1 text-sm">
         <li className="flex flex-wrap items-baseline gap-x-2">
-          <span className={MONO}>{defaultBranch}</span>
-          <span className="text-muted-foreground">· default branch</span>
+          <span className={MONO}>{targetBranch}</span>
+          <span className="text-muted-foreground">· target branch</span>
         </li>
         {branches.map((branch) => (
           <li key={branch.pullRequestId} className="flex flex-wrap items-baseline gap-x-2">

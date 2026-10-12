@@ -130,7 +130,7 @@ export function describeRunEvent(event: { type: string; payload: Record<string, 
     }
     case 'workspace.prepared': {
       const base = sha7(p.baseSha);
-      return base ? `Workspace prepared from main at commit ${base}.` : 'Workspace prepared.';
+      return base ? `Workspace prepared from ${str(p.baseBranch) ?? 'the target branch'} at commit ${base}.` : 'Workspace prepared.';
     }
     case 'diff.rejected': {
       const reason = guardrailReasonText(guardrailReasons(p.reasons));
@@ -156,11 +156,13 @@ export function describeRunEvent(event: { type: string; payload: Record<string, 
     }
     case 'merge.finished': {
       const merged = sha7(p.mergedSha);
-      if (p.alreadyMerged === true) return merged ? `Already merged into main as ${merged}; recorded.` : 'Already merged into main; recorded.';
-      return merged ? `Merged into main as ${merged}.` : 'Merged into main.';
+      // ADR 0020: the event names its base branch; older events don't (GitHub ux §13 #42–44).
+      const base = str(p.baseBranch) ?? 'the target branch';
+      if (p.alreadyMerged === true) return merged ? `Already merged into ${base} as ${merged}; recorded.` : `Already merged into ${base}; recorded.`;
+      return merged ? `Merged into ${base} as ${merged}.` : `Merged into ${base}.`;
     }
     case 'merge.conflict':
-      return 'Couldn’t update the branch with main: it conflicts. The pull request was closed.';
+      return `Couldn’t update the branch with ${str(p.baseBranch) ?? 'the target branch'}: it conflicts. The pull request was closed.`;
     case 'secrets.scanned': {
       const hits = num(p.hits) ?? 0;
       const blocking = num(p.blockingHits) ?? 0;

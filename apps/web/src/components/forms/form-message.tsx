@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import type { ActionState } from '@/lib/actions/state';
+import { ReloadButton } from './reload-button';
 
 export function FormMessage({ state }: { state: ActionState }) {
   return (
@@ -18,6 +19,11 @@ export function FormMessage({ state }: { state: ActionState }) {
               {state.link.label}
             </Link>
           </>
+        ) : null}
+        {state.status === 'error' && state.reload ? (
+          <span className="block">
+            <ReloadButton />
+          </span>
         ) : null}
       </div>
       <div role="status" aria-live="polite" className="empty:hidden text-sm text-success">

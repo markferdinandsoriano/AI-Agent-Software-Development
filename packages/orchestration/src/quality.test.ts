@@ -15,6 +15,7 @@ import { createAgent, createCompany, createProject, testArtifactStore, uniqueQue
 import { cancelProject, decideApproval } from './control.ts';
 import { containedResultsFile } from './engineering.ts';
 import { secretFingerprint } from './quality/defects.ts';
+import { StaticGitProviderResolver } from './git-providers.ts';
 import { Orchestrator } from './orchestrator.ts';
 
 // A made-up value for the secret scanner tests, assembled at runtime so repository secret scanners don't flag the fixture.
@@ -86,7 +87,7 @@ async function setup(options: SetupOptions = {}) {
     heartbeatMs: options.heartbeatMs ?? 30_000,
     ...(options.codingRunTimeoutMs ? { codingRunTimeoutMs: options.codingRunTimeoutMs } : {}),
     engineering: {
-      gitProvider: options.gitProvider ? options.gitProvider(local) : local,
+      gitProviders: new StaticGitProviderResolver(options.gitProvider ? options.gitProvider(local) : local),
       sandbox,
       workspaceRoot,
       stepTimeoutMs: options.stepTimeoutMs ?? 60_000,
@@ -577,14 +578,14 @@ describe('exhaustion, the owner decision and resume (AC-36, AC-37, AC-38, AC-40)
     const api = await s.byKey('api');
     const pr = await pullRequestOf(s, api.id);
     // A sibling change lands on main meanwhile.
-    const ws = await GitWorkspace.create({ root: s.workspaceRoot, runId: '00000000-0000-4000-8000-0000000000aa', remoteUrl: s.local.remoteUrl(s.project.id), protocol: 'file', defaultBranch: 'main' });
-    const main = await ws.fetchDefaultBranch();
+    const ws = await GitWorkspace.create({ root: s.workspaceRoot, runId: '00000000-0000-4000-8000-0000000000aa', remoteUrl: s.local.remoteUrl(s.project.id), protocol: 'file', baseBranch: 'main' });
+    const main = await ws.fetchBaseBranch();
     await ws.checkoutBranch('task/side-1', main);
     writeFileSync(path.join(ws.dir, 'web/src/Side.tsx'), 'export const Side = () => null;\n');
     await ws.collectChanges(main);
     const head = await ws.commit('side\n');
     const squash = await ws.commitTree(await ws.treeOf(head), main, squashMessage({ title: 'Side', summary: 's', taskId: 'side', pullRequestNumber: 99 }));
-    await s.local.merge({ name: s.project.id, number: 99, squashSha: squash, expectedMainSha: main, workspace: ws });
+    await s.local.merge({ name: s.project.id, number: 99, squashSha: squash, expectedMainSha: main, baseBranch: 'main', workspace: ws });
     await ws.remove();
     const approval = await prisma.approval.findFirstOrThrow({ where: { subjectId: api.id } });
     await tx((db) => decideApproval(db, { organizationId: s.organizationId, approvalId: approval.id, userId: s.userId, decision: 'approve', reason: 'Ship it', queue: s.orch.queue }));
@@ -806,6 +807,27 @@ describe('reviewer availability and failures (AC-25, AC-33, AC-41)', () => {
     await s.makeDue();
     await s.orch.drain();
     expect((await s.byKey('api')).status).toBe('succeeded');
+  });
+
+  it('after a deferral the next run replaces its own recorded branch only: a branch someone moved meanwhile is refused (C-18)', async () => {
+    let reviews = 0;
+    const resetsAt = new Date(Date.now() + 2 * 3_600_000);
+    const s = await setup({ respond: (r) => (r.outputSchemaId === 'security.review' && reviews++ === 0 ? { kind: 'rate_limited', window: 'five_hour', resetsAt } : { kind: 'fixture' }) });
+    await s.runPlanning();
+    const [job] = await s.orch.claim(1);
+    expect(await s.orch.process(job!)).toBe('deferred');
+    // The deferred run pushed task/api-1; someone moves it to another commit before the reset.
+    const bare = s.local.repositoryPath(s.project.id);
+    const tree = execFileSync('git', ['--git-dir', bare, 'rev-parse', 'main^{tree}'], { encoding: 'utf8' }).trim();
+    const side = execFileSync('git', ['--git-dir', bare, '-c', 'user.name=x', '-c', 'user.email=x@x', 'commit-tree', tree, '-p', 'main', '-m', 'someone else'], { encoding: 'utf8' }).trim();
+    execFileSync('git', ['--git-dir', bare, 'update-ref', 'refs/heads/task/api-1', side]);
+    await s.makeDue();
+    await s.orch.drain();
+    const api = await s.byKey('api');
+    expect(api.status).toBe('failed');
+    const last = await prisma.agentRun.findFirstOrThrow({ where: { taskId: api.id, purpose: 'task' }, orderBy: { id: 'desc' } });
+    expect(last).toMatchObject({ status: 'failed', failureDetail: 'provider_refused', failureReason: 'branch_exists' });
+    expect(execFileSync('git', ['--git-dir', bare, 'rev-parse', 'refs/heads/task/api-1'], { encoding: 'utf8' }).trim()).toBe(side);
   });
 
   it('an invalid review output twice fails the coding run review_invalid, not retried, and closes the pull request (AC-33)', async () => {

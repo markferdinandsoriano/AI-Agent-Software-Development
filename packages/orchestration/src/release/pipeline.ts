@@ -5,7 +5,7 @@ import { type RateLimitInfo, type RunFailure, type RuntimeEvent, type TransportS
 import { type ArtifactStore, checkLogStorageKey, phase6StorageKey, uuidv7 } from '@aico/artifact-store';
 import { ensureEnvironmentRow, type Prisma, type PrismaClient } from '@aico/database';
 import { assembleImageContext, buildManifest, CappedLog, logTail } from '@aico/execution-sandbox';
-import { branchNameFor, type GitProvider, GitProviderError, GitWorkspace, removeWorkspace, renderReleaseBody, SMOKE_TEMPLATE_VERSION } from '@aico/git-provider';
+import { branchNameFor, type GitProvider, GitProviderError, GitWorkspace, removeWorkspace, renderReleaseBody } from '@aico/git-provider';
 import { capEventPayload, type Logger, runLogger } from '@aico/observability';
 import {
   approvalNeeded,
@@ -35,8 +35,10 @@ import {
   providerSupportsWorkspace,
   type ReleasePolicySnapshot,
   releasePolicySnapshotSchema,
+  type GitHubPermission,
   type ReleaseReviewKind,
   type RunFailureDetail,
+  type RunFailureReason,
   type Severity,
 } from '@aico/shared';
 import { buildProductionPayload, cycleReleases, readReleasePolicyOf, releaseEnvironmentSlot, releaseScope, reserveEnvironmentSlot } from '../delivery-rules.ts';
@@ -50,7 +52,9 @@ import { exhaustedProviders } from '../usage-windows.ts';
 import { createFixTasks, eligibleFixAgents, fixRoleFor } from './fix-rounds.ts';
 import { insertReleaseReport, prepareReleaseReport } from './report.ts';
 import { REVIEWER_ROLE, ReleaseReviewRunner, type ReleaseReviewOutcome } from './reviews.ts';
-import type { EngineeringOptions } from '../engineering.ts';
+import { checkSupport } from '../check-support.ts';
+import { type EngineeringOptions, providerFatal } from '../engineering.ts';
+import { GitProviderResolutionError } from '../git-providers.ts';
 
 /**
  * The release run (Phase 6, ADR 0016, analysis section 7): the release task's run, with no model call of its own.
@@ -101,7 +105,17 @@ export type ReleaseOutcome =
   | { kind: 'wait'; delayMs: number; message: string; deferral?: { provider: ModelProvider; signal: boolean } }
   | { kind: 'fix_round'; apply: (tx: Prisma.TransactionClient) => Promise<void> }
   | { kind: 'approval'; apply: (tx: Prisma.TransactionClient) => Promise<void> }
-  | { kind: 'failed'; failure: RunFailure; detail: RunFailureDetail | null; status: 'failed' | 'timed_out' | 'cancelled'; block: 'agent_unavailable' | null };
+  | {
+      kind: 'failed';
+      failure: RunFailure;
+      detail: RunFailureDetail | null;
+      status: 'failed' | 'timed_out' | 'cancelled';
+      block: 'agent_unavailable' | null;
+      /** ADR 0020: `branch_exists` under provider_refused, the permission under github_permission_missing. */
+      reason?: RunFailureReason | null;
+      permission?: GitHubPermission | null;
+      statusDetail?: string | null;
+    };
 
 /**
  * REQ-50 (round-based deferral count): what the release run's reviews round did, when one ran. `deferred`: a reviewer
@@ -153,8 +167,10 @@ export class ReleasePipeline {
     this.reviews = new ReleaseReviewRunner({ prisma, artifactStore: store, logger });
   }
 
-  private get provider(): GitProvider {
-    return this.engineering.gitProvider;
+  /** The provider of the project's repository (ADR 0020, REQ-25): per organization and GitHub owner. */
+  private async providerOf(projectId: string): Promise<GitProvider> {
+    const repository = await this.prisma.repository.findUniqueOrThrow({ where: { projectId }, select: { organizationId: true, provider: true, githubOwner: true } });
+    return this.engineering.gitProviders.forRepository(repository);
   }
 
   async run(input: ReleaseRunInput, transport: TransportSet, signal: AbortSignal): Promise<{ outcome: ReleaseOutcome; events: RuntimeEvent[]; reviewRound: ReviewRound | null }> {
@@ -175,11 +191,25 @@ export class ReleasePipeline {
           ? error
           : signal.aborted
             ? cancelled()
-            : error instanceof GitProviderError
-              ? new Fatal({ category: 'tool_error', message: error.message, retryable: error.retryable }, error.failure)
+            : error instanceof GitProviderError || error instanceof GitProviderResolutionError
+              ? providerFatal(error, 'A release step failed.')
               : new Fatal({ category: 'tool_error', message: 'A release step failed.', retryable: true }, null);
-      if (!(error instanceof Fatal) && !(error instanceof GitProviderError) && !signal.aborted) log.error({ error: describeError(error) }, 'Release run failed');
-      return { outcome: { kind: 'failed', failure: fatal.failure, detail: fatal.detail, status: fatal.status === 'deferred' ? 'failed' : fatal.status, block: fatal.block }, events, reviewRound: round.value };
+      const known = error instanceof Fatal || error instanceof GitProviderError || error instanceof GitProviderResolutionError;
+      if (!known && !signal.aborted) log.error({ error: describeError(error) }, 'Release run failed');
+      return {
+        outcome: {
+          kind: 'failed',
+          failure: fatal.failure,
+          detail: fatal.detail,
+          status: fatal.status === 'deferred' ? 'failed' : fatal.status,
+          block: fatal.block,
+          reason: fatal.extra.reason ?? null,
+          permission: fatal.extra.permission ?? null,
+          statusDetail: fatal.extra.statusDetail ?? null,
+        },
+        events,
+        reviewRound: round.value,
+      };
     } finally {
       // A slot reserved for a staging deploy that never happened is given back.
       const reserved = reservation as string | null;
@@ -235,19 +265,30 @@ export class ReleasePipeline {
     if (!repository || repository.status !== 'ready') {
       throw new Fatal({ category: 'tool_error', message: 'The project has no ready repository to release from.', retryable: false }, 'provider_not_found');
     }
-    // REQ-27: reinstalls the tag-refusing hook on repositories created before Phase 6.
-    await this.provider.ensureRepository({ projectId: input.projectId, projectName: project.name, signal });
+    // C-20, A-4: releases need a repository created from the template (the orchestrator blocks a linked project's
+    // release task before it starts; never provisioned here, C-8).
+    if (repository.origin === 'linked') {
+      throw new Fatal({ category: 'policy_violation', message: 'Releases need a repository created from the project template; this one was linked.', retryable: false }, null);
+    }
+    const provider = await this.engineering.gitProviders.forRepository(repository);
+    // REQ-27: reinstalls the tag-refusing hook on repositories created before Phase 6 (GitHub: protects the target, main).
+    await provider.ensureRepository({
+      projectId: input.projectId,
+      projectName: project.name,
+      githubRepositoryId: repository.githubRepositoryId === null ? null : repository.githubRepositoryId.toString(),
+      signal,
+    });
     const ws = await GitWorkspace.create({
       root: this.engineering.workspaceRoot,
       runId: input.runId,
-      remoteUrl: this.provider.remoteUrl(repository.name),
-      protocol: this.provider.protocol,
-      defaultBranch: repository.defaultBranch,
-      authEnv: this.provider.gitAuthEnv(),
+      remoteUrl: provider.remoteUrl(repository.name),
+      protocol: provider.protocol,
+      baseBranch: repository.targetBranch,
+      authEnv: provider.gitAuthEnv(),
       signal,
     });
     setWorkspace(ws);
-    const main = await ws.resolve(ws.remoteMainRef);
+    const main = await ws.resolve(ws.remoteBaseRef);
 
     // ---- Resume check (REQ-25) ----
     const cycle = await cycleReleases(this.prisma, input.taskId);
@@ -292,7 +333,7 @@ export class ReleasePipeline {
 
     // ---- Cut (REQ-26, REQ-27) ----
     if (!candidate) {
-      const cut = await this.cut(input, ws, repository, main, snapshot, cycle, emit);
+      const cut = await this.cut(input, ws, { id: repository.id, name: repository.name, git: provider }, main, snapshot, cycle, emit);
       if (!cut) return { kind: 'done', message: 'Nothing changed since the last release.' };
       candidate = cut;
     }
@@ -321,10 +362,10 @@ export class ReleasePipeline {
     // ---- Staging deploy and verification (REQ-42, REQ-48–REQ-52) ----
     await this.phase(candidate.id, 'deploying_staging');
     this.checkTime(deadline, signal);
-    const smokeOn = repository.templateVersion >= SMOKE_TEMPLATE_VERSION;
+    const smokeOn = checkSupport(repository).smoke;
     const deploy = await this.deploy(input, candidate, staging.id, signal, deadline, emit, smokeOn ? { workspaceDir: ws.dir, resultsDir: path.join(imgDir, 'smoke'), timeoutMs: this.stepTimeout(deadline) } : null, false);
     reserve(null);
-    const smokeTests = await this.recordSmoke(input, candidate, deploy, smokeOn);
+    const smokeTests = await this.recordSmoke(input, candidate, deploy, smokeOn ? null : checkSupport(repository).smokeSkipSummary);
     const cycleIds = [candidate.id, ...cycle.map((c) => c.id).filter((id) => id !== candidate.id)];
     if (deploy.status === 'failed' || deploy.status === 'rolled_back') {
       if (deploy.status === 'failed' && deploy.infrastructure) {
@@ -405,7 +446,7 @@ export class ReleasePipeline {
   private async cut(
     input: ReleaseRunInput,
     ws: GitWorkspace,
-    repository: { id: string; name: string },
+    repository: { id: string; name: string; git: GitProvider },
     main: string,
     snapshot: ReleasePolicySnapshot,
     cycle: Awaited<ReturnType<typeof cycleReleases>>,
@@ -437,7 +478,7 @@ export class ReleasePipeline {
     // next candidate number, a bounded number of times.
     for (let skipped = 0; ; skipped++) {
       try {
-        await this.provider.createTag({ name: repository.name, tag, sha: main });
+        await repository.git.createTag({ name: repository.name, tag, sha: main });
         break;
       } catch (error) {
         // CR-6: only a tag at another commit moves on; any other refusal (a revoked token) fails the cut at once.
@@ -524,7 +565,7 @@ export class ReleasePipeline {
     input: ReleaseRunInput,
     ws: GitWorkspace,
     release: ReleaseRow,
-    repository: { id: string; templateVersion: number },
+    repository: { id: string; origin: 'created' | 'linked'; templateVersion: number | null; checkCapabilities: unknown },
     snapshot: ReleasePolicySnapshot,
     deadline: number,
     signal: AbortSignal,
@@ -533,8 +574,9 @@ export class ReleasePipeline {
     const results: { step: CheckStep; status: CheckRunStatus }[] = [];
     for (const step of ['install', 'build', 'lint', 'test'] as const) {
       this.checkTime(deadline, signal);
-      if (step === 'lint' && repository.templateVersion < 2) {
-        const summary = 'Template v1: this repository has no linter.';
+      const support = checkSupport(repository);
+      if (step === 'lint' && !support.lint) {
+        const summary = support.lintSkipSummary;
         await this.storeCheckRun(input, { pullRequestId: null, releaseId: release.id, head: release.commitSha, step, status: 'skipped', trigger: 'release', durationMs: 0, exitCode: null, timeoutSeconds: null, log: Buffer.from(`${summary}\n`), logTruncated: false, summary }, null, emit);
         results.push({ step, status: 'skipped' });
         continue;
@@ -684,12 +726,12 @@ export class ReleasePipeline {
   }
 
   /** The smoke CheckRun (REQ-50): the step's result, or `skipped` on template v1/v2 (A-21). Returns the parsed test names. */
-  private async recordSmoke(input: ReleaseRunInput, release: ReleaseRow, deploy: OperationResult, smokeOn: boolean): Promise<{ name: string; status: string }[]> {
+  /** `skippedSummary`: why the repository has no smoke tests (null when it has). */
+  private async recordSmoke(input: ReleaseRunInput, release: ReleaseRow, deploy: OperationResult, skippedSummary: string | null): Promise<{ name: string; status: string }[]> {
     const noop = () => undefined;
-    if (!smokeOn) {
+    if (skippedSummary !== null) {
       if (deploy.status === 'succeeded' || (deploy.status === 'failed' && deploy.detail === 'smoke_failed')) {
-        const templateVersion = (await this.prisma.repository.findUniqueOrThrow({ where: { projectId: input.projectId }, select: { templateVersion: true } })).templateVersion;
-        const summary = `Template v${templateVersion}: this repository has no smoke tests.`;
+        const summary = skippedSummary;
         await this.storeCheckRun(input, { pullRequestId: null, releaseId: release.id, head: release.commitSha, step: 'smoke', status: 'skipped', trigger: 'release', durationMs: 0, exitCode: null, timeoutSeconds: null, log: Buffer.from(`${summary}\n`), logTruncated: false, summary }, null, noop);
       }
       return [];
@@ -1094,10 +1136,11 @@ export class ReleasePipeline {
     await this.phase(release.id, 'finalizing');
     const tag = finalTag(release.version);
     // A-25: required, idempotent steps; a provider failure keeps production serving and the next attempt resumes here.
-    await this.provider.createTag({ name: repositoryName, tag, sha: release.commitSha, signal });
-    if (this.provider.kind === 'github') {
+    const provider = await this.providerOf(input.projectId);
+    await provider.createTag({ name: repositoryName, tag, sha: release.commitSha, signal });
+    if (provider.kind === 'github') {
       const body = renderReleaseBody({ version: release.version, entries: release.changelog.entries, totalCount: release.changelog.totalCount, omittedEarlierCommits: release.changelog.omittedEarlierCommits ?? 0 });
-      await this.provider.publishRelease({ name: repositoryName, tag, title: tag, body, signal });
+      await provider.publishRelease({ name: repositoryName, tag, title: tag, body, signal });
     }
     // REQ-130 (A-36): a released project keeps one environment slot: staging stops (its image is kept for start).
     await this.stopStaging(input, signal).catch((error: unknown) => this.logger.warn({ releaseId: release.id, error: describeError(error) }, 'Could not stop staging after the release'));

@@ -1,7 +1,8 @@
 import path from 'node:path';
 import { z } from 'zod';
 import { ARTIFACT_STORE_DRIVERS } from '@aico/artifact-store';
-import { defaultEnvironmentsPerOrganization, DEPLOYMENTS_QUEUE, REMOVED_DOLLAR_LIMIT_VARIABLES, removedDollarVariableWarning } from '@aico/shared';
+import { isCredentialKeyText, isTestCredentialKey } from '@aico/git-provider/github';
+import { defaultEnvironmentsPerOrganization, DEPLOYMENTS_QUEUE, REMOVED_DOLLAR_LIMIT_VARIABLES, REPOSITORIES_QUEUE, removedDollarVariableWarning } from '@aico/shared';
 
 /** Mirrors what Fastify's `trustProxy` accepts: boolean, hop count, or a list of addresses/CIDRs/keywords. */
 const trustProxySchema = z.string().transform((raw, ctx): boolean | number | string[] => {
@@ -34,6 +35,9 @@ const webOriginSchema = z.url().refine((value) => {
   return (url.protocol === 'http:' || url.protocol === 'https:') && url.origin !== 'null';
 }, 'Must be an http(s) origin');
 
+/** An empty value (KEY= in a .env file) counts as unset. */
+const blankAsUnset = (value: unknown) => (typeof value === 'string' && value.trim() === '' ? undefined : value);
+
 export const envSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -60,6 +64,36 @@ export const envSchema = z
      * default 3, or the host's limit when lower). Must match the worker's value.
      */
     WORKER_MAX_ENVIRONMENTS_PER_ORG: z.coerce.number().int().min(1).max(50).optional(),
+    /** ADR 0020 (C-3): the queue the API enqueues repository link and retarget jobs on. Must match the worker's. */
+    WORKER_REPOSITORY_QUEUE: z
+      .string()
+      .regex(/^[a-z0-9][a-z0-9_-]{0,63}$/, 'Lowercase letters, digits, - and _ (at most 64)')
+      .default(REPOSITORIES_QUEUE),
+    /**
+     * ADR 0020: base64 of exactly 32 bytes; encrypts organizations' GitHub tokens. The worker must use the same key. Without
+     * it, connecting GitHub answers 503 (and production refuses to start once a connection exists).
+     */
+    GIT_CREDENTIALS_KEY: z
+      .string()
+      .trim()
+      .refine(isCredentialKeyText, 'Must be base64 of exactly 32 bytes')
+      .optional()
+      .or(z.literal('').transform(() => undefined)),
+    /** The version stored with each encrypted token; bump it with a new key (old tokens then need replacing). */
+    GIT_CREDENTIALS_KEY_VERSION: z.preprocess(blankAsUnset, z.coerce.number().int().min(1).max(1_000_000).default(1)),
+    /**
+     * S6: the previous key during a rotation, decrypt-only. A token still under it is re-encrypted with the current key on
+     * the next successful verify. Must match the worker's.
+     */
+    GIT_CREDENTIALS_KEY_PREVIOUS: z
+      .string()
+      .trim()
+      .refine(isCredentialKeyText, 'Must be base64 of exactly 32 bytes')
+      .optional()
+      .or(z.literal('').transform(() => undefined)),
+    GIT_CREDENTIALS_KEY_PREVIOUS_VERSION: z.preprocess(blankAsUnset, z.coerce.number().int().min(1).max(1_000_000).optional()),
+    /** Test only (fake GitHub server): refused unless NODE_ENV=test. */
+    GITHUB_API_URL: z.url({ protocol: /^https?$/ }).optional(),
     /** Artifact store driver (ADR 0009): `filesystem`; `s3` is reserved and refused at startup. */
     ARTIFACT_STORE_DRIVER: z.enum(ARTIFACT_STORE_DRIVERS).default('filesystem'),
     /**
@@ -75,6 +109,22 @@ export const envSchema = z
   .superRefine((env, ctx) => {
     if (env.WORKER_MAX_ENVIRONMENTS_PER_ORG !== undefined && env.WORKER_MAX_ENVIRONMENTS_PER_ORG > env.WORKER_MAX_RUNNING_ENVIRONMENTS) {
       ctx.addIssue({ code: 'custom', path: ['WORKER_MAX_ENVIRONMENTS_PER_ORG'], message: 'Must not exceed WORKER_MAX_RUNNING_ENVIRONMENTS' });
+    }
+    if (env.GITHUB_API_URL !== undefined && env.NODE_ENV !== 'test') {
+      ctx.addIssue({ code: 'custom', path: ['GITHUB_API_URL'], message: 'Only allowed when NODE_ENV=test' });
+    }
+    // S4: the published test key never protects real tokens.
+    for (const name of ['GIT_CREDENTIALS_KEY', 'GIT_CREDENTIALS_KEY_PREVIOUS'] as const) {
+      if (env.NODE_ENV === 'production' && isTestCredentialKey(env[name])) {
+        ctx.addIssue({ code: 'custom', path: [name], message: 'The test key is refused in production' });
+      }
+    }
+    if (env.GIT_CREDENTIALS_KEY_PREVIOUS !== undefined) {
+      if (env.GIT_CREDENTIALS_KEY_PREVIOUS_VERSION === undefined) {
+        ctx.addIssue({ code: 'custom', path: ['GIT_CREDENTIALS_KEY_PREVIOUS_VERSION'], message: 'Required with GIT_CREDENTIALS_KEY_PREVIOUS' });
+      } else if (env.GIT_CREDENTIALS_KEY_PREVIOUS_VERSION === env.GIT_CREDENTIALS_KEY_VERSION) {
+        ctx.addIssue({ code: 'custom', path: ['GIT_CREDENTIALS_KEY_PREVIOUS_VERSION'], message: 'Must differ from GIT_CREDENTIALS_KEY_VERSION' });
+      }
     }
     if (env.ARTIFACT_STORE_DRIVER === 's3') {
       ctx.addIssue({ code: 'custom', path: ['ARTIFACT_STORE_DRIVER'], message: 's3 is not implemented yet (ADR 0009); use filesystem' });

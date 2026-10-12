@@ -45,7 +45,7 @@ describe('navigation', () => {
     expect(summary('tasks')).toBe('Every task by status, across projects.');
     expect(summary('activity')).toBe('Runs in progress and recent runs, with tokens, cost and each run’s events.');
     expect(summary('approvals')).toBe('Project plans, technical plans, quality-gate decisions and production releases, waiting for an owner or admin.');
-    expect(summary('releases')).toBe('Versions cut from main: their checks, staging verification, production approval, deployments and downloadable report.');
+    expect(summary('releases')).toBe('Versions cut from each project’s target branch: their checks, staging verification, production approval, deployments and downloadable report.');
     expect(summary('repositories')).toBe('Each project’s code repository: pull requests, quality gates, reviews and merge state.');
     expect(summary('defects')).toBe(
       'Problems found by security and QA reviews, the dependency audit and the secret scan, with what was fixed and what was accepted.',

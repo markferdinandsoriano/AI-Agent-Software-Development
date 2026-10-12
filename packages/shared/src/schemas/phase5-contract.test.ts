@@ -160,6 +160,16 @@ describe('deriveGate (REQ-28, AC-22)', () => {
     expect(v2.mergeReady).toBe(false);
   });
 
+  it('ADR 0020: a linked repository (no template version) lints only when it has a lint script', () => {
+    const noScript = deriveGate(input({ templateVersion: null, checkCapabilities: { lint: false }, checkRuns: all().filter((c) => c.step !== 'lint') }));
+    expect(status(noScript, 'lint')).toMatchObject({ required: false, status: 'skipped', skipReason: 'script_missing' });
+    expect(noScript.mergeReady).toBe(true);
+    expect(status(deriveGate(input({ templateVersion: null, checkCapabilities: null })), 'lint')).toMatchObject({ skipReason: 'script_missing' });
+    const withScript = deriveGate(input({ templateVersion: null, checkCapabilities: { lint: true }, checkRuns: all().filter((c) => c.step !== 'lint') }));
+    expect(status(withScript, 'lint')).toMatchObject({ required: true, status: 'pending' });
+    expect(withScript.mergeReady).toBe(false);
+  });
+
   it('skips reviews of a documentation-only change', () => {
     const result = deriveGate(input({ docsOnly: true, reviews: [review('security', 'skipped'), review('qa', 'skipped')] }));
     expect(status(result, 'qa_review')).toMatchObject({ required: false, status: 'skipped', skipReason: 'docs_only' });
@@ -408,7 +418,7 @@ describe('defects and reviews API (REQ-57–60)', () => {
     project: { id, name: 'P' },
     repositoryId: id,
     task: { id, title: 'API', key: 'api', role: 'BACKEND' },
-    pullRequest: { id, number: 1, status: 'open' },
+    pullRequest: { id, number: 1, status: 'open', baseBranch: 'main' },
     reviewId: id,
     source: 'security_review',
     severity: 'high',

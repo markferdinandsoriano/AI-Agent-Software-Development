@@ -1,6 +1,7 @@
 import { isCodingRole, LATER_PHASE_BLOCKED_REASONS, type AgentRole, type ProjectStatus, type RunDeferral, type RunFailureCategory, type RunStatus, type TaskStatus } from '@aico/shared';
 import { releaseFailureText, type ReleaseFailureInput } from '../releases/format';
-import { formatLimit, stepLabel } from '../repositories/format';
+import { permissionWord, statusDetailShort } from '../github/format';
+import { branchOr, formatLimit, incompatibleShort, latestOf, repositoryFailureText, stepLabel } from '../repositories/format';
 import { type GuardrailReasonInput, guardrailReasonText } from '../runs/engineering';
 import { formatResetUtc, providerWord, windowSentence } from '../usage/format';
 
@@ -150,6 +151,8 @@ export interface FailureContext {
   manage?: boolean;
   /** Phase 6: facts of a release run's release (commit, previous production tag, decision), for its failure text. */
   release?: Omit<ReleaseFailureInput, 'failureDetail' | 'manage'>;
+  /** ADR 0020: the project's repository, so failures name its target branch and GitHub owner (ux §1.7, §13). */
+  repository?: { id: string; targetBranch: string; githubOwner: string | null; origin?: string } | null;
   /** Phase 7: the run's agent, for the Codex refusal ("Move {agent} to a Claude model"). */
   agentName?: string;
   /** Phase 7: the task's pull request was closed (a deferred coding run's next attempt starts from main, edge 7). */
@@ -158,11 +161,15 @@ export interface FailureContext {
   now?: Date;
 }
 
+/** The project's target branch for failure copy: its name, or "the target branch" (§13). */
+const targetOf = (context: FailureContext | undefined) => branchOr(context?.repository?.targetBranch);
+const latestTarget = (context: FailureContext | undefined) => latestOf(context?.repository?.targetBranch);
+
 /** "The task runs again automatically (attempt n of max)." / "No attempts are left. …"; empty when not the latest run. */
 function retryTail(context: FailureContext | undefined, conflict = false): string {
   if (!context?.latest) return '';
   if (context.taskStatus === 'queued' || context.taskStatus === 'pending') {
-    if (conflict) return ' It runs again from the latest main as a new attempt.';
+    if (conflict) return ` It runs again from ${latestTarget(context)} as a new attempt.`;
     const next = (context.attempts ?? 0) + 1;
     const max = context.maxAttempts;
     return ` The task runs again automatically (attempt ${next}${max !== undefined && next <= max ? ` of ${max}` : ''}).`;
@@ -182,14 +189,21 @@ function engineeringFailureText(
     failureMessage: string | null;
     guardrailReasons?: readonly GuardrailReasonInput[];
     failedStep?: string | null;
+    failureReason?: string | null;
+    failurePermission?: string | null;
+    incompatibleReason?: string | null;
+    connectionStatusDetail?: string | null;
   },
   context: FailureContext | undefined,
 ): string | null {
+  const target = targetOf(context);
+  const owner = context?.repository?.githubOwner ?? null;
+  const manageTail = (text: string) => (context?.manage ? text : '');
   // The step comes from the contract's `failedStep`; the message is shown only as "Details".
   const step = run.failedStep ? stepLabel(run.failedStep) : null;
   switch (run.failureDetail) {
     case 'guardrail_rejected':
-      return `The agent’s change was rejected before it was committed, even after one correction: ${guardrailReasonText(run.guardrailReasons ?? [])}. Nothing was pushed, so main is unchanged. Retrying runs the task again from the latest main.`;
+      return `The agent’s change was rejected before it was committed, even after one correction: ${guardrailReasonText(run.guardrailReasons ?? [])}. Nothing was pushed, so ${target} is unchanged. Retrying runs the task again from ${latestTarget(context)}.`;
     case 'checks_failed': {
       const lead = step ? `${step} failed` : 'A check failed';
       return `${lead} on the agent’s change, and failed again after one correction. Nothing was merged.${retryTail(context)}`;
@@ -198,15 +212,30 @@ function engineeringFailureText(
       if (run.failedStep === 'audit') return `The dependency audit couldn’t reach the package registry and no recent saved result exists. Nothing was merged.${retryTail(context)}`;
       return `${step ?? 'A check'} couldn’t run (the package registry or container runtime was unavailable). Nothing was merged.${retryTail(context)}`;
     case 'merge_conflict':
-      return `The change conflicted with work merged into main while this task ran, so its pull request was closed.${retryTail(context, true)}`;
+      return `The change conflicted with work merged into ${target} while this task ran, so its pull request was closed.${retryTail(context, true)}`;
     case 'provider_unavailable':
       return `The Git provider didn’t respond or asked to slow down. Nothing was merged.${retryTail(context)}`;
     case 'provider_refused':
-      return 'GitHub refused the worker’s access: the token is missing, expired, or lacks permission for this repository. An operator must fix the worker’s GitHub token; retrying before then fails the same way.';
+      if (run.failureReason === 'branch_exists') {
+        return `A branch with this run’s name already exists in the repository and this run didn’t create it, so the agent’s work wasn’t pushed over it. Nothing was overwritten.${manageTail(' Rename or delete that branch on GitHub, then retry the task.')}`;
+      }
+      return `GitHub refused access to this repository: the token may not include it, or it lacks a permission. Nothing was pushed.${manageTail(' Check the connection in Settings → Integrations, then retry the task.')}`;
     case 'provider_not_found':
-      return 'GitHub couldn’t find the repository or the owner set for the worker. An operator must check the worker’s GitHub settings.';
+      return `GitHub couldn’t find this repository under ${owner ?? 'its GitHub owner'}: it may have been deleted or moved, or the token can’t reach it.`;
     case 'branch_protection_unavailable':
-      return 'GitHub wouldn’t apply branch protection to the new repository, so it wasn’t used: without protection, main could be changed without passing checks. Use a public repository or a plan that supports protected branches, then start a new project.';
+      return `${repositoryFailureText('branch_protection_unavailable', { origin: 'created', target })} Start a new project, or link a repository whose target branch can be protected.`;
+    case 'github_not_connected':
+      return `GitHub isn’t connected for ${owner ?? 'this repository’s GitHub owner'}, so the agent couldn’t reach the repository. Nothing was pushed.${manageTail(' Connect GitHub in Settings → Integrations, then retry the task.')}`;
+    case 'github_connection_invalid':
+      return `The GitHub connection stopped working${run.connectionStatusDetail ? ` (${statusDetailShort(run.connectionStatusDetail, owner ?? 'the GitHub owner')})` : ''}, so the run stopped. Nothing was pushed.${manageTail(' Fix the connection in Settings → Integrations, then retry the task.')}`;
+    case 'github_permission_missing': {
+      const permission = permissionWord(run.failurePermission);
+      return `GitHub refused because the token lacks ${permission ? `the ${permission}` : 'a required'} permission. Nothing was pushed.${manageTail(' Add it to the token on GitHub, choose Verify again in Settings → Integrations, then retry the task.')}`;
+    }
+    case 'target_branch_missing':
+      return `The target branch ${target} no longer exists on GitHub, so the agent had nothing to start from. Nothing was pushed.${manageTail(` On the repository page, set another branch as the agent base or create ${target} again, then retry the task.`)}`;
+    case 'link_incompatible':
+      return `The linked repository didn’t pass its check${run.incompatibleReason ? ` (${incompatibleShort(run.incompatibleReason)})` : ''}, so no agent can work in it. Nothing was pushed.${manageTail(' Fix it on GitHub and choose Check again on the repository page, or remove the link; then retry the task.')}`;
     case 'repository_not_adopted':
       return 'A repository with this name already exists and wasn’t created by AI Company, so it wasn’t used. Rename or remove it, then retry.';
     case 'provider_mismatch':
@@ -222,11 +251,11 @@ function engineeringFailureText(
         return context.manage ? `${lead} Register or enable one, then retry the task.` : lead;
       }
       if (run.failureCategory === 'validation_error') {
-        return 'The change couldn’t be reviewed: it was too large to review, or a review’s output was invalid. Nothing was merged. Retrying runs the task again from the latest main.';
+        return `The change couldn’t be reviewed: it was too large to review, or a review’s output was invalid. Nothing was merged. Retrying runs the task again from ${latestTarget(context)}.`;
       }
       return `A review agent didn’t respond or its model call failed. Nothing was merged.${retryTail(context)}`;
     case 'review_invalid':
-      return 'A review agent’s output was invalid even after one correction, so the review couldn’t be used and the pull request was closed. Nothing was merged. Retrying runs the task again from the latest main.';
+      return `A review agent’s output was invalid even after one correction, so the review couldn’t be used and the pull request was closed. Nothing was merged. Retrying runs the task again from ${latestTarget(context)}.`;
     case 'provider_unsupported_for_purpose': {
       // Phase 7 ux §1.5 (A-1): Codex runs plan only until its sandbox is confined to the workspace.
       const agent = context?.agentName ?? 'the agent';
@@ -235,7 +264,7 @@ function engineeringFailureText(
       return `Codex agents ${work} on this computer, so no model call was made and retrying won’t help. Move ${agent} to a Claude model with a new version, then retry the task.`;
     }
     case 'gate_rejected':
-      return 'An owner or admin rejected the quality gate. The pull request was closed and its open defects were marked obsolete. Retrying runs the task again from the latest main.';
+      return `An owner or admin rejected the quality gate. The pull request was closed and its open defects were marked obsolete. Retrying runs the task again from ${latestTarget(context)}.`;
     default:
       return null;
   }
@@ -265,6 +294,10 @@ export function failureExplanation(
     guardrailReasons?: readonly GuardrailReasonInput[];
     runTimeoutSeconds?: number | null;
     failedStep?: string | null;
+    failureReason?: string | null;
+    failurePermission?: string | null;
+    incompatibleReason?: string | null;
+    connectionStatusDetail?: string | null;
     deferral?: RunDeferral | null;
   },
   context?: FailureContext,
@@ -281,7 +314,13 @@ export function failureExplanation(
   const category = run.failureCategory;
   // Phase 7 ux §1.5 (REQ-29): the API's own sentence names the missing CLI; it is the whole explanation.
   if (category === 'model_error' && run.failureMessage && /\bCLI was not found on the worker host\b/.test(run.failureMessage)) return `Why it failed: ${run.failureMessage}`;
-  const release = releaseFailureText({ ...context?.release, failureDetail: run.failureDetail, step: context?.release?.step ?? run.failedStep ?? null, manage: context?.manage ?? false });
+  const release = releaseFailureText({
+    ...context?.release,
+    failureDetail: run.failureDetail,
+    step: context?.release?.step ?? run.failedStep ?? null,
+    manage: context?.manage ?? false,
+    targetBranch: context?.repository?.targetBranch ?? null,
+  });
   if (release) return `Why it failed: ${release}${run.failureMessage ? ` Details: ${run.failureMessage}` : ''}`;
   const storage = category === 'storage_error' && run.storageFailure && Object.hasOwn(STORAGE_FAILURE_TEXT, run.storageFailure) ? STORAGE_FAILURE_TEXT[run.storageFailure] : undefined;
   const text =
@@ -292,12 +331,37 @@ export function failureExplanation(
   return `Why it failed: ${text}${run.failureMessage ? ` Details: ${run.failureMessage}` : ''}`;
 }
 
+const INTEGRATIONS_FAILURES = new Set(['github_not_connected', 'github_connection_invalid', 'github_permission_missing']);
+
+/**
+ * The link after a GitHub failure's next step (GitHub connection ux §1.7), for Owners and Admins only: Settings →
+ * Integrations, or the repository page's GitHub branches; null otherwise.
+ */
+export function failureLink(
+  run: { status: string; failureDetail?: string | null; failureReason?: string | null },
+  context: FailureContext | undefined,
+): { href: string; label: string } | null {
+  if (!context?.manage || (run.status !== 'failed' && run.status !== 'timed_out')) return null;
+  const detail = run.failureDetail ?? null;
+  if (detail === null) return null;
+  if (INTEGRATIONS_FAILURES.has(detail) || (detail === 'provider_refused' && run.failureReason !== 'branch_exists')) {
+    return { href: '/settings/integrations', label: 'Settings → Integrations' };
+  }
+  if ((detail === 'target_branch_missing' || detail === 'link_incompatible') && context.repository) {
+    return {
+      href: detail === 'target_branch_missing' ? `/repositories/${context.repository.id}#github-branches-heading` : `/repositories/${context.repository.id}#repository-status`,
+      label: 'Open the repository page',
+    };
+  }
+  return null;
+}
+
 /**
  * The explanation row of a `deferred` run (Phase 7 ux §7.3): it stopped on an exhausted usage window, nothing failed and
  * no attempt was spent. Never destructive wording.
  */
 export function deferralExplanation(deferral: RunDeferral | null, context?: FailureContext): string {
-  const closed = context?.pullRequestClosed ? ' Its pull request was closed; the next run starts again from the latest main.' : '';
+  const closed = context?.pullRequestClosed ? ` Its pull request was closed; the next run starts again from ${latestTarget(context)}.` : '';
   if (deferral?.window && deferral.resetsAt) {
     const reset = formatResetUtc(deferral.resetsAt, context?.now ?? new Date());
     return `Why it stopped: ${providerWord(deferral.provider)}’s ${windowSentence(deferral.window)} reached its limit. Nothing failed and the attempt isn’t counted. The task runs again after the reset at ${reset}.${closed}`;
@@ -324,7 +388,7 @@ export interface OutcomeNote {
   text: string;
   /** Show "View this project’s artifacts" (the project produced at least one document). */
   artifactsLink: boolean;
-  /** Show "Open the repository" (pull requests merged into main). */
+  /** Show "Open the repository" (pull requests merged into its target branch). */
   repositoryLink?: boolean;
   /** Phase 5: links to the project's accepted and open defects. */
   defectLinks?: { accepted: boolean; open: boolean };
@@ -373,6 +437,8 @@ export function outcomeNote(
   manage: boolean,
   defects?: { accepted: number; open: number },
   release?: ReleaseOutcome,
+  /** ADR 0020: the project's target branch ("merged into {b}") and whether its repository was linked (no release). */
+  repository?: { targetBranch: string; origin: string } | null,
 ): OutcomeNote | null {
   const artifactsLink = tasks.some((t) => (t.artifacts?.length ?? 0) > 0);
   if (status === 'completed' && release?.finalTag && release.releaseId) {
@@ -414,17 +480,21 @@ export function outcomeNote(
     const listed = n === 1 ? 'it’s' : 'they’re';
     const merged = tasks.filter((t) => t.latestPullRequest?.status === 'merged').length;
     const legacy5 = waiting.filter((t) => t.blockedReason !== null && LEGACY_PHASE_5.has(t.blockedReason)).length;
+    const linkedNoRelease = tasks.some((t) => t.status === 'blocked' && t.blockedReason === 'release_needs_template_repository') ? ' Its repository was linked, so it has no release.' : '';
     if (merged > 0) {
-      const phase5 = legacy5 > 0 ? ` ${legacyPhase5Sentence(legacy5)}` : '';
+      const legacy = legacy5 > 0 ? ` ${legacyPhase5Sentence(legacy5)}` : '';
       return {
         tone: 'info',
-        text: `Completed. ${plural(merged, 'pull request', 'pull requests')} merged into main.${phase5}${defectText}`,
+        text: `Completed. ${plural(merged, 'pull request', 'pull requests')} merged into ${branchOr(repository?.targetBranch)}.${legacy}${linkedNoRelease}${defectText}`,
         artifactsLink,
         repositoryLink: true,
         ...defectLinks,
       };
     }
     if (n === 0) return { tone: 'info', text: `Completed. Every task finished and its output was accepted.${defectText}`, artifactsLink, ...defectLinks };
+    if (linkedNoRelease && waiting.every((t) => t.blockedReason === 'release_needs_template_repository')) {
+      return { tone: 'info', text: `Completed.${linkedNoRelease}${defectText}`, artifactsLink, ...defectLinks };
+    }
     if (waiting.every((t) => t.blockedReason === LEGACY_PHASE_3)) {
       return {
         tone: 'info',

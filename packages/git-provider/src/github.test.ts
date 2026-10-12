@@ -42,7 +42,7 @@ describe('GitHub driver request shapes (AC-15)', () => {
       return { status: 500 };
     });
     const github = provider(fetch);
-    expect(await github.openPullRequest({ name: 'r', branch: 'task/api-1', title: 'API', body: 'B', defaultBranch: 'main' })).toEqual({
+    expect(await github.openPullRequest({ name: 'r', branch: 'task/api-1', title: 'API', body: 'B', baseBranch: 'main' })).toEqual({
       number: 7,
       externalUrl: 'https://github.com/aico-sandbox/r/pull/7',
     });
@@ -153,7 +153,7 @@ describe('GitHub driver request shapes (AC-15)', () => {
   it('escapes agent text in pull request titles and bodies, and deletes merged branches (S-L4, P7)', async () => {
     const { fetch, calls } = mockFetch((call) => (call.method === 'POST' ? { status: 201, body: { number: 3, html_url: null } } : { status: 204 }));
     const github = provider(fetch);
-    await github.openPullRequest({ name: 'r', branch: 'task/api-1', title: 'Ping @admin', body: 'See ![x](https://evil)', defaultBranch: 'main' });
+    await github.openPullRequest({ name: 'r', branch: 'task/api-1', title: 'Ping @admin', body: 'See ![x](https://evil)', baseBranch: 'main' });
     expect(JSON.stringify(calls[0]?.body)).not.toContain('@admin');
     expect(JSON.stringify(calls[0]?.body)).not.toContain('https://evil');
     await github.deleteBranch({ name: 'r', branch: 'task/api-1' });

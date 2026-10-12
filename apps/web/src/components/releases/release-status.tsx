@@ -81,6 +81,7 @@ export function WhereItIs({
     decidedBy: release.approval?.decidedBy?.name ?? null,
     decidedAt: release.approval?.decidedAt ?? null,
     formatDate: formatDateTime,
+    targetBranch: release.repository.targetBranch,
   });
   const phase = release.phase && IN_FLIGHT_STATUSES.includes(release.status) ? phaseSentence(release.phase, { ...phaseContext, waitingFor: release.waitingFor }) : null;
   const verdict = release.status === 'verified' && release.verdict ? verdictClause(release.verdict, release.defectCounts.blockingOpen) : null;

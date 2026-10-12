@@ -8,7 +8,10 @@ import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 import { createPrismaClient, type PrismaClient } from '@aico/database';
 import { TEST_DATABASE_URL } from '@aico/database/testing';
 import { CLIENT_HEADER_NAME, CLIENT_HEADER_VALUE, meResponseSchema, type MemberRole, type QualityPolicyDto } from '@aico/shared';
+import { TEST_CREDENTIAL_KEY_BASE64 } from '@aico/git-provider/testing';
 import { buildApp } from '../src/app.ts';
+import type { GitHubAccessOptions } from '../src/lib/github.ts';
+import { noGitHub } from './github.ts';
 import type { EventHub } from '../src/modules/events/hub.ts';
 import { type Env, loadEnv } from '../src/env.ts';
 import { hashPassword } from '../src/modules/auth/password.ts';
@@ -29,6 +32,9 @@ export function testEnv(overrides: Record<string, string> = {}): Env {
     WEB_ORIGIN,
     LOG_LEVEL: 'silent',
     AUTH_RATE_LIMIT_MAX: '1000',
+    // ADR 0020: the fixed test key (overridable with '' to test a missing key). S4: refused in production, so a
+    // production-mode test app gets none unless it passes its own.
+    ...(overrides.NODE_ENV === 'production' ? {} : { GIT_CREDENTIALS_KEY: TEST_CREDENTIAL_KEY_BASE64 }),
     ...overrides,
   });
 }
@@ -42,6 +48,8 @@ export interface TestAppOptions {
   logStream?: Writable;
   /** Live updates hub (SSE tests); built with the app's database client. */
   events?: (prisma: PrismaClient) => EventHub;
+  /** ADR 0020: a fake GitHub at the fetch layer. Without it any GitHub call throws (never the network). */
+  github?: GitHubAccessOptions;
 }
 
 export async function createTestApp(
@@ -56,6 +64,7 @@ export async function createTestApp(
       // As in server.ts: the app only ever gets the reader.
       artifactStore: readOnlyArtifactStore(testArtifactStore),
       ...(options.events ? { events: options.events(prisma) } : {}),
+      github: { fetch: noGitHub, ...options.github },
     },
     { logStream: options.logStream },
   );

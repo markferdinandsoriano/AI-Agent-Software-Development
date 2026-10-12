@@ -1,5 +1,5 @@
 import { Prisma, type PrismaClient } from '@aico/database';
-import type { ModelProvider, ProjectStatus } from '@aico/shared';
+import { type ModelProvider, type ProjectStatus, type RepositoryJobPayload, repositoryJobPayloadSchema } from '@aico/shared';
 import { z } from 'zod';
 
 /**
@@ -241,8 +241,81 @@ export async function claimDeployJobs(
   return claimed;
 }
 
-/** Extends a deploy job's lease; false when it is gone. */
-export async function renewDeployLease(prisma: PrismaClient, job: { id: string; leaseToken: string }, leaseMs: number): Promise<boolean> {
+/** A leased repository job (ADR 0020, C-3): `link` or `retarget` on the repositories queue. */
+export interface ClaimedRepositoryJob {
+  id: string;
+  organizationId: string;
+  queue: string;
+  payload: RepositoryJobPayload;
+  attempts: number;
+  maxAttempts: number;
+  leaseToken: string;
+}
+
+/** Leases due `repository` jobs of `queue` (FIFO, outside the run caps); an unreadable payload is dead-lettered. */
+export async function claimRepositoryJobs(
+  prisma: PrismaClient,
+  input: { queue: string; workerId: string; limit: number; leaseMs: number },
+): Promise<ClaimedRepositoryJob[]> {
+  if (input.limit <= 0) return [];
+  const rows = await prisma.$queryRaw<ClaimRow[]>`
+    UPDATE "Job" AS j
+    SET status = 'leased', "leaseToken" = gen_random_uuid(), "leasedBy" = ${input.workerId},
+        "leaseExpiresAt" = now() + ${input.leaseMs} * interval '1 millisecond', attempts = j.attempts + 1, "updatedAt" = now()
+    WHERE j.id IN (
+      SELECT q.id FROM "Job" q
+      WHERE q.queue = ${input.queue} AND q.status = 'queued' AND q.kind = 'repository' AND q."runAfter" <= now()
+      ORDER BY q."runAfter", q.id
+      LIMIT ${input.limit}
+      FOR UPDATE OF q SKIP LOCKED
+    )
+    RETURNING j.id, j."organizationId", j.queue, j.payload, j.attempts, j."maxAttempts", j."leaseToken"`;
+  const claimed: ClaimedRepositoryJob[] = [];
+  for (const row of rows) {
+    const payload = repositoryJobPayloadSchema.safeParse(row.payload);
+    if (!payload.success) {
+      await prisma.$executeRaw`UPDATE "Job" SET status = 'dead', "lastError" = 'Unreadable job payload', "leaseToken" = NULL, "updatedAt" = now() WHERE id = ${row.id}::uuid`;
+      // F2: the repository it was for never stays `provisioning` (runs would wait on it forever).
+      const repositoryId = (row.payload as { repositoryId?: unknown } | null)?.repositoryId;
+      if (typeof repositoryId === 'string' && UUID_PATTERN.test(repositoryId)) {
+        await applyRepositoryJobFailure(prisma, { organizationId: row.organizationId, repositoryId });
+      }
+      continue;
+    }
+    claimed.push({ id: row.id, organizationId: row.organizationId, queue: row.queue, payload: payload.data, attempts: row.attempts, maxAttempts: row.maxAttempts, leaseToken: row.leaseToken });
+  }
+  return claimed;
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * A repository job that will never run (dead-lettered: an unreadable payload, the last attempt reaped): its repository
+ * leaves `provisioning`. A pending target change fails and keeps the previous target ready (C-29); a link fails
+ * `provider_unavailable` (the admin checks again).
+ */
+export async function applyRepositoryJobFailure(
+  db: PrismaClient | Prisma.TransactionClient,
+  input: { organizationId: string; repositoryId: string; operation?: 'link' | 'retarget'; branch?: string | null },
+): Promise<void> {
+  const row = await db.repository.findFirst({ where: { id: input.repositoryId, organizationId: input.organizationId }, select: { status: true, origin: true, pendingTargetBranch: true } });
+  if (!row || row.status !== 'provisioning') return;
+  const branch = input.branch ?? row.pendingTargetBranch;
+  if (row.pendingTargetBranch !== null && input.operation !== 'link' && branch !== null) {
+    await db.repository.updateMany({
+      where: { id: input.repositoryId, status: 'provisioning', pendingTargetBranch: branch },
+      data: { status: 'ready', pendingTargetBranch: null, retargetFailureDetail: 'provider_unavailable', retargetFailedBranch: branch, retargetFailedAt: new Date() },
+    });
+  } else if (row.origin === 'linked' && input.operation !== 'retarget') {
+    await db.repository.updateMany({
+      where: { id: input.repositoryId, status: 'provisioning', origin: 'linked', pendingTargetBranch: null },
+      data: { status: 'failed', failureDetail: 'provider_unavailable', incompatibleReason: null },
+    });
+  }
+}
+
+/** Extends a lane job's lease (deploy and repository jobs); false when it is gone. */
+export async function renewJobLease(prisma: PrismaClient, job: { id: string; leaseToken: string }, leaseMs: number): Promise<boolean> {
   const count = await prisma.$executeRaw`
     UPDATE "Job" SET "leaseExpiresAt" = now() + ${leaseMs} * interval '1 millisecond', "updatedAt" = now()
     WHERE id = ${job.id}::uuid AND "leaseToken" = ${job.leaseToken}::uuid AND status = 'leased'`;
@@ -352,9 +425,11 @@ export async function resetJobDeferrals(tx: Prisma.TransactionClient, jobId: str
   await tx.$executeRaw`UPDATE "Job" SET deferrals = 0 WHERE id = ${jobId}::uuid AND deferrals <> 0`;
 }
 
-export async function expiredLeaseJobIds(prisma: PrismaClient, queue: string, limit: number): Promise<string[]> {
+/** Expired leases of `queue` (only jobs of `kind` when given: a lane never reaps another lane's jobs, C-3). */
+export async function expiredLeaseJobIds(prisma: PrismaClient, queue: string, limit: number, kind?: 'run_task' | 'deploy' | 'repository'): Promise<string[]> {
+  const kindFilter = kind ? Prisma.sql`AND kind = ${kind}::"JobKind"` : Prisma.empty;
   const rows = await prisma.$queryRaw<{ id: string }[]>`
-    SELECT id FROM "Job" WHERE queue = ${queue} AND status = 'leased' AND "leaseExpiresAt" < now()
+    SELECT id FROM "Job" WHERE queue = ${queue} AND status = 'leased' AND "leaseExpiresAt" < now() ${kindFilter}
     ORDER BY "leaseExpiresAt" LIMIT ${limit}`;
   return rows.map((row) => row.id);
 }

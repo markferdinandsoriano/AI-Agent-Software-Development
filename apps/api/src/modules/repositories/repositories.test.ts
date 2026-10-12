@@ -278,7 +278,7 @@ describe('project detail, board and runs (UX §20 items 6–8)', () => {
     expect(detail.tasks.find((t) => t.delegationKey === 'qa-test-plan')).toMatchObject({ assigneeRole: 'QA', outputSchemaId: 'qa.test_plan', estimate: null, parentRole: 'ENGINEERING_LEAD' });
 
     const board = taskListResponseSchema.parse((await get(owner, `/tasks?projectId=${project.id}&assigneeRole=FRONTEND`)).json());
-    expect(board.items[0]!.latestPullRequest).toEqual({ id: prs[1]!.id, number: 2, mergeState: 'merged' });
+    expect(board.items[0]!.latestPullRequest).toEqual({ id: prs[1]!.id, number: 2, mergeState: 'merged', baseBranch: 'main' });
     const runs = runListResponseSchema.parse((await get(owner, `/runs?projectId=${project.id}`)).json());
     expect(runs.items.every((r) => Array.isArray(r.guardrailReasons))).toBe(true);
     // Agent Activity lists review runs with their purpose, parent and round (REQ-55, REQ-72).

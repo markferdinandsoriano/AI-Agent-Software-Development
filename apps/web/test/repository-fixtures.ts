@@ -12,8 +12,18 @@ export function repository(overrides: Partial<RepositorySummary> = {}): Reposito
     id: uuid(),
     project: { id: uuid(), name: 'Spring launch', status: 'active' },
     provider: 'local',
+    origin: 'created',
     name: 'spring-launch',
     defaultBranch: 'main',
+    targetBranch: 'main',
+    pendingTargetBranch: null,
+    githubOwner: null,
+    retargetFailureDetail: null,
+    retargetFailedBranch: null,
+    retargetFailedAt: null,
+    incompatibleReason: null,
+    createdTargetBranch: false,
+    checkCapabilities: null,
     status: 'ready',
     externalUrl: null,
     templateVersion: 1,
@@ -67,6 +77,7 @@ export function pullRequestSummary(overrides: Partial<PullRequestSummary> = {}):
     externalUrl: null,
     checks: { state: 'pending', steps: [{ step: 'install', status: 'passed' }, { step: 'build', status: null }, { step: 'test', status: null }] },
     changedFiles: 2,
+    baseBranch: 'main',
     createdAt: at,
     updatedAt: at,
     mergedAt: null,
@@ -76,14 +87,15 @@ export function pullRequestSummary(overrides: Partial<PullRequestSummary> = {}):
 }
 
 export function repositoryDetail(overrides: Partial<RepositoryDetail> = {}): RepositoryDetail {
-  return { ...repository(), branches: [], pullRequests: [], nextCursor: null, ...overrides };
+  return { ...repository(), targetChangeBlockedReason: null, branches: [], pullRequests: [], nextCursor: null, ...overrides };
 }
 
 export function pullRequestDetail(overrides: Partial<PullRequestDetail> = {}): PullRequestDetail {
   const base = pullRequestSummary();
   return {
     ...base,
-    repository: { id: base.repositoryId, name: 'spring-launch', provider: 'local', defaultBranch: 'main', externalUrl: null },
+    repository: { id: base.repositoryId, name: 'spring-launch', provider: 'local', origin: 'created', defaultBranch: 'main', targetBranch: 'main', externalUrl: null },
+    baseBranch: 'main',
     project: { id: uuid(), name: 'Spring launch', status: 'active' },
     runId: uuid(),
     maxAttempts: 3,

@@ -10,6 +10,7 @@ import { SubmitButton } from '@/components/forms/submit-button';
 import { approvePlanAction, rejectPlanAction } from '@/lib/actions/approvals';
 import { type ActionState, errorsFor, idleState } from '@/lib/actions/state';
 import { focusWhenReady } from '@/lib/focus';
+import { branchOr, latestOf } from '@/lib/repositories/format';
 
 export const PENDING_HEADING_ID = 'pending-heading';
 /** The project page's Tasks heading: focus lands there after a decision on that page (Phase 4 ux §6.5). */
@@ -207,11 +208,14 @@ export function QualityGateActions({
   unreviewed,
   nextApprovalId,
   focusAfter,
+  targetBranch = null,
 }: {
   approvalId: string;
   projectId: string;
   pullRequestId: string;
   pullRequestNumber: number;
+  /** ADR 0020: the branch the change merges into (GitHub ux §13 #17–18). */
+  targetBranch?: string | null;
   taskTitle: string;
   defectCount: number;
   /** R3: the reviews that did not run or finish on the head (`unreviewedNotice`), said before anything else. */
@@ -223,8 +227,8 @@ export function QualityGateActions({
   const acceptDescription = [
     unreviewed,
     accepts
-      ? 'Each listed defect is marked accepted with your reason, and the change merges into main without another review.'
-      : 'The change merges into main without another review.',
+      ? `Each listed defect is marked accepted with your reason, and the change merges into ${branchOr(targetBranch)} without another review.`
+      : `The change merges into ${branchOr(targetBranch)} without another review.`,
     'You can’t undo a merge from here.',
   ]
     .filter(Boolean)
@@ -260,7 +264,7 @@ export function QualityGateActions({
         triggerName={`Reject pull request #${pullRequestNumber} for “${taskTitle}”…`}
         triggerClassName="w-full sm:w-auto"
         title={`Reject pull request #${pullRequestNumber} for “${taskTitle}”?`}
-        description="The pull request closes without merging, its open defects are marked obsolete, and the task fails. You can’t undo this, but an owner or admin can retry the task from the latest main."
+        description={`The pull request closes without merging, its open defects are marked obsolete, and the task fails. You can’t undo this, but an owner or admin can retry the task from ${latestOf(targetBranch)}.`}
         hint="Owners and admins can read this on the Approvals page. Up to 1,000 characters."
         submitLabel="Reject pull request"
         submitVariant="destructive"

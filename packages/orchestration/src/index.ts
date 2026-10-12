@@ -1,7 +1,7 @@
 export * from './backoff.ts';
 export * from './budget.ts';
 export * from './delegation.ts';
-export { type CodingOutcome, type CodingRunInput, type EngineeringOptions, EngineeringPipeline } from './engineering.ts';
+export { type CodingOutcome, type CodingRunInput, type EngineeringOptions, EngineeringPipeline, providerFatal } from './engineering.ts';
 export * from './heartbeat.ts';
 export * from './orchestrator.ts';
 export * from './project-status.ts';
@@ -12,6 +12,9 @@ export { resolveProject, settleCancellingProject, suspendAgent, TaskConflictErro
 export * from './control.ts';
 export * from './delivery-rules.ts';
 export * from './deployments/lane.ts';
+export * from './repositories/lane.ts';
+export * from './git-providers.ts';
+export { checkSupport, type CheckSupport } from './check-support.ts';
 export * from './deployments/operations.ts';
 export { chooseFairJobs } from './queue.ts';
 export { type ReleaseOptions, ReleasePipeline } from './release/pipeline.ts';

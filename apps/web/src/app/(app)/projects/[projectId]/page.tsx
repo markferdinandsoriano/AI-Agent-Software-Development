@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { candidateTag, DEFAULT_RELEASE_POLICY, nextWindowStart } from '@aico/shared';
 import { Alert, Card, CardContent, CardHeader, CardTitle } from '@aico/ui';
 import { TechnicalPlanCard } from '@/components/approvals/technical-plan-card';
+import { ProjectRepositorySection } from '@/components/github/project-repository-section';
 import { HashFocus } from '@/components/artifacts/anchor';
 import { LiveLine } from '@/components/live/live-line';
 import { RefreshAt } from '@/components/live/live-events';
@@ -17,9 +18,11 @@ import { ProjectStatusBadge } from '@/components/projects/status-badges';
 import { TaskTree } from '@/components/projects/task-tree';
 import { ApiErrorState } from '@/components/states/api-error-state';
 import { PageHeader } from '@/components/states/page-header';
+import { getGitHubConnection } from '@/lib/data/github';
 import { getOrganizationSettings } from '@/lib/data/organization';
 import { getProject } from '@/lib/data/projects';
 import { formatDateTime } from '@/lib/format';
+import { connectionState } from '@/lib/github/format';
 import { canManage, getActiveRole, isOwner } from '@/lib/permissions';
 import { formatUtcSlot, opensNow } from '@/lib/releases/windows';
 import { releaseFailureShort } from '@/lib/releases/format';
@@ -60,6 +63,8 @@ export default async function ProjectPage({ params }: Props) {
   const role = getActiveRole(me);
   const manage = role !== undefined && canManage(role);
   const owner = role !== undefined && isOwner(role);
+  // GitHub ux §9: the link entry point, Owners and Admins only, while the project is linkable.
+  const linkConnection = manage && project.linkable ? await getGitHubConnection() : null;
   const policy = settings.ok ? settings.data.releasePolicy : DEFAULT_RELEASE_POLICY;
   // Phase 6 (§11): the release task and its latest candidate drive the release block, the outcome and the cancel copy.
   const releaseTask = project.tasks.find((task) => task.kind === 'release') ?? null;
@@ -88,9 +93,10 @@ export default async function ProjectPage({ params }: Props) {
       ? {
           releaseId: release?.releaseId ?? null,
           finalTag: release?.status === 'released' ? `v${release.version}` : null,
-          failureShort: releaseTask.status === 'failed' ? releaseFailureShort(latestReleaseRun?.failureDetail ?? null) : null,
+          failureShort: releaseTask.status === 'failed' ? releaseFailureShort(latestReleaseRun?.failureDetail ?? null, project.repository?.targetBranch) : null,
         }
       : undefined,
+    project.repository,
   );
   const technicalPlan = showsTechnicalPlanCard(project) && project.pendingApproval?.kind === 'technical_plan' ? project.pendingApproval : null;
   const snapshot = {
@@ -145,6 +151,7 @@ export default async function ProjectPage({ params }: Props) {
               openPullRequests={project.tasks.some((task) => task.latestPullRequest?.status === 'open')}
               qualityGateTask={qualityGateTask}
               github={project.repository?.provider === 'github'}
+              targetBranch={project.repository?.targetBranch ?? null}
               releaseInFlight={release !== null && (release.status === 'building' || release.status === 'verifying' || release.status === 'verified')}
               productionDecisionTag={releaseTask?.status === 'awaiting_approval' && releaseTask.approvalKind === 'production_release' && release ? candidateTag(release.version, release.candidate) : null}
             />
@@ -154,6 +161,12 @@ export default async function ProjectPage({ params }: Props) {
       <div className="grid gap-6">
         <LiveLine className="-mt-4" />
         <StatusBanner project={project} manage={manage} />
+        {manage && project.linkable ? (
+          <ProjectRepositorySection
+            project={{ id: project.id, name: project.name, status: project.status }}
+            connection={linkConnection?.ok ? connectionState(linkConnection.data, new Date()) : null}
+          />
+        ) : null}
         {technicalPlan ? (
           <section>
             <TechnicalPlanCard

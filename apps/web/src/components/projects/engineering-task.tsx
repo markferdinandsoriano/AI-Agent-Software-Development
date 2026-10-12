@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { Fragment, type ReactNode } from 'react';
-import { AGENT_ROLE_LABELS, isCodingRole, isEngineeringRunnableRole, type ProjectRun, type ProjectTask } from '@aico/shared';
+import { AGENT_ROLE_LABELS, isCodingRole, isEngineeringRunnableRole, type ProjectDetail, type ProjectRun, type ProjectTask } from '@aico/shared';
 import { AnchorLink } from '@/components/artifacts/anchor';
 import { LabelledList, type RefContext, RefList } from '@/components/artifacts/ref-list';
 import { artifactRefLabel, estimateLabel } from '@/lib/artifacts/format';
@@ -32,6 +32,8 @@ export interface EngineeringContext {
   projectStatus: string;
   /** The pending approval's id: the technical-plan card is on this page (`#approval-{id}`). */
   pendingApprovalId: string | null;
+  /** ADR 0020: the project's repository, so copy names its target branch (GitHub ux §13 #20, §1.7). */
+  repository?: ProjectDetail['repository'];
 }
 
 function joinLinks(tasks: readonly ProjectTask[]): ReactNode {
@@ -107,7 +109,13 @@ function StatusLine({ task, ctx, runs }: { task: ProjectTask; ctx: EngineeringCo
     }
     case 'succeeded': {
       if (!isCodingRole(task.assigneeRole) || isTestPlanProjectTask(task)) return null;
-      if (pr?.status === 'merged') return <p className="text-sm">Merged into main.</p>;
+      if (pr?.status === 'merged') {
+        return (
+          <p className="text-sm">
+            Merged into <span className={MONO}>{pr.baseBranch}</span>.
+          </p>
+        );
+      }
       const change = [...task.artifacts].filter((artifact) => artifact.kind === 'code_change').sort((a, b) => b.version - a.version)[0];
       return (
         <p className="text-sm">
@@ -219,7 +227,7 @@ function CodeLine({ task }: { task: ProjectTask }) {
       <CheckSummaryText summary={pr.checkSummary} running={task.status === 'running'} />
       <span aria-hidden="true">·</span>
       <span>
-        <span className="text-muted-foreground">Merge:</span> {mergeShort(pr.mergeState)}
+        <span className="text-muted-foreground">Merge:</span> {mergeShort(pr.mergeState, pr.baseBranch)}
       </span>
       <GateParts task={task} />
     </p>
@@ -331,7 +339,7 @@ export function EngineeringTaskBlock({ task, ctx }: { task: ProjectTask; ctx: En
         </div>
       </details>
       {runnable && task.status === 'succeeded' && task.hasOutput ? <TaskOutputDisclosure projectId={ctx.projectId} task={task} delegatedTasks={[]} /> : null}
-      {runs.length > 0 ? <RunHistory task={task} runs={runs} manage={ctx.manage} /> : null}
+      {runs.length > 0 ? <RunHistory task={task} runs={runs} manage={ctx.manage} repository={ctx.repository ?? null} /> : null}
     </article>
   );
 }
