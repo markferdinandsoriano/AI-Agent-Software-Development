@@ -5,6 +5,7 @@ import path from 'node:path';
 import { FilesystemArtifactStore, readOnlyArtifactStore } from '@aico/artifact-store';
 import type { Writable } from 'node:stream';
 import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
+import { testCredentialEnv } from '@aico/credentials/testing';
 import { createPrismaClient, type PrismaClient } from '@aico/database';
 import { TEST_DATABASE_URL } from '@aico/database/testing';
 import { CLIENT_HEADER_NAME, CLIENT_HEADER_VALUE, meResponseSchema, type MemberRole, type QualityPolicyDto } from '@aico/shared';
@@ -32,6 +33,8 @@ export function testEnv(overrides: Record<string, string> = {}): Env {
     WEB_ORIGIN,
     LOG_LEVEL: 'silent',
     AUTH_RATE_LIMIT_MAX: '1000',
+    // C-14: the fixed public test key; pass INTEGRATION_CREDENTIALS_KEY: '' to run without one.
+    ...testCredentialEnv(),
     // ADR 0020: the fixed test key (overridable with '' to test a missing key). S4: refused in production, so a
     // production-mode test app gets none unless it passes its own.
     ...(overrides.NODE_ENV === 'production' ? {} : { GIT_CREDENTIALS_KEY: TEST_CREDENTIAL_KEY_BASE64 }),

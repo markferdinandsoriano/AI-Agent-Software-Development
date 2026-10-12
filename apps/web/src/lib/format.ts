@@ -1,4 +1,5 @@
-import { AUDIT_ACTIONS, type AuditLogEntry, MEMBER_ROLE_LABELS, MEMBER_ROLES, type MemberRole } from '@aico/shared';
+import { AUDIT_ACTIONS, type AuditLogEntry, BOARD_PROVIDERS, type BoardProvider, MEMBER_ROLE_LABELS, MEMBER_ROLES, type MemberRole } from '@aico/shared';
+import { providerLabel } from './integrations/format';
 
 const dateTimeFormat = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' });
 
@@ -83,6 +84,30 @@ function settingsChanges(metadata: Record<string, unknown>): string {
     parts.push(`turned plan approval ${to.requirePlanApproval ? 'on' : 'off'}`);
   }
   return parts.length > 0 ? `: ${parts.join(', ')}` : '';
+}
+
+const MCP_CHANGE_WORDS: Record<string, string> = {
+  name: 'renamed',
+  token: 'replaced the token',
+  boardProvider: 'changed the board type',
+  enabled: 'enabled or disabled it',
+};
+
+/** "…: renamed, replaced the token" from the changed field names (never their values). */
+function mcpChanges(metadata: Record<string, unknown>): string {
+  const value = metadata.changes;
+  const fields = Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : changedFields(metadata);
+  const words = fields
+    .map((field) => {
+      if (field === 'enabled' && typeof metadata.enabled === 'boolean') return metadata.enabled ? 'enabled it' : 'disabled it';
+      return Object.hasOwn(MCP_CHANGE_WORDS, field) ? MCP_CHANGE_WORDS[field] : undefined;
+    })
+    .filter((word): word is string => word !== undefined);
+  return words.length > 0 ? `: ${words.join(', ')}` : '';
+}
+
+function providerWord(value: string | undefined): string | undefined {
+  return value !== undefined && value !== 'none' && (BOARD_PROVIDERS as readonly string[]).includes(value) ? providerLabel(value as BoardProvider) : undefined;
 }
 
 const projectTarget = (name: string | undefined) => (name ? `project “${name}”` : 'a project');
@@ -190,6 +215,33 @@ export function describeAuditEntry(entry: AuditLogEntry): string {
       return `${actor} changed the release policy`;
     case AUDIT_ACTIONS.ORGANIZATION_SCHEDULING_UPDATED:
       return `${actor} changed scheduling`;
+    case AUDIT_ACTIONS.MCP_CONNECTION_CREATED:
+      return `${actor} added MCP server${quoted(text(m, 'name'))}`;
+    case AUDIT_ACTIONS.MCP_CONNECTION_UPDATED:
+      return `${actor} updated MCP server${quoted(text(m, 'name'))}${mcpChanges(m)}`;
+    case AUDIT_ACTIONS.MCP_CONNECTION_DELETED:
+      return `${actor} deleted MCP server${quoted(text(m, 'name'))}`;
+    case AUDIT_ACTIONS.MCP_CONNECTION_TEST_REQUESTED:
+      return `${actor} tested the connection to MCP server${quoted(text(m, 'name'))}`;
+    case AUDIT_ACTIONS.MCP_CONNECTION_REAUTHORIZE_REQUESTED:
+      return `${actor} started sign-in again for MCP server${quoted(text(m, 'name'))}`;
+    case AUDIT_ACTIONS.MCP_CONNECTION_AUTHORIZED:
+      return `${actor} signed in to MCP server${quoted(text(m, 'name'))}`;
+    case AUDIT_ACTIONS.EXTERNAL_BOARD_SYNC_REQUESTED:
+      return `${actor} refreshed board${quoted(text(m, 'boardName') ?? text(m, 'name'))}`;
+    case AUDIT_ACTIONS.EXTERNAL_BOARD_DETAILS_REQUESTED: {
+      const count = textOrNumber(m, 'itemCount');
+      const board = quoted(text(m, 'boardName') ?? text(m, 'name'));
+      const subject = count === undefined ? 'task details' : `details of ${count} ${count === '1' ? 'task' : 'tasks'}`;
+      return board ? `${actor} read ${subject} from board${board}` : `${actor} read ${subject} from a board`;
+    }
+    case AUDIT_ACTIONS.PROJECT_IMPORTED: {
+      const count = textOrNumber(m, 'itemCount');
+      const provider = providerWord(text(m, 'provider'));
+      const tasks = count === undefined ? 'tasks' : `${count} ${count === '1' ? 'task' : 'tasks'}`;
+      const name = text(m, 'projectName') ?? text(m, 'name');
+      return `${actor} imported ${tasks}${provider ? ` from ${provider}` : ''} as ${projectTarget(name)}`;
+    }
     // ADR 0020. Logins, repository and branch names are hidden from viewers by the API, so each has a fallback.
     case AUDIT_ACTIONS.GITHUB_CONNECTED:
       return `${actor} connected GitHub${parenthesized(text(m, 'ownerLogin'))}`;

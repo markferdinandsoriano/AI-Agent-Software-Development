@@ -55,6 +55,55 @@ describe('createLogger / runLogger', () => {
     expect(line).not.toContain('secret plan');
     expect(out.lines()[0]).toMatchObject({ prompt: '[redacted]', brief: '[redacted]', output: '[redacted]' });
   });
+
+  it('redacts MCP and OAuth credential fields, top level and one level down, but keeps codes and states (C-15)', () => {
+    const out = capture();
+    const logger = createLogger({ name: 'worker', level: 'info', destination: out.stream });
+    const secrets = { token: 'tok-1', accessToken: 'acc-2', refreshToken: 'ref-3', clientSecret: 'cs-4', authorization: 'Bearer auth-5', verifier: 'ver-6', oauthCode: 'code-7' };
+    logger.info({ ...secrets, headers: { authorization: 'Bearer nested-8' }, secret: { accessToken: 'nested-9' }, code: 'auth_rejected', state: 'connected' }, 'x');
+    const line = JSON.stringify(out.lines()[0]);
+    for (const value of [...Object.values(secrets), 'nested-8', 'nested-9']) expect(line).not.toContain(value);
+    expect(out.lines()[0]).toMatchObject({ code: 'auth_rejected', state: 'connected', token: '[redacted]' });
+  });
+});
+
+describe('credential redaction (S5)', () => {
+  it('redacts snake_case and camelCase OAuth fields, secrets and bearer tokens at the root, one and two levels down', () => {
+    const out = capture();
+    const logger = createLogger({ name: 'worker', level: 'info', destination: out.stream });
+    const fields = {
+      secret: 's-1',
+      bearer: 'b-2',
+      client_secret: 'cs-3',
+      access_token: 'at-4',
+      refresh_token: 'rt-5',
+      code_verifier: 'cv-6',
+      clientSecret: 'cs-7',
+      accessToken: 'at-8',
+      refreshToken: 'rt-9',
+      codeVerifier: 'cv-10',
+    };
+    const suffixed = (suffix: string) => Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, `${value}-${suffix}`]));
+    logger.info(
+      {
+        ...fields,
+        body: suffixed('nested'),
+        response: { json: suffixed('deep') },
+        req: { method: 'POST', headers: { authorization: 'Bearer req-header-11', accept: 'application/json' } },
+        code: 'auth_rejected',
+        state: 'connected',
+      },
+      'x',
+    );
+    const line = JSON.stringify(out.lines()[0]);
+    for (const value of Object.values(fields)) {
+      expect(line).not.toContain(`"${value}"`);
+      expect(line).not.toContain(`${value}-nested`);
+      expect(line).not.toContain(`${value}-deep`);
+    }
+    expect(line).not.toContain('req-header-11');
+    expect(out.lines()[0]).toMatchObject({ code: 'auth_rejected', state: 'connected', req: { method: 'POST', headers: { accept: 'application/json', authorization: '[redacted]' } } });
+  });
 });
 
 describe('summarizeText', () => {

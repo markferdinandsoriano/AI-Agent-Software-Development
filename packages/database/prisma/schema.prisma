@@ -254,8 +254,45 @@ enum ApprovalStatus {
 enum JobKind {
   run_task
   deploy
+  /// ADR 0019: the integrations lane (queue `integrations`).
+  mcp_oauth_discover
+  mcp_oauth_exchange
+  mcp_sync_tools
+  board_sync
+  item_details
   /// ADR 0020 (C-3): link or retarget a repository, on the `repositories` queue (payload { repositoryId, operation, branch? }).
   repository
+}
+
+/// ADR 0019: how an MCP connection authenticates.
+enum McpAuthType {
+  bearer
+  oauth
+}
+
+enum McpConnectionStatus {
+  pending_auth
+  connecting
+  connected
+  error
+  disabled
+}
+
+/// The adapter that maps a server's tools to boards and tickets; `none` is "Tools only".
+enum BoardProvider {
+  clickup
+  linear
+  jira
+  github_issues
+  none
+}
+
+enum BoardSyncStatus {
+  never
+  syncing
+  ok
+  partial
+  error
 }
 
 /// Phase 6 (ADRs 0015–0017).
@@ -314,19 +351,19 @@ enum JobStatus {
 }
 
 model Organization {
-  id                          String               @id @default(uuid(7)) @db.Uuid
+  id                          String                      @id @default(uuid(7)) @db.Uuid
   name                        String
-  slug                        String               @unique
-  createdAt                   DateTime             @default(now()) @db.Timestamptz(3)
-  updatedAt                   DateTime             @updatedAt @db.Timestamptz(3)
+  slug                        String                      @unique
+  createdAt                   DateTime                    @default(now()) @db.Timestamptz(3)
+  updatedAt                   DateTime                    @updatedAt @db.Timestamptz(3)
   /// When true, a CEO plan's delegated tasks wait for an owner/admin approval before running (Phase 2B).
-  requirePlanApproval         Boolean              @default(true)
+  requirePlanApproval         Boolean                     @default(true)
   /// Phase 5 quality policy (REQ-8, Zod-validated by qualityPolicySchema); snapshotted per pull request.
-  qualityPolicy               Json                 @default("{\"v\": 1, \"lint\": true, \"audit\": true, \"qaReview\": true, \"blockSeverity\": \"high\", \"securityReview\": true, \"maxRemediationRounds\": 2}")
+  qualityPolicy               Json                        @default("{\"v\": 1, \"lint\": true, \"audit\": true, \"qaReview\": true, \"blockSeverity\": \"high\", \"securityReview\": true, \"maxRemediationRounds\": 2}")
   /// Phase 6 release policy (REQ-3, Zod-validated by releasePolicySchema); snapshotted per release at cut.
-  releasePolicy               Json                 @default("{\"v\": 1, \"freeze\": {\"active\": false, \"reason\": null}, \"enabled\": true, \"windows\": [], \"approverRole\": \"ADMIN\", \"maxFixRounds\": 1, \"qaVerification\": true, \"securityReview\": true, \"productionApproval\": \"risk_accepted\", \"separationOfDuties\": false}")
+  releasePolicy               Json                        @default("{\"v\": 1, \"freeze\": {\"active\": false, \"reason\": null}, \"enabled\": true, \"windows\": [], \"approverRole\": \"ADMIN\", \"maxFixRounds\": 1, \"qaVerification\": true, \"securityReview\": true, \"productionApproval\": \"risk_accepted\", \"separationOfDuties\": false}")
   /// Phase 6 (ADR 0017): runs of one project at once.
-  maxConcurrentRunsPerProject Int                  @default(2)
+  maxConcurrentRunsPerProject Int                         @default(2)
   /// Phase 6: runs of the organization at once; null means the worker's default, ceil(WORKER_CONCURRENCY / 2) (S6-3).
   maxConcurrentRuns           Int?
   memberships                 Membership[]
@@ -356,28 +393,39 @@ model Organization {
   releaseReports              ReleaseReport[]
   environments                Environment[]
   deployments                 Deployment[]
+  mcpConnections              McpConnection[]
+  mcpTools                    McpTool[]
+  externalBoards              ExternalBoard[]
+  externalItems               ExternalItem[]
+  externalItemDetailRequests  ExternalItemDetailRequest[]
+  projectImports              ProjectImport[]
+  projectImportItems          ProjectImportItem[]
   githubConnection            GitHubConnection?
 }
 
 model User {
-  id                    String               @id @default(uuid(7)) @db.Uuid
-  email                 String               @unique
+  id                    String                      @id @default(uuid(7)) @db.Uuid
+  email                 String                      @unique
   name                  String
   passwordHash          String
-  createdAt             DateTime             @default(now()) @db.Timestamptz(3)
-  updatedAt             DateTime             @updatedAt @db.Timestamptz(3)
+  createdAt             DateTime                    @default(now()) @db.Timestamptz(3)
+  updatedAt             DateTime                    @updatedAt @db.Timestamptz(3)
   memberships           Membership[]
   sessions              Session[]
-  invitationsSent       Invitation[]         @relation("InvitationInvitedBy")
-  invitationsAccepted   Invitation[]         @relation("InvitationAcceptedBy")
+  invitationsSent       Invitation[]                @relation("InvitationInvitedBy")
+  invitationsAccepted   Invitation[]                @relation("InvitationAcceptedBy")
   configVersionsCreated AgentConfigVersion[]
   auditLogs             AuditLog[]
   projectsCreated       Project[]
-  projectsCancelled     Project[]            @relation("ProjectCancelledBy")
-  projectsPaused        Project[]            @relation("ProjectPausedBy")
+  projectsCancelled     Project[]                   @relation("ProjectCancelledBy")
+  projectsPaused        Project[]                   @relation("ProjectPausedBy")
   approvalsDecided      Approval[]
   defectsResolved       Defect[]
   deploymentsRequested  Deployment[]
+  mcpConnectionsCreated McpConnection[]             @relation("McpConnectionCreatedBy")
+  mcpOauthStarted       McpConnection[]             @relation("McpConnectionOauthStartedBy")
+  itemDetailRequests    ExternalItemDetailRequest[]
+  projectImports        ProjectImport[]
   githubConnections     GitHubConnection[]
 }
 
@@ -577,6 +625,8 @@ model Project {
   releaseReports ReleaseReport[]
   environments   Environment[]
   deployments    Deployment[]
+  /// ADR 0019: set when the project was imported from an external board.
+  import         ProjectImport?
 
   @@index([organizationId, id])
   @@index([organizationId, status])
@@ -656,72 +706,72 @@ model TaskDependency {
 
 /// One attempt to execute a task, pinned to the exact configuration version it used.
 model AgentRun {
-  id                     String              @id @default(uuid(7)) @db.Uuid
-  organizationId         String              @db.Uuid
-  projectId              String              @db.Uuid
-  taskId                 String              @db.Uuid
-  agentId                String              @db.Uuid
-  agentConfigVersionId   String              @db.Uuid
-  attempt                Int
-  status                 AgentRunStatus
-  idempotencyKey         String
-  traceId                String
-  model                  String
-  transport              String
+  id                        String              @id @default(uuid(7)) @db.Uuid
+  organizationId            String              @db.Uuid
+  projectId                 String              @db.Uuid
+  taskId                    String              @db.Uuid
+  agentId                   String              @db.Uuid
+  agentConfigVersionId      String              @db.Uuid
+  attempt                   Int
+  status                    AgentRunStatus
+  idempotencyKey            String
+  traceId                   String
+  model                     String
+  transport                 String
   /// Phase 7: the provider of the configuration the run used (DEFAULT for runs before Phase 7).
-  provider               ModelProvider       @default(anthropic)
+  provider                  ModelProvider       @default(anthropic)
   /// Phase 7 `deferred` runs: the window the provider reported exhausted and its reset (null when not reported).
-  deferralWindow         String?
-  deferralResetsAt       DateTime?           @db.Timestamptz(3)
-  startedAt              DateTime?           @db.Timestamptz(3)
-  finishedAt             DateTime?           @db.Timestamptz(3)
-  failureCategory        RunFailureCategory?
-  failureMessage         String?
-  retryable              Boolean?
+  deferralWindow            String?
+  deferralResetsAt          DateTime?           @db.Timestamptz(3)
+  startedAt                 DateTime?           @db.Timestamptz(3)
+  finishedAt                DateTime?           @db.Timestamptz(3)
+  failureCategory           RunFailureCategory?
+  failureMessage            String?
+  retryable                 Boolean?
   /// True when a model call was stopped mid-flight: its cost was never reported and is not recorded (A-3).
-  costUnknown            Boolean             @default(false)
+  costUnknown               Boolean             @default(false)
   /// Phase 4 engineering runs: a finer failure reason (RUN_FAILURE_DETAILS in @aico/shared).
-  failureDetail          String?
+  failureDetail             String?
   /// Phase 4: the final diff guardrail rejection, `[{ code, path? }]`.
-  guardrailReasons       Json                @default("[]")
+  guardrailReasons          Json                @default("[]")
   /// The whole-run deadline this run was given (seconds).
-  runTimeoutSeconds      Int?
+  runTimeoutSeconds         Int?
   /// The check step whose failure ended an engineering run (Phase 4).
-  failedStep             CheckStep?
+  failedStep                CheckStep?
   /// ADR 0020: a finer reason under `failureDetail` (`branch_exists` under provider_refused, C-18).
-  failureReason          String?
+  failureReason             String?
   /// ADR 0020: the token permission GitHub refused (`github_permission_missing` runs).
-  failurePermission      String?
+  failurePermission         String?
   /// ADR 0020: `link_incompatible` runs: which compatibility rule the linked repository failed.
   failureIncompatibleReason String?
   /// ADR 0020: `github_connection_invalid` runs: why the connection was invalid (token_rejected, key_unavailable, …).
-  failureStatusDetail    String?
+  failureStatusDetail       String?
   /// Phase 5 (ADR 0013): the coding run a review run belongs to; null for top-level runs.
-  parentRunId            String?             @db.Uuid
-  purpose                AgentRunPurpose     @default(task)
+  parentRunId               String?             @db.Uuid
+  purpose                   AgentRunPurpose     @default(task)
   /// Review runs: 0 for the first review, n after remediation round n.
-  round                  Int                 @default(0)
-  createdAt              DateTime            @default(now()) @db.Timestamptz(3)
-  updatedAt              DateTime            @updatedAt @db.Timestamptz(3)
-  organization           Organization        @relation(fields: [organizationId], references: [id], onDelete: Restrict)
-  project                Project             @relation(fields: [projectId], references: [id], onDelete: Restrict)
-  task                   Task                @relation(fields: [taskId], references: [id], onDelete: Restrict)
-  agent                  Agent               @relation(fields: [agentId], references: [id], onDelete: Restrict)
-  agentConfigVersion     AgentConfigVersion  @relation(fields: [agentConfigVersionId], references: [id], onDelete: Restrict)
-  events                 AgentEvent[]
-  costRecords            CostRecord[]
-  artifacts              Artifact[]
-  pullRequests           PullRequest[]
-  checkRuns              CheckRun[]
-  parentRun              AgentRun?           @relation("AgentRunNested", fields: [parentRunId], references: [id], onDelete: Restrict)
-  reviewRuns             AgentRun[]          @relation("AgentRunNested")
-  reviews                PullRequestReview[] @relation("ReviewRun")
-  reviewsAsParent        PullRequestReview[] @relation("ReviewParentRun")
-  defectsFound           Defect[]            @relation("DefectRun")
-  defectsResolved        Defect[]            @relation("DefectResolvedByRun")
-  releasesCut            Release[]
-  releaseReviews         ReleaseReview[]     @relation("ReleaseReviewRun")
-  releaseReviewsAsParent ReleaseReview[]     @relation("ReleaseReviewParentRun")
+  round                     Int                 @default(0)
+  createdAt                 DateTime            @default(now()) @db.Timestamptz(3)
+  updatedAt                 DateTime            @updatedAt @db.Timestamptz(3)
+  organization              Organization        @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  project                   Project             @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  task                      Task                @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  agent                     Agent               @relation(fields: [agentId], references: [id], onDelete: Restrict)
+  agentConfigVersion        AgentConfigVersion  @relation(fields: [agentConfigVersionId], references: [id], onDelete: Restrict)
+  events                    AgentEvent[]
+  costRecords               CostRecord[]
+  artifacts                 Artifact[]
+  pullRequests              PullRequest[]
+  checkRuns                 CheckRun[]
+  parentRun                 AgentRun?           @relation("AgentRunNested", fields: [parentRunId], references: [id], onDelete: Restrict)
+  reviewRuns                AgentRun[]          @relation("AgentRunNested")
+  reviews                   PullRequestReview[] @relation("ReviewRun")
+  reviewsAsParent           PullRequestReview[] @relation("ReviewParentRun")
+  defectsFound              Defect[]            @relation("DefectRun")
+  defectsResolved           Defect[]            @relation("DefectResolvedByRun")
+  releasesCut               Release[]
+  releaseReviews            ReleaseReview[]     @relation("ReleaseReviewRun")
+  releaseReviewsAsParent    ReleaseReview[]     @relation("ReleaseReviewParentRun")
 
   /// One top-level run per attempt; review runs share their coding run's (taskId, attempt) (ADR 0013). Phase 7: a
   /// deferred run spends no attempt, so the run that follows it reuses its number.
@@ -840,13 +890,13 @@ model Job {
   updatedAt      DateTime     @updatedAt @db.Timestamptz(3)
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   project        Project?     @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  /// The fair claim (ADR 0017) ranks due jobs over the claim index above; a per-project LATERAL rewrite with its own
+  /// index is in docs/backlog.md (F8).
 
   /// Partial indexes: done/dead jobs accumulate but are never polled, so they stay out of the claim and reaper indexes.
   /// Predicates are written in PostgreSQL's normalized form (IN becomes = ANY) so `migrate dev` sees no drift.
   @@index([queue, status, runAfter], where: raw("status = ANY (ARRAY['queued'::\"JobStatus\", 'leased'::\"JobStatus\"])"))
   @@index([queue, status, leaseExpiresAt], where: raw("status = 'leased'::\"JobStatus\""))
-  /// The fair claim (ADR 0017) ranks due jobs over the claim index above; a per-project LATERAL rewrite with its own
-  /// index is in docs/backlog.md (F8).
 }
 
 /// An accepted planning output stored in the artifact store (ADR 0009). Content is never in this row: `storageKey`
@@ -1159,65 +1209,65 @@ model DependencyAudit {
 /// A release candidate (Phase 6, ADR 0016): one attempt to ship `version` at `commitSha`, tagged `tag` at cut, with the
 /// image the orchestrator built. Written by the orchestrator only; a terminal status never changes (trigger).
 model Release {
-  id                String          @id @default(uuid(7)) @db.Uuid
-  organizationId    String          @db.Uuid
-  projectId         String          @db.Uuid
-  repositoryId      String          @db.Uuid
-  taskId            String          @db.Uuid
-  runId             String          @db.Uuid
-  version           String
-  candidate         Int
-  tag               String
-  finalTag          String?
-  commitSha         String
-  baseReleaseId     String?         @db.Uuid
-  status            ReleaseStatus   @default(building)
+  id                  String          @id @default(uuid(7)) @db.Uuid
+  organizationId      String          @db.Uuid
+  projectId           String          @db.Uuid
+  repositoryId        String          @db.Uuid
+  taskId              String          @db.Uuid
+  runId               String          @db.Uuid
+  version             String
+  candidate           Int
+  tag                 String
+  finalTag            String?
+  commitSha           String
+  baseReleaseId       String?         @db.Uuid
+  status              ReleaseStatus   @default(building)
   /// RELEASE_PHASES value while not terminal.
-  phase             String?
+  phase               String?
   /// releasePolicySnapshotSchema: the release policy and the quality policy's blockSeverity at cut.
-  policy            Json
+  policy              Json
   /// `{ entries: [...], totalCount }` (at most 200 entries).
-  changelog         Json
-  imageId           String?
-  imageRef          String?
-  imageSizeBytes    Int?
-  imageRemovedAt    DateTime?       @db.Timestamptz(3)
-  manifestKey       String?         @unique
-  manifestSha256    String?
-  manifestSizeBytes Int?
-  verdict           String?
+  changelog           Json
+  imageId             String?
+  imageRef            String?
+  imageSizeBytes      Int?
+  imageRemovedAt      DateTime?       @db.Timestamptz(3)
+  manifestKey         String?         @unique
+  manifestSha256      String?
+  manifestSizeBytes   Int?
+  verdict             String?
   /// Phase 6: fingerprints of the advisories this release's audit reported (REQ-65).
-  auditFingerprints Json            @default("[]")
+  auditFingerprints   Json            @default("[]")
   /// Fix rounds of this release cycle used before this candidate (A-3).
-  fixRound          Int             @default(0)
+  fixRound            Int             @default(0)
   /// RUN_FAILURE_DETAILS value of a failed candidate.
-  failureDetail     String?
+  failureDetail       String?
   /// Phase 7 (REQ-47): while `phase` is `waiting_for_usage_window`, the exhausted reviewer provider it waits for.
-  waitingProvider   ModelProvider?
-  releasedAt        DateTime?       @db.Timestamptz(3)
+  waitingProvider     ModelProvider?
+  releasedAt          DateTime?       @db.Timestamptz(3)
   /// F9: set with the final ReleaseReport row (same transaction); a terminal release without it still needs its report.
-  finalReportAt       DateTime?     @db.Timestamptz(3)
+  finalReportAt       DateTime?       @db.Timestamptz(3)
   /// F9: failed attempts at writing the final report; pending reports are tried fewest failures first, so a release
   /// that keeps failing never holds back the others.
-  finalReportAttempts Int           @default(0)
-  finalReportFailedAt DateTime?     @db.Timestamptz(3)
-  createdAt         DateTime        @default(now()) @db.Timestamptz(3)
-  updatedAt         DateTime        @updatedAt @db.Timestamptz(3)
-  organization      Organization    @relation(fields: [organizationId], references: [id], onDelete: Restrict)
-  project           Project         @relation(fields: [projectId], references: [id], onDelete: Restrict)
-  repository        Repository      @relation(fields: [repositoryId], references: [id], onDelete: Restrict)
-  task              Task            @relation(fields: [taskId], references: [id], onDelete: Restrict)
-  run               AgentRun        @relation(fields: [runId], references: [id], onDelete: Restrict)
-  baseRelease       Release?        @relation("ReleaseBase", fields: [baseReleaseId], references: [id], onDelete: Restrict)
-  laterReleases     Release[]       @relation("ReleaseBase")
-  checkRuns         CheckRun[]
-  defects           Defect[]
-  reviews           ReleaseReview[]
-  reports           ReleaseReport[]
-  deployments       Deployment[]    @relation("DeploymentRelease")
-  deploymentsFrom   Deployment[]    @relation("DeploymentFromRelease")
-  currentIn         Environment[]   @relation("EnvironmentCurrentRelease")
-  previousIn        Environment[]   @relation("EnvironmentPreviousRelease")
+  finalReportAttempts Int             @default(0)
+  finalReportFailedAt DateTime?       @db.Timestamptz(3)
+  createdAt           DateTime        @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime        @updatedAt @db.Timestamptz(3)
+  organization        Organization    @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  project             Project         @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  repository          Repository      @relation(fields: [repositoryId], references: [id], onDelete: Restrict)
+  task                Task            @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  run                 AgentRun        @relation(fields: [runId], references: [id], onDelete: Restrict)
+  baseRelease         Release?        @relation("ReleaseBase", fields: [baseReleaseId], references: [id], onDelete: Restrict)
+  laterReleases       Release[]       @relation("ReleaseBase")
+  checkRuns           CheckRun[]
+  defects             Defect[]
+  reviews             ReleaseReview[]
+  reports             ReleaseReport[]
+  deployments         Deployment[]    @relation("DeploymentRelease")
+  deploymentsFrom     Deployment[]    @relation("DeploymentFromRelease")
+  currentIn           Environment[]   @relation("EnvironmentCurrentRelease")
+  previousIn          Environment[]   @relation("EnvironmentPreviousRelease")
 
   @@unique([projectId, version, candidate])
   @@unique([repositoryId, tag])
@@ -1361,6 +1411,231 @@ model Deployment {
   /// F12: a release's deployments (release detail, report, production payload) and the ones that replaced it.
   @@index([releaseId])
   @@index([fromReleaseId])
+}
+
+/// ADR 0019: a remote MCP server an organization connected (Streamable HTTP or legacy SSE). Secrets are AES-256-GCM
+/// sealed by `@aico/credentials` with AAD `mcp_connection:<organizationId>:<id>:<group>` (group `secret`, `pending` or
+/// `oauthCode`); each sealed value is four columns
+/// (ciphertext, iv, tag, key version), all set or all null (CHECK). Only the worker contacts the server.
+model McpConnection {
+  id                      String                      @id @default(uuid(7)) @db.Uuid
+  organizationId          String                      @db.Uuid
+  /// 1–60 characters, unique per organization (case-sensitive as stored).
+  name                    String
+  /// Normalized https URL; may carry tenant identifiers, so the API returns it to ADMIN+ only.
+  url                     String
+  authType                McpAuthType
+  status                  McpConnectionStatus         @default(connecting)
+  /// Why `status` is `error`: a code of MCP_STATUS_DETAILS (CHECK); the sentence is fixed in @aico/shared.
+  statusCode              String?
+  boardProvider           BoardProvider               @default(none)
+  boardProviderSetByAdmin Boolean                     @default(false)
+  /// Sealed JSON: `{bearer}` or `{accessToken, refreshToken?, expiresAt?, clientSecret?}`.
+  secretCiphertext        Bytes?
+  secretIv                Bytes?
+  secretTag               Bytes?
+  secretKeyVersion        Int?
+  secretLast4             String?
+  /// A-11: incremented on every credential change; a job writes its result only if the revision it read still holds.
+  credentialRevision      Int                         @default(0)
+  /// OAuth: discovered metadata (no secrets) and the registered or pre-registered client id.
+  oauthMetadata           Json?
+  oauthClientId           String?
+  /// Pending sign-in: sha256 (hex) of `state`, its expiry (10 min) and the admin who started it.
+  oauthStateHash          String?                     @unique
+  oauthStateExpiresAt     DateTime?                   @db.Timestamptz(3)
+  oauthStartedById        String?                     @db.Uuid
+  /// Sealed JSON `{state, verifier, clientSecret?}` while sign-in is pending; erased by the exchange.
+  pendingCiphertext       Bytes?
+  pendingIv               Bytes?
+  pendingTag              Bytes?
+  pendingKeyVersion       Int?
+  /// The callback's authorization code, sealed; erased by the exchange job.
+  oauthCodeCiphertext     Bytes?
+  oauthCodeIv             Bytes?
+  oauthCodeTag            Bytes?
+  oauthCodeKeyVersion     Int?
+  /// Built by the discovery job (https only, CHECK); contains `state`, so only the initiator sees it.
+  authorizeUrl            String?
+  serverName              String?
+  serverVersion           String?
+  /// The server listed more tools than the 500 stored.
+  toolsTruncated          Boolean                     @default(false)
+  lastCheckedAt           DateTime?                   @db.Timestamptz(3)
+  createdById             String                      @db.Uuid
+  createdAt               DateTime                    @default(now()) @db.Timestamptz(3)
+  updatedAt               DateTime                    @updatedAt @db.Timestamptz(3)
+  organization            Organization                @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  createdBy               User                        @relation("McpConnectionCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  oauthStartedBy          User?                       @relation("McpConnectionOauthStartedBy", fields: [oauthStartedById], references: [id], onDelete: SetNull)
+  tools                   McpTool[]
+  boards                  ExternalBoard[]
+  detailRequests          ExternalItemDetailRequest[]
+  imports                 ProjectImport[]
+
+  @@unique([organizationId, name])
+  /// Target of the composite foreign keys that keep child rows in the connection's organization.
+  @@unique([id, organizationId])
+  @@index([organizationId, status])
+  /// REQ-16: the daily re-check of connected connections.
+  @@index([status, lastCheckedAt])
+  @@index([oauthStartedById])
+  @@index([createdById])
+}
+
+/// A tool the server listed at the last tool sync (replaced as a whole). Description ≤ 2,000 chars, schema ≤ 16 KB.
+model McpTool {
+  id              String        @id @default(uuid(7)) @db.Uuid
+  organizationId  String        @db.Uuid
+  connectionId    String        @db.Uuid
+  name            String
+  title           String?
+  description     String?
+  inputSchema     Json
+  readOnlyHint    Boolean?
+  destructiveHint Boolean?
+  discoveredAt    DateTime      @db.Timestamptz(3)
+  organization    Organization  @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  connection      McpConnection @relation(fields: [connectionId, organizationId], references: [id, organizationId], onDelete: Cascade)
+
+  @@unique([connectionId, name])
+  @@index([organizationId])
+}
+
+/// A board (list, team, project, repository) of a connection's provider: a snapshot written by the worker.
+model ExternalBoard {
+  id               String                      @id @default(uuid(7)) @db.Uuid
+  organizationId   String                      @db.Uuid
+  connectionId     String                      @db.Uuid
+  externalId       String
+  name             String
+  /// Breadcrumb for display, e.g. "Space / Folder".
+  path             String?
+  /// https only, else null (CHECK).
+  url              String?
+  /// Items with `removedAt IS NULL` after the last sync.
+  itemCount        Int                         @default(0)
+  syncStatus       BoardSyncStatus             @default(never)
+  syncDetail       String?
+  lastSyncedAt     DateTime?                   @db.Timestamptz(3)
+  /// Amendment 2: when an item_details job last finished for this board (announces the details to open pages).
+  detailsFetchedAt DateTime?                   @db.Timestamptz(3)
+  createdAt        DateTime                    @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime                    @updatedAt @db.Timestamptz(3)
+  organization     Organization                @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  connection       McpConnection               @relation(fields: [connectionId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  items            ExternalItem[]
+  detailRequests   ExternalItemDetailRequest[]
+
+  @@unique([connectionId, externalId])
+  @@unique([id, organizationId])
+  @@index([organizationId])
+}
+
+/// A ticket of a board (snapshot). Title ≤ 500, description ≤ 20,000 chars; assignee is a username, never an email or
+/// a source user id (Amendment 2).
+model ExternalItem {
+  id                   String              @id @default(uuid(7)) @db.Uuid
+  organizationId       String              @db.Uuid
+  boardId              String              @db.Uuid
+  externalId           String
+  /// Human key, e.g. "ENG-142", "#57".
+  key                  String?
+  title                String
+  description          String              @default("")
+  descriptionTruncated Boolean             @default(false)
+  /// Amendment 2: set when the description was fetched (by the list call, or an item_details job).
+  detailsFetchedAt     DateTime?           @db.Timestamptz(3)
+  /// The details fetch failed: the item imports without a description (implies detailsFetchedAt, CHECK).
+  detailsFailed        Boolean             @default(false)
+  status               String?
+  /// https only, else null (CHECK).
+  url                  String?
+  labels               String[]            @default([])
+  assignee             String?
+  externalUpdatedAt    DateTime?           @db.Timestamptz(3)
+  syncedAt             DateTime            @db.Timestamptz(3)
+  /// No longer returned by the source (set only by a sync that completed under the cap).
+  removedAt            DateTime?           @db.Timestamptz(3)
+  organization         Organization        @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  board                ExternalBoard       @relation(fields: [boardId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  importItems          ProjectImportItem[]
+
+  @@unique([boardId, externalId])
+  /// REQ-19: the picker's keyset order (externalUpdatedAt DESC NULLS LAST, id DESC) within a board.
+  // F5: in practice this index serves the (boardId, removedAt) filter; it is DESC (NULLS FIRST), so it does not deliver
+  // the NULLS LAST order, which a board's ≤ 1,000 live rows sort in memory.
+  @@index([boardId, removedAt, externalUpdatedAt(sort: Desc), id(sort: Desc)])
+  @@index([organizationId])
+}
+
+/// Amendment 2: the items whose details an admin asked for (≤ 50); the item_details job payload carries only its id.
+model ExternalItemDetailRequest {
+  id             String        @id @default(uuid(7)) @db.Uuid
+  organizationId String        @db.Uuid
+  connectionId   String        @db.Uuid
+  boardId        String        @db.Uuid
+  itemIds        String[]      @db.Uuid
+  requestedById  String        @db.Uuid
+  createdAt      DateTime      @default(now()) @db.Timestamptz(3)
+  organization   Organization  @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  connection     McpConnection @relation(fields: [connectionId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  board          ExternalBoard @relation(fields: [boardId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  requestedBy    User          @relation(fields: [requestedById], references: [id], onDelete: Restrict)
+
+  @@index([organizationId])
+  @@index([connectionId])
+  @@index([boardId])
+  @@index([requestedById])
+}
+
+/// An imported project's provenance (REQ-31): snapshots that survive the connection's deletion and resyncs.
+model ProjectImport {
+  id              String              @id @default(uuid(7)) @db.Uuid
+  organizationId  String              @db.Uuid
+  projectId       String              @unique @db.Uuid
+  /// Null once the connection is deleted.
+  connectionId    String?             @db.Uuid
+  provider        BoardProvider
+  connectionName  String
+  boardName       String
+  boardExternalId String
+  importedById    String              @db.Uuid
+  /// C-6/A-6: one project per (organization, key); `requestHash` (sha256 of the canonical body) detects reuse.
+  idempotencyKey  String              @db.Uuid
+  requestHash     String
+  createdAt       DateTime            @default(now()) @db.Timestamptz(3)
+  organization    Organization        @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  project         Project             @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  connection      McpConnection?      @relation(fields: [connectionId], references: [id], onDelete: SetNull)
+  importedBy      User                @relation(fields: [importedById], references: [id], onDelete: Restrict)
+  items           ProjectImportItem[]
+
+  @@unique([organizationId, idempotencyKey])
+  @@unique([id, organizationId])
+  @@index([connectionId])
+  @@index([importedById])
+}
+
+/// One imported ticket, in selection order (position from 1).
+model ProjectImportItem {
+  id             String        @id @default(uuid(7)) @db.Uuid
+  organizationId String        @db.Uuid
+  importId       String        @db.Uuid
+  position       Int
+  /// Null once the item leaves the snapshot.
+  externalItemId String?       @db.Uuid
+  key            String?
+  title          String
+  /// https only, else null (CHECK).
+  url            String?
+  organization   Organization  @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  import         ProjectImport @relation(fields: [importId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  externalItem   ExternalItem? @relation(fields: [externalItemId], references: [id], onDelete: SetNull)
+
+  @@unique([importId, position])
+  @@index([organizationId])
+  @@index([externalItemId])
 }
 
 /// Phase 7 (ADR 0018): the latest subscription window each CLI reported, one row per (provider, window) for the worker

@@ -9,6 +9,7 @@ import {
   type LucideIcon,
   MessagesSquare,
   Network,
+  Plug,
   Server,
   Settings,
   ShieldCheck,
@@ -31,6 +32,14 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { href: '/organization', slug: 'organization', label: 'Organization', icon: Network, availableInPhase: null, summary: 'Departments and AI agents.' },
   { href: '/projects', slug: 'projects', label: 'Projects', icon: FolderKanban, availableInPhase: null, summary: 'Submit project briefs and follow them through the AI organization.' },
   { href: '/tasks', slug: 'tasks', label: 'Task Board', icon: SquareKanban, availableInPhase: null, summary: 'Every task by status, across projects.' },
+  {
+    href: '/mcp',
+    slug: 'mcp',
+    label: 'MCP Servers',
+    icon: Plug,
+    availableInPhase: null,
+    summary: 'External MCP servers this organization connects to: task boards to import from, and later tools for agents.',
+  },
   { href: '/activity', slug: 'activity', label: 'Agent Activity', icon: Activity, availableInPhase: null, summary: 'Runs in progress and recent runs, with tokens, cost and each run’s events.' },
   { href: '/conversations', slug: 'conversations', label: 'Agent Conversations', icon: MessagesSquare, availableInPhase: null, summary: 'Every handoff between agents in a project, in order, with the documents each one carried.' },
   {

@@ -4,6 +4,8 @@ export const NOTICES = {
   'version-created': 'New configuration version saved.',
   'agent-archived': 'Agent archived.',
   'project-created': 'Project created. The CEO agent will pick it up shortly.',
+  'project-imported': 'Project created from the imported tasks. The CEO agent will pick it up shortly.',
+  'mcp-server-deleted': 'MCP server deleted. Imported projects were kept.',
   'invitation-accepted': 'Invitation accepted. Welcome to the organization.',
   'download-failed': 'The Markdown file couldn’t be downloaded. Try again.',
   'log-download-failed': 'The log couldn’t be downloaded. Try again.',

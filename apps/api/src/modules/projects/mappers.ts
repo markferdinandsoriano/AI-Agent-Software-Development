@@ -14,6 +14,7 @@ import {
   type PendingApproval,
   type ProjectAgentRef,
   type ProjectDetail,
+  type ProjectSource,
   type ProjectRun,
   type ProjectSummary,
   type ProjectTask,
@@ -44,7 +45,19 @@ export const agentRefSelect = {
 type AgentRefRow = Prisma.AgentGetPayload<{ select: typeof agentRefSelect }>;
 
 const userRef = { select: { id: true, name: true } } as const;
-export const projectInclude = { createdBy: userRef, pausedBy: userRef, cancelledBy: userRef } as const;
+/** ADR 0019 (REQ-31): an imported project's provenance, from the snapshots (never from the live board). */
+const projectImportSelect = {
+  select: {
+    provider: true,
+    connectionId: true,
+    connectionName: true,
+    boardName: true,
+    createdAt: true,
+    importedBy: userRef,
+    items: { select: { key: true, title: true, url: true }, orderBy: { position: 'asc' } },
+  },
+} as const;
+export const projectInclude = { createdBy: userRef, pausedBy: userRef, cancelledBy: userRef, import: projectImportSelect } as const;
 /** Outputs are never loaded for the detail (REQ-21): they are served by GET /projects/:id/tasks/:taskId/output. */
 export const taskOmit = { output: true, artifactInputIds: true } as const;
 export const taskInclude = {
@@ -300,6 +313,19 @@ function orderTasks(rows: TaskRow[]): TaskRow[] {
   return [...roots, ...others];
 }
 
+export function toProjectSource(row: ProjectRow['import']): ProjectSource | null {
+  if (!row) return null;
+  return {
+    provider: row.provider,
+    connectionName: row.connectionName,
+    boardName: row.boardName,
+    importedAt: row.createdAt.toISOString(),
+    importedBy: row.importedBy,
+    connectionRemoved: row.connectionId === null,
+    items: row.items,
+  };
+}
+
 export function toProjectDetail(
   project: ProjectRow,
   tasks: TaskRow[],
@@ -330,6 +356,7 @@ export function toProjectDetail(
     repository,
     linkable,
     releaseTaskId: tasks.find((task) => task.kind === 'release')?.id ?? null,
+    source: toProjectSource(project.import),
     tasks: orderTasks(tasks).map((task) => toTask(task, engineering)),
     runs: mappedRuns,
     totals: {

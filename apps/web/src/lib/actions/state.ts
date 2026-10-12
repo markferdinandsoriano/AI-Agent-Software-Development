@@ -12,6 +12,8 @@ export type ActionState =
       values: Record<string, string>;
       /** An optional next step rendered inside the form alert (for example "Register agent"). */
       link?: { href: string; label: string };
+      /** Machine-readable outcome for the calling component (for example `reason`, or ids to drop from a selection). */
+      details?: Record<string, string>;
       /** The outcome is unknown (a write timed out): the alert offers "Reload" (GitHub ux §0.8). */
       reload?: boolean;
       /** The API's `details.reason`, for forms that recover in place (for example `branch_exists`). */
