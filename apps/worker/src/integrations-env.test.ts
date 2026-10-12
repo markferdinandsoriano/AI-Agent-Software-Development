@@ -31,7 +31,7 @@ describe('integrations settings (ADR 0019)', () => {
     } catch (error) {
       message = (error as Error).message;
     }
-    expect(message).toMatch(/INTEGRATION_CREDENTIALS_KEY must be 32 bytes/);
+    expect(message).toMatch(/Invalid worker configuration[\s\S]*32 bytes[\s\S]*INTEGRATION_CREDENTIALS_KEY/);
     expect(message).not.toContain(bad);
   });
 

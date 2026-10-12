@@ -64,7 +64,6 @@ async function setup(options: { files?: Record<string, string>; targetBranch?: s
     testMode: true,
     fakeGitHub: true,
     privateRepositories: true,
-    envGitHub: null,
     logger: { warn: () => undefined },
     fetch: github.fetch,
   });

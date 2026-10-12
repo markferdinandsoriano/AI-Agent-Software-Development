@@ -86,25 +86,25 @@ export const envSchema = z
      * ADR 0020: base64 of exactly 32 bytes; encrypts organizations' GitHub tokens. The worker must use the same key. Without
      * it, connecting GitHub answers 503 (and production refuses to start once a connection exists).
      */
-    GIT_CREDENTIALS_KEY: z
+    INTEGRATION_CREDENTIALS_KEY: z
       .string()
       .trim()
       .refine(isCredentialKeyText, 'Must be base64 of exactly 32 bytes')
       .optional()
       .or(z.literal('').transform(() => undefined)),
     /** The version stored with each encrypted token; bump it with a new key (old tokens then need replacing). */
-    GIT_CREDENTIALS_KEY_VERSION: z.preprocess(blankAsUnset, z.coerce.number().int().min(1).max(1_000_000).default(1)),
+    INTEGRATION_CREDENTIALS_KEY_VERSION: z.preprocess(blankAsUnset, z.coerce.number().int().min(1).max(1_000_000).default(1)),
     /**
      * S6: the previous key during a rotation, decrypt-only. A token still under it is re-encrypted with the current key on
      * the next successful verify. Must match the worker's.
      */
-    GIT_CREDENTIALS_KEY_PREVIOUS: z
+    INTEGRATION_CREDENTIALS_KEY_PREVIOUS: z
       .string()
       .trim()
       .refine(isCredentialKeyText, 'Must be base64 of exactly 32 bytes')
       .optional()
       .or(z.literal('').transform(() => undefined)),
-    GIT_CREDENTIALS_KEY_PREVIOUS_VERSION: z.preprocess(blankAsUnset, z.coerce.number().int().min(1).max(1_000_000).optional()),
+    INTEGRATION_CREDENTIALS_KEY_PREVIOUS_VERSION: z.preprocess(blankAsUnset, z.coerce.number().int().min(1).max(1_000_000).optional()),
     /** Test only (fake GitHub server): refused unless NODE_ENV=test. */
     GITHUB_API_URL: z.url({ protocol: /^https?$/ }).optional(),
     /** Artifact store driver (ADR 0009): `filesystem`; `s3` is reserved and refused at startup. */
@@ -127,16 +127,16 @@ export const envSchema = z
       ctx.addIssue({ code: 'custom', path: ['GITHUB_API_URL'], message: 'Only allowed when NODE_ENV=test' });
     }
     // S4: the published test key never protects real tokens.
-    for (const name of ['GIT_CREDENTIALS_KEY', 'GIT_CREDENTIALS_KEY_PREVIOUS'] as const) {
+    for (const name of ['INTEGRATION_CREDENTIALS_KEY', 'INTEGRATION_CREDENTIALS_KEY_PREVIOUS'] as const) {
       if (env.NODE_ENV === 'production' && isTestCredentialKey(env[name])) {
         ctx.addIssue({ code: 'custom', path: [name], message: 'The test key is refused in production' });
       }
     }
-    if (env.GIT_CREDENTIALS_KEY_PREVIOUS !== undefined) {
-      if (env.GIT_CREDENTIALS_KEY_PREVIOUS_VERSION === undefined) {
-        ctx.addIssue({ code: 'custom', path: ['GIT_CREDENTIALS_KEY_PREVIOUS_VERSION'], message: 'Required with GIT_CREDENTIALS_KEY_PREVIOUS' });
-      } else if (env.GIT_CREDENTIALS_KEY_PREVIOUS_VERSION === env.GIT_CREDENTIALS_KEY_VERSION) {
-        ctx.addIssue({ code: 'custom', path: ['GIT_CREDENTIALS_KEY_PREVIOUS_VERSION'], message: 'Must differ from GIT_CREDENTIALS_KEY_VERSION' });
+    if (env.INTEGRATION_CREDENTIALS_KEY_PREVIOUS !== undefined) {
+      if (env.INTEGRATION_CREDENTIALS_KEY_PREVIOUS_VERSION === undefined) {
+        ctx.addIssue({ code: 'custom', path: ['INTEGRATION_CREDENTIALS_KEY_PREVIOUS_VERSION'], message: 'Required with INTEGRATION_CREDENTIALS_KEY_PREVIOUS' });
+      } else if (env.INTEGRATION_CREDENTIALS_KEY_PREVIOUS_VERSION === env.INTEGRATION_CREDENTIALS_KEY_VERSION) {
+        ctx.addIssue({ code: 'custom', path: ['INTEGRATION_CREDENTIALS_KEY_PREVIOUS_VERSION'], message: 'Must differ from INTEGRATION_CREDENTIALS_KEY_VERSION' });
       }
     }
     if (env.ARTIFACT_STORE_DRIVER === 's3') {
@@ -194,5 +194,10 @@ export function loadEnv(source: Record<string, string | undefined> = process.env
  * the same set the worker warns for (QA-2).
  */
 export function removedEnvWarnings(source: Record<string, string | undefined> = process.env): string[] {
-  return REMOVED_DOLLAR_LIMIT_VARIABLES.filter((name) => source[name] !== undefined && source[name] !== '').map(removedDollarVariableWarning);
+  const warnings = REMOVED_DOLLAR_LIMIT_VARIABLES.filter((name) => source[name] !== undefined && source[name] !== '').map(removedDollarVariableWarning);
+  // ADR 0020: one key for every integration secret.
+  if (source.GIT_CREDENTIALS_KEY !== undefined && source.GIT_CREDENTIALS_KEY !== '') {
+    warnings.push('GIT_CREDENTIALS_KEY is no longer used: set INTEGRATION_CREDENTIALS_KEY (the one key for every integration secret, ADR 0020) and remove it.');
+  }
+  return warnings;
 }

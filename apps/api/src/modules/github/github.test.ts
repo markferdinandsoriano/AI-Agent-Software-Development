@@ -2,7 +2,10 @@ import { Writable } from 'node:stream';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { decryptSecret } from '@aico/git-provider/github';
-import { TEST_CREDENTIAL_KEY, TEST_CREDENTIAL_KEY_BASE64 } from '@aico/git-provider/testing';
+import { TEST_CREDENTIAL_KEY as TEST_CREDENTIAL_KEY_BASE64 } from '@aico/credentials/testing';
+
+/** The key testEnv() seals with (`@aico/credentials/testing`, ADR 0020: one key for every integration secret). */
+const TEST_CREDENTIAL_KEY = { version: 1, key: Buffer.from(TEST_CREDENTIAL_KEY_BASE64, 'base64') };
 import {
   auditLogListResponseSchema,
   errorResponseSchema,
@@ -177,7 +180,7 @@ describe('PUT /github/connection (REQ-2, REQ-3, AC-3–AC-6)', () => {
   });
 
   it('answers 503 without a credentials key and writes nothing (REQ-9, A-11)', async () => {
-    const noKey = await githubApp(fake, { GIT_CREDENTIALS_KEY: '' });
+    const noKey = await githubApp(fake, { INTEGRATION_CREDENTIALS_KEY: '' });
     try {
       const owner = await signUp(noKey, { organizationName: 'Gh no key' });
       const calls = fake.calls.length;
@@ -211,7 +214,7 @@ describe('POST /github/connection/verify and DELETE /github/connection (REQ-6, R
 
   it('turns an undecryptable token into key_unavailable, never a 500 (REQ-9, AC-12)', async () => {
     const { owner } = await connectedOrganization(app, fake, 'key-version');
-    const rotated = await githubApp(fake, { GIT_CREDENTIALS_KEY_VERSION: '2' });
+    const rotated = await githubApp(fake, { INTEGRATION_CREDENTIALS_KEY_VERSION: '2' });
     try {
       const response = await post(rotated, owner, '/github/connection/verify');
       expect(response.statusCode).toBe(200);
@@ -225,10 +228,10 @@ describe('POST /github/connection/verify and DELETE /github/connection (REQ-6, R
     }
   });
 
-  it('rotates keys: a token under GIT_CREDENTIALS_KEY_PREVIOUS still works and verify re-encrypts it under the current key (S6)', async () => {
+  it('rotates keys: a token under INTEGRATION_CREDENTIALS_KEY_PREVIOUS still works and verify re-encrypts it under the current key (S6)', async () => {
     const { owner, token } = await connectedOrganization(app, fake, 'rotate');
     const newKey = Buffer.alloc(32, 9).toString('base64');
-    const rotated = await githubApp(fake, { GIT_CREDENTIALS_KEY: newKey, GIT_CREDENTIALS_KEY_VERSION: '2', GIT_CREDENTIALS_KEY_PREVIOUS: TEST_CREDENTIAL_KEY_BASE64, GIT_CREDENTIALS_KEY_PREVIOUS_VERSION: '1' });
+    const rotated = await githubApp(fake, { INTEGRATION_CREDENTIALS_KEY: newKey, INTEGRATION_CREDENTIALS_KEY_VERSION: '2', INTEGRATION_CREDENTIALS_KEY_PREVIOUS: TEST_CREDENTIAL_KEY_BASE64, INTEGRATION_CREDENTIALS_KEY_PREVIOUS_VERSION: '1' });
     try {
       // Reads decrypt with the previous key.
       expect((await get(rotated, owner, '/github/repositories')).statusCode).toBe(200);

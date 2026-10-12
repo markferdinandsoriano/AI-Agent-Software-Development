@@ -130,7 +130,7 @@ Spec: [`docs/superpowers/specs/2026-10-11-phase6-autonomous-delivery-design.md`]
 
 ## GitHub repository connection follow-ups
 Spec: [`docs/superpowers/specs/2026-10-11-github-repository-connection-design.md`](superpowers/specs/2026-10-11-github-repository-connection-design.md), ADR 0020.
-- Remove the deprecated env GitHub configuration (`WORKER_GIT_PROVIDER=github`, `GITHUB_TOKEN`, `GITHUB_OWNER`) once deployments use Settings → Integrations.
+- When PR #12 (MCP board import) lands, move the GitHub connection's encryption onto `@aico/credentials` (same `INTEGRATION_CREDENTIALS_KEY`); existing tokens re-encrypt on "Verify again".
 - GitHub App installation (short-lived installation tokens, webhooks) behind the same connection row and `GitProvider` interface; GitHub Enterprise Server.
 - Releases and environments for linked repositories (today release and deployment depend on the project template's runtime).
 - Unlinking a ready repository, deleting and renaming branches from the UI, more than one repository per project.

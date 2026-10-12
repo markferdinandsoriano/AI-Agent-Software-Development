@@ -71,7 +71,7 @@ function sharedWriteError(error: ApiError, values: Record<string, string>, unkno
       return formState(`GitHub asked to slow down. Try again in ${formatRetry(details.retryAfterSeconds ?? 60)}. Nothing changed.`, values);
     case 'SERVICE_UNAVAILABLE':
       if (details.reason === 'credentials_key_missing') {
-        return formState('AI Company can’t use GitHub tokens yet: the server has no encryption key. Whoever runs AI Company must set GIT_CREDENTIALS_KEY on the API and the worker. Nothing changed.', values);
+        return formState('AI Company can’t use GitHub tokens yet: the server has no encryption key. Whoever runs AI Company must set INTEGRATION_CREDENTIALS_KEY on the API and the worker. Nothing changed.', values);
       }
       return formState('GitHub didn’t respond, so nothing changed. Try again.', values);
     default:
@@ -140,7 +140,7 @@ export async function connectGitHubAction(_previous: ActionState, formData: Form
       case 'SERVICE_UNAVAILABLE':
         if (details.reason === 'credentials_key_missing') {
           return formState(
-            'AI Company can’t store GitHub tokens yet: the server has no encryption key. Whoever runs AI Company must set GIT_CREDENTIALS_KEY on the API and the worker. Nothing was saved.',
+            'AI Company can’t store GitHub tokens yet: the server has no encryption key. Whoever runs AI Company must set INTEGRATION_CREDENTIALS_KEY on the API and the worker. Nothing was saved.',
             values,
           );
         }

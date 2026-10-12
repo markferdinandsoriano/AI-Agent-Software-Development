@@ -181,7 +181,7 @@ export function githubReadErrorText(error: ApiError, owner?: string | null): str
       return `GitHub asked to slow down. Try again in ${formatRetry(details.retryAfterSeconds ?? 60)}. Nothing changed.`;
     case 'SERVICE_UNAVAILABLE':
       return details.reason === 'credentials_key_missing'
-        ? 'AI Company can’t use GitHub tokens yet: the server has no encryption key. Whoever runs AI Company must set GIT_CREDENTIALS_KEY on the API and the worker.'
+        ? 'AI Company can’t use GitHub tokens yet: the server has no encryption key. Whoever runs AI Company must set INTEGRATION_CREDENTIALS_KEY on the API and the worker.'
         : 'GitHub didn’t respond. Try again.';
     case 'FORBIDDEN':
       return 'Only owners and admins can do this. Your role may have changed; reload the page.';

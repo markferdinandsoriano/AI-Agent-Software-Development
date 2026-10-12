@@ -4,12 +4,12 @@ import { assertCredentialKeyConfigured, gitHubError } from './github.ts';
 import { AppError } from './errors.ts';
 
 describe('assertCredentialKeyConfigured (REQ-9, AC-12)', () => {
-  it('refuses production without a key once a connection exists, naming GIT_CREDENTIALS_KEY', async () => {
-    await expect(assertCredentialKeyConfigured({ NODE_ENV: 'production', GIT_CREDENTIALS_KEY: undefined }, async () => 1)).rejects.toThrow(/GIT_CREDENTIALS_KEY/);
-    await expect(assertCredentialKeyConfigured({ NODE_ENV: 'production', GIT_CREDENTIALS_KEY: undefined }, async () => 0)).resolves.toBeUndefined();
-    await expect(assertCredentialKeyConfigured({ NODE_ENV: 'production', GIT_CREDENTIALS_KEY: 'k' }, async () => 1)).resolves.toBeUndefined();
+  it('refuses production without a key once a connection exists, naming INTEGRATION_CREDENTIALS_KEY', async () => {
+    await expect(assertCredentialKeyConfigured({ NODE_ENV: 'production', INTEGRATION_CREDENTIALS_KEY: undefined }, async () => 1)).rejects.toThrow(/INTEGRATION_CREDENTIALS_KEY/);
+    await expect(assertCredentialKeyConfigured({ NODE_ENV: 'production', INTEGRATION_CREDENTIALS_KEY: undefined }, async () => 0)).resolves.toBeUndefined();
+    await expect(assertCredentialKeyConfigured({ NODE_ENV: 'production', INTEGRATION_CREDENTIALS_KEY: 'k' }, async () => 1)).resolves.toBeUndefined();
     let counted = false;
-    await assertCredentialKeyConfigured({ NODE_ENV: 'development', GIT_CREDENTIALS_KEY: undefined }, async () => ((counted = true), 1));
+    await assertCredentialKeyConfigured({ NODE_ENV: 'development', INTEGRATION_CREDENTIALS_KEY: undefined }, async () => ((counted = true), 1));
     expect(counted).toBe(false);
   });
 });

@@ -430,7 +430,7 @@ model User {
 }
 
 /// One per organization (ADR 0020). The fine-grained token is encrypted with AES-256-GCM (AAD = organizationId, key
-/// GIT_CREDENTIALS_KEY of version `keyVersion`); the token columns are never selected by API read paths.
+/// INTEGRATION_CREDENTIALS_KEY of version `keyVersion`); the token columns are never selected by API read paths.
 model GitHubConnection {
   id              String                 @id @default(uuid(7)) @db.Uuid
   organizationId  String                 @unique @db.Uuid

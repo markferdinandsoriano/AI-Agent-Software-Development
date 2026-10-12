@@ -19,7 +19,7 @@ import {
  * Ports and the database come from e2e/ports.ts and E2E_DATABASE_URL, so a second run on this host can pick its own
  * (E2E_WEB_PORT, E2E_API_PORT, E2E_WORKER_PORT, E2E_FAKE_MCP_PORT). No server is ever reused: a taken port fails the run.
  */
-import { E2E_CREDENTIALS_KEY, FAKE_GITHUB_URL } from './e2e/fake-github';
+import { FAKE_GITHUB_URL } from './e2e/fake-github';
 
 /**
  * Phase 6: the API enqueues deploys on the worker's deployments lane, so both use the same private queue (never the
@@ -31,10 +31,10 @@ const E2E_MAX_RUNNING_ENVIRONMENTS = '4';
 const E2E_MAX_ENVIRONMENTS_PER_ORG = '3';
 /**
  * ADR 0020: GitHub is a local fake (e2e/fake-github.ts, REST only, refused outside NODE_ENV=test), the API and the
- * worker share a fixed test credentials key and a private repositories queue (link and retarget jobs).
+ * worker share the test credentials key (CREDENTIAL_ENV below) and a private repositories queue (link and retarget jobs).
  */
 const E2E_REPOSITORY_QUEUE = 'repositories-e2e';
-const GITHUB_E2E_ENV = { GITHUB_API_URL: FAKE_GITHUB_URL, GIT_CREDENTIALS_KEY: E2E_CREDENTIALS_KEY, WORKER_REPOSITORY_QUEUE: E2E_REPOSITORY_QUEUE };
+const GITHUB_E2E_ENV = { GITHUB_API_URL: FAKE_GITHUB_URL, WORKER_REPOSITORY_QUEUE: E2E_REPOSITORY_QUEUE };
 
 /**
  * MCP connections (ADR 0019): the API enqueues on the worker's integrations lane through a private queue, and both seal
@@ -119,7 +119,6 @@ export default defineConfig({
         // repositories on this host), each in its own e2e directory. github is refused under NODE_ENV=test anyway.
         WORKER_SANDBOX_DRIVER: 'fake',
         WORKER_FAKE_SANDBOX_DELAY_MS: '300',
-        WORKER_GIT_PROVIDER: 'local',
         WORKER_GIT_REPOS_DIR: E2E_GIT_REPOS_DIR,
         WORKER_WORKSPACE_DIR: E2E_WORKSPACE_DIR,
         // Phase 5 test knobs of the fake transport and sandbox (refused outside tests). Scenarios are keyed by the fake

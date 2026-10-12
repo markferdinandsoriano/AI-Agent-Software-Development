@@ -100,10 +100,7 @@ describe('built worker bundle', () => {
     }
   });
 
-  it('exits 1 without starting when the github provider lacks its token, never printing secrets (U-4, AC-16)', async () => {
-    const github = await runToExit(baseEnv({ NODE_ENV: 'development', WORKER_GIT_PROVIDER: 'github', GITHUB_OWNER: 'aico-sandbox', WORKER_MODEL_TRANSPORT: 'fake' }));
-    expect(github.code).toBe(1);
-    expect(github.stderr).toMatch(/GITHUB_TOKEN/);
+  it('exits 1 without starting when production would use a fake sandbox or deploy driver (U-4, AC-16)', async () => {
     const production = await runToExit(baseEnv({ NODE_ENV: 'production', WORKER_SANDBOX_DRIVER: 'fake', WORKER_MODEL_TRANSPORT: 'claude-cli' }));
     expect(production.code).toBe(1);
     expect(production.stderr).toMatch(/WORKER_SANDBOX_DRIVER/);

@@ -24,9 +24,9 @@ import { AppError } from './errors.ts';
  * site: token columns are selected here and nowhere else.
  */
 export interface GitHubAccess {
-  /** Null when GIT_CREDENTIALS_KEY is not set: connecting answers 503 (A-11). */
+  /** Null when INTEGRATION_CREDENTIALS_KEY is not set: connecting answers 503 (A-11). */
   credentialKey: CredentialKey | null;
-  /** S6: GIT_CREDENTIALS_KEY_PREVIOUS during a rotation, decrypt-only (verify re-encrypts under the current key). */
+  /** S6: INTEGRATION_CREDENTIALS_KEY_PREVIOUS during a rotation, decrypt-only (verify re-encrypts under the current key). */
   previousKey: CredentialKey | null;
   /** F1: GitHub branch pages with their protection kinds, per organization, repository and page, for 30 s. */
   branchPages: BranchPageCache;
@@ -40,15 +40,15 @@ export interface GitHubAccessOptions {
 }
 
 export function createGitHubAccess(
-  env: Pick<Env, 'NODE_ENV' | 'GITHUB_API_URL' | 'GIT_CREDENTIALS_KEY' | 'GIT_CREDENTIALS_KEY_VERSION'> &
-    Partial<Pick<Env, 'GIT_CREDENTIALS_KEY_PREVIOUS' | 'GIT_CREDENTIALS_KEY_PREVIOUS_VERSION'>>,
+  env: Pick<Env, 'NODE_ENV' | 'GITHUB_API_URL' | 'INTEGRATION_CREDENTIALS_KEY' | 'INTEGRATION_CREDENTIALS_KEY_VERSION'> &
+    Partial<Pick<Env, 'INTEGRATION_CREDENTIALS_KEY_PREVIOUS' | 'INTEGRATION_CREDENTIALS_KEY_PREVIOUS_VERSION'>>,
   options: GitHubAccessOptions = {},
 ): GitHubAccess {
   const apiUrl = resolveGitHubApiUrl(env);
   return {
-    credentialKey: parseCredentialKey(env.GIT_CREDENTIALS_KEY, env.GIT_CREDENTIALS_KEY_VERSION),
+    credentialKey: parseCredentialKey(env.INTEGRATION_CREDENTIALS_KEY, env.INTEGRATION_CREDENTIALS_KEY_VERSION),
     previousKey:
-      env.GIT_CREDENTIALS_KEY_PREVIOUS && env.GIT_CREDENTIALS_KEY_PREVIOUS_VERSION ? parseCredentialKey(env.GIT_CREDENTIALS_KEY_PREVIOUS, env.GIT_CREDENTIALS_KEY_PREVIOUS_VERSION) : null,
+      env.INTEGRATION_CREDENTIALS_KEY_PREVIOUS && env.INTEGRATION_CREDENTIALS_KEY_PREVIOUS_VERSION ? parseCredentialKey(env.INTEGRATION_CREDENTIALS_KEY_PREVIOUS, env.INTEGRATION_CREDENTIALS_KEY_PREVIOUS_VERSION) : null,
     branchPages: new BranchPageCache(),
     client: (token) =>
       new GitHubClient({ token, apiUrl, requestTimeoutMs: options.requestTimeoutMs ?? 8_000, userAgent: 'ai-company-api', ...(options.fetch ? { fetch: options.fetch } : {}) }),
@@ -59,15 +59,15 @@ export function createGitHubAccess(
  * REQ-9: in production the API refuses to start without a valid key while any connection exists (the worker checks the
  * same). Elsewhere a missing key only disables connecting.
  */
-export async function assertCredentialKeyConfigured(env: Pick<Env, 'NODE_ENV' | 'GIT_CREDENTIALS_KEY'>, countConnections: () => Promise<number>): Promise<void> {
-  if (env.NODE_ENV !== 'production' || env.GIT_CREDENTIALS_KEY !== undefined) return;
+export async function assertCredentialKeyConfigured(env: Pick<Env, 'NODE_ENV' | 'INTEGRATION_CREDENTIALS_KEY'>, countConnections: () => Promise<number>): Promise<void> {
+  if (env.NODE_ENV !== 'production' || env.INTEGRATION_CREDENTIALS_KEY !== undefined) return;
   if ((await countConnections()) > 0) {
-    throw new Error('GIT_CREDENTIALS_KEY is required in production: organizations have GitHub connections whose tokens it decrypts.');
+    throw new Error('INTEGRATION_CREDENTIALS_KEY is required in production: organizations have GitHub connections whose tokens it decrypts.');
   }
 }
 
 export const credentialsKeyMissing = () =>
-  new AppError(503, 'SERVICE_UNAVAILABLE', 'GitHub tokens can’t be stored or used: the server has no credentials key (GIT_CREDENTIALS_KEY).', {
+  new AppError(503, 'SERVICE_UNAVAILABLE', 'GitHub tokens can’t be stored or used: the server has no credentials key (INTEGRATION_CREDENTIALS_KEY).', {
     reason: 'credentials_key_missing',
   });
 
