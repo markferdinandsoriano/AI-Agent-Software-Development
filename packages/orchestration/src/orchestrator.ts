@@ -18,7 +18,7 @@ import {
 import { type ArtifactStore, ArtifactStoreError, artifactStorageKey, uuidv7 } from '@aico/artifact-store';
 import { agentValueLines, describeTemplate, PROTECTED_PATH_PATTERNS, type ProjectTemplateSummary, redactSecretsDeep, scanSecrets } from '@aico/git-provider';
 import { scriptsOf } from './check-support.ts';
-import { Prisma, type PrismaClient } from '@aico/database';
+import type { Prisma, PrismaClient } from '@aico/database';
 import { type Logger, newTraceId, runLogger } from '@aico/observability';
 import {
   AGENT_OUTPUT_SCHEMAS,

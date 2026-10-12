@@ -111,7 +111,14 @@ describe('failureExplanation', () => {
     expect(deferred({ provider: 'anthropic', window: null, resetsAt: null })).toBe(fallback);
     expect(
       failureExplanation({ status: 'deferred', failureCategory: 'provider_rate_limited', failureMessage: null, deferral: null }, { pullRequestClosed: true }),
-    ).toBe(`${fallback} Its pull request was closed; the next run starts again from the latest main.`);
+    ).toBe(`${fallback} Its pull request was closed; the next run starts again from the latest commit of the target branch.`);
+    // ADR 0020: with the project's repository known, the sentence names its target branch.
+    expect(
+      failureExplanation(
+        { status: 'deferred', failureCategory: 'provider_rate_limited', failureMessage: null, deferral: null },
+        { pullRequestClosed: true, repository: { id: 'r', targetBranch: 'aico/shop', githubOwner: 'acme' } },
+      ),
+    ).toBe(`${fallback} Its pull request was closed; the next run starts again from the latest aico/shop.`);
     expect(runStatusBadge('deferred')).toEqual({ label: 'Waiting for usage window', variant: 'neutral' });
   });
   it('uses the run-limit sentence for run-limit stops (Phase 7 ux §1.7) and nothing for successful ones', () => {

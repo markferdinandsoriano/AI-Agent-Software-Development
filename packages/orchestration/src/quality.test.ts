@@ -809,6 +809,27 @@ describe('reviewer availability and failures (AC-25, AC-33, AC-41)', () => {
     expect((await s.byKey('api')).status).toBe('succeeded');
   });
 
+  it('after a deferral the next run replaces its own recorded branch only: a branch someone moved meanwhile is refused (C-18)', async () => {
+    let reviews = 0;
+    const resetsAt = new Date(Date.now() + 2 * 3_600_000);
+    const s = await setup({ respond: (r) => (r.outputSchemaId === 'security.review' && reviews++ === 0 ? { kind: 'rate_limited', window: 'five_hour', resetsAt } : { kind: 'fixture' }) });
+    await s.runPlanning();
+    const [job] = await s.orch.claim(1);
+    expect(await s.orch.process(job!)).toBe('deferred');
+    // The deferred run pushed task/api-1; someone moves it to another commit before the reset.
+    const bare = s.local.repositoryPath(s.project.id);
+    const tree = execFileSync('git', ['--git-dir', bare, 'rev-parse', 'main^{tree}'], { encoding: 'utf8' }).trim();
+    const side = execFileSync('git', ['--git-dir', bare, '-c', 'user.name=x', '-c', 'user.email=x@x', 'commit-tree', tree, '-p', 'main', '-m', 'someone else'], { encoding: 'utf8' }).trim();
+    execFileSync('git', ['--git-dir', bare, 'update-ref', 'refs/heads/task/api-1', side]);
+    await s.makeDue();
+    await s.orch.drain();
+    const api = await s.byKey('api');
+    expect(api.status).toBe('failed');
+    const last = await prisma.agentRun.findFirstOrThrow({ where: { taskId: api.id, purpose: 'task' }, orderBy: { id: 'desc' } });
+    expect(last).toMatchObject({ status: 'failed', failureDetail: 'provider_refused', failureReason: 'branch_exists' });
+    expect(execFileSync('git', ['--git-dir', bare, 'rev-parse', 'refs/heads/task/api-1'], { encoding: 'utf8' }).trim()).toBe(side);
+  });
+
   it('an invalid review output twice fails the coding run review_invalid, not retried, and closes the pull request (AC-33)', async () => {
     const s = await setup({ scenarios: { api: 'invalid_review' } });
     await s.orch.drain();

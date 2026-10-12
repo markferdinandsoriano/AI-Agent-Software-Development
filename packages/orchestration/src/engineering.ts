@@ -431,6 +431,12 @@ export class EngineeringPipeline {
         head: string | null;
         /** The last head this run pushed to its branch: the first push creates the branch only (C-18). */
         pushed: string | null;
+        /**
+         * The head this platform last recorded for this task's branch (an earlier run of the same attempt: a usage-window
+         * deferral spends no attempt, so the next run reuses the branch name). The first push may replace the branch only
+         * while it is still at this commit, so a branch anyone else changed is still never overwritten.
+         */
+        inherited: string | null;
         diffStats: DiffStat[];
         codeChange: EngineerCodeChangeOutput | null;
         hookFailure: RunFailure | null;
@@ -446,6 +452,9 @@ export class EngineeringPipeline {
       } = {
         head: null,
         pushed: null,
+        inherited:
+          (await this.prisma.pullRequest.findFirst({ where: { repositoryId: repository.id, taskId: input.taskId, branch }, orderBy: { id: 'desc' }, select: { headSha: true } }))
+            ?.headSha ?? null,
         diffStats: [],
         codeChange: null,
         hookFailure: null,
@@ -556,9 +565,17 @@ export class EngineeringPipeline {
           const head = unchanged && state.head ? state.head : await ws.commit(`${task.title.replace(/\s+/g, ' ').slice(0, 200)}\n\nAICO-Run: ${input.runId}\n`);
           state.head = head;
           ctx.emit('commit.created', { sha: head, fileCount: changes.length });
-          await ws.pushBranch(branch, head, { expected: state.pushed }).catch((error: unknown) => {
-            throw providerFatal(error, 'Pushing the branch failed.');
-          });
+          await ws
+            .pushBranch(branch, head, { expected: state.pushed ?? state.inherited })
+            .catch((error: unknown) => {
+              // The recorded branch may be gone (deleted on the remote): then create it, still refusing an existing one.
+              const gone = state.pushed === null && state.inherited !== null && error instanceof GitProviderError && error.reason === 'branch_exists';
+              if (gone) return ws.pushBranch(branch, head, { expected: null });
+              throw error;
+            })
+            .catch((error: unknown) => {
+              throw providerFatal(error, 'Pushing the branch failed.');
+            });
           state.pushed = head;
           const pr = await this.upsertPullRequest(input, repository, { branch, head, base, title: task.title, diffStats, codeChange, traceIds: task.traceIds, delegationKey });
           if (pr.opened) ctx.emit('pr.opened', { pullRequestId: pr.id, number: pr.number });
