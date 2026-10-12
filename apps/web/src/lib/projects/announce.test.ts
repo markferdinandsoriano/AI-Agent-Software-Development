@@ -220,3 +220,14 @@ describe('describeStatusChanges: releases (Phase 6 ux §11.4)', () => {
     ).toBe('');
   });
 });
+
+describe('describeStatusChanges: waiting for a usage window (Phase 7 ux §2.4)', () => {
+  const snap = (status: string, waiting: string | null) => ({ project: 'active', tasks: [{ id: 't', title: 'Spec', status, parentTaskId: 'p', waiting }] });
+  it('announces a task gaining a wait once, instead of “is queued”', () => {
+    expect(describeStatusChanges(snap('running', null), snap('queued', 'anthropic|five_hour'))).toBe('“Spec” is waiting for the Claude 5-hour window to reset.');
+    expect(describeStatusChanges(snap('queued', 'anthropic|five_hour'), snap('queued', 'anthropic|five_hour'))).toBe('');
+    expect(describeStatusChanges(snap('queued', null), snap('queued', 'openai|seven_day'))).toBe('“Spec” is waiting for the Codex weekly window to reset.');
+    // Losing the wait is said only through the status change that follows.
+    expect(describeStatusChanges(snap('queued', 'openai|seven_day'), snap('running', null))).toBe('“Spec” is running.');
+  });
+});

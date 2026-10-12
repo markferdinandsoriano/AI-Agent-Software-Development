@@ -8,8 +8,9 @@ import { checkStatusBadge, checkSummaryDescription, checkSummaryText, providerBa
 export const MONO = 'font-mono text-xs [overflow-wrap:anywhere]';
 export const LINK = 'inline-block py-1 underline underline-offset-4 [overflow-wrap:anywhere]';
 
-export const RepositoryStatusBadge = ({ status }: { status: string }) => {
-  const badge = repositoryStatusBadge(status);
+/** The status word by origin and pending target (GitHub ux §1.4): "Checking", "Switching branch", "Check failed". */
+export const RepositoryStatusBadge = ({ status, origin, pendingTargetBranch }: { status: string; origin?: string | null; pendingTargetBranch?: string | null }) => {
+  const badge = repositoryStatusBadge(status, origin, pendingTargetBranch);
   return <Badge variant={badge.variant}>{badge.label}</Badge>;
 };
 

@@ -4,7 +4,7 @@ import type { FastifyInstance } from 'fastify';
 import { FAKE_OUTPUTS, type FakeScenario, FakeTransport } from '@aico/agent-runtime';
 import { deployScriptsDir, FakeDeploymentRunner, type FakeDeployMode, FakeSandboxRunner } from '@aico/execution-sandbox';
 import { createLogger } from '@aico/observability';
-import { DeploymentLane, DeploymentOperations, Orchestrator } from '@aico/orchestration';
+import { DeploymentLane, DeploymentOperations, Orchestrator, StaticGitProviderResolver } from '@aico/orchestration';
 import { DEFAULT_QUALITY_POLICY, DEFAULT_RELEASE_POLICY, type ReleasePolicy } from '@aico/shared';
 import { registerEngineeringTeam, registerPlanningTeam, setOrganization, signUp, startProject, testArtifactStore, testPrisma, type TestSession } from './helpers.ts';
 import { moveProjectJobs, testGitProvider } from './orchestration.ts';
@@ -56,7 +56,7 @@ export function deliveryStack(input: { deployQueue: string; maxRunningEnvironmen
       logger,
       queue,
       workerId: 'api-test',
-      engineering: { gitProvider: testGitProvider, sandbox: new FakeSandboxRunner(), workspaceRoot: path.join(engineeringRoot, 'work'), mergePollMs: 20 },
+      engineering: { gitProviders: new StaticGitProviderResolver(testGitProvider), sandbox: new FakeSandboxRunner(), workspaceRoot: path.join(engineeringRoot, 'work'), mergePollMs: 20 },
       release: {
         operations,
         baseImage: BASE_IMAGE,

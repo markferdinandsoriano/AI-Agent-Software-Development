@@ -1,5 +1,12 @@
 import { Prisma } from '@aico/database';
 import {
+  GITHUB_PERMISSIONS,
+  githubStatusDetailSchema,
+  INCOMPATIBLE_REASONS,
+  type IncompatibleReason,
+  type GitHubPermission,
+  RUN_FAILURE_REASONS,
+  type RunFailureReason,
   type ApprovalKind,
   type EngineeringRunFields,
   type GuardrailReasonCode,
@@ -16,7 +23,9 @@ import {
   type TaskPullRequest,
   type TaskPullRequestRef,
   type TaskRelease,
+  type WaitingFor,
 } from '@aico/shared';
+import { costView, runDeferral } from '../../lib/usage-windows.ts';
 
 export const ZERO_USD = '0.000000';
 
@@ -52,7 +61,8 @@ export const projectInclude = { createdBy: userRef, pausedBy: userRef, cancelled
 /** Outputs are never loaded for the detail (REQ-21): they are served by GET /projects/:id/tasks/:taskId/output. */
 export const taskOmit = { output: true, artifactInputIds: true } as const;
 export const taskInclude = {
-  assignee: { select: agentRefSelect },
+  // Phase 7: the assignee's current provider, for the derived `waitingFor` (REQ-51).
+  assignee: { select: { ...agentRefSelect, currentConfigVersion: { select: { provider: true } } } },
   dependencies: { select: { dependsOnTaskId: true }, orderBy: { dependsOnTaskId: 'asc' } },
   artifacts: { select: { id: true, kind: true, version: true, title: true }, orderBy: { version: 'asc' } },
 } as const;
@@ -79,6 +89,10 @@ export function engineeringRunFields(
     guardrailReasons: Prisma.JsonValue;
     runTimeoutSeconds: number | null;
     failedStep: EngineeringRunFields['failedStep'];
+    failureReason: string | null;
+    failurePermission: string | null;
+    failureIncompatibleReason?: string | null;
+    failureStatusDetail?: string | null;
     purpose: EngineeringRunFields['purpose'];
     parentRunId: string | null;
     round: number;
@@ -106,6 +120,15 @@ export function engineeringRunFields(
     }),
     runTimeoutSeconds: row.runTimeoutSeconds,
     failedStep: row.failedStep,
+    failureReason: (RUN_FAILURE_REASONS as readonly string[]).includes(row.failureReason ?? '') ? (row.failureReason as RunFailureReason) : null,
+    failurePermission: (GITHUB_PERMISSIONS as readonly string[]).includes(row.failurePermission ?? '') ? (row.failurePermission as GitHubPermission) : null,
+    // ADR 0020: the finer cause of a link_incompatible or github_connection_invalid run.
+    incompatibleReason:
+      row.failureDetail === 'link_incompatible' && (INCOMPATIBLE_REASONS as readonly string[]).includes(row.failureIncompatibleReason ?? '')
+        ? (row.failureIncompatibleReason as IncompatibleReason)
+        : null,
+    connectionStatusDetail:
+      row.failureDetail === 'github_connection_invalid' ? (githubStatusDetailSchema.safeParse(row.failureStatusDetail).data ?? null) : null,
     purpose: row.purpose,
     parentRunId: row.parentRunId,
     round: row.round,
@@ -125,6 +148,8 @@ export interface TaskEngineering {
   reviewsByRun: Map<string, { count: number; costUsd: Prisma.Decimal }>;
   /** Phase 6: each release task's latest candidate. */
   releases: Map<string, TaskRelease>;
+  /** Phase 7: what each queued task waits for (derived at read time; absent when nothing waits). */
+  waiting: Map<string, WaitingFor>;
 }
 
 type ProjectRow = Prisma.ProjectGetPayload<{ include: typeof projectInclude }>;
@@ -136,7 +161,11 @@ export interface RunUsage {
   outputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
+  /** Sum of the reported costs (Phase 7: a call without one, Codex, adds nothing). */
   costUsd: Prisma.Decimal;
+  /** Cost records (calls), and how many of them reported a cost. */
+  calls: number;
+  reportedCalls: number;
 }
 
 export const EMPTY_USAGE: RunUsage = {
@@ -145,7 +174,43 @@ export const EMPTY_USAGE: RunUsage = {
   cacheReadTokens: 0,
   cacheWriteTokens: 0,
   costUsd: new Prisma.Decimal(0),
+  calls: 0,
+  reportedCalls: 0,
 };
+
+/** The groupBy select every usage read uses: token sums, the cost sum and the call counts. */
+export const USAGE_AGGREGATE = {
+  _sum: { inputTokens: true, outputTokens: true, cacheReadTokens: true, cacheWriteTokens: true, costUsd: true },
+  _count: { _all: true, costUsd: true },
+} as const;
+
+export function toRunUsage(row: {
+  _sum: { inputTokens: number | null; outputTokens: number | null; cacheReadTokens: number | null; cacheWriteTokens: number | null; costUsd: Prisma.Decimal | null };
+  _count: { _all: number; costUsd: number };
+}): RunUsage {
+  return {
+    inputTokens: row._sum.inputTokens ?? 0,
+    outputTokens: row._sum.outputTokens ?? 0,
+    cacheReadTokens: row._sum.cacheReadTokens ?? 0,
+    cacheWriteTokens: row._sum.cacheWriteTokens ?? 0,
+    costUsd: row._sum.costUsd ?? new Prisma.Decimal(0),
+    calls: row._count._all,
+    reportedCalls: row._count.costUsd,
+  };
+}
+
+/** Adds one usage into another (project totals). */
+export function addUsage(into: RunUsage, usage: RunUsage): void {
+  into.inputTokens += usage.inputTokens;
+  into.outputTokens += usage.outputTokens;
+  into.cacheReadTokens += usage.cacheReadTokens;
+  into.cacheWriteTokens += usage.cacheWriteTokens;
+  into.costUsd = into.costUsd.plus(usage.costUsd);
+  into.calls += usage.calls;
+  into.reportedCalls += usage.reportedCalls;
+}
+
+export const usageTokens = (usage: RunUsage) => usage.inputTokens + usage.outputTokens + usage.cacheReadTokens + usage.cacheWriteTokens;
 
 export function toAgentRef(row: AgentRefRow): ProjectAgentRef {
   return {
@@ -158,15 +223,15 @@ export function toAgentRef(row: AgentRefRow): ProjectAgentRef {
   };
 }
 
-export function toProjectSummary(
-  row: Pick<ProjectRow, 'id' | 'name' | 'status' | 'createdAt' | 'updatedAt'>,
-  totalCostUsd: string,
-): ProjectSummary {
+export function toProjectSummary(row: Pick<ProjectRow, 'id' | 'name' | 'status' | 'createdAt' | 'updatedAt'>, usage: RunUsage): ProjectSummary {
+  const cost = costView(usage.costUsd, usage.calls, usage.reportedCalls);
   return {
     id: row.id,
     name: row.name,
     status: row.status,
-    totalCostUsd,
+    totalCostUsd: cost.costUsd,
+    totalCostPartial: cost.costPartial,
+    totalTokens: usageTokens(usage),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
@@ -199,6 +264,7 @@ function toTask(row: TaskRow, engineering: TaskEngineering): ProjectTask {
     earlierPullRequests: prs?.earlier ?? [],
     approvalKind: row.status === 'awaiting_approval' ? (engineering.approvalKinds.get(row.id) ?? null) : null,
     release: engineering.releases.get(row.id) ?? null,
+    waitingFor: engineering.waiting.get(row.id) ?? null,
     attempts: row.attempts,
     maxAttempts: row.maxAttempts,
     createdAt: row.createdAt.toISOString(),
@@ -215,6 +281,7 @@ function toRun(row: RunRow, usage: RunUsage, engineering: TaskEngineering): Proj
     agent: toAgentRef(row.agent),
     agentConfigVersionId: row.agentConfigVersionId,
     configVersion: row.agentConfigVersion.version,
+    provider: row.provider,
     model: row.model,
     transport: row.transport as ProjectRun['transport'],
     attempt: row.attempt,
@@ -225,12 +292,13 @@ function toRun(row: RunRow, usage: RunUsage, engineering: TaskEngineering): Proj
     outputTokens: usage.outputTokens,
     cacheReadTokens: usage.cacheReadTokens,
     cacheWriteTokens: usage.cacheWriteTokens,
-    costUsd: formatUsd(usage.costUsd),
+    ...costView(usage.costUsd, usage.calls, usage.reportedCalls),
     failureCategory: row.failureCategory,
     failureMessage: row.failureMessage,
     storageFailure: storageFailureOf(row),
     retryable: row.retryable,
     costUnknown: row.costUnknown,
+    deferral: runDeferral(row),
     createdAt: row.createdAt.toISOString(),
     reviewRunCount: reviews?.count ?? 0,
     reviewCostUsd: formatUsd(reviews?.costUsd),
@@ -266,20 +334,14 @@ export function toProjectDetail(
   pendingApproval: PendingApproval | null,
   engineering: TaskEngineering,
   repository: ProjectDetail['repository'],
+  linkable: boolean,
 ): ProjectDetail {
   // Totals cover every run of the project, review runs included (their cost records share the project).
   const totals = { ...EMPTY_USAGE };
-  for (const usage of usageByRun.values()) {
-    totals.inputTokens += usage.inputTokens;
-    totals.outputTokens += usage.outputTokens;
-    totals.cacheReadTokens += usage.cacheReadTokens;
-    totals.cacheWriteTokens += usage.cacheWriteTokens;
-    totals.costUsd = totals.costUsd.plus(usage.costUsd);
-  }
+  for (const usage of usageByRun.values()) addUsage(totals, usage);
   const mappedRuns = runs.map((run) => toRun(run, usageByRun.get(run.id) ?? EMPTY_USAGE, engineering));
-  const costUsd = formatUsd(totals.costUsd);
   return {
-    ...toProjectSummary(project, costUsd),
+    ...toProjectSummary(project, totals),
     brief: project.brief,
     createdBy: project.createdBy,
     completedAt: project.completedAt?.toISOString() ?? null,
@@ -292,6 +354,7 @@ export function toProjectDetail(
     pendingApproval,
     repositoryId: repository?.id ?? null,
     repository,
+    linkable,
     releaseTaskId: tasks.find((task) => task.kind === 'release')?.id ?? null,
     source: toProjectSource(project.import),
     tasks: orderTasks(tasks).map((task) => toTask(task, engineering)),
@@ -302,7 +365,7 @@ export function toProjectDetail(
       outputTokens: totals.outputTokens,
       cacheReadTokens: totals.cacheReadTokens,
       cacheWriteTokens: totals.cacheWriteTokens,
-      costUsd,
+      ...costView(totals.costUsd, totals.calls, totals.reportedCalls),
     },
   };
 }

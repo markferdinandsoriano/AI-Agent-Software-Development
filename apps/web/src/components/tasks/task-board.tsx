@@ -1,6 +1,7 @@
 'use client';
 
 import { releaseCardLine } from '@/lib/tasks/release-line';
+import { waitingSentence } from '@/lib/usage/format';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useId, useState } from 'react';
@@ -19,18 +20,21 @@ function waitsForTechnicalPlan(task: BoardTask): boolean {
   return task.approvalKind ? task.approvalKind === 'technical_plan' : isEngineeringRunnableRole(task.assigneeRole);
 }
 
-function ColumnLine({ column, task, freezeActive }: { column: BoardColumnKey; task: BoardTask; freezeActive: boolean }) {
+function ColumnLine({ column, task, freezeActive, now }: { column: BoardColumnKey; task: BoardTask; freezeActive: boolean; now: Date }) {
   const release = releaseCardLine(task, column, { freezeActive });
   if (release) return <p className="text-sm">{release}</p>;
   const pr = task.latestPullRequest;
   switch (column) {
+    case 'queued':
+      // Phase 7 ux §7.1 (AC-40): no new status or column; the card stays in Queued and says what it waits for.
+      return task.waitingFor ? <p className="text-sm [overflow-wrap:anywhere]">{waitingSentence(task.waitingFor, now)}</p> : null;
     case 'running': {
       const attempt = Math.max(task.attempts, 1);
       return (
         <p className="text-sm tabular-nums">
           Attempt {attempt}
           {attempt <= task.maxAttempts ? ` of ${task.maxAttempts}` : ''}
-          {pr ? ` · PR #${pr.number}: ${mergeShort(pr.mergeState)}` : null}
+          {pr ? ` · PR #${pr.number}: ${mergeShort(pr.mergeState, pr.baseBranch)}` : null}
         </p>
       );
     }
@@ -58,7 +62,7 @@ function ColumnLine({ column, task, freezeActive }: { column: BoardColumnKey; ta
   }
 }
 
-function Card({ task, column, freezeActive }: { task: BoardTask; column: BoardColumnKey; freezeActive: boolean }) {
+function Card({ task, column, freezeActive, now }: { task: BoardTask; column: BoardColumnKey; freezeActive: boolean; now: Date }) {
   const titleId = `board-${task.id}-title`;
   return (
     <li>
@@ -81,7 +85,7 @@ function Card({ task, column, freezeActive }: { task: BoardTask; column: BoardCo
           <span className="[overflow-wrap:anywhere]">{task.assignee?.name ?? 'Unassigned'}</span>
           <ImportedIcon provider={task.projectSource} />
         </p>
-        <ColumnLine column={column} task={task} freezeActive={freezeActive} />
+        <ColumnLine column={column} task={task} freezeActive={freezeActive} now={now} />
         <p className="text-xs text-muted-foreground">
           Updated <time dateTime={task.updatedAt}>{formatDateTime(task.updatedAt)}</time>
         </p>
@@ -90,7 +94,7 @@ function Card({ task, column, freezeActive }: { task: BoardTask; column: BoardCo
   );
 }
 
-function Column({ column, tasks, count, shown, freezeActive }: { column: BoardColumn; tasks: BoardTask[]; count: number; shown: boolean; freezeActive: boolean }) {
+function Column({ column, tasks, count, shown, freezeActive, now }: { column: BoardColumn; tasks: BoardTask[]; count: number; shown: boolean; freezeActive: boolean; now: Date }) {
   const headingId = `board-column-${column.key}`;
   return (
     <section
@@ -108,7 +112,7 @@ function Column({ column, tasks, count, shown, freezeActive }: { column: BoardCo
       ) : (
         <ol className="grid gap-2">
           {tasks.map((task) => (
-            <Card key={task.id} task={task} column={column.key} freezeActive={freezeActive} />
+            <Card key={task.id} task={task} column={column.key} freezeActive={freezeActive} now={now} />
           ))}
         </ol>
       )}
@@ -131,13 +135,17 @@ export function TaskBoard({
   counts,
   initialColumn,
   freezeActive = false,
+  renderedAt,
 }: {
   columns: Record<BoardColumnKey, BoardTask[]>;
   counts: TaskStatusCounts;
   initialColumn: BoardColumnKey;
   /** Phase 6: the live freeze tells the two waiting-for-window phases apart (§1.2). */
   freezeActive?: boolean;
+  /** Phase 7: the server's clock, so a waiting card's reset reads the same on the server and after hydration. */
+  renderedAt?: string;
 }) {
+  const now = renderedAt ? new Date(renderedAt) : new Date();
   const [chosen, setChosen] = useState(initialColumn);
   const selectId = useId();
   const router = useRouter();
@@ -173,7 +181,7 @@ export function TaskBoard({
         className="grid gap-4 rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring md:flex md:items-start md:overflow-x-auto md:pb-2"
       >
         {BOARD_COLUMNS.map((column) => (
-          <Column key={column.key} column={column} tasks={columns[column.key]} count={columnCount(counts, column)} shown={column.key === chosen} freezeActive={freezeActive} />
+          <Column key={column.key} column={column} tasks={columns[column.key]} count={columnCount(counts, column)} shown={column.key === chosen} freezeActive={freezeActive} now={now} />
         ))}
       </div>
     </div>

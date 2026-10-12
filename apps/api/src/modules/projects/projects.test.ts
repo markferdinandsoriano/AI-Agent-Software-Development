@@ -21,7 +21,6 @@ const config = {
   systemInstructions: 'Lead the company.',
   capabilities: [],
   maxTokensPerRun: null,
-  dailyCostLimitUsd: '1.00',
 };
 
 async function departmentId(session: TestSession, name: string): Promise<string> {
@@ -66,7 +65,7 @@ describe('POST /projects', () => {
     const response = await createProject(owner);
     expect(response.statusCode).toBe(201);
     const project = projectDetailSchema.parse(response.json());
-    expect(project).toMatchObject({ name: 'Todo app', brief: 'Build a todo app.', status: 'active', totalCostUsd: '0.000000' });
+    expect(project).toMatchObject({ name: 'Todo app', brief: 'Build a todo app.', status: 'active', totalCostUsd: null, totalCostPartial: false, totalTokens: 0 });
     expect(project.createdBy.id).toBe(owner.userId);
     expect(project.tasks).toHaveLength(1);
     const root = project.tasks[0]!;
@@ -91,7 +90,8 @@ describe('POST /projects', () => {
       outputTokens: 0,
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
-      costUsd: '0.000000',
+      costUsd: null,
+      costPartial: false,
     });
 
     const jobs = await testPrisma.job.findMany({ where: { organizationId: owner.organizationId } });
@@ -133,7 +133,7 @@ describe('POST /projects', () => {
 
     await testPrisma.agent.update({
       where: { id: ceo.id },
-      data: { enabled: true, suspendedAt: new Date(), suspendedReason: 'daily_cost_limit' },
+      data: { enabled: true, suspendedAt: new Date(), suspendedReason: 'max_tokens_per_run' },
     });
     await expectNoCeo();
 
@@ -437,12 +437,14 @@ describe('GET /projects/:id with runs', () => {
       cacheReadTokens: 393,
       cacheWriteTokens: 524,
       costUsd: '0.013101',
+      costPartial: false,
     });
     expect(detail.totalCostUsd).toBe('0.013101');
+    expect(detail.totalTokens).toBe(131 + 262 + 393 + 524);
 
     const list = projectListResponseSchema.parse(
       (await app.inject({ method: 'GET', url: '/api/v1/projects', headers: authed(owner.cookie) })).json(),
     );
-    expect(list.items[0]).toMatchObject({ id: project.id, totalCostUsd: '0.013101' });
+    expect(list.items[0]).toMatchObject({ id: project.id, totalCostUsd: '0.013101', totalCostPartial: false, totalTokens: 131 + 262 + 393 + 524 });
   });
 });

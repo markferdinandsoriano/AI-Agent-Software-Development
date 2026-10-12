@@ -11,6 +11,8 @@ import {
   type PullRequestClosedReason,
   type PullRequestDetail,
   type PullRequestSummary,
+  INCOMPATIBLE_REASONS,
+  RETARGET_FAILURE_DETAILS,
   type RepositoryDetail,
   type RepositoryDetailQuery,
   type RepositoryListQuery,
@@ -29,15 +31,16 @@ import { AppError, notFound } from '../../lib/errors.ts';
 import { toPage } from '../../lib/pagination.ts';
 import type { OrgContext } from '../../plugins/auth.ts';
 import { checkSummaries, mergeStateOf, summaryStepsFor } from './pull-requests.ts';
+import { targetChangeBlockedReason } from './target-branch.ts';
 
 /**
  * Repositories, pull requests and check logs (Phase 4): read-only, organization-scoped, from the database and the
  * artifact store only. The worker alone runs git and writes these rows (dependency rule).
  */
 
-const repositoryInclude = { project: { select: { id: true, name: true, status: true } } } as const;
+export const repositoryInclude = { project: { select: { id: true, name: true, status: true } } } as const;
 
-async function counts(prisma: PrismaClient, organizationId: string, repositoryIds: string[]) {
+async function counts(prisma: PrismaClient | Prisma.TransactionClient, organizationId: string, repositoryIds: string[]) {
   const rows =
     repositoryIds.length === 0
       ? []
@@ -51,15 +54,35 @@ async function counts(prisma: PrismaClient, organizationId: string, repositoryId
   return map;
 }
 
-type RepositoryRow = Awaited<ReturnType<PrismaClient['repository']['findFirstOrThrow']>> & { project: { id: string; name: string; status: RepositorySummary['project']['status'] } };
+export type RepositoryRow = Awaited<ReturnType<PrismaClient['repository']['findFirstOrThrow']>> & { project: { id: string; name: string; status: RepositorySummary['project']['status'] } };
 
-function toSummary(row: RepositoryRow, prCounts: { open: number; merged: number; closed: number }): RepositorySummary {
+function capabilitiesOf(value: unknown): RepositorySummary['checkCapabilities'] {
+  const row = typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+  return row && typeof row.lint === 'boolean' && typeof row.smoke === 'boolean' ? { lint: row.lint, smoke: row.smoke } : null;
+}
+
+function oneOf<T extends string>(values: readonly T[], value: string | null): T | null {
+  return value !== null && (values as readonly string[]).includes(value) ? (value as T) : null;
+}
+
+/** The API shape of a repository row; `secretSalt`, `githubRepositoryId` and the merge lease never leave the server. */
+export function toSummary(row: RepositoryRow, prCounts: { open: number; merged: number; closed: number }): RepositorySummary {
   return {
     id: row.id,
     project: row.project,
     provider: row.provider,
+    origin: row.origin,
     name: row.name,
     defaultBranch: row.defaultBranch,
+    targetBranch: row.targetBranch,
+    pendingTargetBranch: row.pendingTargetBranch,
+    githubOwner: row.githubOwner,
+    retargetFailureDetail: oneOf(RETARGET_FAILURE_DETAILS, row.retargetFailureDetail),
+    retargetFailedBranch: row.retargetFailedBranch,
+    retargetFailedAt: row.retargetFailedAt?.toISOString() ?? null,
+    incompatibleReason: oneOf(INCOMPATIBLE_REASONS, row.incompatibleReason),
+    createdTargetBranch: row.createdTargetBranch,
+    checkCapabilities: capabilitiesOf(row.checkCapabilities),
     status: row.status,
     externalUrl: row.externalUrl,
     templateVersion: row.templateVersion,
@@ -70,6 +93,14 @@ function toSummary(row: RepositoryRow, prCounts: { open: number; merged: number;
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
+}
+
+/** One repository's summary (after a link, retry or target change); 404 when it is not the organization's. */
+export async function loadRepositorySummary(db: PrismaClient | Prisma.TransactionClient, organizationId: string, id: string): Promise<RepositorySummary> {
+  const row = await db.repository.findFirst({ where: { id, organizationId }, include: repositoryInclude });
+  if (!row) throw notFound('Repository');
+  const prCounts = await counts(db, organizationId, [id]);
+  return toSummary(row, prCounts.get(id) ?? { open: 0, merged: 0, closed: 0 });
 }
 
 /** GET /repositories: newest first (UUIDv7 ids), with pull request counts by status. */
@@ -105,11 +136,15 @@ const prListSelect = {
   closedAt: true,
   gatePolicy: true,
   reviewedHeadSha: true,
+  baseBranch: true,
+  // F4: a pull request without a recorded base branch (opened before ADR 0020) is read as the repository's target.
+  repository: { select: { targetBranch: true } },
   task: { select: { id: true, title: true, assigneeRole: true, status: true, delegationKey: true } },
 } as const;
 
 type PrListRow = Awaited<ReturnType<PrismaClient['pullRequest']['findFirstOrThrow']>> & {
   task: PullRequestSummary['task'];
+  repository: { targetBranch: string };
 };
 
 function parseDiffStats(value: unknown): DiffStat[] {
@@ -134,6 +169,7 @@ function toPullRequestSummary(row: Pick<PrListRow, keyof typeof prListSelect>, c
     externalUrl: row.externalUrl,
     checks,
     changedFiles: parseDiffStats(row.diffStats).length,
+    baseBranch: row.baseBranch ?? row.repository.targetBranch,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     mergedAt: row.mergedAt?.toISOString() ?? null,
@@ -152,9 +188,14 @@ export async function getRepository(prisma: PrismaClient, ctx: OrgContext, id: s
     take: query.limit + 1,
   });
   const page = toPage(prs, query.limit);
-  const [prCounts, summaries] = await Promise.all([counts(prisma, ctx.organizationId, [id]), checkSummaries(prisma, ctx.organizationId, page.items)]);
+  const [prCounts, summaries, blocked] = await Promise.all([
+    counts(prisma, ctx.organizationId, [id]),
+    checkSummaries(prisma, ctx.organizationId, page.items),
+    targetChangeBlockedReason(prisma, ctx.organizationId, row),
+  ]);
   return {
     ...toSummary(row, prCounts.get(id) ?? { open: 0, merged: 0, closed: 0 }),
+    targetChangeBlockedReason: blocked,
     branches: page.items.map((pr) => ({ name: pr.branch, pullRequestId: pr.id, pullRequestNumber: pr.number, status: pr.status, headSha: pr.headSha })),
     pullRequests: page.items.map((pr) => toPullRequestSummary(pr, summaries.get(pr.id) ?? summarizeChecks([], pr.status, summaryStepsFor(pr.gatePolicy)))),
     nextCursor: page.nextCursor,
@@ -174,7 +215,7 @@ export async function getPullRequest(prisma: PrismaClient, ctx: OrgContext, id: 
       baseSha: true,
       body: true,
       codeChange: true,
-      repository: { select: { id: true, name: true, provider: true, defaultBranch: true, externalUrl: true } },
+      repository: { select: { id: true, name: true, provider: true, origin: true, defaultBranch: true, targetBranch: true, externalUrl: true } },
       project: { select: { id: true, name: true, status: true } },
       run: { select: { agent: { select: { id: true, name: true, role: true } } } },
       checkRuns: {
@@ -278,6 +319,8 @@ export async function getPullRequest(prisma: PrismaClient, ctx: OrgContext, id: 
   return {
     ...toPullRequestSummary(row, checks),
     repository: row.repository,
+    // REQ-40: recorded at open; older rows were backfilled, the target branch covers the rest.
+    baseBranch: row.baseBranch ?? row.repository.targetBranch,
     project: row.project,
     runId: row.runId,
     maxAttempts: task.maxAttempts ?? TASK_MAX_ATTEMPTS,

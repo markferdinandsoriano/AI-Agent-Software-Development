@@ -1,4 +1,5 @@
 import { type AgentConfigVersion, MODEL_CATALOG } from '@aico/shared';
+import { providerTitle } from '@/lib/usage/format';
 import { Badge } from '@aico/ui';
 
 /** Stored links are validated as https on write; this guards legacy or hand-edited rows. */
@@ -13,10 +14,11 @@ function isHttpsLink(value: string): boolean {
 /** All user-supplied strings (capabilities, skills, system instructions) are rendered as text. */
 export function ConfigSummary({ config }: { config: AgentConfigVersion }) {
   const model = MODEL_CATALOG.find((m) => m.id === config.model)?.label ?? config.model;
+  // Phase 7 ux §4.3, §8.3: the provider before the model; no dollar limit.
   const rows: [string, string][] = [
+    ['Provider', providerTitle(config.provider) ?? config.provider],
     ['Model', model],
     ['Max tokens per run', config.maxTokensPerRun?.toLocaleString('en-US') ?? 'Not set'],
-    ['Daily cost limit', config.dailyCostLimitUsd ? `$${config.dailyCostLimitUsd}` : 'Not set (the worker’s default daily limit applies)'],
   ];
   return (
     <div className="grid gap-4">
@@ -87,7 +89,7 @@ export function ConfigSummary({ config }: { config: AgentConfigVersion }) {
           </dd>
         </div>
       </dl>
-      <p className="text-xs text-muted-foreground">Limits are enforced on every run. Daily cost resets at 00:00 UTC.</p>
+      <p className="text-xs text-muted-foreground">The token limit is checked after every model call.</p>
     </div>
   );
 }

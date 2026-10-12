@@ -111,6 +111,7 @@ function providerWord(value: string | undefined): string | undefined {
 }
 
 const projectTarget = (name: string | undefined) => (name ? `project “${name}”` : 'a project');
+const parenthesized = (value: string | undefined) => (value ? ` (${value})` : '');
 
 export function describeAuditEntry(entry: AuditLogEntry): string {
   const actor = entry.actor?.name ?? 'System';
@@ -136,6 +137,8 @@ export function describeAuditEntry(entry: AuditLogEntry): string {
     case AUDIT_ACTIONS.AGENT_CREATED:
       return `${actor} registered agent${quoted(text(m, 'name'))}`;
     case AUDIT_ACTIONS.AGENT_UPDATED:
+      // Phase 7 migration (REQ-7): agents suspended by the removed daily cost limit were re-enabled by the system.
+      if (!entry.actor && text(m, 'reason') === 'dollar_limits_removed') return `System re-enabled agent${quoted(text(m, 'name'))}: dollar limits were removed`;
       return changedFields(m).includes('suspended') ? `${actor} re-enabled an agent and cleared its suspension` : `${actor} updated an agent`;
     case AUDIT_ACTIONS.AGENT_CONFIG_VERSION_CREATED:
       return version === undefined ? `${actor} saved a new agent configuration version` : `${actor} saved agent configuration version ${version}`;
@@ -186,7 +189,8 @@ export function describeAuditEntry(entry: AuditLogEntry): string {
     case AUDIT_ACTIONS.ORGANIZATION_QUALITY_POLICY_UPDATED:
       return `${actor} changed the quality policy${qualityPolicyChanges(m)}`;
     case AUDIT_ACTIONS.ORGANIZATION_SETTINGS_UPDATED:
-      return `${actor} changed the organization’s limits${settingsChanges(m)}`;
+      // History that changed the removed daily cost limit keeps its wording; a plan-approval change is a setting, not a limit.
+      return `${actor} changed the organization’s ${changedFields(m).includes('dailyCostLimitUsd') ? 'limits' : 'settings'}${settingsChanges(m)}`;
     case AUDIT_ACTIONS.RELEASE_CREATED_MANUALLY:
       return `${actor} created a release for ${projectTarget(text(m, 'projectName'))}`;
     case AUDIT_ACTIONS.DEPLOYMENT_REQUESTED: {
@@ -237,6 +241,32 @@ export function describeAuditEntry(entry: AuditLogEntry): string {
       const tasks = count === undefined ? 'tasks' : `${count} ${count === '1' ? 'task' : 'tasks'}`;
       const name = text(m, 'projectName') ?? text(m, 'name');
       return `${actor} imported ${tasks}${provider ? ` from ${provider}` : ''} as ${projectTarget(name)}`;
+    }
+    // ADR 0020. Logins, repository and branch names are hidden from viewers by the API, so each has a fallback.
+    case AUDIT_ACTIONS.GITHUB_CONNECTED:
+      return `${actor} connected GitHub${parenthesized(text(m, 'ownerLogin'))}`;
+    case AUDIT_ACTIONS.GITHUB_RECONNECTED:
+      return `${actor} replaced the GitHub token${parenthesized(text(m, 'ownerLogin'))}`;
+    case AUDIT_ACTIONS.GITHUB_VERIFIED: {
+      const result = text(m, 'result');
+      return result === 'active' ? `${actor} checked the GitHub connection: working` : result === 'invalid' ? `${actor} checked the GitHub connection: not working` : `${actor} checked the GitHub connection`;
+    }
+    case AUDIT_ACTIONS.GITHUB_DISCONNECTED:
+      return `${actor} disconnected GitHub${parenthesized(text(m, 'ownerLogin'))}`;
+    case AUDIT_ACTIONS.REPOSITORY_LINKED:
+      return `${actor} linked ${text(m, 'fullName') ?? 'a GitHub repository'} to ${projectTarget(text(m, 'projectName'))}`;
+    case AUDIT_ACTIONS.REPOSITORY_LINK_RETRIED:
+      return `${actor} checked ${text(m, 'fullName') ?? 'a linked repository'} again`;
+    case AUDIT_ACTIONS.REPOSITORY_LINK_REMOVED:
+      return `${actor} removed the link between ${text(m, 'fullName') ?? 'a repository'} and ${projectTarget(text(m, 'projectName'))}`;
+    case AUDIT_ACTIONS.REPOSITORY_BRANCH_CREATED: {
+      const branch = text(m, 'branch');
+      return branch ? `${actor} created branch ${branch}` : `${actor} created a branch`;
+    }
+    case AUDIT_ACTIONS.REPOSITORY_TARGET_BRANCH_CHANGED: {
+      const from = text(m, 'from');
+      const to = text(m, 'to');
+      return from && to ? `${actor} changed the target branch from ${from} to ${to}` : `${actor} changed a repository’s target branch`;
     }
     case AUDIT_ACTIONS.INVITATION_CREATED:
       return `${actor} invited ${text(m, 'email') ?? 'someone'} as ${roleLabel(text(m, 'role'))}`;

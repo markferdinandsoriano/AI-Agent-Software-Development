@@ -1,8 +1,9 @@
 import { existsSync } from 'node:fs';
 import { availableParallelism, totalmem } from 'node:os';
-import { mkdir, readdir, rm } from 'node:fs/promises';
+import { lstat, mkdir, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { CODEX_IO_PREFIX } from '@aico/agent-runtime';
 import type { PrismaClient } from '@aico/database';
 import {
   CLEAN_AUDIT_REPORT,
@@ -16,9 +17,10 @@ import {
   type SandboxRunner,
   sweepManagedContainers,
 } from '@aico/execution-sandbox';
-import { type GitProvider, GitHubGitProvider, LocalGitProvider, removeWorkspace } from '@aico/git-provider';
+import { type GitProvider, GitHubGitProvider, LocalGitProvider, parseCredentialKey, removeWorkspace, resolveGitHubApiUrl } from '@aico/git-provider';
 import type { EngineeringOptions } from '@aico/orchestration';
 import type { WorkerEnv } from './env.ts';
+import { LANE_REQUEST_TIMEOUT_MS, PIPELINE_REQUEST_TIMEOUT_MS, WorkerGitProviderRegistry } from './git-registry.ts';
 
 /** The repository root (src/ in development, dist/ when bundled: both two levels below apps/worker). */
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
@@ -39,6 +41,7 @@ export function engineeringDirectories(env: Pick<WorkerEnv, 'WORKER_GIT_REPOS_DI
   };
 }
 
+/** The deprecated process-wide provider (WORKER_GIT_PROVIDER): the env GitHub fallback, else local. */
 export function createGitProvider(env: WorkerEnv, dirs: { reposDir: string; templateDir: string }): GitProvider {
   if (env.WORKER_GIT_PROVIDER === 'github') {
     // Env validation guarantees both; the token stays in the provider's private field.
@@ -75,17 +78,48 @@ export function sandboxCapacityWarning(
   );
 }
 
+/** ADR 0020: the per-organization provider registry (connections, the deprecated env fallback, local). */
+export function createGitProviderRegistry(
+  env: WorkerEnv,
+  input: { prisma: PrismaClient; logger: { warn: (data: Record<string, unknown>, message: string) => void }; fetch?: ConstructorParameters<typeof WorkerGitProviderRegistry>[0]['fetch'] },
+  /** `pipeline`: runs (30 s per GitHub request; merges can be slow). `lane`: link and retarget jobs (10 s, F3). */
+  purpose: 'pipeline' | 'lane' = 'pipeline',
+): WorkerGitProviderRegistry {
+  const dirs = engineeringDirectories(env);
+  return new WorkerGitProviderRegistry({
+    prisma: input.prisma,
+    credentialKey: parseCredentialKey(env.GIT_CREDENTIALS_KEY, env.GIT_CREDENTIALS_KEY_VERSION),
+    previousKey:
+      env.GIT_CREDENTIALS_KEY_PREVIOUS && env.GIT_CREDENTIALS_KEY_PREVIOUS_VERSION ? parseCredentialKey(env.GIT_CREDENTIALS_KEY_PREVIOUS, env.GIT_CREDENTIALS_KEY_PREVIOUS_VERSION) : null,
+    requestTimeoutMs: purpose === 'lane' ? LANE_REQUEST_TIMEOUT_MS : PIPELINE_REQUEST_TIMEOUT_MS,
+    reposDir: dirs.reposDir,
+    templateDir: dirs.templateDir,
+    apiUrl: resolveGitHubApiUrl(env),
+    testMode: env.NODE_ENV === 'test',
+    fakeGitHub: env.NODE_ENV === 'test' && Boolean(env.GITHUB_API_URL),
+    privateRepositories: !env.WORKER_GITHUB_PUBLIC_REPOSITORIES,
+    envGitHub: env.WORKER_GIT_PROVIDER === 'github' && env.GITHUB_TOKEN && env.GITHUB_OWNER ? { token: env.GITHUB_TOKEN, owner: env.GITHUB_OWNER } : null,
+    logger: input.logger,
+    ...(input.fetch ? { fetch: input.fetch } : {}),
+  });
+}
+
 /**
- * Worker start (REQ-13): the git provider, the sandbox (podman checked, its image pinned by digest) and the
+ * Worker start (REQ-13): the git providers, the sandbox (podman checked, its image pinned by digest) and the
  * directories. Throws with a clear message when anything is unavailable, so the worker never starts half-configured.
  */
-export async function prepareEngineering(env: WorkerEnv): Promise<{ options: EngineeringOptions; sandboxImage: string | null; instanceId: string }> {
+export async function prepareEngineering(
+  env: WorkerEnv,
+  input: { prisma: PrismaClient; logger: { warn: (data: Record<string, unknown>, message: string) => void } },
+): Promise<{ options: EngineeringOptions; sandboxImage: string | null; instanceId: string; registry: WorkerGitProviderRegistry }> {
   const dirs = engineeringDirectories(env);
   if (!existsSync(path.join(dirs.templateDir, 'package-lock.json'))) {
     throw new Error(`The project template is missing (${dirs.templateDir}).`);
   }
   await mkdir(dirs.workspaceRoot, { recursive: true, mode: 0o700 });
-  if (env.WORKER_GIT_PROVIDER === 'local') await mkdir(dirs.reposDir, { recursive: true, mode: 0o700 });
+  // C-24: any organization without a connection uses the local provider, whatever WORKER_GIT_PROVIDER says.
+  await mkdir(dirs.reposDir, { recursive: true, mode: 0o700 });
+  const registry = createGitProviderRegistry(env, input);
   let sandbox: SandboxRunner;
   let sandboxImage: string | null = null;
   const instanceId = workerInstanceId(env);
@@ -106,9 +140,10 @@ export async function prepareEngineering(env: WorkerEnv): Promise<{ options: Eng
   return {
     sandboxImage,
     instanceId,
+    registry,
     options: {
       maxWorkspaceBytes: env.WORKER_SANDBOX_MAX_WORKSPACE_BYTES,
-      gitProvider: createGitProvider(env, dirs),
+      gitProviders: registry,
       sandbox: limitSandboxConcurrency(sandbox, env.WORKER_SANDBOX_CONCURRENCY),
       workspaceRoot: dirs.workspaceRoot,
       stepTimeoutMs: env.WORKER_SANDBOX_STEP_TIMEOUT_SECONDS * 1000,
@@ -165,6 +200,36 @@ export async function sweepWorkspaces(prisma: PrismaClient, workspaceRoot: strin
   return removed;
 }
 
+/**
+ * CR-6: the longest a Codex call's I/O directory can legitimately live: no call outlives its run, so the longest run
+ * deadline plus a 10-minute margin. An older `aico-codex-io-*` entry is a crash leftover.
+ */
+export function codexIoMaxAgeMs(
+  env: Pick<WorkerEnv, 'WORKER_RUN_TIMEOUT_SECONDS' | 'WORKER_PLANNING_RUN_TIMEOUT_SECONDS' | 'WORKER_CODING_RUN_TIMEOUT_SECONDS' | 'WORKER_RELEASE_RUN_TIMEOUT_SECONDS'>,
+): number {
+  return Math.max(env.WORKER_RUN_TIMEOUT_SECONDS, env.WORKER_PLANNING_RUN_TIMEOUT_SECONDS, env.WORKER_CODING_RUN_TIMEOUT_SECONDS, env.WORKER_RELEASE_RUN_TIMEOUT_SECONDS) * 1000 + 10 * 60_000;
+}
+
+/**
+ * CR-6: removes leftover per-call Codex I/O directories (output schema, last message holding model output, catalog,
+ * TMPDIR) that a crash left under the I/O root. Only `aico-codex-io-*` entries older than `maxAgeMs` go: a call in flight
+ * (this worker's or another worker's sharing the directory) is younger than any run deadline. Symlinks are removed, never
+ * followed. Returns the names removed.
+ */
+export async function sweepCodexIo(ioRoot: string, maxAgeMs: number, now = Date.now()): Promise<string[]> {
+  const entries = await readdir(ioRoot).catch(() => [] as string[]);
+  const removed: string[] = [];
+  for (const name of entries) {
+    if (!name.startsWith(CODEX_IO_PREFIX)) continue;
+    const target = path.join(ioRoot, name);
+    const stats = await lstat(target).catch(() => null);
+    if (!stats || now - stats.mtimeMs < maxAgeMs) continue;
+    await rm(target, { recursive: true, force: true }).catch(() => undefined);
+    removed.push(name);
+  }
+  return removed;
+}
+
 /** Kills and removes this instance's containers whose run is not running (startup and shutdown, AC-20, S-L2). */
 export function sweepContainers(prisma: PrismaClient, instanceId: string): Promise<string[]> {
   return sweepManagedContainers({ instanceId, isRunning: (ids) => runningRunIds(prisma, ids) });
@@ -185,14 +250,17 @@ export function startLeftoverSweep(input: {
   instanceId: string | null;
   logger: { warn: (data: Record<string, unknown>, message: string) => void };
   intervalMs?: number;
+  /** CR-6: the Codex I/O root and the age past which an entry is a crash leftover. */
+  codexIo?: { dir: string; maxAgeMs: number };
 }): { stop: () => Promise<void> } {
   let current: Promise<void> | null = null;
   const sweep = async () => {
     try {
       const containers = input.instanceId ? await sweepContainers(input.prisma, input.instanceId) : [];
       const workspaces = await sweepWorkspaces(input.prisma, input.workspaceRoot);
-      if (containers.length + workspaces.length > 0) {
-        input.logger.warn({ containers: containers.length, workspaces: workspaces.length }, 'Removed leftovers of runs that are no longer running');
+      const codexIo = input.codexIo ? await sweepCodexIo(input.codexIo.dir, input.codexIo.maxAgeMs) : [];
+      if (containers.length + workspaces.length + codexIo.length > 0) {
+        input.logger.warn({ containers: containers.length, workspaces: workspaces.length, codexIo: codexIo.length }, 'Removed leftovers of runs that are no longer running');
       }
     } catch (error) {
       input.logger.warn({ error: error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300) }, 'The leftover sweep failed');

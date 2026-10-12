@@ -2,13 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { GUARDRAIL_LIMITS, RUN_FAILURE_DETAILS } from '@aico/shared';
 import {
   failureExplanation,
+  failureLink,
   needsInputExplanation,
   formatDuration,
   formatTokens,
   formatUsd,
   outcomeNote,
-  compareUsd,
-  usdPercent,
   projectStatusBadge,
   runStatusBadge,
   sumUsd,
@@ -68,7 +67,7 @@ describe('status badges', () => {
   });
   it('maps run statuses', () => {
     expect(runStatusBadge('timed_out')).toEqual({ label: 'Timed out', variant: 'destructive' });
-    expect(runStatusBadge('budget_exceeded')).toEqual({ label: 'Budget limit reached', variant: 'warning' });
+    expect(runStatusBadge('budget_exceeded')).toEqual({ label: 'Run limit reached', variant: 'warning' });
   });
   it('shows unknown values as neutral raw text', () => {
     expect(taskStatusBadge('paused')).toEqual({ label: 'paused', variant: 'neutral' });
@@ -93,9 +92,38 @@ describe('failureExplanation', () => {
     );
     expect(failureExplanation({ status: 'failed', failureCategory: null, failureMessage: null })).toBe('Why it failed: The run failed.');
   });
-  it('uses the budget sentence for budget runs and nothing for successful ones', () => {
+  it('gives the missing-CLI message as the whole explanation (Phase 7 ux §1.5)', () => {
+    expect(failureExplanation({ status: 'failed', failureCategory: 'model_error', failureMessage: 'The Codex CLI was not found on the worker host.' })).toBe(
+      'Why it failed: The Codex CLI was not found on the worker host.',
+    );
+  });
+  it('explains a deferred run as waiting, never as a failure (Phase 7 ux §7.3)', () => {
+    const now = new Date('2026-10-11T13:00:00.000Z');
+    const deferred = (deferral: { provider: 'anthropic' | 'openai'; window: 'five_hour' | 'seven_day' | null; resetsAt: string | null } | null) =>
+      failureExplanation({ status: 'deferred', failureCategory: 'provider_rate_limited', failureMessage: null, deferral }, { now });
+    expect(deferred({ provider: 'anthropic', window: 'five_hour', resetsAt: '2026-10-11T14:00:00.000Z' })).toBe(
+      'Why it stopped: Claude’s 5-hour window reached its limit. Nothing failed and the attempt isn’t counted. The task runs again after the reset at 14:00 UTC.',
+    );
+    expect(deferred({ provider: 'openai', window: 'seven_day', resetsAt: '2026-10-12T08:00:00.000Z' })).toContain('Codex’s weekly window reached its limit.');
+    expect(deferred({ provider: 'openai', window: 'seven_day', resetsAt: '2026-10-12T08:00:00.000Z' })).toContain('at Mon 08:00 UTC.');
+    const fallback = 'Why it stopped: an AI subscription’s usage limit was reached. Nothing failed and the attempt isn’t counted. The task runs again after the reset.';
+    expect(deferred(null)).toBe(fallback);
+    expect(deferred({ provider: 'anthropic', window: null, resetsAt: null })).toBe(fallback);
+    expect(
+      failureExplanation({ status: 'deferred', failureCategory: 'provider_rate_limited', failureMessage: null, deferral: null }, { pullRequestClosed: true }),
+    ).toBe(`${fallback} Its pull request was closed; the next run starts again from the latest commit of the target branch.`);
+    // ADR 0020: with the project's repository known, the sentence names its target branch.
+    expect(
+      failureExplanation(
+        { status: 'deferred', failureCategory: 'provider_rate_limited', failureMessage: null, deferral: null },
+        { pullRequestClosed: true, repository: { id: 'r', targetBranch: 'aico/shop', githubOwner: 'acme' } },
+      ),
+    ).toBe(`${fallback} Its pull request was closed; the next run starts again from the latest aico/shop.`);
+    expect(runStatusBadge('deferred')).toEqual({ label: 'Waiting for usage window', variant: 'neutral' });
+  });
+  it('uses the run-limit sentence for run-limit stops (Phase 7 ux §1.7) and nothing for successful ones', () => {
     expect(failureExplanation({ status: 'budget_exceeded', failureCategory: null, failureMessage: null })).toBe(
-      'Stopped by a budget limit. The output was not used.',
+      'Stopped by a run limit: the agent’s tokens per run, or a daily cost limit before those were removed. The output was not used.',
     );
     expect(failureExplanation({ status: 'succeeded', failureCategory: null, failureMessage: null })).toBeNull();
   });
@@ -111,13 +139,13 @@ describe('failureExplanation', () => {
     const run = (storageFailure: 'input_integrity' | 'write_failed' | null, failureMessage: string | null = null) =>
       failureExplanation({ status: 'failed', failureCategory: 'storage_error', failureMessage, storageFailure });
     expect(run('input_integrity')).toBe(
-      'Why it failed: A document this task needed failed its integrity check or is missing, so the run stopped before any model call. No cost was recorded.',
+      'Why it failed: A document this task needed failed its integrity check or is missing, so the run stopped before any model call. No usage was recorded.',
     );
     expect(run('write_failed', 'Store unavailable.')).toBe(
-      'Why it failed: The agent’s document couldn’t be saved, so its output wasn’t used. The model calls it made are paid for and included in the cost. Retrying runs the task again. Details: Store unavailable.',
+      'Why it failed: The agent’s document couldn’t be saved, so its output wasn’t used. The model calls it made still count toward your subscription and are included in the usage. Retrying runs the task again. Details: Store unavailable.',
     );
     expect(run(null)).toBe(
-      'Why it failed: A stored document couldn’t be read or saved, so the run stopped and its output wasn’t used. Any model calls it made are included in the cost.',
+      'Why it failed: A stored document couldn’t be read or saved, so the run stopped and its output wasn’t used. Any model calls it made are included in the usage.',
     );
   });
 });
@@ -133,7 +161,8 @@ describe('failureExplanation: engineering runs (Phase 4 ux §9)', () => {
     failedStep: null as string | null,
     ...extra,
   });
-  const queued = { latest: true, taskStatus: 'queued', attempts: 1, maxAttempts: 3, manage: true, role: 'BACKEND' as const };
+  const repository = { id: '01900000-0000-7000-8000-0000000000aa', targetBranch: 'main', githubOwner: null };
+  const queued = { latest: true, taskStatus: 'queued', attempts: 1, maxAttempts: 3, manage: true, role: 'BACKEND' as const, repository };
   const failed = { ...queued, taskStatus: 'failed', attempts: 3 };
   it('explains a guardrail rejection with its reasons', () => {
     expect(
@@ -169,13 +198,13 @@ describe('failureExplanation: engineering runs (Phase 4 ux §9)', () => {
   it('words provider and sandbox failures, the not-retryable ones without a tail', () => {
     expect(failureExplanation(run('provider_unavailable'), queued)).toContain('The Git provider didn’t respond or asked to slow down. Nothing was merged. The task runs again');
     expect(failureExplanation(run('provider_refused'), queued)).toBe(
-      'Why it failed: GitHub refused the worker’s access: the token is missing, expired, or lacks permission for this repository. An operator must fix the worker’s GitHub token; retrying before then fails the same way.',
+      'Why it failed: GitHub refused access to this repository: the token may not include it, or it lacks a permission. Nothing was pushed. Check the connection in Settings → Integrations, then retry the task.',
     );
     expect(failureExplanation(run('repository_not_adopted'), queued)).toBe(
       'Why it failed: A repository with this name already exists and wasn’t created by AI Company, so it wasn’t used. Rename or remove it, then retry.',
     );
-    expect(failureExplanation(run('provider_not_found'))).toContain('GitHub couldn’t find the repository or the owner set for the worker.');
-    expect(failureExplanation(run('branch_protection_unavailable'))).toContain('GitHub wouldn’t apply branch protection');
+    expect(failureExplanation(run('provider_not_found'))).toContain('GitHub couldn’t find this repository under its GitHub owner: it may have been deleted or moved, or the token can’t reach it.');
+    expect(failureExplanation(run('branch_protection_unavailable'))).toContain('GitHub wouldn’t protect the target branch on the new repository');
     expect(failureExplanation(run('sandbox_unavailable'), { ...queued, latest: false })).toBe(
       'Why it failed: The isolated container for checks couldn’t start on the worker. Nothing was merged.',
     );
@@ -188,22 +217,22 @@ describe('failureExplanation: engineering runs (Phase 4 ux §9)', () => {
   });
   it('words the Phase 5 failures (§13.2)', () => {
     expect(failureExplanation(run('review_unavailable', { status: 'failed' }), { ...queued, taskStatus: 'blocked', blockedReason: 'agent_unavailable' })).toBe(
-      'Why it failed: No enabled Security or QA agent could review the change (missing, disabled, suspended or at its daily limit), so the run stopped. Nothing was merged. Register or enable one, then retry the task.',
+      'Why it failed: No enabled Security or QA agent could review the change (missing, disabled, suspended or archived), so the run stopped. Nothing was merged. Register or enable one, then retry the task.',
     );
     expect(failureExplanation(run('review_unavailable'), { ...queued, taskStatus: 'blocked', blockedReason: 'agent_unavailable', manage: false })).toBe(
-      'Why it failed: No enabled Security or QA agent could review the change (missing, disabled, suspended or at its daily limit), so the run stopped. Nothing was merged.',
+      'Why it failed: No enabled Security or QA agent could review the change (missing, disabled, suspended or archived), so the run stopped. Nothing was merged.',
     );
     expect(failureExplanation(run('review_unavailable'), { ...queued, taskStatus: 'blocked', blockedReason: 'org_budget_exceeded' })).toBe(
-      'Why it failed: The organization reached its daily limit before a review could start. Nothing was merged. The task can be retried once the limit resets or is raised.',
+      'Why it failed: The organization had reached its daily cost limit before a review could start, which no longer applies. Nothing was merged. Retry the task to run it.',
     );
     expect(failureExplanation(run('review_unavailable'), queued)).toBe(
       'Why it failed: A review agent didn’t respond or its model call failed. Nothing was merged. The task runs again automatically (attempt 2 of 3).',
     );
     expect(failureExplanation(run('review_invalid'))).toBe(
-      'Why it failed: A review agent’s output was invalid even after one correction, so the review couldn’t be used and the pull request was closed. Nothing was merged. Retrying runs the task again from the latest main.',
+      'Why it failed: A review agent’s output was invalid even after one correction, so the review couldn’t be used and the pull request was closed. Nothing was merged. Retrying runs the task again from the latest commit of the target branch.',
     );
     expect(failureExplanation(run('gate_rejected'))).toBe(
-      'Why it failed: An owner or admin rejected the quality gate. The pull request was closed and its open defects were marked obsolete. Retrying runs the task again from the latest main.',
+      'Why it failed: An owner or admin rejected the quality gate. The pull request was closed and its open defects were marked obsolete. Retrying runs the task again from the latest commit of the target branch.',
     );
     expect(failureExplanation(run('check_infrastructure', { failedStep: 'audit' }))).toBe(
       'Why it failed: The dependency audit couldn’t reach the package registry and no recent saved result exists. Nothing was merged.',
@@ -236,6 +265,46 @@ describe('failureExplanation: engineering runs (Phase 4 ux §9)', () => {
     expect(needsInputExplanation()).toBe('The run stopped with blocking defects for an owner or admin to decide. It made no further model calls.');
     expect(needsInputExplanation(3)).toBe('The run stopped with 3 blocking defects for an owner or admin to decide. It made no further model calls.');
   });
+  it('words the GitHub connection failures with the next step for owners and admins only (GitHub ux §1.7)', () => {
+    const linked = { ...queued, repository: { id: repository.id, targetBranch: 'aico/todo', githubOwner: 'acme' } };
+    const viewer = { ...linked, manage: false };
+    expect(failureExplanation(run('github_not_connected'), linked)).toBe(
+      'Why it failed: GitHub isn’t connected for acme, so the agent couldn’t reach the repository. Nothing was pushed. Connect GitHub in Settings → Integrations, then retry the task.',
+    );
+    expect(failureExplanation(run('github_not_connected'), viewer)).toBe('Why it failed: GitHub isn’t connected for acme, so the agent couldn’t reach the repository. Nothing was pushed.');
+    expect(failureExplanation(run('github_not_connected'))).toContain('GitHub isn’t connected for this repository’s GitHub owner');
+    expect(failureExplanation(run('github_connection_invalid'), linked)).toContain('Fix the connection in Settings → Integrations, then retry the task.');
+    expect(failureExplanation(run('github_permission_missing', { failurePermission: 'statuses' }), linked)).toBe(
+      'Why it failed: GitHub refused because the token lacks the Commit statuses permission. Nothing was pushed. Add it to the token on GitHub, choose Verify again in Settings → Integrations, then retry the task.',
+    );
+    expect(failureExplanation(run('github_permission_missing'), viewer)).toBe('Why it failed: GitHub refused because the token lacks a required permission. Nothing was pushed.');
+    expect(failureExplanation(run('target_branch_missing'), linked)).toBe(
+      'Why it failed: The target branch aico/todo no longer exists on GitHub, so the agent had nothing to start from. Nothing was pushed. On the repository page, set another branch as the agent base or create aico/todo again, then retry the task.',
+    );
+    expect(failureExplanation(run('provider_refused', { failureReason: 'branch_exists' }), linked)).toContain('Nothing was overwritten. Rename or delete that branch on GitHub, then retry the task.');
+    expect(failureExplanation(run('link_incompatible'), viewer)).toBe('Why it failed: The linked repository didn’t pass its check, so no agent can work in it. Nothing was pushed.');
+    expect(failureExplanation(run('merge_conflict'), linked)).toContain('merged into aico/todo while this task ran');
+    // Runs record the specific cause (18a7e9f): the connection's status detail and the failed compatibility rule.
+    expect(failureExplanation(run('github_connection_invalid', { connectionStatusDetail: 'token_rejected' }), viewer)).toBe(
+      'Why it failed: The GitHub connection stopped working (GitHub rejected the token), so the run stopped. Nothing was pushed.',
+    );
+    expect(failureExplanation(run('github_connection_invalid', { connectionStatusDetail: 'permission_missing:contents' }), linked)).toContain(
+      'The GitHub connection stopped working (the token lacks the Contents permission), so the run stopped.',
+    );
+    expect(failureExplanation(run('link_incompatible', { incompatibleReason: 'no_lockfile' }), viewer)).toBe(
+      'Why it failed: The linked repository didn’t pass its check (no package-lock.json), so no agent can work in it. Nothing was pushed.',
+    );
+  });
+
+  it('links the next step of a GitHub failure for owners and admins (GitHub ux §1.7)', () => {
+    const linked = { ...queued, repository: { id: repository.id, targetBranch: 'aico/todo', githubOwner: 'acme' } };
+    expect(failureLink(run('github_not_connected'), linked)).toEqual({ href: '/settings/integrations', label: 'Settings → Integrations' });
+    expect(failureLink(run('target_branch_missing'), linked)).toEqual({ href: `/repositories/${repository.id}#github-branches-heading`, label: 'Open the repository page' });
+    expect(failureLink(run('provider_refused', { failureReason: 'branch_exists' }), linked)).toBeNull();
+    expect(failureLink(run('github_not_connected'), { ...linked, manage: false })).toBeNull();
+    expect(failureLink(run('checks_failed'), linked)).toBeNull();
+  });
+
   it('has its own text for every failure detail in the contract', () => {
     const fallback = failureExplanation(run(null));
     for (const detail of RUN_FAILURE_DETAILS) {
@@ -243,6 +312,16 @@ describe('failureExplanation: engineering runs (Phase 4 ux §9)', () => {
       expect(text, detail).not.toBe(fallback);
       expect(text, detail).not.toBe(failureExplanation(run(null, { failureCategory: 'validation_error' })));
     }
+  });
+  it('words the Codex refusal for coding and review runs, saying retrying won’t help (Phase 7 ux §1.5)', () => {
+    const refused = run('provider_unsupported_for_purpose', { status: 'failed', failureCategory: 'policy_violation' });
+    expect(failureExplanation(refused, { role: 'BACKEND', agentName: 'Bo', manage: true })).toBe(
+      'Why it failed: Codex agents can’t read or change code yet on this computer, so no model call was made and retrying won’t help. Move Bo to a Claude model with a new version, then retry the task.',
+    );
+    expect(failureExplanation(refused, { role: 'QA', agentName: 'Quinn', purpose: 'qa_review' })).toBe(
+      'Why it failed: Codex agents can’t review code yet on this computer, so no model call was made and retrying won’t help. Move Quinn to a Claude model with a new version, then retry the task.',
+    );
+    expect(failureExplanation(refused, { purpose: 'release_qa_verification', agentName: 'Quinn' })).toContain('can’t review code yet');
   });
   it('words the guardrail limits from the shared contract', () => {
     const reasons = [{ code: 'file_too_large', path: 'big.bin' }, { code: 'too_many_files' }, { code: 'diff_too_large' }];
@@ -303,14 +382,18 @@ describe('outcomeNote', () => {
   });
   it('counts merged pull requests, links the repository, and adds accepted and open defects (Phase 4 ux §7.4, Phase 5 ux §9.4)', () => {
     const pr = (status: string) => ({ status: 'succeeded', blockedReason: null, latestPullRequest: { status } });
-    expect(outcomeNote('completed', [t('succeeded', null, doc), pr('merged'), pr('merged'), t('blocked', 'role_not_runnable_until_phase_5')], true)).toEqual({
+    expect(outcomeNote('completed', [t('succeeded', null, doc), pr('merged'), pr('merged'), t('blocked', 'role_not_runnable_until_phase_5')], true, undefined, undefined, { targetBranch: 'main', origin: 'created' })).toEqual({
       tone: 'info',
       text: 'Completed. 2 pull requests merged into main. 1 security or QA task was recorded before those agents could run; an owner or admin can retry it now.',
       artifactsLink: true,
       repositoryLink: true,
     });
-    expect(outcomeNote('completed', [pr('merged')], true)?.text).toBe('Completed. 1 pull request merged into main.');
-    expect(outcomeNote('completed', [pr('merged')], true, { accepted: 2, open: 1 })).toEqual({
+    expect(outcomeNote('completed', [pr('merged')], true)?.text).toBe('Completed. 1 pull request merged into the target branch.');
+    expect(outcomeNote('completed', [pr('merged')], true, undefined, undefined, { targetBranch: 'aico/todo', origin: 'linked' })?.text).toBe('Completed. 1 pull request merged into aico/todo.');
+    expect(
+      outcomeNote('completed', [pr('merged'), t('blocked', 'release_needs_template_repository')], true, undefined, undefined, { targetBranch: 'aico/todo', origin: 'linked' })?.text,
+    ).toBe('Completed. 1 pull request merged into aico/todo. Its repository was linked, so it has no release.');
+    expect(outcomeNote('completed', [pr('merged')], true, { accepted: 2, open: 1 }, undefined, { targetBranch: 'main', origin: 'created' })).toEqual({
       tone: 'info',
       text: 'Completed. 1 pull request merged into main. 2 defects were accepted by an owner or admin. 1 lower-severity defect remains open.',
       artifactsLink: false,
@@ -357,23 +440,6 @@ describe('outcomeNote', () => {
     for (const reason of ['role_not_runnable_until_phase_3', 'role_not_runnable_until_phase_4', 'role_not_runnable_until_phase_5']) {
       expect(outcomeNote('failed', [t('blocked', reason), t('failed')], true)?.text).toBe(`Failed. 1 task failed.${manage}`);
     }
-  });
-});
-
-describe('usdPercent and compareUsd', () => {
-  it('computes the share exactly and rounds down', () => {
-    expect(usdPercent('3.120000', '10.00')).toBe(31);
-    expect(usdPercent('7.999999', '10.00')).toBe(79);
-    expect(usdPercent('8.000000', '10.00')).toBe(80);
-    expect(usdPercent('10.400000', '10.00')).toBe(104);
-    expect(usdPercent('0.000000', '10.00')).toBe(0);
-    expect(usdPercent('1.000000', '0.00')).toBe(100);
-    expect(usdPercent('0.000000', '0.00')).toBe(0);
-  });
-  it('compares decimal amounts exactly', () => {
-    expect(compareUsd('10', '10.000000')).toBe(0);
-    expect(compareUsd('9.99', '10.000000')).toBe(-1);
-    expect(compareUsd('10.000001', '10.00')).toBe(1);
   });
 });
 

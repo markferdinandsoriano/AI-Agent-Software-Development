@@ -39,3 +39,13 @@ export async function lockedActorRole(
   if (!membership || !hasAtLeastRole(membership.role, 'ADMIN')) throw forbidden();
   return membership.role;
 }
+
+/**
+ * Serializes changes to one project's repository (link, retry, remove, target branch) with the orchestrator, which takes
+ * the same lock before it creates a repository or starts runs. Lock order: organization → project → repository.
+ */
+export async function lockProject(tx: Prisma.TransactionClient, organizationId: string, projectId: string): Promise<boolean> {
+  const rows = await tx.$queryRaw<{ id: string }[]>`
+    SELECT id FROM "Project" WHERE id = ${projectId}::uuid AND "organizationId" = ${organizationId}::uuid FOR NO KEY UPDATE`;
+  return rows.length === 1;
+}

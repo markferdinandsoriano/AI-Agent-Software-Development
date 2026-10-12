@@ -1,5 +1,5 @@
 import { Prisma, type PrismaClient } from '@aico/database';
-import type { ProjectStatus } from '@aico/shared';
+import { type ModelProvider, type ProjectStatus, type RepositoryJobPayload, repositoryJobPayloadSchema } from '@aico/shared';
 import { z } from 'zod';
 
 /**
@@ -97,10 +97,32 @@ export function chooseFairJobs(input: {
 const MAX_CANDIDATES_PER_PROJECT = 8;
 
 /**
+ * Phase 7 (REQ-42, ADR 0018): the claim's filter for jobs whose queued task's assignee currently runs on an exhausted
+ * provider. Release tasks are never excluded (their reviewers decide, REQ-47). A hashed anti-join: the queued tasks of
+ * agents on exhausted providers are collected once, not looked up per job (measured 1.6 ms at 1,200 queued jobs against
+ * 1.4 ms without the filter; 16 ms against 14 ms at 12,000). It depends on the partial index `Task_queued_assignee_idx`
+ * (`"Task"("assigneeAgentId") WHERE status = 'queued'`, P1): with an exhausted provider, at 12,000 queued jobs and
+ * 100,000 historical tasks, a claim took 61 ms without it and 26 ms with it; drop or change that index and this filter
+ * scans every task. Empty when no provider is exhausted, so the common claim is unchanged. A payload without a task id never matches (COALESCE), so the claim still dead-letters it.
+ */
+function exhaustedProviderFilter(exhausted: readonly ModelProvider[]): Prisma.Sql {
+  if (exhausted.length === 0) return Prisma.empty;
+  return Prisma.sql`AND COALESCE("Job".payload->>'taskId', '') NOT IN (
+    SELECT t.id::text FROM "Task" t
+    JOIN "Agent" a ON a.id = t."assigneeAgentId"
+    JOIN "AgentConfigVersion" v ON v.id = a."currentConfigVersionId"
+    WHERE t.status = 'queued' AND t.kind <> 'release' AND v.provider::text = ANY(${[...exhausted]}::text[]))`;
+}
+
+/**
  * Leases up to `limit` due `run_task` jobs of `queue` with the fair claim (ADR 0017, REQ-87): in one transaction under a
  * transaction advisory lock per queue, so concurrent workers apply the caps exactly. Candidates are ranked (window
  * functions cannot lock), chosen by chooseFairJobs, then leased with FOR UPDATE SKIP LOCKED. Jobs with an unreadable
  * payload are dead-lettered rather than returned. Deploy jobs are never claimed here (their lane claims them).
+ *
+ * Phase 7 (REQ-42, REQ-48): jobs of non-release tasks whose assignee's current provider is exhausted are filtered out in
+ * SQL, before the rank cap and the candidate LIMIT, so they never crowd out other providers' jobs; they stay `queued`
+ * and keep their attempts.
  */
 export async function claimJobs(
   prisma: PrismaClient,
@@ -119,12 +141,15 @@ export async function claimJobs(
   if (input.limit <= 0) return [];
   const rows = await prisma.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`aico_claim:${input.queue}`}))`;
+    const exhausted = await tx.$queryRaw<{ provider: ModelProvider }[]>`
+      SELECT DISTINCT provider::text AS provider FROM "ProviderUsageWindow" WHERE "resetsAt" > now() AND (utilization >= 1 OR limited)`;
     const candidates = await tx.$queryRaw<Candidate[]>`
       SELECT id, "projectId", "organizationId", "runAfter", prank FROM (
         SELECT id, "projectId", "organizationId", "runAfter",
                row_number() OVER (PARTITION BY COALESCE("projectId", id) ORDER BY "runAfter", id) AS prank
         FROM "Job"
         WHERE queue = ${input.queue} AND status = 'queued' AND kind = 'run_task' AND "runAfter" <= now()
+          ${exhaustedProviderFilter(exhausted.map((row) => row.provider))}
       ) ranked
       WHERE prank <= ${MAX_CANDIDATES_PER_PROJECT}
       ORDER BY prank, "runAfter", id
@@ -216,9 +241,82 @@ export async function claimDeployJobs(
   return claimed;
 }
 
+/** A leased repository job (ADR 0020, C-3): `link` or `retarget` on the repositories queue. */
+export interface ClaimedRepositoryJob {
+  id: string;
+  organizationId: string;
+  queue: string;
+  payload: RepositoryJobPayload;
+  attempts: number;
+  maxAttempts: number;
+  leaseToken: string;
+}
+
+/** Leases due `repository` jobs of `queue` (FIFO, outside the run caps); an unreadable payload is dead-lettered. */
+export async function claimRepositoryJobs(
+  prisma: PrismaClient,
+  input: { queue: string; workerId: string; limit: number; leaseMs: number },
+): Promise<ClaimedRepositoryJob[]> {
+  if (input.limit <= 0) return [];
+  const rows = await prisma.$queryRaw<ClaimRow[]>`
+    UPDATE "Job" AS j
+    SET status = 'leased', "leaseToken" = gen_random_uuid(), "leasedBy" = ${input.workerId},
+        "leaseExpiresAt" = now() + ${input.leaseMs} * interval '1 millisecond', attempts = j.attempts + 1, "updatedAt" = now()
+    WHERE j.id IN (
+      SELECT q.id FROM "Job" q
+      WHERE q.queue = ${input.queue} AND q.status = 'queued' AND q.kind = 'repository' AND q."runAfter" <= now()
+      ORDER BY q."runAfter", q.id
+      LIMIT ${input.limit}
+      FOR UPDATE OF q SKIP LOCKED
+    )
+    RETURNING j.id, j."organizationId", j.queue, j.payload, j.attempts, j."maxAttempts", j."leaseToken"`;
+  const claimed: ClaimedRepositoryJob[] = [];
+  for (const row of rows) {
+    const payload = repositoryJobPayloadSchema.safeParse(row.payload);
+    if (!payload.success) {
+      await prisma.$executeRaw`UPDATE "Job" SET status = 'dead', "lastError" = 'Unreadable job payload', "leaseToken" = NULL, "updatedAt" = now() WHERE id = ${row.id}::uuid`;
+      // F2: the repository it was for never stays `provisioning` (runs would wait on it forever).
+      const repositoryId = (row.payload as { repositoryId?: unknown } | null)?.repositoryId;
+      if (typeof repositoryId === 'string' && UUID_PATTERN.test(repositoryId)) {
+        await applyRepositoryJobFailure(prisma, { organizationId: row.organizationId, repositoryId });
+      }
+      continue;
+    }
+    claimed.push({ id: row.id, organizationId: row.organizationId, queue: row.queue, payload: payload.data, attempts: row.attempts, maxAttempts: row.maxAttempts, leaseToken: row.leaseToken });
+  }
+  return claimed;
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 /**
- * Extends any held job lease (the deployments and integrations lanes use it); false when the lease is gone (expired and
- * reclaimed, or finished elsewhere). The task lane uses `renewLease`, which also reads the project status.
+ * A repository job that will never run (dead-lettered: an unreadable payload, the last attempt reaped): its repository
+ * leaves `provisioning`. A pending target change fails and keeps the previous target ready (C-29); a link fails
+ * `provider_unavailable` (the admin checks again).
+ */
+export async function applyRepositoryJobFailure(
+  db: PrismaClient | Prisma.TransactionClient,
+  input: { organizationId: string; repositoryId: string; operation?: 'link' | 'retarget'; branch?: string | null },
+): Promise<void> {
+  const row = await db.repository.findFirst({ where: { id: input.repositoryId, organizationId: input.organizationId }, select: { status: true, origin: true, pendingTargetBranch: true } });
+  if (!row || row.status !== 'provisioning') return;
+  const branch = input.branch ?? row.pendingTargetBranch;
+  if (row.pendingTargetBranch !== null && input.operation !== 'link' && branch !== null) {
+    await db.repository.updateMany({
+      where: { id: input.repositoryId, status: 'provisioning', pendingTargetBranch: branch },
+      data: { status: 'ready', pendingTargetBranch: null, retargetFailureDetail: 'provider_unavailable', retargetFailedBranch: branch, retargetFailedAt: new Date() },
+    });
+  } else if (row.origin === 'linked' && input.operation !== 'retarget') {
+    await db.repository.updateMany({
+      where: { id: input.repositoryId, status: 'provisioning', origin: 'linked', pendingTargetBranch: null },
+      data: { status: 'failed', failureDetail: 'provider_unavailable', incompatibleReason: null },
+    });
+  }
+}
+
+/**
+ * Extends any held lane job lease (the deployments, integrations and repository lanes use it); false when the lease is
+ * gone (expired and reclaimed, or finished elsewhere). The task lane uses `renewLease`, which also reads the project status.
  */
 export async function renewJobLease(prisma: PrismaClient, job: { id: string; leaseToken: string }, leaseMs: number): Promise<boolean> {
   const count = await prisma.$executeRaw`
@@ -269,16 +367,16 @@ export function holdsLease(locked: LockedJob | null, job: ClaimedJob): boolean {
 }
 
 /**
- * Serializes organization-wide checks: the project cap, run starts under an organization limit, and the limit pause.
- * Always taken before any project lock in the same transaction, never after one.
+ * Serializes organization-wide checks (the project cap). Always taken before any project lock in the same transaction,
+ * never after one.
  */
 export async function lockOrganizationRow(tx: Prisma.TransactionClient, organizationId: string): Promise<void> {
   await tx.$queryRaw`SELECT id FROM "Organization" WHERE id = ${organizationId}::uuid FOR NO KEY UPDATE`;
 }
 
 /**
- * Serializes everything that changes one project's task graph and status. Lock order: worker job → organization
- * (only with an organization limit) → project → agent; API organization → project → approval → agent. The API
+ * Serializes everything that changes one project's task graph and status. Lock order: worker job → project → agent;
+ * API organization → project → approval → agent. The API
  * never waits on a job row (setQueuedJobsRunAfter skips locked ones; a retried job is never leased).
  */
 export async function lockProject(tx: Prisma.TransactionClient, projectId: string): Promise<void> {
@@ -297,24 +395,44 @@ export async function finishJob(tx: Prisma.TransactionClient, jobId: string, sta
     WHERE id = ${jobId}::uuid`;
 }
 
-/** Back in line after `delayMs` (database clock). `refundAttempt` undoes the claim's increment (worker shutdown). */
+/**
+ * Back in line after `delayMs` (database clock), or at `runAfter` (Phase 7 deferral to a window reset). `refundAttempt`
+ * undoes the claim's increment (worker shutdown, release wait, usage-window deferral). `deferrals`: `increment` on a
+ * rate-limit deferral (REQ-50 loop guard), `reset` after a successful model call.
+ */
 export async function requeueJob(
   tx: Prisma.TransactionClient,
   jobId: string,
-  input: { delayMs: number; lastError?: string; refundAttempt?: boolean },
+  input: { delayMs: number; runAfter?: Date; lastError?: string; refundAttempt?: boolean; deferrals?: 'increment' | 'reset' },
 ): Promise<void> {
+  const runAfter = input.runAfter ? Prisma.sql`${input.runAfter}::timestamptz` : Prisma.sql`now() + ${input.delayMs} * interval '1 millisecond'`;
+  const deferrals = input.deferrals === 'increment' ? Prisma.sql`deferrals + 1` : input.deferrals === 'reset' ? Prisma.sql`0` : Prisma.sql`deferrals`;
   await tx.$executeRaw`
     UPDATE "Job"
     SET status = 'queued', "leaseToken" = NULL, "leasedBy" = NULL, "leaseExpiresAt" = NULL,
-        "runAfter" = now() + ${input.delayMs} * interval '1 millisecond',
+        "runAfter" = ${runAfter},
         attempts = attempts - ${input.refundAttempt ? 1 : 0},
+        deferrals = ${deferrals},
         "lastError" = COALESCE(${input.lastError ?? null}, "lastError"), "updatedAt" = now()
     WHERE id = ${jobId}::uuid`;
 }
 
-export async function expiredLeaseJobIds(prisma: PrismaClient, queue: string, limit: number): Promise<string[]> {
+/** REQ-50: the job's consecutive rate-limit deferrals since its last successful model call. */
+export async function jobDeferrals(tx: Prisma.TransactionClient, jobId: string): Promise<number> {
+  const rows = await tx.$queryRaw<{ deferrals: number }[]>`SELECT deferrals FROM "Job" WHERE id = ${jobId}::uuid`;
+  return rows[0]?.deferrals ?? 0;
+}
+
+/** REQ-50: a successful model call ends a run of deferrals. */
+export async function resetJobDeferrals(tx: Prisma.TransactionClient, jobId: string): Promise<void> {
+  await tx.$executeRaw`UPDATE "Job" SET deferrals = 0 WHERE id = ${jobId}::uuid AND deferrals <> 0`;
+}
+
+/** Expired leases of `queue` (only jobs of `kind` when given: a lane never reaps another lane's jobs, C-3). */
+export async function expiredLeaseJobIds(prisma: PrismaClient, queue: string, limit: number, kind?: 'run_task' | 'deploy' | 'repository'): Promise<string[]> {
+  const kindFilter = kind ? Prisma.sql`AND kind = ${kind}::"JobKind"` : Prisma.empty;
   const rows = await prisma.$queryRaw<{ id: string }[]>`
-    SELECT id FROM "Job" WHERE queue = ${queue} AND status = 'leased' AND "leaseExpiresAt" < now()
+    SELECT id FROM "Job" WHERE queue = ${queue} AND status = 'leased' AND "leaseExpiresAt" < now() ${kindFilter}
     ORDER BY "leaseExpiresAt" LIMIT ${limit}`;
   return rows.map((row) => row.id);
 }
@@ -339,24 +457,4 @@ export async function setQueuedJobsRunAfter(
         AND j."projectId" = ${input.projectId}::uuid
       FOR UPDATE OF j SKIP LOCKED
     )`;
-}
-
-/** Start of the current UTC day by the database clock ("today" for every budget, 2A A-2). */
-const TODAY = Prisma.sql`(date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')`;
-
-/** Today's (UTC, database clock) spend for the whole organization (the organization daily limit). */
-export async function orgSpentTodayUsd(tx: PrismaClient | Prisma.TransactionClient, organizationId: string): Promise<Prisma.Decimal> {
-  const rows = await tx.$queryRaw<{ total: string }[]>`
-    SELECT COALESCE(SUM("costUsd"), 0)::text AS total FROM "CostRecord"
-    WHERE "organizationId" = ${organizationId}::uuid AND "createdAt" >= ${TODAY}`;
-  return new Prisma.Decimal(rows[0]?.total ?? '0');
-}
-
-/** Today's (UTC, database clock) spend for an agent across all its configuration versions. */
-export async function spentTodayUsd(tx: PrismaClient | Prisma.TransactionClient, organizationId: string, agentId: string): Promise<Prisma.Decimal> {
-  const rows = await tx.$queryRaw<{ total: string }[]>`
-    SELECT COALESCE(SUM("costUsd"), 0)::text AS total FROM "CostRecord"
-    WHERE "organizationId" = ${organizationId}::uuid AND "agentId" = ${agentId}::uuid
-      AND "createdAt" >= ${TODAY}`;
-  return new Prisma.Decimal(rows[0]?.total ?? '0');
 }

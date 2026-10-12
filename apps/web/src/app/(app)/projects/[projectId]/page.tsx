@@ -5,8 +5,10 @@ import { z } from 'zod';
 import { candidateTag, DEFAULT_RELEASE_POLICY, nextWindowStart } from '@aico/shared';
 import { Alert, Card, CardContent, CardHeader, CardTitle } from '@aico/ui';
 import { TechnicalPlanCard } from '@/components/approvals/technical-plan-card';
+import { ProjectRepositorySection } from '@/components/github/project-repository-section';
 import { HashFocus } from '@/components/artifacts/anchor';
 import { LiveLine } from '@/components/live/live-line';
+import { RefreshAt } from '@/components/live/live-events';
 import { LiveRegion } from '@/components/live/live-region';
 import { NoReleasePanel, showsNoReleasePanel } from '@/components/projects/no-release-panel';
 import { ProjectControls } from '@/components/projects/project-controls';
@@ -17,16 +19,19 @@ import { ProjectStatusBadge } from '@/components/projects/status-badges';
 import { TaskTree } from '@/components/projects/task-tree';
 import { ApiErrorState } from '@/components/states/api-error-state';
 import { PageHeader } from '@/components/states/page-header';
-import { getUsage } from '@/lib/data/live-pages';
+import { getGitHubConnection } from '@/lib/data/github';
 import { getOrganizationSettings } from '@/lib/data/organization';
 import { getProject } from '@/lib/data/projects';
 import { formatDateTime } from '@/lib/format';
+import { connectionState } from '@/lib/github/format';
 import { canManage, getActiveRole, isOwner } from '@/lib/permissions';
 import { formatUtcSlot, opensNow } from '@/lib/releases/windows';
 import { releaseFailureShort } from '@/lib/releases/format';
 import { loadDefects } from '@/lib/data/defects';
 import { outcomeNote } from '@/lib/projects/format';
 import { getMe } from '@/lib/session';
+import { waitingKey } from '@/lib/usage/format';
+import { earliestFuture, TASK_RESET_OFFSET_MS } from '@/lib/usage/schedule';
 
 type Props = { params: Promise<{ projectId: string }> };
 
@@ -59,6 +64,8 @@ export default async function ProjectPage({ params }: Props) {
   const role = getActiveRole(me);
   const manage = role !== undefined && canManage(role);
   const owner = role !== undefined && isOwner(role);
+  // GitHub ux §9: the link entry point, Owners and Admins only, while the project is linkable.
+  const linkConnection = manage && project.linkable ? await getGitHubConnection() : null;
   const policy = settings.ok ? settings.data.releasePolicy : DEFAULT_RELEASE_POLICY;
   // Phase 6 (§11): the release task and its latest candidate drive the release block, the outcome and the cancel copy.
   const releaseTask = project.tasks.find((task) => task.kind === 'release') ?? null;
@@ -87,14 +94,12 @@ export default async function ProjectPage({ params }: Props) {
       ? {
           releaseId: release?.releaseId ?? null,
           finalTag: release?.status === 'released' ? `v${release.version}` : null,
-          failureShort: releaseTask.status === 'failed' ? releaseFailureShort(latestReleaseRun?.failureDetail ?? null) : null,
+          failureShort: releaseTask.status === 'failed' ? releaseFailureShort(latestReleaseRun?.failureDetail ?? null, project.repository?.targetBranch) : null,
         }
       : undefined,
+    project.repository,
   );
   const technicalPlan = showsTechnicalPlanCard(project) && project.pendingApproval?.kind === 'technical_plan' ? project.pendingApproval : null;
-  // Today's spend for the card's cost note, only when the card shows (2B spend line; never estimated).
-  const usage = technicalPlan ? await getUsage('today') : null;
-  const limits = usage?.ok ? usage.data.limits : null;
   const snapshot = {
     project: project.status,
     tasks: project.tasks.map((task) => ({
@@ -107,6 +112,7 @@ export default async function ProjectPage({ params }: Props) {
       assigneeName: task.assignee?.name ?? null,
       pullRequest: task.latestPullRequest ? { number: task.latestPullRequest.number, status: task.latestPullRequest.status } : null,
       approvalKind: task.approvalKind,
+      waiting: waitingKey(task.waitingFor),
     })),
     release: release ? { name: project.name, tag: candidateTag(release.version, release.candidate), status: release.status, phase: release.phase } : null,
   };
@@ -117,6 +123,11 @@ export default async function ProjectPage({ params }: Props) {
     <>
       <LiveRegion scope="project" projectId={project.id} snapshot={snapshot} />
       <HashFocus />
+      {/* Phase 7 ux §2.3: no event is sent when a window resets, so the page refreshes once after the earliest reset. */}
+      <RefreshAt
+        at={earliestFuture(project.tasks.flatMap((task) => [task.waitingFor?.resetsAt, task.release?.waitingFor?.resetsAt]), new Date())}
+        offsetMs={TASK_RESET_OFFSET_MS}
+      />
       <ProjectSourceProvider>
         <PageHeader
           wrapTitle
@@ -148,6 +159,7 @@ export default async function ProjectPage({ params }: Props) {
                 openPullRequests={project.tasks.some((task) => task.latestPullRequest?.status === 'open')}
                 qualityGateTask={qualityGateTask}
                 github={project.repository?.provider === 'github'}
+                targetBranch={project.repository?.targetBranch ?? null}
                 releaseInFlight={release !== null && (release.status === 'building' || release.status === 'verifying' || release.status === 'verified')}
                 productionDecisionTag={releaseTask?.status === 'awaiting_approval' && releaseTask.approvalKind === 'production_release' && release ? candidateTag(release.version, release.candidate) : null}
               />
@@ -158,6 +170,12 @@ export default async function ProjectPage({ params }: Props) {
           <LiveLine className="-mt-4" />
           {project.source ? <ProjectSourcePanel source={project.source} /> : null}
           <StatusBanner project={project} manage={manage} />
+          {manage && project.linkable ? (
+            <ProjectRepositorySection
+              project={{ id: project.id, name: project.name, status: project.status }}
+              connection={linkConnection?.ok ? connectionState(linkConnection.data, new Date()) : null}
+            />
+          ) : null}
           {technicalPlan ? (
             <section>
               <TechnicalPlanCard
@@ -166,7 +184,6 @@ export default async function ProjectPage({ params }: Props) {
                 createdAt={technicalPlan.createdAt}
                 payload={technicalPlan.payload}
                 manage={manage}
-                spend={limits ? { spentTodayUsd: limits.organizationSpentTodayUsd, limitUsd: limits.organizationDailyLimitUsd } : null}
                 nextApprovalId={null}
                 headingLevel="h2"
                 focusAfter="tasks"

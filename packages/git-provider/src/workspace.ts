@@ -4,6 +4,7 @@ import type { ScanLine } from './secrets.ts';
 import path from 'node:path';
 import { git, GitError, type GitOptions, type GitProtocol, gitText, SHA_PATTERN } from './git.ts';
 import type { ChangedFile } from './guardrails.ts';
+import { GitProviderError } from './provider.ts';
 
 const RUN_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** `task/<delegationKey>-<attempt>` (REQ-19); keys follow DELEGATION_KEY_PATTERN, so the name is a safe ref. */
@@ -63,7 +64,8 @@ export interface GitWorkspaceInit {
   runId: string;
   remoteUrl: string;
   protocol: GitProtocol;
-  defaultBranch: string;
+  /** The branch the run starts from and merges into: the repository's target branch (ADR 0020). */
+  baseBranch: string;
   /** Provider auth (GitHub http.extraHeader via GIT_CONFIG_*), env only. */
   authEnv?: Record<string, string>;
   signal?: AbortSignal;
@@ -90,7 +92,10 @@ export class GitWorkspace {
     private readonly init: GitWorkspaceInit,
   ) {}
 
-  /** Creates the checkout of `defaultBranch` (fetched fresh) for a run. Fails if the directories already exist. */
+  /**
+   * Creates the checkout of `baseBranch` (fetched fresh) for a run. Fails if the directories already exist; a base
+   * branch missing on the remote is `target_branch_missing` (REQ-34).
+   */
   static async create(init: GitWorkspaceInit): Promise<GitWorkspace> {
     const { dir, gitDir } = workspacePaths(init.root, init.runId);
     await mkdir(path.dirname(dir), { recursive: true, mode: 0o700 });
@@ -100,7 +105,7 @@ export class GitWorkspace {
     const workspace = new GitWorkspace(dir, gitDir, init);
     await git(['init', '--quiet'], { gitDir, cwd: dir });
     await workspace.run(['remote', 'add', 'origin', init.remoteUrl]);
-    await workspace.fetchDefaultBranch();
+    await workspace.fetchBaseBranch();
     return workspace;
   }
 
@@ -124,14 +129,22 @@ export class GitWorkspace {
     return gitText(args, this.options(extra));
   }
 
-  get remoteMainRef(): string {
-    return `refs/remotes/origin/${this.init.defaultBranch}`;
+  /** The remote-tracking ref of the base (target) branch. */
+  get remoteBaseRef(): string {
+    return `refs/remotes/origin/${this.init.baseBranch}`;
   }
 
-  /** Fetches the default branch; returns its commit. */
-  async fetchDefaultBranch(): Promise<string> {
-    await this.run(['fetch', '--quiet', '--no-tags', '--no-recurse-submodules', 'origin', `+refs/heads/${this.init.defaultBranch}:${this.remoteMainRef}`]);
-    return this.resolve(this.remoteMainRef);
+  /** Fetches the base (target) branch; returns its commit. A branch missing on the remote is `target_branch_missing`. */
+  async fetchBaseBranch(): Promise<string> {
+    try {
+      await this.run(['fetch', '--quiet', '--no-tags', '--no-recurse-submodules', 'origin', `+refs/heads/${this.init.baseBranch}:${this.remoteBaseRef}`]);
+    } catch (error) {
+      if (error instanceof GitError && /couldn't find remote ref/i.test(error.stderr)) {
+        throw new GitProviderError('target_branch_missing', 'The target branch no longer exists in the repository.', false);
+      }
+      throw error;
+    }
+    return this.resolve(this.remoteBaseRef);
   }
 
   async resolve(ref: string): Promise<string> {
@@ -259,10 +272,27 @@ export class GitWorkspace {
     await rm(path.join(this.dir, '.git'), { recursive: true, force: true });
   }
 
-  /** Pushes `sha` to `refs/heads/<branch>` (force: a rebased head replaces the branch). */
-  async pushBranch(branch: string, sha: string, options: { force?: boolean } = {}): Promise<void> {
+  /**
+   * Pushes `sha` to `refs/heads/<branch>`, never over a branch this run did not push (C-18, REQ-30): `expected: null`
+   * creates the branch only if it does not exist; otherwise the push replaces it only while it is still at `expected`
+   * (the run's last pushed head; a rebased head replaces it). A refusal is `provider_refused` with reason `branch_exists`
+   * (not retryable); the remote branch is unchanged.
+   */
+  async pushBranch(branch: string, sha: string, options: { expected: string | null }): Promise<void> {
     if (!BRANCH_PATTERN.test(branch) || !SHA_PATTERN.test(sha)) throw new Error('Invalid branch or commit.');
-    await this.run(['push', '--quiet', '--no-verify', 'origin', `${options.force ? '+' : ''}${sha}:refs/heads/${branch}`], { remoteHooks: true });
+    if (options.expected !== null && !SHA_PATTERN.test(options.expected)) throw new Error('Invalid expected commit.');
+    const ref = `refs/heads/${branch}`;
+    const result = await this.run(['push', '--quiet', '--no-verify', '--porcelain', `--force-with-lease=${ref}:${options.expected ?? ''}`, 'origin', `${sha}:${ref}`], {
+      remoteHooks: true,
+      okCodes: [1],
+    });
+    if (result.exitCode === 1) {
+      const output = `${result.stdout.toString('utf8')}\n${result.stderr}`;
+      if (/stale info|\[rejected\]|already exists|fetch first|non-fast-forward/i.test(output)) {
+        throw new GitProviderError('provider_refused', `The branch ${branch} already exists and this run did not create it; it was not overwritten.`, false, null, 'branch_exists');
+      }
+      throw new GitError('git push failed (exit 1).', 1, result.stderr);
+    }
   }
 
   /** Deletes a task branch on the remote after its merge (best effort; never main). */

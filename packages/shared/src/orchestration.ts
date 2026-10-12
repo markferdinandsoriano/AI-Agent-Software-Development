@@ -16,7 +16,10 @@ export type ProjectStatus = (typeof PROJECT_STATUSES)[number];
 export const UNAVAILABLE_AGENT_STATES = ['unassigned', 'archived', 'disabled', 'suspended'] as const;
 export type UnavailableAgentState = (typeof UNAVAILABLE_AGENT_STATES)[number];
 
-/** Why a project is paused: an owner/admin paused it, or the orchestrator did when the organization limit was reached. */
+/**
+ * Why a project is paused: an owner/admin paused it. `org_budget_exceeded` is legacy (Phase 7 removed dollar limits,
+ * ADR 0018): projects the old organization daily limit paused stay paused until resumed (Q4); nothing writes it now.
+ */
 export const PROJECT_PAUSED_REASONS = ['owner', 'org_budget_exceeded'] as const;
 export type ProjectPausedReason = (typeof PROJECT_PAUSED_REASONS)[number];
 
@@ -50,6 +53,11 @@ export const TASK_BLOCKED_REASONS = [
   'org_budget_exceeded',
   'plan_rejected',
   'dependency_not_runnable_until_phase_5',
+  /**
+   * ADR 0020 (C-20, A-4): the release task of a project whose repository is linked; releases need a template
+   * repository. Counts as complete for the project.
+   */
+  'release_needs_template_repository',
 ] as const;
 export type TaskBlockedReason = (typeof TASK_BLOCKED_REASONS)[number];
 
@@ -59,6 +67,7 @@ export const LATER_PHASE_BLOCKED_REASONS: readonly TaskBlockedReason[] = [
   'role_not_runnable_until_phase_4',
   'role_not_runnable_until_phase_5',
   'dependency_not_runnable_until_phase_5',
+  'release_needs_template_repository',
 ];
 
 /**
@@ -98,7 +107,23 @@ export function isRetryableTask(task: { status: TaskStatus; blockedReason: TaskB
  * `needs_input` (Phase 5, ADR 0013): a coding run that ended waiting for an owner decision on its quality gate. It is
  * terminal for that run; after an approval a **new** run resumes the task (agent execution contract, S-7).
  */
-export const RUN_STATUSES = ['queued', 'running', 'succeeded', 'failed', 'timed_out', 'budget_exceeded', 'cancelled', 'needs_input'] as const;
+export const RUN_STATUSES = [
+  'queued',
+  'running',
+  'succeeded',
+  'failed',
+  'timed_out',
+  /** A run limit stopped it: tokens per run (or, before Phase 7, a daily cost limit). */
+  'budget_exceeded',
+  'cancelled',
+  'needs_input',
+  /**
+   * Phase 7 (ADR 0018, REQ-45): the provider reported its usage window exhausted during the run. Terminal for the run;
+   * the task goes back to `queued`, its job waits for the reset, and neither the job's nor the task's attempt is spent.
+   * `failureCategory` is `provider_rate_limited`; `deferral` says what it waits for.
+   */
+  'deferred',
+] as const;
 export type RunStatus = (typeof RUN_STATUSES)[number];
 
 export const RUN_FAILURE_CATEGORIES = [
@@ -113,6 +138,8 @@ export const RUN_FAILURE_CATEGORIES = [
    * the produced artifact could not be stored (retryable; the paid calls' cost is recorded).
    */
   'storage_error',
+  /** Phase 7: the provider's usage window was exhausted (only on `deferred` runs; never a failure). */
+  'provider_rate_limited',
 ] as const;
 export type RunFailureCategory = (typeof RUN_FAILURE_CATEGORIES)[number];
 
@@ -153,14 +180,20 @@ export const AGENT_EVENT_TYPES = [
   'release.fix_round',
   'release.released',
   'release.skipped',
+  /** Phase 7: the run stopped on an exhausted usage window (`{ provider, window, resetsAt, runAfter }`). */
+  'run.deferred',
 ] as const;
 export type AgentEventType = (typeof AGENT_EVENT_TYPES)[number];
 
-/** Why budget enforcement suspended an agent. */
-export const AGENT_SUSPENDED_REASONS = ['daily_cost_limit', 'max_tokens_per_run'] as const;
+/**
+ * Why the orchestrator suspended an agent. Phase 7 removed `daily_cost_limit` (the migration lifted those suspensions);
+ * audit entries written before still mention it in their metadata.
+ */
+export const AGENT_SUSPENDED_REASONS = ['max_tokens_per_run'] as const;
 export type AgentSuspendedReason = (typeof AGENT_SUSPENDED_REASONS)[number];
 
-export const MODEL_TRANSPORTS = ['claude-cli', 'fake', 'anthropic-api'] as const;
+/** `codex-cli` (Phase 7): the local `codex exec` login. The transport is chosen per call from the agent's provider. */
+export const MODEL_TRANSPORTS = ['claude-cli', 'fake', 'anthropic-api', 'codex-cli'] as const;
 export type ModelTransportName = (typeof MODEL_TRANSPORTS)[number];
 
 export const COST_SOURCES = ['price_table', 'transport_reported'] as const;
@@ -178,16 +211,6 @@ export const APPROVAL_SUBJECT_TYPES = ['project', 'task', 'deployment'] as const
 export type ApprovalSubjectType = (typeof APPROVAL_SUBJECT_TYPES)[number];
 export const APPROVAL_STATUSES = ['pending', 'approved', 'rejected', 'cancelled'] as const;
 export type ApprovalStatus = (typeof APPROVAL_STATUSES)[number];
-
-/** A run's transport cap for agents without a daily cost limit (A-6). Default of WORKER_DEFAULT_RUN_BUDGET_USD. */
-export const DEFAULT_RUN_BUDGET_USD = '0.50';
-/**
- * Daily limit for agents whose configuration sets none: the default of WORKER_DEFAULT_DAILY_LIMIT_USD, read by the
- * worker (enforcement) and the API (reporting the effective limit, A-7). Both must use the same value.
- */
-export const DEFAULT_DAILY_LIMIT_USD = '5.00';
-/** An agent or the organization is "near" its daily limit at this share of it (A-19). */
-export const BUDGET_NEAR_RATIO = '0.8';
 
 /**
  * Roles the orchestrator can run: every role from Phase 5. UI_UX, FRONTEND, BACKEND, SECURITY and QA tasks come only
@@ -282,6 +305,36 @@ export const REPOSITORY_PROVIDERS = ['local', 'github'] as const;
 export type RepositoryProvider = (typeof REPOSITORY_PROVIDERS)[number];
 export const REPOSITORY_STATUSES = ['provisioning', 'ready', 'failed'] as const;
 export type RepositoryStatus = (typeof REPOSITORY_STATUSES)[number];
+/** ADR 0020: `created` from the project template, or `linked` (an existing GitHub repository an Owner or Admin chose). */
+export const REPOSITORY_ORIGINS = ['created', 'linked'] as const;
+export type RepositoryOrigin = (typeof REPOSITORY_ORIGINS)[number];
+/** ADR 0020 (C-6): why a linked repository failed its npm compatibility check (`failureDetail` link_incompatible). */
+export const INCOMPATIBLE_REASONS = ['no_package_json', 'package_json_invalid', 'no_lockfile', 'not_npm', 'missing_script_build', 'missing_script_test'] as const;
+export type IncompatibleReason = (typeof INCOMPATIBLE_REASONS)[number];
+/**
+ * ADR 0020 (A-2, REQ-24): why a target branch change failed; the repository stays `ready` on its previous target.
+ * `target_branch_busy`: an agent pull request opened meanwhile; `target_branch_protected`: protected by rules the
+ * platform did not set (C-23).
+ */
+export const RETARGET_FAILURE_DETAILS = [
+  'provider_unavailable',
+  'provider_refused',
+  'provider_not_found',
+  'branch_protection_unavailable',
+  'github_not_connected',
+  'github_connection_invalid',
+  'github_permission_missing',
+  'target_branch_missing',
+  'target_branch_busy',
+  'target_branch_protected',
+] as const;
+export type RetargetFailureDetail = (typeof RETARGET_FAILURE_DETAILS)[number];
+/** The token permissions the platform needs beyond Metadata (read), named in `permission_missing` details. */
+export const GITHUB_PERMISSIONS = ['administration', 'contents', 'pull_requests', 'statuses'] as const;
+export type GitHubPermission = (typeof GITHUB_PERMISSIONS)[number];
+/** ADR 0020 (C-18): a finer reason under a run's `failureDetail` (`branch_exists` under provider_refused). */
+export const RUN_FAILURE_REASONS = ['branch_exists'] as const;
+export type RunFailureReason = (typeof RUN_FAILURE_REASONS)[number];
 
 /** `open` → `merged | closed`. Only the orchestrator merges or closes. */
 export const PULL_REQUEST_STATUSES = ['open', 'merged', 'closed'] as const;
@@ -420,6 +473,24 @@ export const RUN_FAILURE_DETAILS = [
   'deploy_infrastructure',
   /** Phase 6: the release image is no longer in the image store. Not retryable. */
   'release_image_missing',
+  /**
+   * ADR 0020: the repository is on GitHub and no connection (nor the deprecated env configuration) covers its owner.
+   * Not retried automatically (C-21); an admin retries after connecting.
+   */
+  'github_not_connected',
+  /** ADR 0020: the organization's GitHub connection is invalid (token rejected, owner gone, key unavailable). Not retried automatically. */
+  'github_connection_invalid',
+  /** ADR 0020: GitHub refused for a missing token permission (the run's `failurePermission`). Not retried automatically. */
+  'github_permission_missing',
+  /** ADR 0020: the repository's target branch no longer exists on the remote. Not retried automatically. */
+  'target_branch_missing',
+  /** ADR 0020: the linked repository failed its compatibility check (`incompatibleReason`). Not retried automatically. */
+  'link_incompatible',
+  /**
+   * Phase 7 (ADR 0018 amendment, A-1): the agent's provider cannot run this purpose (Codex reviews or coding: its
+   * sandbox is not confined to the workspace). Category `policy_violation`, not retryable, no model call.
+   */
+  'provider_unsupported_for_purpose',
 ] as const;
 export type RunFailureDetail = (typeof RUN_FAILURE_DETAILS)[number];
 
@@ -485,9 +556,10 @@ export type GateStatus = (typeof GATE_STATUSES)[number];
 /**
  * Why a gate did not run: `policy_off` (the organization's quality policy turned it off), `template_v1` (lint on a
  * repository created before template v2), `docs_only` (reviews of a documentation-only change), `no_change` (a SECURITY
- * or QA result with no change).
+ * or QA result with no change), `script_missing` (ADR 0020: lint on a linked repository whose package.json has no
+ * `lint` script).
  */
-export const GATE_SKIP_REASONS = ['policy_off', 'template_v1', 'docs_only', 'no_change'] as const;
+export const GATE_SKIP_REASONS = ['policy_off', 'template_v1', 'docs_only', 'no_change', 'script_missing'] as const;
 export type GateSkipReason = (typeof GATE_SKIP_REASONS)[number];
 
 /** Finding and defect severities, most severe first. */
@@ -547,7 +619,8 @@ export type DefectResolutionStatus = (typeof DEFECT_RESOLUTION_STATUSES)[number]
 /** Why a pull request waits for an owner decision (the `quality_gate` approval payload, REQ-7). */
 /**
  * `time_exhausted` (P-1): too little of the run's deadline was left for another review or remediation round (twice the
- * review call timeout plus a merge reserve), so the run stopped for the owner instead of timing out.
+ * review call timeout plus a merge reserve), so the run stopped for the owner instead of timing out. `agent_budget` and
+ * `org_budget` are legacy (Phase 7 removed dollar limits): approvals written before still carry them; nothing new does.
  */
 export const QUALITY_GATE_STOP_REASONS = ['rounds_exhausted', 'not_remediable', 'agent_budget', 'org_budget', 'time_exhausted'] as const;
 export type QualityGateStopReason = (typeof QUALITY_GATE_STOP_REASONS)[number];
@@ -620,6 +693,8 @@ export const RELEASE_PHASES = [
   'awaiting_approval',
   'waiting_for_window',
   'waiting_for_capacity',
+  /** Phase 7 (REQ-47): a release reviewer's provider is exhausted; the reviews continue after the reset (`waitingFor`). */
+  'waiting_for_usage_window',
   'deploying_production',
   'finalizing',
 ] as const;
@@ -691,6 +766,12 @@ export const DEPLOYMENTS_QUEUE = 'deployments';
 
 /** MCP connection and board jobs run on their own queue and worker lane (ADR 0019). */
 export const INTEGRATIONS_QUEUE = 'integrations';
+/** ADR 0020 (C-3): link and retarget jobs (JobKind `repository`) run on their own queue and worker lane. */
+export const REPOSITORIES_QUEUE = 'repositories';
+export const REPOSITORY_JOB_OPERATIONS = ['link', 'retarget'] as const;
+export type RepositoryJobOperation = (typeof REPOSITORY_JOB_OPERATIONS)[number];
+/** Attempts of one repository job; the last failed or reaped attempt applies the failure to the repository (REQ-36). */
+export const REPOSITORY_JOB_MAX_ATTEMPTS = 3;
 
 /** Production approval modes (ADR 0016); `risk_accepted` is the default. */
 export const PRODUCTION_APPROVAL_MODES = ['always', 'risk_accepted', 'never'] as const;

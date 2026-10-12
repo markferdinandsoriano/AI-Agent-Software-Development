@@ -1,7 +1,8 @@
-import { RELEASE_FIX_TASK_PREFIX, type ReleasePhase, type ReleaseStatus, type ReleaseVerdict } from '@aico/shared';
+import { RELEASE_FIX_TASK_PREFIX, type ReleasePhase, type ReleaseStatus, type ReleaseVerdict, type WaitingFor } from '@aico/shared';
 import type { StatusBadge } from '../projects/format';
 import { blockScope, plural } from '../quality/format';
-import { stepLabel } from '../repositories/format';
+import { branchOr, latestOf, stepLabel } from '../repositories/format';
+import { formatResetUtc, providerWord, windowSentence } from '../usage/format';
 
 /**
  * The Phase 6 release vocabulary (ux spec §1.1–1.3, §1.6, §1.8, §1.11). Every status, phase and verdict is a word
@@ -63,6 +64,9 @@ export interface PhaseContext {
   approverRole?: 'ADMIN' | 'OWNER';
   askedBecause?: string | null;
   askedCount?: number;
+  /** Phase 7 (REQ-47): what a release in `waiting_for_usage_window` waits for, and the clock for its reset time. */
+  waitingFor?: WaitingFor | null;
+  now?: Date;
 }
 
 const PHASE_SHORT: Record<Exclude<ReleasePhase, 'waiting_for_window' | 'fixing'>, string> = {
@@ -73,6 +77,7 @@ const PHASE_SHORT: Record<Exclude<ReleasePhase, 'waiting_for_window' | 'fixing'>
   reviewing: 'Security and QA reviews',
   awaiting_approval: 'Waiting for a production decision',
   waiting_for_capacity: 'Waiting for a free slot',
+  waiting_for_usage_window: 'Waiting for a usage window',
   deploying_production: 'Deploying to production',
   finalizing: 'Recording the release',
 };
@@ -116,6 +121,13 @@ export function phaseSentence(phase: string, ctx: PhaseContext = {}): string | n
     case 'waiting_for_window':
       if (ctx.freezeActive) return `Ready for production, but production deploys are frozen: “${ctx.freezeReason ?? ''}”. It deploys when the freeze is lifted.`;
       return ctx.nextWindow ? `Ready for production. It deploys at the next deploy window: ${ctx.nextWindow}.` : 'Ready for production. It deploys at the next deploy window.';
+    case 'waiting_for_usage_window': {
+      // Phase 7 ux §1.6: the reviews wait for a reviewer's subscription window, then continue on their own.
+      const wait = ctx.waitingFor;
+      return wait
+        ? `Staging is ready. The reviews wait for the ${providerWord(wait.provider)} ${windowSentence(wait.window)} to reset at ${formatResetUtc(wait.resetsAt, ctx.now ?? new Date())}, then continue on their own.`
+        : 'Staging is ready. The reviews wait for an AI subscription’s usage window to reset, then continue on their own.';
+    }
     case 'waiting_for_capacity':
       return ctx.capacity
         ? `Waiting for a free environment slot: ${ctx.capacity}. It checks again every 5 minutes.`
@@ -252,6 +264,8 @@ export interface ReleaseFailureInput {
   finalTag?: string | null;
   reviewer?: 'Security' | 'QA' | null;
   manage?: boolean;
+  /** ADR 0020: the branch releases are cut from; "the target branch" when unknown (GitHub ux §13 #10–12). */
+  targetBranch?: string | null;
 }
 
 /** "Why it failed:" text for a release run's failure detail (§1.11); null for details that aren't release ones. */
@@ -260,8 +274,9 @@ export function releaseFailureText(input: ReleaseFailureInput): string | null {
     case 'release_build_failed': {
       const step = input.step ? ` (${stepLabel(input.step)})` : '';
       const commit = input.sha7 ? ` at commit ${input.sha7}` : '';
-      const base = `The release checks or the image build failed on main${commit}${step}. The merged changes don’t build or pass together, and no agent repairs main by itself. Nothing was deployed.`;
-      return input.manage ? `${base} Fix main, then retry the release task.` : base;
+      const target = branchOr(input.targetBranch);
+      const base = `The release checks or the image build failed on ${target}${commit}${step}. The merged changes don’t build or pass together, and no agent repairs ${target} by itself. Nothing was deployed.`;
+      return input.manage ? `${base} Fix ${target}, then retry the release task.` : base;
     }
     case 'verification_failed': {
       const rounds = input.fixRound !== null && input.fixRound !== undefined && input.maxFixRounds !== null && input.maxFixRounds !== undefined ? ` (${input.fixRound} of ${input.maxFixRounds})` : '';
@@ -270,7 +285,7 @@ export function releaseFailureText(input: ReleaseFailureInput): string | null {
     case 'release_rejected': {
       const who = input.decidedBy ?? 'Someone';
       const reason = input.manage && input.reason ? `: “${input.reason}”` : '';
-      return `${who} rejected the production release${reason}. The candidate stays on staging. Retrying cuts a new candidate from the latest main.`;
+      return `${who} rejected the production release${reason}. The candidate stays on staging. Retrying cuts a new candidate from ${latestOf(input.targetBranch)}.`;
     }
     case 'production_deploy_failed':
       return `Production failed its check after the switch and went back to ${input.previousTag ?? 'serving nothing'} automatically. The release is still verified; retrying deploys it again.`;
@@ -283,16 +298,20 @@ export function releaseFailureText(input: ReleaseFailureInput): string | null {
   }
 }
 
-const FAILURE_SHORT: Record<string, string> = {
-  release_build_failed: 'main didn’t build or pass its checks',
+const FAILURE_SHORT: Record<string, string | ((target: string) => string)> = {
+  release_build_failed: (target) => `${target} didn’t build or pass its checks`,
   verification_failed: 'smoke tests kept failing on staging',
   release_rejected: 'it was rejected for production',
   production_deploy_failed: 'production failed its check and rolled back',
   deploy_infrastructure: 'Podman or an environment port failed on this computer',
   release_image_missing: 'the release image was removed',
 };
-/** The short reason of a failed release (§11.4, §12). */
-export const releaseFailureShort = (detail: string | null | undefined): string | null => (detail ? (lookup(FAILURE_SHORT, detail) ?? null) : null);
+/** The short reason of a failed release (§11.4, §12), naming the target branch when known. */
+export function releaseFailureShort(detail: string | null | undefined, targetBranch?: string | null): string | null {
+  const entry = detail ? lookup(FAILURE_SHORT, detail) : undefined;
+  if (entry === undefined) return null;
+  return typeof entry === 'function' ? entry(branchOr(targetBranch)) : entry;
+}
 
 /** The detail header's status sentence (§1.1); facts the page doesn't have (a successor's tag) are left out. */
 export function releaseStatusSentence(input: {
@@ -307,13 +326,14 @@ export function releaseStatusSentence(input: {
   decidedBy: string | null;
   decidedAt: string | null;
   formatDate: (iso: string) => string;
+  targetBranch?: string | null;
 }): string {
   const date = (iso: string | null) => (iso ? input.formatDate(iso) : '');
   switch (input.status) {
     case 'building':
       return `Being built: release checks and the image run on commit ${input.sha7}.`;
     case 'build_failed':
-      return `The release checks or the image build failed on commit ${input.sha7}, so nothing was deployed. No agent can repair main by itself: an owner or admin retries the release after fixing it.`;
+      return `The release checks or the image build failed on commit ${input.sha7}, so nothing was deployed. No agent can repair ${branchOr(input.targetBranch)} by itself: an owner or admin retries the release after fixing it.`;
     case 'verifying':
       return 'On staging for verification.';
     case 'verification_failed': {

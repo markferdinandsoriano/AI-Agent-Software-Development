@@ -39,29 +39,6 @@ beforeAll(async () => {
   await listening;
 });
 
-/**
- * A gate on the first notification matching `match` (already received or still to come). Notifications arrive
- * asynchronously after commit, so the test awaits the event itself rather than polling for a fixed time; the timeout
- * only turns a lost notification into a failure instead of a hang.
- */
-function notification(match: (n: Record<string, unknown>) => boolean, timeoutMs = 15_000): Promise<Record<string, unknown>> {
-  const seen = notifications.find(match);
-  if (seen) return Promise.resolve(seen);
-  return new Promise((resolve, reject) => {
-    const onNotification = (raw: string) => {
-      const parsed = JSON.parse(raw) as Record<string, unknown>;
-      if (!match(parsed)) return;
-      clearTimeout(timer);
-      listener.off('notification', onNotification);
-      resolve(parsed);
-    };
-    const timer = setTimeout(() => {
-      listener.off('notification', onNotification);
-      reject(new Error(`No matching notification within ${timeoutMs} ms (listener disconnects: ${disconnects})`));
-    }, timeoutMs);
-    listener.on('notification', onNotification);
-  });
-}
 afterAll(async () => {
   await listener.close();
   await prisma.$disconnect();
@@ -166,11 +143,12 @@ describe('pause and resume', () => {
     expect((await project(p.id)).status).toBe('completed');
   });
 
-  it('refuses to resume while the organization is over its daily limit (A-14)', async () => {
-    const { project: p, userId, organizationId, ceo } = await setup({ org: { dailyCostLimitUsd: '1.00' } });
-    await tx((db) => pauseProject(db, { organizationId, projectId: p.id, userId }));
-    await seedSpend(prisma, { organizationId, userId, agentId: ceo.id, costUsd: '1.000000' });
-    expect((await controlError(tx((db) => resumeProject(db, { organizationId, projectId: p.id })))).code).toBe('ORG_BUDGET_EXCEEDED');
+  it('resumes whatever the spend, and resumes a project the removed organization limit paused (Phase 7, REQ-9, AC-8)', async () => {
+    const { project: p, userId, organizationId, ceo } = await setup();
+    await seedSpend(prisma, { organizationId, userId, agentId: ceo.id, costUsd: '1000.000000' });
+    await prisma.project.update({ where: { id: p.id }, data: { status: 'paused', pausedAt: new Date(), pausedById: null, pausedReason: 'org_budget_exceeded' } });
+    expect(await tx((db) => resumeProject(db, { organizationId, projectId: p.id }))).toMatchObject({ changed: true, status: 'active' });
+    expect((await project(p.id)).pausedReason).toBeNull();
   });
 
   it('finalizes a paused project once every task is terminal (A-11)', async () => {
@@ -448,13 +426,13 @@ describe('retry', () => {
     expect((await project(p.id)).status).toBe('failed');
     const jobBefore = await prisma.job.findUniqueOrThrow({ where: { idempotencyKey: `task:${ba.id}` } });
 
-    const result = await tx((db) => retryTask(db, { organizationId, taskId: ba.id, defaultDailyLimitUsd: '5.00', queue: orch.queue }));
+    const result = await tx((db) => retryTask(db, { organizationId, taskId: ba.id, queue: orch.queue }));
     expect(result).toMatchObject({ changed: true, projectReopened: true });
     const jobAfter = await prisma.job.findUniqueOrThrow({ where: { idempotencyKey: `task:${ba.id}` } });
     expect(jobAfter).toMatchObject({ id: jobBefore.id, status: 'queued', attempts: 0, lastError: null });
     expect(await task(ba.id)).toMatchObject({ status: 'queued', blockedReason: null, finishedAt: null, attempts: 1, maxAttempts: 4 });
     expect(await project(p.id)).toMatchObject({ status: 'active', completedAt: null });
-    expect(await tx((db) => retryTask(db, { organizationId, taskId: ba.id, defaultDailyLimitUsd: '5.00', queue: orch.queue }))).toMatchObject({
+    expect(await tx((db) => retryTask(db, { organizationId, taskId: ba.id, queue: orch.queue }))).toMatchObject({
       changed: false,
     });
   });
@@ -463,7 +441,7 @@ describe('retry', () => {
     const { project: p, ba, orch, organizationId, userId } = await failedProject();
     await prisma.project.update({ where: { id: p.id }, data: { status: 'active', completedAt: null } });
     await tx((db) => pauseProject(db, { organizationId, projectId: p.id, userId }));
-    await tx((db) => retryTask(db, { organizationId, taskId: ba.id, defaultDailyLimitUsd: '5.00', queue: orch.queue }));
+    await tx((db) => retryTask(db, { organizationId, taskId: ba.id, queue: orch.queue }));
     const parked = await prisma.job.findUniqueOrThrow({ where: { idempotencyKey: `task:${ba.id}` } });
     expect(parked.runAfter.getTime() - Date.now()).toBeGreaterThan(50 * 60_000);
     expect(await orch.claim(1)).toEqual([]);
@@ -490,7 +468,7 @@ describe('retry', () => {
     expect((await byKey('a')).status).toBe('failed');
     expect(await byKey('c')).toMatchObject({ status: 'blocked', blockedReason: 'dependency_not_satisfiable' });
     const a = await byKey('a');
-    const result = await tx((db) => retryTask(db, { organizationId, taskId: a.id, defaultDailyLimitUsd: '5.00', queue: orch.queue }));
+    const result = await tx((db) => retryTask(db, { organizationId, taskId: a.id, queue: orch.queue }));
     expect(result.reopenedTaskIds).toHaveLength(2);
     expect((await byKey('b')).status).toBe('pending');
     expect(await byKey('c')).toMatchObject({ status: 'pending', blockedReason: null, finishedAt: null });
@@ -501,17 +479,16 @@ describe('retry', () => {
     await orch.drain();
     expect(await task(t.id)).toMatchObject({ status: 'blocked', blockedReason: 'budget_exceeded' });
     // Suspended → refused until an admin re-enables it.
-    expect((await controlError(tx((db) => retryTask(db, { organizationId, taskId: t.id, defaultDailyLimitUsd: '5.00', queue: orch.queue })))).code).toBe(
+    expect((await controlError(tx((db) => retryTask(db, { organizationId, taskId: t.id, queue: orch.queue })))).code).toBe(
       'AGENT_UNAVAILABLE',
     );
     await prisma.agent.update({ where: { id: ceo.id }, data: { enabled: true, suspendedAt: null, suspendedReason: null } });
-    expect(await tx((db) => retryTask(db, { organizationId, taskId: t.id, defaultDailyLimitUsd: '5.00', queue: orch.queue }))).toMatchObject({ changed: true });
+    expect(await tx((db) => retryTask(db, { organizationId, taskId: t.id, queue: orch.queue }))).toMatchObject({ changed: true });
     expect((await task(t.id)).status).toBe('queued');
   });
 
   it('refuses each ineligible case with its code and reason (AC-12)', async () => {
-    const retry = (organizationId: string, taskId: string, defaultDailyLimitUsd: string | null = '5.00') =>
-      controlError(tx((db) => retryTask(db, { organizationId, taskId, defaultDailyLimitUsd })));
+    const retry = (organizationId: string, taskId: string) => controlError(tx((db) => retryTask(db, { organizationId, taskId })));
 
     const archived = await failedProject();
     await prisma.agent.update({ where: { id: archived.ba.assigneeAgentId! }, data: { archivedAt: new Date() } });
@@ -537,13 +514,13 @@ describe('retry', () => {
     await prisma.agent.update({ where: { id: unconfigured.ba.assigneeAgentId! }, data: { currentConfigVersionId: null } });
     expect((await retry(unconfigured.organizationId, unconfigured.ba.id)).details).toMatchObject({ agentState: 'unassigned' });
 
-    // The BA spent 0.018 on its two calls; lowering its limit below that leaves it over without a suspension.
-    const overAgent = await failedProject();
-    await prisma.agentConfigVersion.updateMany({ where: { agentId: overAgent.ba.assigneeAgentId! }, data: { dailyCostLimitUsd: '0.01' } });
-    expect((await retry(overAgent.organizationId, overAgent.ba.id)).code).toBe('AGENT_BUDGET_EXCEEDED');
-
-    const overOrg = await failedProject({ org: { dailyCostLimitUsd: '0.01' } });
-    expect((await retry(overOrg.organizationId, overOrg.ba.id)).code).toBe('ORG_BUDGET_EXCEEDED');
+    // Phase 7 (REQ-9, AC-9): spend never refuses a retry; a task blocked by the removed organization limit retries.
+    const spender = await failedProject();
+    await seedSpend(prisma, { organizationId: spender.organizationId, userId: spender.userId, agentId: spender.ba.assigneeAgentId!, costUsd: '500.000000' });
+    expect(await tx((db) => retryTask(db, { organizationId: spender.organizationId, taskId: spender.ba.id }))).toMatchObject({ changed: true });
+    const legacy = await failedProject();
+    await prisma.task.update({ where: { id: legacy.ba.id }, data: { status: 'blocked', blockedReason: 'org_budget_exceeded', finishedAt: new Date() } });
+    expect(await tx((db) => retryTask(db, { organizationId: legacy.organizationId, taskId: legacy.ba.id }))).toMatchObject({ changed: true });
 
     const cancelled = await failedProject();
     await prisma.project.update({ where: { id: cancelled.project.id }, data: { status: 'cancelled' } });
@@ -562,138 +539,6 @@ describe('retry', () => {
 
     const other = await createCompany(prisma);
     expect((await retry(other.organizationId, capped.ba.id)).code).toBe('NOT_FOUND');
-  });
-});
-
-describe('organization daily limit', () => {
-  it('blocks a run before any call without suspending the agent (AC-13)', async () => {
-    const transport = new FakeTransport();
-    const { orch, task: t, ceo, organizationId, userId } = await setup({ org: { dailyCostLimitUsd: '1.00' } }, orchestrator(transport));
-    const other = await createAgent(prisma, { organizationId, userId, departmentId: ceo.departmentId }, { role: 'QA', name: 'Spender' });
-    await seedSpend(prisma, { organizationId, userId, agentId: other.id, costUsd: '1.000000' });
-    await orch.drain();
-    expect(transport.requests).toHaveLength(0);
-    const run = await prisma.agentRun.findFirstOrThrow({ where: { taskId: t.id } });
-    expect(run.status).toBe('budget_exceeded');
-    expect(await task(t.id)).toMatchObject({ status: 'blocked', blockedReason: 'org_budget_exceeded' });
-    expect(await prisma.agent.findUniqueOrThrow({ where: { id: ceo.id } })).toMatchObject({ enabled: true, suspendedAt: null });
-    const blocked = await prisma.agentEvent.findFirstOrThrow({ where: { runId: run.id, type: 'budget.blocked' } });
-    expect(blocked.payload).toMatchObject({ phase: 'pre', scope: 'organization' });
-  });
-
-  it('caps the transport at what the organization limit leaves (AC-15)', async () => {
-    const transport = new FakeTransport();
-    const { orch, organizationId, userId, ceo } = await setup({ ceo: { dailyCostLimitUsd: '5.00' }, org: { dailyCostLimitUsd: '1.00' } }, orchestrator(transport));
-    const other = await createAgent(prisma, { organizationId, userId, departmentId: ceo.departmentId }, { role: 'QA', name: 'Spender' });
-    await seedSpend(prisma, { organizationId, userId, agentId: other.id, costUsd: '0.900000' });
-    const [job] = await orch.claim(1);
-    await orch.process(job!);
-    expect(transport.requests[0]?.maxBudgetUsd).toBe('0.100000');
-  });
-
-  it('splits the organization remainder among concurrent run starts instead of granting it to each (sec M3)', async () => {
-    const transport = new FakeTransport();
-    const orch = orchestrator(transport);
-    const { organizationId, userId, ceo } = await setup({ ceo: { dailyCostLimitUsd: '5.00' }, org: { dailyCostLimitUsd: '1.00' } }, orch);
-    await createProject(prisma, { organizationId, userId, ceoId: ceo.id, queue: orch.queue });
-    const other = await createAgent(prisma, { organizationId, userId, departmentId: ceo.departmentId }, { role: 'QA', name: 'Spender' });
-    await seedSpend(prisma, { organizationId, userId, agentId: other.id, costUsd: '0.900000' });
-    const jobs = await orch.claim(2);
-    expect(jobs).toHaveLength(2);
-    const started = await Promise.all(jobs.map((job) => orch.startRun(job)));
-    const budgets = started.map((run) => (run.kind === 'started' ? run.budgetUsd : run.kind)).sort();
-    // Serialized on the organization row: the second start sees the first one running and gets half of what is left.
-    expect(budgets).toEqual(['0.050000', '0.100000']);
-  });
-
-  it('takes the organization lock only when the organization has a limit (perf F2)', async () => {
-    const holdOrgLock = async (organizationId: string) => {
-      let release!: () => void;
-      const released = new Promise<void>((resolve) => (release = resolve));
-      let locked!: () => void;
-      const isLocked = new Promise<void>((resolve) => (locked = resolve));
-      const holder = prisma.$transaction(async (db) => {
-        await db.$queryRaw`SELECT id FROM "Organization" WHERE id = ${organizationId}::uuid FOR NO KEY UPDATE`;
-        locked();
-        await released;
-      });
-      await isLocked;
-      return { release: async () => (release(), await holder) };
-    };
-
-    const unlimited = await setup();
-    const lockA = await holdOrgLock(unlimited.organizationId);
-    try {
-      const [job] = await unlimited.orch.claim(1);
-      // Completes while another transaction holds the organization row.
-      expect((await unlimited.orch.startRun(job!)).kind).toBe('started');
-    } finally {
-      await lockA.release();
-    }
-
-    const limited = await setup({ org: { dailyCostLimitUsd: '10.00' } });
-    const lockB = await holdOrgLock(limited.organizationId);
-    const [job] = await limited.orch.claim(1);
-    let done = false;
-    const starting = limited.orch.startRun(job!).then((r) => ((done = true), r));
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(done).toBe(false);
-    await lockB.release();
-    expect((await starting).kind).toBe('started');
-  });
-
-  it('defers a start whose organization gained a limit after the unlocked peek, spending no attempt (sec S1)', async () => {
-    const transport = new FakeTransport();
-    const { orch, project: p, task: t, job, organizationId } = await setup({}, orchestrator(transport));
-    const [claimed] = await orch.claim(1);
-    // Hold the project row so startRun stops at lockProject, after its peek saw no limit.
-    let release!: () => void;
-    const released = new Promise<void>((resolve) => (release = resolve));
-    let locked!: () => void;
-    const isLocked = new Promise<void>((resolve) => (locked = resolve));
-    const holder = prisma.$transaction(async (db) => {
-      await db.$queryRaw`SELECT id FROM "Project" WHERE id = ${p.id}::uuid FOR NO KEY UPDATE`;
-      locked();
-      await released;
-    });
-    await isLocked;
-    const starting = orch.startRun(claimed!);
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    await prisma.organization.update({ where: { id: organizationId }, data: { dailyCostLimitUsd: '10.00' } });
-    release();
-    await holder;
-    expect((await starting).kind).toBe('deferred');
-    expect(await prisma.job.findUniqueOrThrow({ where: { id: job.id } })).toMatchObject({ status: 'queued', attempts: 0 });
-    expect(await prisma.agentRun.count({ where: { taskId: t.id } })).toBe(0);
-    expect(transport.requests).toHaveLength(0);
-    // The next claim takes the organization lock in order and starts normally.
-    await makeDue(orch.queue);
-    const [again] = await orch.claim(1);
-    expect((await orch.startRun(again!)).kind).toBe('started');
-  });
-
-  it('keeps the crossing run’s output and pauses every active project (AC-14)', async () => {
-    const transport = new FakeTransport({ respond: replies({ kind: 'fixture', costUsd: '0.020000' }) });
-    const { orch, project: p, task: t, organizationId, userId, ceo } = await setup(
-      { ba: null, org: { dailyCostLimitUsd: '0.01' } },
-      orchestrator(transport),
-    );
-    const second = await createProject(prisma, { organizationId, userId, ceoId: ceo.id, queue: uniqueQueue() });
-    // Armed before the run, so the event cannot slip past between the commit and the check.
-    const limitEvent = notification((n) => n.type === 'budget.org_limit' && n.organizationId === organizationId);
-    limitEvent.catch(() => undefined); // Reported where it is awaited; never an unhandled rejection if the test fails earlier.
-    const [job] = await orch.claim(1);
-    await orch.process(job!);
-    expect(await task(t.id)).toMatchObject({ status: 'succeeded' });
-    expect((await project(second.project.id))).toMatchObject({ status: 'paused', pausedReason: 'org_budget_exceeded', pausedById: null });
-    expect((await prisma.job.findUniqueOrThrow({ where: { id: second.job.id } })).runAfter.getTime() - Date.now()).toBeGreaterThan(50 * 60_000);
-    const audits = await prisma.auditLog.findMany({ where: { organizationId, action: 'project.paused' } });
-    expect(audits.map((a) => a.targetId)).toContain(second.project.id);
-    expect(audits.every((a) => a.actorUserId === null && (a.metadata as { reason?: string }).reason === 'org_daily_limit')).toBe(true);
-    expect(await prisma.agent.findUniqueOrThrow({ where: { id: ceo.id } })).toMatchObject({ enabled: true });
-    expect(['paused', 'failed']).toContain((await project(p.id)).status);
-    expect(await limitEvent).toMatchObject({ v: 1, status: 'reached' });
-    expect(disconnects).toBe(0);
   });
 });
 
@@ -770,7 +615,7 @@ describe('Phase 5 retry extension (REQ-17, AC-13)', () => {
     return { ...ctx, qaTask, feTask, ceoSecurity };
   }
   const retry = (ctx: { organizationId: string; orch: Orchestrator }, taskId: string) =>
-    tx((db) => retryTask(db, { organizationId: ctx.organizationId, taskId, defaultDailyLimitUsd: '5.00', queue: ctx.orch.queue }));
+    tx((db) => retryTask(db, { organizationId: ctx.organizationId, taskId, queue: ctx.orch.queue }));
 
   it('assigns the role’s agent and schema, queues the task, reopens its dependent and the project', async () => {
     const ctx = await phase4Project();

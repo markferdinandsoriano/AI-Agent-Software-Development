@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import { AGENT_EVENT_TYPES, MODEL_TRANSPORTS, RUN_FAILURE_CATEGORIES, RUN_STATUSES } from '../orchestration.ts';
 import { isoDateTimeSchema, paginationQuerySchema, repeatableQueryParam } from './common.ts';
+import { MODEL_PROVIDERS } from '../agents.ts';
 import { engineeringRunFieldsSchema, projectAgentRefSchema, storageFailureSchema, usdCostSchema } from './projects.ts';
+import { runDeferralSchema } from './waiting.ts';
 
 /** GET /runs (Agent Activity). `status=running` lists what is running now. */
 export const runListQuerySchema = paginationQuerySchema.extend({
@@ -22,6 +24,8 @@ export const activityRunSchema = z.object({
   /** The task's current maximum, for "attempt n of max". */
   maxAttempts: z.number().int().positive(),
   status: z.enum(RUN_STATUSES),
+  /** Phase 7: the provider of the configuration the run used. */
+  provider: z.enum(MODEL_PROVIDERS),
   model: z.string(),
   /** `fake` marks test-transport runs whose costs are not real. */
   transport: z.enum(MODEL_TRANSPORTS),
@@ -31,14 +35,20 @@ export const activityRunSchema = z.object({
   outputTokens: z.number().int().nonnegative(),
   cacheReadTokens: z.number().int().nonnegative(),
   cacheWriteTokens: z.number().int().nonnegative(),
-  /** Recorded (transport-reported) cost of completed calls; a call stopped mid-flight has no known cost. */
-  costUsd: usdCostSchema,
+  /**
+   * API-equivalent cost of completed calls as the transport reported it; null when no call reported one (no call, or
+   * Codex); `costPartial` when some did and others didn't. A call stopped mid-flight has no known cost.
+   */
+  costUsd: usdCostSchema.nullable(),
+  costPartial: z.boolean(),
   failureCategory: z.enum(RUN_FAILURE_CATEGORIES).nullable(),
   /** User-safe; never contains model CLI stderr. */
   failureMessage: z.string().nullable(),
   storageFailure: storageFailureSchema,
   /** True when a call was stopped mid-flight: its cost is unknown and not included in `costUsd` (A-3). */
   costUnknown: z.boolean(),
+  /** Phase 7: set on `deferred` runs (what the run waits for); null otherwise. */
+  deferral: runDeferralSchema.nullable(),
   createdAt: isoDateTimeSchema,
 }).extend(engineeringRunFieldsSchema.shape);
 export type ActivityRun = z.infer<typeof activityRunSchema>;
@@ -63,7 +73,8 @@ export const RUN_EVENT_PREVIEW_FIELDS = [
   'callIndex',
   'transport',
   'model',
-  'maxBudgetUsd',
+  /** Phase 7: the provider of the call or run. */
+  'provider',
   'timeoutMs',
   'usage',
   'costUsd',
@@ -76,9 +87,6 @@ export const RUN_EVENT_PREVIEW_FIELDS = [
   'phase',
   'scope',
   'reason',
-  'spentTodayUsd',
-  'dailyLimitUsd',
-  'limitSource',
   'runTokens',
   'maxTokensPerRun',
   /** budget.blocked phase 'pre' with reason max_tokens_per_run: the prompt-size estimate (P1). */
@@ -112,6 +120,8 @@ export const RUN_EVENT_PREVIEW_FIELDS = [
   'number',
   'mergedSha',
   'alreadyMerged',
+  // ADR 0020: the target branch of workspace.prepared, merge.finished and merge.conflict (absent in older events).
+  'baseBranch',
   // model.result of a coding call: how many tool uses the CLI refused (outside the workspace) and which tools.
   'permissionDenials',
   'permissionDeniedTools',
@@ -150,6 +160,12 @@ export const RUN_EVENT_PREVIEW_FIELDS = [
   'action',
   'failureDetail',
   'checkCount',
+  // Phase 7: run.deferred and the rate-limit signal on model.result (provider, window, reset; never account data).
+  'window',
+  'resetsAt',
+  'runAfter',
+  'rateLimited',
+  'limitType',
 ] as const;
 
 /**

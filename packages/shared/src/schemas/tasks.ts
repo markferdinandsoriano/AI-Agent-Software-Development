@@ -6,6 +6,7 @@ import { approvalKindSchema } from './approvals.ts';
 import { BOARD_PROVIDERS } from './project-source.ts';
 import { projectAgentRefSchema } from './projects.ts';
 import { boardPullRequestSchema } from './repositories.ts';
+import { waitingForSchema } from './waiting.ts';
 
 /** GET /tasks (Task Board). Cross-organization filter ids yield an empty page, never an error. */
 export const taskListQuerySchema = paginationQuerySchema.extend({
@@ -44,8 +45,21 @@ export const boardTaskSchema = z.object({
   approvalKind: approvalKindSchema.nullable(),
   /** Phase 6: a release task's latest candidate (version, candidate, status, phase); null otherwise. */
   release: z
-    .object({ releaseId: z.uuid(), version: z.string(), candidate: z.number().int().positive(), status: z.enum(RELEASE_STATUSES), phase: z.enum(RELEASE_PHASES).nullable() })
+    .object({
+      releaseId: z.uuid(),
+      version: z.string(),
+      candidate: z.number().int().positive(),
+      status: z.enum(RELEASE_STATUSES),
+      phase: z.enum(RELEASE_PHASES).nullable(),
+      /** Phase 7 (REQ-47): set while `phase` is `waiting_for_usage_window` and a reviewer's provider is still exhausted. */
+      waitingFor: waitingForSchema.nullable(),
+    })
     .nullable(),
+  /**
+   * Phase 7 (REQ-51): set while the task is `queued` and its assignee's current provider is exhausted (derived at read
+   * time; null after the reset and for release tasks). Shown to every member.
+   */
+  waitingFor: waitingForSchema.nullable(),
 });
 export type BoardTask = z.infer<typeof boardTaskSchema>;
 

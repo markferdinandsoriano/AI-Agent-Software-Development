@@ -93,7 +93,7 @@ export function Changelog({ release, baseTag }: { release: ReleaseDetail; baseTa
   return (
     <Section id="changelog" title={`Changelog (${total})`}>
       <p className="max-w-prose text-sm text-muted-foreground">
-        Built from the merge commits on main since{' '}
+        Built from the merge commits on <code className="font-mono text-xs [overflow-wrap:anywhere]">{release.repository.targetBranch}</code> since{' '}
         {baseTag ? (
           <Link href={`/releases/${baseTag.id}`} className={LINK}>
             {baseTag.tag}
@@ -136,7 +136,7 @@ export function ReleaseChecks({ release, templateSkipsSmoke }: { release: Releas
   return (
     <Section id="checks" title="Release checks">
       <p className="max-w-prose text-sm text-muted-foreground">
-        Run again on the release commit, because pull requests that each passed can break main together. Install, build, lint and test run in isolated containers without network.
+        Run again on the release commit, because pull requests that each passed can break <code className="font-mono text-xs [overflow-wrap:anywhere]">{release.repository.targetBranch}</code> together. Install, build, lint and test run in isolated containers without network.
       </p>
       <Table containerLabel={`Release checks of ${release.tag}`}>
         <TableHeader>
@@ -455,7 +455,7 @@ export function AboutRelease({ release, previous, testTransport }: { release: Re
             Current policy
           </Link>
         </dd>
-        <dt className="text-muted-foreground">Review cost</dt>
+        <dt className="text-muted-foreground">Review API-equivalent cost</dt>
         <dd className="flex flex-wrap items-center gap-2 tabular-nums">
           {release.reviews.length === 0 ? 'None yet' : formatUsd(release.cost.reviewUsd)}
           {testTransport && release.reviews.length > 0 ? <TestTransportBadge /> : null}

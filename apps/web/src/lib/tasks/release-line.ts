@@ -14,7 +14,10 @@ export function releaseCardLine(task: BoardTask, column: string, ctx: { freezeAc
     case 'running':
       return release && release.phase ? `Release ${tag}: ${phaseShort(release.phase, { freezeActive: ctx.freezeActive })}` : 'Release: starting';
     case 'queued':
-      if (release?.phase === 'waiting_for_capacity' || release?.phase === 'waiting_for_window') return `Release ${tag}: ${phaseShort(release.phase, { freezeActive: ctx.freezeActive })}`;
+      // Phase 7 ux §1.6: a release waiting for a usage window shows under Queued, like the other waits.
+      if (release?.phase === 'waiting_for_capacity' || release?.phase === 'waiting_for_window' || release?.phase === 'waiting_for_usage_window') {
+        return `Release ${tag}: ${phaseShort(release.phase, { freezeActive: ctx.freezeActive })}`;
+      }
       return 'Queued';
     case 'pending':
       return release?.phase === 'fixing' ? 'Waiting for fix tasks' : 'Waiting for engineering tasks';
@@ -25,7 +28,9 @@ export function releaseCardLine(task: BoardTask, column: string, ctx: { freezeAc
     case 'done':
       return release?.status === 'released' ? `Released v${release.version}` : 'Finished without a new release';
     case 'failed': {
-      const short = release ? releaseFailureShort(release.status === 'build_failed' ? 'release_build_failed' : release.status === 'verification_failed' ? 'verification_failed' : release.status === 'rejected' ? 'release_rejected' : null) : null;
+      // The board has no repository, so a build failure can't name the target branch (GitHub ux §13).
+      if (release?.status === 'build_failed') return 'Release didn’t build or pass its checks';
+      const short = release ? releaseFailureShort(release.status === 'verification_failed' ? 'verification_failed' : release.status === 'rejected' ? 'release_rejected' : null) : null;
       return short ? `Release ${short}` : null;
     }
     default:

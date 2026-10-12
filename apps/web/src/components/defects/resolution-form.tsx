@@ -1,6 +1,6 @@
 'use client';
 
-import { useActionState, useId, useState } from 'react';
+import { useActionState, useEffect, useId, useState } from 'react';
 import { APPROVAL_REASON_MAX_LENGTH } from '@aico/shared';
 import { ActionForm } from '@/components/forms/action-form';
 import { TextareaField } from '@/components/forms/field';
@@ -29,11 +29,18 @@ export function ResolutionForm({ defectId, projectId, pullRequestId, title }: { 
   const [reason, setReason] = useState('');
   const [state, formAction, pending] = useActionState(async (previous: ActionState, formData: FormData) => {
     const result = await resolveDefectAction(previous, formData);
+    // On success the revalidated page replaces this form in the same commit as the result, so an effect here would never
+    // run: the focus move starts from the action and survives the unmount (focusWhenReady isn't cancelled on unmount).
     if (result.status === 'success') focusWhenReady(RESOLUTION_HEADING_ID);
-    // A radio can't carry aria-invalid; the group does, so focus the first choice ourselves (first invalid field).
-    else if (result.status === 'error' && result.fieldErrors.status) focusWhenReady(() => document.querySelector<HTMLElement>(`[data-decision="${id}"] input[type="radio"]`));
     return result;
   }, idleState);
+  // An error keeps the form: focus follows the committed result, not the action's promise, because ActionForm remounts
+  // the fields for each state and a timer could focus a radio about to be replaced. This parent effect runs after
+  // ActionForm's own focus effect in the same commit, so it decides last. (A radio can't carry aria-invalid; the group
+  // does, so the first choice is focused here.)
+  useEffect(() => {
+    if (state.status === 'error' && state.fieldErrors.status) document.querySelector<HTMLElement>(`[data-decision="${id}"] input[type="radio"]`)?.focus();
+  }, [state, id]);
   const statusErrors = errorsFor(state, 'status');
   const length = reason.trim().length;
   const tooLong = length > APPROVAL_REASON_MAX_LENGTH;

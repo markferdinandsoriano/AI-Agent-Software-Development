@@ -1,19 +1,26 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
+import { Suspense } from 'react';
 import { z } from 'zod';
 import type { RepositoryDetail } from '@aico/shared';
-import { Alert, Button, Card, CardContent } from '@aico/ui';
+import { Button, Card, CardContent, Skeleton } from '@aico/ui';
+import { HashFocus } from '@/components/artifacts/anchor';
+import { GitHubBranchesSection } from '@/components/github/github-branches';
+import { RepositoryStatusNotes } from '@/components/github/repository-status';
 import { LiveLine } from '@/components/live/live-line';
 import { LiveRegion } from '@/components/live/live-region';
-import { LINK, OpenOnGitHub, ProviderBadge, RepositoryStatusBadge, Sha } from '@/components/repositories/parts';
+import { LINK, MONO, OpenOnGitHub, ProviderBadge, RepositoryStatusBadge, Sha } from '@/components/repositories/parts';
 import { BranchList, PullRequestTable } from '@/components/repositories/pull-request-table';
 import { ApiErrorState } from '@/components/states/api-error-state';
 import { PageHeader } from '@/components/states/page-header';
+import { getGitHubConnection } from '@/lib/data/github';
 import { getRepository } from '@/lib/data/repositories';
 import { formatDateTime } from '@/lib/format';
-import { taskAnchorId } from '@/lib/projects/format';
-import { repositoryFailureText } from '@/lib/repositories/format';
+import { type ConnectionState, connectionState, connectionUsable } from '@/lib/github/format';
+import { canManage, getActiveRole } from '@/lib/permissions';
+import { originSentence, originWord } from '@/lib/repositories/format';
+import { getMe } from '@/lib/session';
 
 type Props = { params: Promise<{ repositoryId: string }>; searchParams: Promise<{ cursor?: string }> };
 
@@ -29,73 +36,154 @@ export async function generateMetadata(props: Props): Promise<Metadata> {
   return { title: loaded?.result.ok ? loaded.result.data.name : 'Repository' };
 }
 
-function StatusNote({ repository }: { repository: RepositoryDetail }) {
-  if (repository.status === 'provisioning') {
-    return (
-      <Alert variant="info" role="note" title="Setting up the repository">
-        The first engineering task of this project is creating the repository from the project template. Pull requests appear here once agents finish
-        their changes.
-      </Alert>
-    );
-  }
-  if (repository.status !== 'failed') return null;
-  const projectHref = `/projects/${repository.project.id}`;
-  return (
-    <Alert variant="warning" role="note" title="The repository couldn’t be set up" className="[overflow-wrap:anywhere]">
-      {repositoryFailureText(repository.failureDetail)} No code was written. The task that tried to create it shows the details.{' '}
-      {repository.provisioningTaskId ? (
-        <Link href={`${projectHref}#${taskAnchorId(repository.provisioningTaskId)}`} className={LINK}>
-          View the task
-        </Link>
-      ) : (
-        <Link href={projectHref} className={LINK}>
-          Open the project
-        </Link>
-      )}
-    </Alert>
-  );
-}
-
+/** About (GitHub ux §6.3): the target first, then the default branch, the target head, origin, checks and merges. */
 function About({ repository }: { repository: RepositoryDetail }) {
+  const linked = repository.origin === 'linked';
+  const target = repository.targetBranch;
+  const pending = targetPendingProtection(repository);
+  const origin = originSentence(repository.origin, repository.templateVersion);
   return (
     <section aria-label="About this repository">
       <dl className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-[auto_1fr]">
-        <dt className="text-muted-foreground">Default branch</dt>
-        <dd className="font-mono text-xs">{repository.defaultBranch}</dd>
+        <dt className="text-muted-foreground">Target branch</dt>
+        <dd className="grid gap-0.5">
+          <span className="[overflow-wrap:anywhere]">
+            <span className={MONO}>{target}</span>
+            {repository.pendingTargetBranch ? (
+              <>
+                , switching to <span className={MONO}>{repository.pendingTargetBranch}</span>
+              </>
+            ) : null}
+          </span>
+          <span className="text-xs text-muted-foreground">
+            {pending
+              ? 'Agents will branch from it, open pull requests against it and merge into it once the repository passes its check. AI Company protects it then; it isn’t protected yet.'
+              : 'Agents branch from it, open pull requests against it and merge into it. Protected by AI Company.'}
+          </span>
+        </dd>
+        {repository.provider === 'github' ? (
+          <>
+            <dt className="text-muted-foreground">Default branch</dt>
+            <dd className="grid gap-0.5">
+              <span className={MONO}>{repository.defaultBranch}</span>
+              <span className="text-xs text-muted-foreground">{repository.defaultBranch === target ? 'Also the target branch.' : 'GitHub’s default branch. Agents don’t use it.'}</span>
+            </dd>
+          </>
+        ) : null}
         {repository.mainSha ? (
           <>
-            <dt className="text-muted-foreground">Main is at</dt>
+            <dt className="text-muted-foreground">Target branch is at</dt>
             <dd>
               <Sha sha={repository.mainSha} />
             </dd>
           </>
         ) : null}
-        <dt className="text-muted-foreground">Template</dt>
-        <dd className="grid gap-0.5">
-          <span>Version {repository.templateVersion}</span>
-          <span className="text-xs text-muted-foreground">The starting code every project gets: an API, a web app and tests.</span>
-        </dd>
+        {origin ? (
+          <>
+            <dt className="text-muted-foreground">Origin</dt>
+            <dd className="max-w-prose">{origin}</dd>
+          </>
+        ) : null}
+        {repository.origin === 'created' && repository.templateVersion !== null ? (
+          <>
+            <dt className="text-muted-foreground">Template</dt>
+            <dd className="grid gap-0.5">
+              <span>Version {repository.templateVersion}</span>
+              <span className="text-xs text-muted-foreground">The starting code every project gets: an API, a web app and tests.</span>
+            </dd>
+          </>
+        ) : null}
+        {linked ? (
+          <>
+            <dt className="text-muted-foreground">Checks</dt>
+            <dd className="max-w-prose">
+              {repository.checkCapabilities ? (
+                <>
+                  Install, build and test run on every change. Lint {repository.checkCapabilities.lint ? 'runs' : <>is skipped: the repository has no <code className="font-mono text-xs">lint</code> script</>}.
+                  Smoke tests aren’t used for linked repositories.
+                </>
+              ) : (
+                <>
+                  Install, build, test and, when the repository has a <code className="font-mono text-xs">lint</code> script, lint run on every change.
+                </>
+              )}
+            </dd>
+          </>
+        ) : null}
         <dt className="text-muted-foreground">How changes merge</dt>
-        <dd className="max-w-prose">
-          Agents work on their own branches. A pull request merges into main automatically after its install, build and test checks pass and the tasks it
+        <dd className="max-w-prose [overflow-wrap:anywhere]">
+          Agents work on their own branches. A pull request merges into <span className={MONO}>{target}</span> automatically after its quality gate passes and the tasks it
           depends on have merged. Merges happen one at a time.
         </dd>
+        {linked ? (
+          <>
+            <dt className="text-muted-foreground">Releases</dt>
+            <dd>Not available for linked repositories yet.</dd>
+          </>
+        ) : null}
+        {repository.provider === 'local' ? (
+          <>
+            <dt className="text-muted-foreground">GitHub branches</dt>
+            <dd>Branch management is available for GitHub repositories only.</dd>
+          </>
+        ) : null}
       </dl>
     </section>
   );
 }
 
-function emptyPullRequests(status: string): string {
-  if (status === 'provisioning') return 'No pull requests yet. The repository is still being set up.';
-  if (status === 'failed') return 'No pull requests: the repository couldn’t be set up.';
-  return 'No pull requests yet. A pull request opens when a frontend or backend agent finishes a change and its checks run.';
+/**
+ * A linked repository's target is protected only once its check passes (QA D3): while it is being checked, or after the
+ * check failed, nothing protects it yet. (A target switch keeps the old, protected target meanwhile.)
+ */
+function targetPendingProtection(repository: RepositoryDetail): boolean {
+  return repository.origin === 'linked' && (repository.status === 'failed' || (repository.status === 'provisioning' && !repository.pendingTargetBranch));
 }
 
-/** One repository (Phase 4 ux §4): about, pull requests and branches, refreshed live for this repository only. */
+/** The one "Set as agent base" availability line (GitHub ux §6.5, first match), or null when rows carry the action. */
+function unavailableLine(repository: RepositoryDetail, connection: ConnectionState | null): string | null {
+  const reason = repository.targetChangeBlockedReason;
+  if (repository.status === 'provisioning' || reason === 'updating') {
+    return repository.pendingTargetBranch
+      ? `Set as agent base: not available while the repository is switching to ${repository.pendingTargetBranch}.`
+      : 'Set as agent base: not available while the repository is being checked.';
+  }
+  if (repository.status === 'failed' || reason === 'link_failed') return 'Set as agent base: not available until the repository passes its check.';
+  if (repository.pullRequestCounts.open > 0 || reason === 'open_pull_request') {
+    return `Set as agent base: not available while an agent pull request is open (${repository.pullRequestCounts.open || 1}). It becomes available when they merge or close.`;
+  }
+  if (reason === 'run_in_progress') return 'Set as agent base: not available while an engineering task is running.';
+  if (!ownerConnected(repository, connection)) return `Set as agent base: not available until GitHub is connected for ${repository.githubOwner ?? 'its GitHub owner'}.`;
+  return null;
+}
+
+/** A usable connection for this repository's GitHub owner (an unreadable connection doesn't hide actions: the API decides). */
+function ownerConnected(repository: RepositoryDetail, connection: ConnectionState | null): boolean {
+  if (!connection) return true;
+  if (connection.kind === 'none' || !connectionUsable(connection)) return false;
+  return !repository.githubOwner || connection.connection.ownerLogin.toLowerCase() === repository.githubOwner.toLowerCase();
+}
+
+function emptyPullRequests(status: string, origin: string): string {
+  const linked = origin === 'linked';
+  if (status === 'provisioning') return linked ? 'No pull requests yet. The repository is being checked.' : 'No pull requests yet. The repository is still being set up.';
+  if (status === 'failed') return linked ? 'No pull requests: the repository didn’t pass its check.' : 'No pull requests: the repository couldn’t be set up.';
+  return 'No pull requests yet. A pull request opens when an engineering agent finishes a change and its checks run.';
+}
+
+/**
+ * One repository (Phase 4 ux §4; GitHub ux §6): status notes, about, pull requests, agent branches and, for GitHub
+ * repositories, the GitHub branches section (read in the browser, so the page never waits for GitHub). Refreshed live for
+ * this repository only.
+ */
 export default async function RepositoryPage(props: Props) {
   const loaded = await read(props);
   if (!loaded) notFound();
   const { id, cursor, result } = loaded;
+  const [me, connectionResult] = await Promise.all([getMe(), getGitHubConnection()]);
+  const role = getActiveRole(me);
+  const manage = role !== undefined && canManage(role);
+  const connection = connectionResult.ok ? connectionState(connectionResult.data, new Date()) : null;
   if (!result.ok) {
     if (result.error.code === 'NOT_FOUND') notFound();
     return (
@@ -108,6 +196,14 @@ export default async function RepositoryPage(props: Props) {
   const repository = result.data;
   const snapshot = {
     status: repository.status,
+    name: repository.name,
+    origin: repository.origin,
+    targetBranch: repository.targetBranch,
+    pendingTargetBranch: repository.pendingTargetBranch,
+    failureDetail: repository.failureDetail,
+    incompatibleReason: repository.incompatibleReason,
+    githubOwner: repository.githubOwner,
+    retargetFailureDetail: repository.retargetFailureDetail,
     pullRequests: cursor ? [] : repository.pullRequests.map((pr) => ({ id: pr.id, number: pr.number, title: pr.title, status: pr.status })),
   };
   const total = repository.pullRequestCounts.open + repository.pullRequestCounts.merged + repository.pullRequestCounts.closed;
@@ -116,6 +212,7 @@ export default async function RepositoryPage(props: Props) {
   return (
     <>
       <LiveRegion scope="repository" repositoryId={repository.id} snapshot={snapshot} resetKey={cursor ?? ''} />
+      <HashFocus />
       <PageHeader
         wrapTitle
         monoTitle
@@ -124,7 +221,9 @@ export default async function RepositoryPage(props: Props) {
           <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <ProviderBadge provider={repository.provider} />
             <span aria-hidden="true">·</span>
-            <RepositoryStatusBadge status={repository.status} />
+            <RepositoryStatusBadge status={repository.status} origin={repository.origin} pendingTargetBranch={repository.pendingTargetBranch} />
+            <span aria-hidden="true">·</span>
+            <span>{originWord(repository.origin)}</span>
             <span aria-hidden="true">·</span>
             <span>
               Project:{' '}
@@ -134,7 +233,7 @@ export default async function RepositoryPage(props: Props) {
             </span>
             <span aria-hidden="true">·</span>
             <span>
-              Created <time dateTime={repository.createdAt}>{formatDateTime(repository.createdAt)}</time>
+              {repository.origin === 'linked' ? 'Linked' : 'Created'} <time dateTime={repository.createdAt}>{formatDateTime(repository.createdAt)}</time>
             </span>
           </span>
         }
@@ -144,7 +243,7 @@ export default async function RepositoryPage(props: Props) {
       />
       <div className="grid min-w-0 gap-6">
         <LiveLine className="-mt-4" />
-        <StatusNote repository={repository} />
+        <RepositoryStatusNotes repository={repository} manage={manage} connection={connection} />
         <About repository={repository} />
         <section aria-labelledby="pull-requests-heading" className="grid gap-3">
           <h2 id="pull-requests-heading" className="text-lg font-semibold">
@@ -155,7 +254,7 @@ export default async function RepositoryPage(props: Props) {
               {repository.pullRequests.length > 0 ? (
                 <PullRequestTable items={repository.pullRequests} />
               ) : (
-                <p className="text-sm text-muted-foreground">{cursor ? 'No older pull requests.' : emptyPullRequests(repository.status)}</p>
+                <p className="text-sm text-muted-foreground">{cursor ? 'No older pull requests.' : emptyPullRequests(repository.status, repository.origin)}</p>
               )}
               {cursor || repository.nextCursor ? (
                 <>
@@ -181,10 +280,25 @@ export default async function RepositoryPage(props: Props) {
         </section>
         <section aria-labelledby="branches-heading" className="grid gap-3">
           <h2 id="branches-heading" className="text-lg font-semibold">
-            Branches ({repository.branches.length + 1})
+            Agent branches ({repository.branches.length + 1})
           </h2>
-          <BranchList defaultBranch={repository.defaultBranch} branches={repository.branches} partial={Boolean(cursor || repository.nextCursor)} />
+          <p className="text-sm text-muted-foreground">Branches agents pushed for their pull requests, plus the target branch they merge into.</p>
+          <BranchList targetBranch={repository.targetBranch} branches={repository.branches} partial={Boolean(cursor || repository.nextCursor)} />
         </section>
+        {repository.provider === 'github' ? (
+          <Suspense fallback={<Skeleton className="h-40" />}>
+            <GitHubBranchesSection
+              repositoryId={repository.id}
+              repositoryName={repository.name}
+              targetBranch={repository.targetBranch}
+              targetProtected={!targetPendingProtection(repository)}
+              githubOwner={repository.githubOwner}
+              manage={manage}
+              unavailableLine={unavailableLine(repository, connection)}
+              canCreate={repository.status !== 'provisioning' && ownerConnected(repository, connection)}
+            />
+          </Suspense>
+        ) : null}
         <Link href="/repositories" className="w-fit py-1 text-sm underline underline-offset-4">
           Back to repositories
         </Link>

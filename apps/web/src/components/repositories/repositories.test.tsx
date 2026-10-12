@@ -141,11 +141,11 @@ describe('PullRequestTable and BranchList (ux §4.2–4.3)', () => {
     expect(checksCell).toHaveClass('hidden', 'sm:table-cell');
   });
 
-  it('lists main first, then one branch per pull request with its link and status word', () => {
+  it('lists the target branch first, then one branch per pull request with its link and status word (GitHub ux §6.4)', () => {
     const id = uuid();
-    render(<BranchList defaultBranch="main" branches={[{ name: 'task/api-1', pullRequestId: id, pullRequestNumber: 2, status: 'merged', headSha: sha('a') }]} partial />);
+    render(<BranchList targetBranch="aico/shop" branches={[{ name: 'task/api-1', pullRequestId: id, pullRequestNumber: 2, status: 'merged', headSha: sha('a') }]} partial />);
     const items = screen.getAllByRole('listitem');
-    expect(items[0]).toHaveTextContent('main· default branch');
+    expect(items[0]).toHaveTextContent('aico/shop· target branch');
     expect(items[1]).toHaveTextContent('task/api-1·PR #2· merged');
     expect(screen.getByRole('link', { name: 'PR #2' })).toHaveAttribute('href', `/pull-requests/${id}`);
     expect(screen.getByText(/Showing branches for the pull requests on this page\./)).toBeInTheDocument();
@@ -175,7 +175,7 @@ describe('ChecksSection (ux §5.4)', () => {
     const pr = uuid();
     const first = [checkRun({ step: 'install', createdAt: '2026-10-10T09:00:00.000Z' }), checkRun({ step: 'build', status: 'failed', exitCode: 2, summary: 'tsc failed.', createdAt: '2026-10-10T09:01:00.000Z' })];
     const fixed = passedChecks(sha('c'), 'corrected').map((run) => ({ ...run, createdAt: run.createdAt.replace('T09', 'T10') }));
-    render(<ChecksSection checkRuns={[...first, ...fixed]} pullRequestId={pr} prStatus="open" running={false} />);
+    render(<ChecksSection checkRuns={[...first, ...fixed]} pullRequestId={pr} prStatus="open" running={false} baseBranch="main" />);
     const heading = screen.getByRole('heading', { level: 3, name: 'Checks on commit ccccccc (current, after the agent’s fix)' });
     expect(within(heading).getByText('ccccccc')).toHaveAttribute('title', sha('c'));
     expect(screen.getByText(`Full commit SHA: ${sha('c')}`)).toHaveClass('sr-only');
@@ -194,20 +194,20 @@ describe('ChecksSection (ux §5.4)', () => {
   });
 
   it('says which step is running, and that there are no checks yet', () => {
-    const { rerender } = render(<ChecksSection checkRuns={[checkRun({ logSizeBytes: 262_000 })]} pullRequestId={uuid()} prStatus="open" running />);
+    const { rerender } = render(<ChecksSection checkRuns={[checkRun({ logSizeBytes: 262_000 })]} pullRequestId={uuid()} prStatus="open" running baseBranch="main" />);
     expect(screen.getByText('Build is running.')).toBeInTheDocument();
     // Only the contract's flag says a log was cut, never its size.
     expect(screen.queryByText(/Logs over 256 KB/)).not.toBeInTheDocument();
-    rerender(<ChecksSection checkRuns={[checkRun({ logSizeBytes: 1000, logTruncated: true })]} pullRequestId={uuid()} prStatus="open" running />);
+    rerender(<ChecksSection checkRuns={[checkRun({ logSizeBytes: 1000, logTruncated: true })]} pullRequestId={uuid()} prStatus="open" running baseBranch="main" />);
     expect(screen.getByText('Logs over 256 KB keep their first and last parts; the file marks where text was removed.')).toBeInTheDocument();
-    rerender(<ChecksSection checkRuns={[]} pullRequestId={uuid()} prStatus="open" running={false} />);
+    rerender(<ChecksSection checkRuns={[]} pullRequestId={uuid()} prStatus="open" running={false} baseBranch="main" />);
     expect(screen.getByText('No checks have run on this pull request yet.')).toBeInTheDocument();
-    rerender(<ChecksSection checkRuns={[]} pullRequestId={uuid()} prStatus="open" running />);
+    rerender(<ChecksSection checkRuns={[]} pullRequestId={uuid()} prStatus="open" running baseBranch="main" />);
     expect(screen.getByText('Checks are starting.')).toBeInTheDocument();
   });
 
   it('explains a step that couldn’t run without blaming the code', () => {
-    render(<ChecksSection checkRuns={[checkRun({ status: 'error', exitCode: null, summary: '' })]} pullRequestId={uuid()} prStatus="closed" running={false} />);
+    render(<ChecksSection checkRuns={[checkRun({ status: 'error', exitCode: null, summary: '' })]} pullRequestId={uuid()} prStatus="closed" running={false} baseBranch="main" />);
     expect(screen.getAllByText('Couldn’t run').length).toBeGreaterThan(0);
     expect(screen.getByText(/This doesn’t mean the code is wrong; the task is retried\./)).toBeInTheDocument();
     expect(screen.getByText('Build and test didn’t run because install couldn’t run.')).toBeInTheDocument();
@@ -267,7 +267,7 @@ describe('MergeStateSection (ux §5.3)', () => {
     unmount();
     const cancelled = { ...merged, project: { ...merged.project, status: 'cancelled' as const } };
     const again = render(<MergeStateSection pr={cancelled} manage={false} />);
-    expect(screen.getByText('This change stays in main: cancelling a project doesn’t undo merges.')).toBeInTheDocument();
+    expect(screen.getByText(/cancelling a project doesn’t undo merges/)).toHaveTextContent('This change stays in main: cancelling a project doesn’t undo merges.');
     again.unmount();
     const newer = { id: uuid(), number: 6, status: 'open' as const, attempt: 2 };
     render(<MergeStateSection pr={pullRequestDetail({ status: 'closed', mergeState: 'closed_conflict', otherAttempts: [newer] })} manage />);

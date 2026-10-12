@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { AGENT_ROLES, TASK_STATUSES } from '@aico/shared';
 import { Button } from '@aico/ui';
 import { LiveLine } from '@/components/live/live-line';
+import { RefreshAt } from '@/components/live/live-events';
 import { LiveRegion } from '@/components/live/live-region';
 import { ApiErrorState } from '@/components/states/api-error-state';
 import { EmptyState } from '@/components/states/empty-state';
@@ -14,6 +15,8 @@ import { getProjectOptions, loadBoard } from '@/lib/data/live-pages';
 import { getOrganizationSettings, loadAllAgents } from '@/lib/data/organization';
 import { canManage, getActiveRole } from '@/lib/permissions';
 import { getMe } from '@/lib/session';
+import { waitingKey } from '@/lib/usage/format';
+import { earliestFuture, TASK_RESET_OFFSET_MS } from '@/lib/usage/schedule';
 import { agentGroups } from '@/lib/tasks/agent-options';
 import { BOARD_COLUMNS, initialPhoneColumn, parseColumn } from '@/lib/tasks/board';
 
@@ -49,8 +52,11 @@ export default async function TaskBoardPage({ searchParams }: Props) {
   const { columns, counts } = board.data;
   const items = BOARD_COLUMNS.flatMap((column) => columns[column.key]);
   const snapshot = {
-    cards: BOARD_COLUMNS.flatMap((column) => columns[column.key].map((task) => ({ id: task.id, title: task.title, column: column.key }))),
+    cards: BOARD_COLUMNS.flatMap((column) => columns[column.key].map((task) => ({ id: task.id, title: task.title, column: column.key, waiting: waitingKey(task.waitingFor) }))),
   };
+  const renderedAt = new Date();
+  // Phase 7 ux §2.3: one refresh after the earliest reset a waiting card shows (no event is sent at a reset).
+  const nextReset = earliestFuture(items.flatMap((task) => [task.waitingFor?.resetsAt, task.release?.waitingFor?.resetsAt]), renderedAt);
   const total = TASK_STATUSES.reduce((sum, status) => sum + counts[status], 0);
   const filtered = Boolean(filters.projectId || filters.agentId || filters.assigneeRole);
   // A filter change replaces the cards on purpose: announce the result, not "new tasks".
@@ -101,6 +107,7 @@ export default async function TaskBoardPage({ searchParams }: Props) {
   return (
     <>
       <LiveRegion scope="tasks" snapshot={snapshot} {...reset} />
+      <RefreshAt at={nextReset} offsetMs={TASK_RESET_OFFSET_MS} />
       <PageHeader
         title={TITLE}
         description={DESCRIPTION}
@@ -131,6 +138,7 @@ export default async function TaskBoardPage({ searchParams }: Props) {
           counts={counts}
           initialColumn={parseColumn(params.column) ?? initialPhoneColumn(counts)}
           freezeActive={settings.ok ? settings.data.releasePolicy.freeze.active : false}
+          renderedAt={renderedAt.toISOString()}
         />
       </div>
     </>

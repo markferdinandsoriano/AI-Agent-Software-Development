@@ -6,17 +6,17 @@ import {
   type ApprovalsSnapshot,
   type ArtifactsSnapshot,
   type BoardSnapshot,
-  type BudgetSnapshot,
   type ConversationsSnapshot,
   type DefectSnapshot,
   type DefectsSnapshot,
+  type UsageSnapshot,
   describeActivityChanges,
   describeDefectChanges,
   describeDefectListChanges,
   describeApprovalChanges,
   describeArtifactChanges,
   describeBoardChanges,
-  describeBudgetChanges,
+  describeUsageChanges,
   describeHandoffChanges,
 } from '@/lib/live/announcements';
 import {
@@ -46,12 +46,14 @@ import {
   type RepositoryListSnapshot,
   type RepositorySnapshot,
 } from '@/lib/repositories/announce';
-import { useLiveConnection, useLiveEvents } from './live-events';
+import { type LiveOptions, useLiveConnection, useLiveEvents } from './live-events';
 
 /** Cleared afterwards so a screen reader user moving through the page doesn't find a stale message. */
 export const MESSAGE_CLEAR_MS = 5000;
 export const STOPPED_MESSAGE = 'Updates stopped: the page couldn’t refresh.';
 export const FALLBACK_MESSAGE = 'Live updates are unavailable. The page refreshes every 10 seconds.';
+/** A page that doesn't poll (`live.poll` false) says so instead of promising refreshes. */
+export const FALLBACK_NO_POLL_MESSAGE = 'Live updates are unavailable. Reload the page to see the latest figures.';
 export const RESTORED_MESSAGE = 'Live updates restored.';
 
 interface Reset {
@@ -61,6 +63,8 @@ interface Reset {
    */
   resetKey?: string;
   resetMessage?: string;
+  /** How the page follows the stream (default: polls while the stream is down, 300 ms / 2 s refreshes). */
+  live?: LiveOptions | undefined;
 }
 
 export type LiveRegionProps = Reset &
@@ -69,7 +73,7 @@ export type LiveRegionProps = Reset &
     | { scope: 'tasks'; snapshot: BoardSnapshot | null }
     | { scope: 'activity'; snapshot: ActivitySnapshot | null }
     | { scope: 'approvals'; snapshot: ApprovalsSnapshot | null }
-    | { scope: 'budget'; snapshot: BudgetSnapshot | null }
+    | { scope: 'usage'; snapshot: UsageSnapshot | null }
     | { scope: 'artifacts'; snapshot: ArtifactsSnapshot | null }
     | { scope: 'conversations'; projectId: string | undefined; snapshot: ConversationsSnapshot | null }
     | { scope: 'repositories'; snapshot: RepositoryListSnapshot | null }
@@ -97,8 +101,8 @@ function describe(props: LiveRegionProps, previous: unknown): string {
       return describeActivityChanges(previous as ActivitySnapshot, props.snapshot);
     case 'approvals':
       return describeApprovalChanges(previous as ApprovalsSnapshot, props.snapshot);
-    case 'budget':
-      return describeBudgetChanges(previous as BudgetSnapshot, props.snapshot);
+    case 'usage':
+      return describeUsageChanges(previous as UsageSnapshot, props.snapshot);
     case 'artifacts':
       return describeArtifactChanges(previous as ArtifactsSnapshot, props.snapshot);
     case 'conversations':
@@ -162,6 +166,7 @@ export function LiveRegion(props: LiveRegionProps) {
     ...(props.scope === 'mcpConnection' ? { connectionId: props.connectionId } : {}),
     ...(props.scope === 'importBoard' && props.connectionId ? { connectionId: props.connectionId } : {}),
     ...(props.scope === 'importBoard' && props.boardId ? { boardId: props.boardId } : {}),
+    ...props.live,
   });
   const signature = JSON.stringify(props.snapshot);
   const resetKey = props.resetKey ?? '';
@@ -185,7 +190,7 @@ export function LiveRegion(props: LiveRegionProps) {
   const [seenState, setSeenState] = useState(state);
   if (seenState !== state) {
     setSeenState(state);
-    if (state === 'fallback') announce(FALLBACK_MESSAGE);
+    if (state === 'fallback') announce(props.live?.poll === false ? FALLBACK_NO_POLL_MESSAGE : FALLBACK_MESSAGE);
     else if (state === 'live' && seenState === 'fallback') announce(RESTORED_MESSAGE);
   }
 

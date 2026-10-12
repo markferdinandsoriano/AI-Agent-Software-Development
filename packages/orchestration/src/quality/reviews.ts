@@ -1,15 +1,15 @@
 import {
   type AgentRunResult,
-  type CallRecord,
   estimatePromptTokens,
   MAX_MODEL_CALLS,
-  type ModelTransport,
+  type RateLimitInfo,
   runAgentTask,
   type TaskHandoff,
   totalTokens,
+  type TransportSet,
 } from '@aico/agent-runtime';
 import { type ArtifactStore, reviewStorageKey, uuidv7 } from '@aico/artifact-store';
-import { Prisma, type PrismaClient } from '@aico/database';
+import type { Prisma, PrismaClient } from '@aico/database';
 import { agentValueLines, redactSecretsDeep, scanSecrets } from '@aico/git-provider';
 import { type Logger, runLogger } from '@aico/observability';
 import {
@@ -18,6 +18,8 @@ import {
   type DiffStat,
   type EngineerCodeChangeOutput,
   type GateStatus,
+  type ModelProvider,
+  providerSupportsWorkspace,
   type QaReviewOutput,
   type QualityGate,
   type QualityPolicy,
@@ -28,18 +30,20 @@ import {
   type TestCase,
   taskIdempotencyKey,
 } from '@aico/shared';
-import { describeError } from '../describe-error.ts';
-import { checkPostCall, checkPreCall, effectiveDailyLimit, orgLimitReached, runBudgetUsd } from '../budget.ts';
-import { lockAgentRow, lockOrganizationRow, lockProject, orgSpentTodayUsd, spentTodayUsd } from '../queue.ts';
-import { runtimeEvents, suspendAgent, writeEvents } from '../workflow.ts';
+import { checkPostCall } from '../budget.ts';
+import { lockAgentRow, lockProject } from '../queue.ts';
+import { exhaustedProviders } from '../usage-windows.ts';
+import { deferralFields, runtimeEvents, suspendAgent, writeEvents } from '../workflow.ts';
 import { isBlocking, isRemediable, type SettledFinding, settleReview, severityCounts } from './defects.ts';
 import { capText, type TestEvidence } from './evidence.ts';
 
 /**
  * Security and QA reviews as nested agent runs (Phase 5, ADR 0013). Each review is its own AgentRun of the reviewer
  * agent (`parentRunId` = the coding run, `purpose`, `round`), started and completed in short transactions of its own
- * (no model call inside one), with the reviewer's own pre-call and post-call budget checks and cost records. The model
- * returns findings; the orchestrator computes the verdict, the defects and their transitions.
+ * (no model call inside one), with the reviewer's own post-call token check and cost records, through the transport of
+ * the reviewer's provider. The model returns findings; the orchestrator computes the verdict, the defects and their
+ * transitions. Phase 7: no dollar check; a reviewer whose provider is exhausted or rate limited defers the coding run
+ * (REQ-46); a reviewer whose provider cannot review (Codex, A-1) fails it, not retryable.
  */
 
 const TX_OPTIONS = { timeout: 15_000, maxWait: 10_000 } as const;
@@ -75,8 +79,6 @@ export interface ReviewContext {
   addressed: ReadonlyMap<string, { resolution: 'fixed' | 'disputed'; note: string }>;
   exportDir: string;
   trackedFiles: Map<string, number>;
-  /** Coding calls of this run not yet recorded (they count against the organization's remaining budget). */
-  pendingCostUsd: Prisma.Decimal;
   deadline: number;
   signal: AbortSignal;
   /** True when the abort is the owner's cancel (not a shutdown). */
@@ -88,8 +90,15 @@ export interface ReviewContext {
 export type ReviewOutcome =
   | { kind: 'done'; reviewId: string; verdict: ReviewVerdict; runId: string }
   | { kind: 'invalid'; reviewId: string; runId: string }
-  /** The reviewer or the organization cannot pay for the review: the task is blocked (REQ-41, A-33). */
-  | { kind: 'unavailable'; block: 'agent_unavailable' | 'org_budget_exceeded' }
+  /** The reviewer is not usable (disabled, archived, suspended, unconfigured): the task is blocked (REQ-41, A-33). */
+  | { kind: 'unavailable'; block: 'agent_unavailable' }
+  /**
+   * Phase 7 (REQ-46): the reviewer's provider is exhausted or rate limited: the coding run is deferred. `signal` (QA-1):
+   * true when a call hit the rate-limit signal, false for the preflight exhaustion check (no call).
+   */
+  | { kind: 'deferred'; deferral: RateLimitInfo; signal: boolean }
+  /** Phase 7 (A-1): the reviewer's provider cannot be given a read-only workspace (Codex): no model call. */
+  | { kind: 'unsupported'; provider: ModelProvider }
   /** A model, transport or timeout failure of the review call: the coding run fails retryable. */
   | { kind: 'failed' }
   /**
@@ -103,11 +112,7 @@ export interface ReviewRunnerOptions {
   prisma: PrismaClient;
   artifactStore: ArtifactStore;
   logger: Logger;
-  defaultRunBudgetUsd: string;
-  defaultDailyLimitUsd: string | null;
   reviewCallTimeoutMs: number;
-  /** After a paid nested run commits (REQ-51). */
-  enforceOrganizationLimit: (organizationId: string, calls: readonly CallRecord[]) => Promise<unknown>;
 }
 
 const PURPOSE: Record<ReviewKind, 'security_review' | 'qa_review'> = { security: 'security_review', qa: 'qa_review' };
@@ -122,19 +127,21 @@ interface StartedReview {
   agentConfigVersionId: string;
   role: AgentRole;
   model: string;
+  provider: ModelProvider;
   systemInstructions: string;
   maxTokensPerRun: number | null;
-  dailyLimitUsd: string | null;
-  budgetUsd: string;
 }
 
 export class ReviewRunner {
   constructor(private readonly options: ReviewRunnerOptions) {}
 
-  async run(kind: ReviewKind, reviewer: ReviewerPick, ctx: ReviewContext, transport: ModelTransport): Promise<ReviewOutcome> {
-    const start = await this.start(kind, reviewer, ctx, transport.name);
+  async run(kind: ReviewKind, reviewer: ReviewerPick, ctx: ReviewContext, transports: TransportSet): Promise<ReviewOutcome> {
+    const start = await this.start(kind, reviewer, ctx, transports);
     if ('unavailable' in start) return { kind: 'unavailable', block: start.unavailable };
+    if ('deferred' in start) return { kind: 'deferred', deferral: start.deferred, signal: false };
+    if ('unsupported' in start) return { kind: 'unsupported', provider: start.unsupported };
     const started = start.started;
+    const transport = transports.forProvider(started.provider);
     const openDefects = await this.openDefects(kind, ctx);
     let handoff = this.handoff(kind, started, ctx, openDefects);
     if (started.maxTokensPerRun !== null) {
@@ -159,8 +166,8 @@ export class ReviewRunner {
       role: started.role,
       systemInstructions: started.systemInstructions,
       model: started.model,
+      provider: started.provider,
       transport,
-      maxBudgetUsd: started.budgetUsd,
       timeoutMs: Math.max(0, Math.min(this.options.reviewCallTimeoutMs * MAX_MODEL_CALLS, remaining)),
       callTimeoutMs: Math.max(0, Math.min(this.options.reviewCallTimeoutMs, remaining)),
       signal: ctx.signal,
@@ -188,18 +195,7 @@ export class ReviewRunner {
         };
       },
     });
-    try {
-      return await this.complete(kind, started, ctx, result, openDefects);
-    } finally {
-      if (result.calls.length > 0) {
-        await this.options.enforceOrganizationLimit(ctx.organizationId, result.calls).catch((error: unknown) =>
-          runLogger(this.options.logger, { organizationId: ctx.organizationId, runId: started.runId, traceId: ctx.traceId }).warn(
-            { error: describeError(error) },
-            'Could not enforce the organization cost limit after a review',
-          ),
-        );
-      }
-    }
+    return this.complete(kind, started, ctx, result, openDefects);
   }
 
   /** The open defects of this pull request for the reviewer's source, with the coder's notes (inert JSON, REQ-38). */
@@ -211,25 +207,27 @@ export class ReviewRunner {
     });
   }
 
-  /** Locks project then agent, re-checks the reviewer and both budgets, and opens the nested run (REQ-34). */
+  /**
+   * Locks project then agent, re-checks the reviewer, its provider's support for a read-only workspace and its provider's
+   * usage window, and opens the nested run (REQ-34, REQ-44).
+   */
   private start(
     kind: ReviewKind,
     reviewer: ReviewerPick,
     ctx: ReviewContext,
-    transportName: string,
-  ): Promise<{ started: StartedReview } | { unavailable: 'agent_unavailable' | 'org_budget_exceeded' }> {
+    transports: TransportSet,
+  ): Promise<{ started: StartedReview } | { unavailable: 'agent_unavailable' } | { deferred: RateLimitInfo } | { unsupported: ModelProvider }> {
     const { prisma } = this.options;
     return prisma.$transaction(async (tx) => {
-      const orgPeek = await tx.organization.findUniqueOrThrow({ where: { id: ctx.organizationId }, select: { dailyCostLimitUsd: true } });
-      if (orgPeek.dailyCostLimitUsd !== null) await lockOrganizationRow(tx, ctx.organizationId);
       await lockProject(tx, ctx.projectId);
       await lockAgentRow(tx, reviewer.agentId);
       const agent = await tx.agent.findFirst({ where: { id: reviewer.agentId, organizationId: ctx.organizationId }, include: { currentConfigVersion: true } });
       const config = agent?.currentConfigVersion ?? null;
       if (!agent || !config || !agent.enabled || agent.archivedAt !== null || agent.suspendedAt !== null) return { unavailable: 'agent_unavailable' as const };
-      const orgLimit = orgPeek.dailyCostLimitUsd;
-      const orgSpent = orgLimit === null ? null : (await orgSpentTodayUsd(tx, ctx.organizationId)).plus(ctx.pendingCostUsd);
-      if (orgLimit !== null && orgSpent !== null && orgLimitReached(orgSpent, orgLimit)) return { unavailable: 'org_budget_exceeded' as const };
+      if (!providerSupportsWorkspace(config.provider, 'read')) return { unsupported: config.provider };
+      const exhausted = (await exhaustedProviders(tx)).get(config.provider);
+      if (exhausted) return { deferred: { provider: config.provider, window: exhausted.window, resetsAt: exhausted.resetsAt, limitType: null } };
+      const transportName = transports.forProvider(config.provider).name;
       const runBase = {
         organizationId: ctx.organizationId,
         projectId: ctx.projectId,
@@ -241,38 +239,17 @@ export class ReviewRunner {
         traceId: ctx.traceId,
         model: config.model,
         transport: transportName,
+        provider: config.provider,
         parentRunId: ctx.codingRunId,
         purpose: PURPOSE[kind],
         round: ctx.round,
       };
-      const spent = await spentTodayUsd(tx, ctx.organizationId, agent.id);
-      const limit = effectiveDailyLimit(config.dailyCostLimitUsd, this.options.defaultDailyLimitUsd);
       const now = new Date();
-      const preBlocked = checkPreCall({ spentTodayUsd: spent, dailyLimitUsd: limit });
-      if (preBlocked) {
-        const run = await tx.agentRun.create({
-          data: { ...runBase, status: 'budget_exceeded', startedAt: now, finishedAt: now, failureMessage: "The reviewer's daily cost limit was already reached; no model call was made.", retryable: false },
-        });
-        await writeEvents(tx, { organizationId: ctx.organizationId, runId: run.id, traceId: ctx.traceId }, [
-          { type: 'budget.blocked', payload: { phase: 'pre', scope: 'agent', reason: preBlocked, spentTodayUsd: spent.toFixed(6), dailyLimitUsd: limit?.toString() ?? null } },
-          { type: 'run.finished', payload: { status: 'budget_exceeded', accepted: false, purpose: PURPOSE[kind], round: ctx.round } },
-        ]);
-        await suspendAgent(tx, { organizationId: ctx.organizationId, agentId: agent.id, reason: preBlocked, runId: run.id, projectId: ctx.projectId });
-        return { unavailable: 'agent_unavailable' as const };
-      }
       const run = await tx.agentRun.create({ data: { ...runBase, status: 'running', startedAt: now } });
-      // The two reviews run in parallel: each may use half of what the organization limit leaves (A-27).
-      const budgetUsd = runBudgetUsd({
-        spentTodayUsd: spent,
-        dailyLimitUsd: config.dailyCostLimitUsd,
-        defaultRunBudgetUsd: this.options.defaultRunBudgetUsd,
-        defaultDailyLimitUsd: this.options.defaultDailyLimitUsd,
-        orgRemainingUsd: orgLimit !== null && orgSpent !== null ? orgLimit.minus(orgSpent).dividedBy(2).toDecimalPlaces(6, Prisma.Decimal.ROUND_DOWN) : null,
-      });
       await writeEvents(tx, { organizationId: ctx.organizationId, runId: run.id, traceId: ctx.traceId }, [
         {
           type: 'run.started',
-          payload: { attempt: ctx.attempt, agentConfigVersionId: config.id, model: config.model, transport: transportName, maxBudgetUsd: budgetUsd, purpose: PURPOSE[kind], round: ctx.round },
+          payload: { attempt: ctx.attempt, agentConfigVersionId: config.id, model: config.model, provider: config.provider, transport: transportName, purpose: PURPOSE[kind], round: ctx.round },
         },
       ]);
       return {
@@ -282,10 +259,9 @@ export class ReviewRunner {
           agentConfigVersionId: config.id,
           role: agent.role,
           model: config.model,
+          provider: config.provider,
           systemInstructions: config.systemInstructions,
           maxTokensPerRun: config.maxTokensPerRun,
-          dailyLimitUsd: limit?.toString() ?? null,
-          budgetUsd,
         },
       };
     }, TX_OPTIONS);
@@ -335,7 +311,7 @@ export class ReviewRunner {
       requiredInputs,
       expectedOutput: { schemaId, schemaVersion: AGENT_OUTPUT_SCHEMAS[schemaId].version },
       acceptanceCriteria: ctx.task.acceptanceCriteria,
-      limits: { maxIterations: MAX_MODEL_CALLS, timeoutSeconds: Math.round(this.options.reviewCallTimeoutMs / 1000), maxTokens: started.maxTokensPerRun, maxCostUsd: started.budgetUsd },
+      limits: { maxIterations: MAX_MODEL_CALLS, timeoutSeconds: Math.round(this.options.reviewCallTimeoutMs / 1000), maxTokens: started.maxTokensPerRun },
       idempotencyKey: taskIdempotencyKey(ctx.taskId),
     };
   }
@@ -449,6 +425,7 @@ export class ReviewRunner {
             runId: started.runId,
             agentId: started.agentId,
             agentConfigVersionId: started.agentConfigVersionId,
+            provider: call.provider,
             model: call.model,
             transport: call.transport,
             inputTokens: call.usage.inputTokens,
@@ -465,20 +442,14 @@ export class ReviewRunner {
         await tx.agentRun.update({ where: { id: started.runId }, data: { finishedAt: new Date(), costUnknown: result.costUnknown, ...data } });
         await writeEvents(tx, eventCtx, [{ type: 'run.finished', payload: { purpose: PURPOSE[kind], round: ctx.round, ...payload } }]);
       };
-      // The reviewer's own post-call check (REQ-51): the reviewer is suspended, never the coder.
+      // The reviewer's own post-call token check (REQ-51): the reviewer is suspended, never the coder.
       let budgetReason: ReturnType<typeof checkPostCall> = null;
       if (result.calls.length > 0) {
         const runTokens = result.calls.reduce((sum, call) => sum + totalTokens(call.usage), 0);
-        const spent = await spentTodayUsd(tx, ctx.organizationId, started.agentId);
-        budgetReason = checkPostCall({
-          runTokens,
-          maxTokensPerRun: started.maxTokensPerRun,
-          spentTodayUsd: spent,
-          dailyLimitUsd: started.dailyLimitUsd === null ? null : new Prisma.Decimal(started.dailyLimitUsd),
-        });
+        budgetReason = checkPostCall({ runTokens, maxTokensPerRun: started.maxTokensPerRun });
         if (budgetReason) {
           await writeEvents(tx, eventCtx, [
-            { type: 'budget.blocked', payload: { phase: 'post', scope: 'agent', reason: budgetReason, runTokens, maxTokensPerRun: started.maxTokensPerRun, spentTodayUsd: spent.toFixed(6), dailyLimitUsd: started.dailyLimitUsd } },
+            { type: 'budget.blocked', payload: { phase: 'post', scope: 'agent', reason: budgetReason, runTokens, maxTokensPerRun: started.maxTokensPerRun } },
           ]);
           await suspendAgent(tx, { organizationId: ctx.organizationId, agentId: started.agentId, reason: budgetReason, runId: started.runId, projectId: ctx.projectId });
         }
@@ -495,10 +466,18 @@ export class ReviewRunner {
       }
       if (budgetReason) {
         await finish(
-          { status: 'budget_exceeded', failureMessage: 'The review pushed the reviewer over its budget; its output was not used.', retryable: false },
+          { status: 'budget_exceeded', failureMessage: "The review went over the reviewer's tokens-per-run limit; its output was not used.", retryable: false },
           { status: 'budget_exceeded', accepted: false },
         );
         return { kind: 'unavailable', block: 'agent_unavailable' };
+      }
+      if (result.status === 'deferred' && result.deferral) {
+        // REQ-46: the review run ends deferred; the coding run defers with it.
+        await finish(
+          { status: 'deferred', failureCategory: 'provider_rate_limited', failureMessage: result.failure?.message ?? 'The usage window was exhausted.', retryable: true, ...deferralFields(result.deferral) },
+          { status: 'deferred', accepted: false, provider: result.deferral.provider, window: result.deferral.window },
+        );
+        return { kind: 'deferred', deferral: result.deferral, signal: true };
       }
       if (result.status !== 'succeeded') {
         const failure = result.failure ?? { category: 'model_error' as const, message: 'The review failed.', retryable: true };

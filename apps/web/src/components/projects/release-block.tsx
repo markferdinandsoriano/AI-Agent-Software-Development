@@ -5,7 +5,8 @@ import { Badge } from '@aico/ui';
 import { Dot } from '@/components/quality/parts';
 import { releaseStatusWord, releaseVerdictBadge } from '@/lib/releases/format';
 import { environmentStatusBadge, environmentWord } from '@/lib/environments/format';
-import { formatUsd, sumUsd, taskAnchorId } from '@/lib/projects/format';
+import { apiEquivalentLine, runCostItems, taskAnchorId } from '@/lib/projects/format';
+import { latestOf } from '@/lib/repositories/format';
 import { fixRounds, releaseStatusLine } from '@/lib/projects/release-block';
 import type { PhaseContext } from '@/lib/releases/format';
 import { retryView } from '@/lib/projects/retry';
@@ -55,11 +56,11 @@ export function ReleaseBlock({
 }) {
   const anchor = taskAnchorId(task.id);
   const release = task.release;
-  const line = releaseStatusLine({ task, engineering, fixes, runs, phase, manage: ctx.manage });
+  const line = releaseStatusLine({ task, engineering, fixes, runs, phase, manage: ctx.manage, targetBranch: ctx.repository?.targetBranch ?? null });
   const rounds = fixRounds([...fixes]);
   const [newest, ...older] = rounds;
   const dependenciesSucceeded = engineering.every((t) => t.status === 'succeeded');
-  const cost = runs.length > 0 ? sumUsd(runs.flatMap((run) => [run.costUsd, run.reviewCostUsd])) : null;
+  const cost = apiEquivalentLine(runCostItems(runs));
   const retry = retryView(task, ctx.projectStatus, ctx.manage, dependenciesSucceeded);
   return (
     <article
@@ -87,7 +88,7 @@ export function ReleaseBlock({
         {cost ? (
           <>
             <Dot />
-            <span className="tabular-nums">Cost {formatUsd(cost)}</span>
+            <span className="tabular-nums">{cost}</span>
           </>
         ) : null}
       </p>
@@ -164,9 +165,11 @@ export function ReleaseBlock({
           ) : null}
         </div>
       ) : null}
-      {retry.kind === 'button' ? <p className="text-sm text-muted-foreground">Retrying starts a new release from the latest main, with fresh fix rounds.</p> : null}
+      {retry.kind === 'button' ? (
+        <p className="text-sm text-muted-foreground">Retrying starts a new release from {latestOf(ctx.repository?.targetBranch)}, with fresh fix rounds.</p>
+      ) : null}
       <RetryTask view={retry} projectId={ctx.projectId} task={task} />
-      {runs.length > 0 ? <RunHistory task={task} runs={runs} manage={ctx.manage} /> : null}
+      {runs.length > 0 ? <RunHistory task={task} runs={runs} manage={ctx.manage} repository={ctx.repository ?? null} /> : null}
     </article>
   );
 }

@@ -29,6 +29,7 @@ import { recordAudit } from '../../lib/audit.ts';
 import { runControl } from '../../lib/control.ts';
 import { AppError, notFound } from '../../lib/errors.ts';
 import { toPage } from '../../lib/pagination.ts';
+import { type Exhaustion, loadExhaustion, releaseWaitingFor } from '../../lib/usage-windows.ts';
 import type { OrgContext } from '../../plugins/auth.ts';
 import { deploymentInclude, toDeployment } from '../deployments/mappers.ts';
 import { formatUsd } from '../projects/mappers.ts';
@@ -45,7 +46,7 @@ const summaryInclude = {
 } as const;
 type SummaryRow = Prisma.ReleaseGetPayload<{ include: typeof summaryInclude }>;
 
-function toSummary(row: SummaryRow): ReleaseSummary {
+function toSummary(row: SummaryRow, exhaustion: Exhaustion | null = null): ReleaseSummary {
   return {
     id: row.id,
     project: row.project,
@@ -56,6 +57,7 @@ function toSummary(row: SummaryRow): ReleaseSummary {
     finalTag: row.finalTag,
     status: row.status,
     phase: row.phase as ReleasePhase | null,
+    waitingFor: releaseWaitingFor(row, exhaustion),
     commitSha: row.commitSha,
     commitShort: row.commitSha.slice(0, 7),
     verdict: row.verdict as ReleaseVerdict | null,
@@ -84,7 +86,9 @@ export async function listReleases(prisma: PrismaClient, ctx: OrgContext, query:
     take: query.limit + 1,
   });
   const page = toPage(rows, query.limit);
-  return { items: page.items.map(toSummary), nextCursor: page.nextCursor };
+  // Phase 7 (REQ-47): one window query, only when a listed release waits for a usage window.
+  const exhaustion = page.items.some((r) => r.phase === 'waiting_for_usage_window') ? await loadExhaustion(prisma) : null;
+  return { items: page.items.map((row) => toSummary(row, exhaustion)), nextCursor: page.nextCursor };
 }
 
 const SEVERITY_ORDER: Record<Severity, number> = { critical: 0, high: 1, medium: 2, low: 3 };
@@ -143,7 +147,7 @@ function verificationOf(
 export async function getRelease(prisma: PrismaClient, ctx: OrgContext, id: string): Promise<ReleaseDetail> {
   const row = await prisma.release.findFirst({
     where: { id, organizationId: ctx.organizationId },
-    include: { ...summaryInclude, repository: { select: { id: true, name: true, provider: true, externalUrl: true } } },
+    include: { ...summaryInclude, repository: { select: { id: true, name: true, provider: true, externalUrl: true, targetBranch: true } } },
   });
   if (!row) throw notFound('Release');
   const [checkRuns, reviews, defectCells, defects, deployments, approval, reports] = await Promise.all([
@@ -183,8 +187,8 @@ export async function getRelease(prisma: PrismaClient, ctx: OrgContext, id: stri
   const changelog = releaseChangelogSchema.safeParse(row.changelog);
   const askedBecause = (approval?.payload as { askedBecause?: ProductionAskedBecause } | null)?.askedBecause ?? 'always';
   return {
-    ...toSummary(row),
-    repository: { id: row.repository.id, name: row.repository.name, provider: row.repository.provider, externalUrl: row.repository.externalUrl?.startsWith('https://') ? row.repository.externalUrl : null },
+    ...toSummary(row, row.phase === 'waiting_for_usage_window' ? await loadExhaustion(prisma) : null),
+    repository: { id: row.repository.id, name: row.repository.name, provider: row.repository.provider, externalUrl: row.repository.externalUrl?.startsWith('https://') ? row.repository.externalUrl : null, targetBranch: row.repository.targetBranch },
     baseReleaseId: row.baseReleaseId,
     changelog: changelog.success ? changelog.data : { entries: [], totalCount: 0 },
     policy: policy.success ? policy.data : null,

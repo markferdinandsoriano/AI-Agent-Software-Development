@@ -10,7 +10,7 @@ vi.mock('@/lib/actions/controls', () => ({ retryTaskAction: vi.fn() }));
 
 const lead = task({ title: 'Plan the code', assigneeRole: 'ENGINEERING_LEAD', status: 'succeeded' });
 const api = task({ title: 'Build the API', assigneeRole: 'BACKEND', parentTaskId: lead.id, status: 'succeeded', parentRole: 'ENGINEERING_LEAD' });
-const repository = { id: 'r0000000-0000-7000-8000-000000000000', name: 'beacon', provider: 'local' as const, status: 'ready' as const };
+const repository = { id: 'r0000000-0000-7000-8000-000000000000', name: 'beacon', provider: 'local' as const, status: 'ready' as const, origin: 'created' as const, targetBranch: 'main', githubOwner: null };
 
 describe('NoReleasePanel (Phase 6 ux §11.3)', () => {
   it('shows for a finished project without a release task, with Create release when the preconditions hold', () => {
@@ -52,7 +52,7 @@ describe('Release block in the task tree (§11.1–11.2)', () => {
       assigneeRole: 'ENGINEERING_LEAD',
       parentTaskId: leadUnder.id,
       status: 'running',
-      release: { releaseId: 'rel', version: '0.1.0', candidate: 2, tag: 'v0.1.0-rc.2', status: 'verifying', phase: 'reviewing', verdict: null, fixRound: 1, environments: [] },
+      release: { releaseId: 'rel', version: '0.1.0', candidate: 2, tag: 'v0.1.0-rc.2', status: 'verifying', phase: 'reviewing', verdict: null, fixRound: 1, environments: [], waitingFor: null },
     });
     const fix = task({ title: 'Fix the smoke test', assigneeRole: 'BACKEND', parentTaskId: leadUnder.id, delegationKey: 'release-fix-1-backend', status: 'succeeded', parentRole: 'ENGINEERING_LEAD' });
     render(<TaskTree project={project({ tasks: [ceo, leadUnder, apiUnder, release, fix] })} manage />);

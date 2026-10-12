@@ -94,6 +94,7 @@ export default async function PullRequestPage({ params }: Props) {
   const block = pr.gatePolicy?.blockSeverity;
   const snapshot = {
     mergeState: pr.mergeState,
+    baseBranch: pr.baseBranch,
     checks: pr.checkRuns.map((run) => ({ id: run.id, step: run.step, status: run.status, headSha: run.headSha })),
     newestAttempt: newerAttempt(pr)?.number ?? null,
     reviews: pr.reviews.map((review) => ({ id: review.id, kind: review.kind, round: review.round, verdict: review.verdict, blocking: blockingCount(review.counts, block) })),
@@ -156,9 +157,9 @@ export default async function PullRequestPage({ params }: Props) {
         {quality ? <PullRequestDefects pr={pr} result={quality.defects} /> : null}
         <PullRequestAbout pr={pr} />
         {quality ? (
-          <CheckHistorySection checkRuns={pr.checkRuns} pullRequestId={pr.id} prStatus={pr.status} roundsByHead={checkRoundsByHead(pr.checkRuns)} />
+          <CheckHistorySection checkRuns={pr.checkRuns} pullRequestId={pr.id} prStatus={pr.status} roundsByHead={checkRoundsByHead(pr.checkRuns)} baseBranch={pr.baseBranch} />
         ) : (
-          <ChecksSection checkRuns={pr.checkRuns} pullRequestId={pr.id} prStatus={pr.status} running={running} />
+          <ChecksSection checkRuns={pr.checkRuns} pullRequestId={pr.id} prStatus={pr.status} running={running} baseBranch={pr.baseBranch} />
         )}
         <section aria-labelledby="files-heading" className="grid min-w-0 gap-3">
           <h2 id="files-heading" className="text-lg font-semibold">

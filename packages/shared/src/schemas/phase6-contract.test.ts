@@ -126,7 +126,7 @@ describe('release policy (REQ-13, AC-3)', () => {
   });
 
   it('is part of the settings, with the run caps', () => {
-    const settings = { dailyCostLimitUsd: null, requirePlanApproval: true, qualityPolicy: { v: 1, lint: true, audit: true, securityReview: true, qaReview: true, blockSeverity: 'high', maxRemediationRounds: 2 } };
+    const settings = { requirePlanApproval: true, qualityPolicy: { v: 1, lint: true, audit: true, securityReview: true, qaReview: true, blockSeverity: 'high', maxRemediationRounds: 2 } };
     expect(organizationSettingsSchema.parse({ ...settings, releasePolicy: DEFAULT_RELEASE_POLICY, maxConcurrentRunsPerProject: 2, maxConcurrentRuns: null }).maxConcurrentRuns).toBeNull();
     expect(updateOrganizationSettingsBodySchema.safeParse({ maxConcurrentRunsPerProject: 9 }).success).toBe(false);
     expect(updateOrganizationSettingsBodySchema.safeParse({ maxConcurrentRuns: 0 }).success).toBe(false);

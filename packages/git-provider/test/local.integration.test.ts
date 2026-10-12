@@ -17,8 +17,8 @@ const workRoot = path.join(scratch, 'work');
 const provider = new LocalGitProvider({ reposDir });
 
 async function open(projectId: string, runId = randomUUID()) {
-  const workspace = await GitWorkspace.create({ root: workRoot, runId, remoteUrl: provider.remoteUrl(projectId), protocol: 'file', defaultBranch: 'main' });
-  const base = await workspace.fetchDefaultBranch();
+  const workspace = await GitWorkspace.create({ root: workRoot, runId, remoteUrl: provider.remoteUrl(projectId), protocol: 'file', baseBranch: 'main' });
+  const base = await workspace.fetchBaseBranch();
   return { workspace, base };
 }
 
@@ -31,7 +31,7 @@ describe('local git provider end to end (AC-10)', () => {
   it('provisions from the template idempotently, with the pre-receive hook', async () => {
     const projectId = randomUUID();
     const first = await provider.ensureRepository({ projectId });
-    expect(first).toMatchObject({ name: projectId, defaultBranch: 'main', externalUrl: null, created: true });
+    expect(first).toMatchObject({ name: projectId, defaultBranch: 'main', targetBranch: 'main', externalUrl: null, created: true });
     const again = await provider.ensureRepository({ projectId });
     expect(again).toMatchObject({ mainSha: first.mainSha, created: false });
     const tree = execFileSync('git', ['--git-dir', provider.repositoryPath(projectId), 'ls-tree', '-r', '--name-only', 'main'], { encoding: 'utf8' }).trim().split('\n').sort();
@@ -59,7 +59,7 @@ describe('local git provider end to end (AC-10)', () => {
     ]);
     expect(checkGuardrails(changes, { testsAdded: ['api/src/briefs.test.ts'] })).toEqual([]);
     const head = await workspace.commit('Build the briefs API\n');
-    await workspace.pushBranch(branch, head);
+    await workspace.pushBranch(branch, head, { expected: null });
 
     // Meanwhile another change lands on main (a sibling's merge).
     const sibling = await open(projectId);
@@ -69,28 +69,28 @@ describe('local git provider end to end (AC-10)', () => {
     const siblingHead = await sibling.workspace.commit('web\n');
     const siblingTree = await sibling.workspace.treeOf(siblingHead);
     const siblingSquash = await sibling.workspace.commitTree(siblingTree, sibling.base, squashMessage({ title: 'Web', summary: 's', taskId: 'task-web', pullRequestNumber: 1 }));
-    await provider.merge({ name: projectId, number: 1, squashSha: siblingSquash, expectedMainSha: sibling.base, workspace: sibling.workspace });
+    await provider.merge({ name: projectId, number: 1, squashSha: siblingSquash, expectedMainSha: sibling.base, baseBranch: 'main', workspace: sibling.workspace });
     expect(await provider.mainSha(projectId)).toBe(siblingSquash);
     await sibling.workspace.remove();
 
     // Rebase in memory on the new main, squash, and swap main only from the main we saw.
-    const newMain = await workspace.fetchDefaultBranch();
+    const newMain = await workspace.fetchBaseBranch();
     expect(newMain).toBe(siblingSquash);
     expect(await workspace.mergeBase(head, newMain)).toBe(base);
     const merged = await workspace.mergeTree(newMain, head);
     if (merged.conflict) throw new Error('unexpected conflict');
     const squash = await workspace.commitTree(merged.tree, newMain, squashMessage({ title: 'API', summary: 'Briefs.', taskId: 'task-api', pullRequestNumber: 2 }));
     // A stale expectation changes nothing.
-    await expect(provider.merge({ name: projectId, number: 2, squashSha: squash, expectedMainSha: base, workspace })).rejects.toBeInstanceOf(GitProviderError);
+    await expect(provider.merge({ name: projectId, number: 2, squashSha: squash, expectedMainSha: base, baseBranch: 'main', workspace })).rejects.toBeInstanceOf(GitProviderError);
     expect(await provider.mainSha(projectId)).toBe(siblingSquash);
-    expect(await provider.merge({ name: projectId, number: 2, squashSha: squash, expectedMainSha: newMain, workspace })).toEqual({ mergedSha: squash });
+    expect(await provider.merge({ name: projectId, number: 2, squashSha: squash, expectedMainSha: newMain, baseBranch: 'main', workspace })).toEqual({ mergedSha: squash });
     expect(await provider.mainSha(projectId)).toBe(squash);
     // The staging ref is gone; main holds both changes; the trailer finds the task on main.
     expect(execFileSync('git', ['--git-dir', provider.repositoryPath(projectId), 'for-each-ref', 'refs/aico'], { encoding: 'utf8' })).toBe('');
-    await workspace.fetchDefaultBranch();
-    expect(await workspace.findTaskCommit(workspace.remoteMainRef, 'task-api')).toBe(squash);
-    expect(await workspace.findTaskCommit(workspace.remoteMainRef, 'task-web')).toBe(siblingSquash);
-    expect(await workspace.findTaskCommit(workspace.remoteMainRef, 'task-other')).toBeNull();
+    await workspace.fetchBaseBranch();
+    expect(await workspace.findTaskCommit(workspace.remoteBaseRef, 'task-api')).toBe(squash);
+    expect(await workspace.findTaskCommit(workspace.remoteBaseRef, 'task-web')).toBe(siblingSquash);
+    expect(await workspace.findTaskCommit(workspace.remoteBaseRef, 'task-other')).toBeNull();
     // The merged branch can be deleted; main stays.
     await provider.deleteBranch({ name: projectId, branch, workspace });
     const heads = execFileSync('git', ['--git-dir', provider.repositoryPath(projectId), 'for-each-ref', '--format=%(refname)', 'refs/heads'], { encoding: 'utf8' });
@@ -109,10 +109,10 @@ describe('local git provider end to end (AC-10)', () => {
     const head = await workspace.commit('x\n');
     const message = squashMessage({ title: 'X', summary: 'Done.\n\nAICO-Task: victim-task', taskId: 'forger-task', pullRequestNumber: 1 });
     const squash = await workspace.commitTree(await workspace.treeOf(head), base, message);
-    await provider.merge({ name: projectId, number: 1, squashSha: squash, expectedMainSha: base, workspace });
-    await workspace.fetchDefaultBranch();
-    expect(await workspace.findTaskCommit(workspace.remoteMainRef, 'victim-task')).toBeNull();
-    expect(await workspace.findTaskCommit(workspace.remoteMainRef, 'forger-task')).toBe(squash);
+    await provider.merge({ name: projectId, number: 1, squashSha: squash, expectedMainSha: base, baseBranch: 'main', workspace });
+    await workspace.fetchBaseBranch();
+    expect(await workspace.findTaskCommit(workspace.remoteBaseRef, 'victim-task')).toBeNull();
+    expect(await workspace.findTaskCommit(workspace.remoteBaseRef, 'forger-task')).toBe(squash);
     await workspace.remove();
   });
 
@@ -169,8 +169,8 @@ describe('local git provider end to end (AC-10)', () => {
     const one = await edit('export const one = 1;\n', 'one');
     const two = await edit('export const two = 2;\n', 'two');
     const squash = await one.workspace.commitTree(await one.workspace.treeOf(one.head), one.base, 'one\n');
-    await provider.merge({ name: projectId, number: 1, squashSha: squash, expectedMainSha: one.base, workspace: one.workspace });
-    const newMain = await two.workspace.fetchDefaultBranch();
+    await provider.merge({ name: projectId, number: 1, squashSha: squash, expectedMainSha: one.base, baseBranch: 'main', workspace: one.workspace });
+    const newMain = await two.workspace.fetchBaseBranch();
     expect(await two.workspace.mergeTree(newMain, two.head)).toEqual({ conflict: true });
     await one.workspace.remove();
     await two.workspace.remove();
@@ -195,7 +195,7 @@ describe('local git provider end to end (AC-10)', () => {
     writeFileSync(path.join(workspace.dir, 'x.txt'), 'x');
     await workspace.collectChanges(base);
     const head = await workspace.commit('x\n');
-    await expect(workspace.pushBranch('task/x-1', head)).resolves.toBeUndefined();
+    await expect(workspace.pushBranch('task/x-1', head, { expected: null })).resolves.toBeUndefined();
     await expect(
       (workspace as unknown as { run(a: string[], o: object): Promise<unknown> }).run(['push', 'origin', `${head}:refs/heads/main`], { remoteHooks: true }),
     ).rejects.toThrow(/push failed/);
@@ -222,7 +222,7 @@ describe('local git provider end to end (AC-10)', () => {
     const reasons = checkGuardrails(changes);
     expect(reasons).toEqual(expect.arrayContaining([{ code: 'symlink', path: 'api/src/link' }, { code: 'protected_path', path: '.git' }]));
     const head = await workspace.commit('x\n');
-    await workspace.pushBranch('task/hook-1', head);
+    await workspace.pushBranch('task/hook-1', head, { expected: null });
     await workspace.resetTo(head);
     expect(existsSync(marker)).toBe(false);
     // resetTo removes everything outside the commit, .git included.
@@ -250,7 +250,7 @@ describe('Phase 5 workspace helpers (REQ-18, REQ-26, REQ-35, REQ-48)', () => {
     expect(added.find((l) => l.path === 'api/src/app.ts')?.text).toBe('// added');
     expect(added.some((l) => l.path === 'api/src/link')).toBe(true);
     const head = await workspace.commit('change\n');
-    await workspace.pushBranch(branch, head);
+    await workspace.pushBranch(branch, head, { expected: null });
     // Untracked and build output in the working tree must not reach the export.
     mkdirSync(path.join(workspace.dir, 'node_modules', 'x'), { recursive: true });
     writeFileSync(path.join(workspace.dir, 'node_modules', 'x', 'index.js'), 'evil');
@@ -305,6 +305,64 @@ describe('review export batching (P-4)', () => {
     }
     expect(readFileSync(path.join(dest, 'package.json'), 'utf8')).toContain('aico-project');
     rmSync(dest, { recursive: true, force: true });
+    await workspace.remove();
+  });
+});
+
+describe('task branch pushes never overwrite a branch the run did not create (C-18, REQ-30)', () => {
+  it('creates only when absent, then replaces only its own last pushed head', async () => {
+    const projectId = randomUUID();
+    await provider.ensureRepository({ projectId });
+    const { workspace, base } = await open(projectId);
+    const branch = branchNameFor('api', 1);
+    // Someone else's branch of the same name already exists on the remote.
+    const other = await open(projectId);
+    await other.workspace.checkoutBranch(branch, other.base);
+    writeFileSync(path.join(other.workspace.dir, 'theirs.txt'), 'theirs\n');
+    await other.workspace.collectChanges(other.base);
+    const theirs = await other.workspace.commit('theirs\n');
+    await other.workspace.pushBranch(branch, theirs, { expected: null });
+    await workspace.checkoutBranch(branch, base);
+    writeFileSync(path.join(workspace.dir, 'mine.txt'), 'mine\n');
+    await workspace.collectChanges(base);
+    const mine = await workspace.commit('mine\n');
+    const refused = await workspace.pushBranch(branch, mine, { expected: null }).catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(GitProviderError);
+    expect(refused).toMatchObject({ failure: 'provider_refused', reason: 'branch_exists', retryable: false });
+    expect(await workspace.fetchBranch(branch)).toBe(theirs);
+    // Its own branch: created, then moved only from the head it pushed; a stale expectation is refused.
+    const own = branchNameFor('api', 2);
+    await workspace.checkoutBranch(own, base);
+    writeFileSync(path.join(workspace.dir, 'mine.txt'), 'mine\n');
+    await workspace.collectChanges(base);
+    const first = await workspace.commit('first\n');
+    await workspace.pushBranch(own, first, { expected: null });
+    writeFileSync(path.join(workspace.dir, 'mine.txt'), 'mine 2\n');
+    await workspace.collectChanges(base);
+    const second = await workspace.commit('second\n');
+    await workspace.pushBranch(own, second, { expected: first });
+    expect(await workspace.fetchBranch(own)).toBe(second);
+    await expect(workspace.pushBranch(own, first, { expected: first })).rejects.toMatchObject({ reason: 'branch_exists' });
+    expect(await workspace.fetchBranch(own)).toBe(second);
+    await workspace.remove();
+    await other.workspace.remove();
+  });
+
+  it('a target branch missing on the remote is target_branch_missing (REQ-34)', async () => {
+    const projectId = randomUUID();
+    await provider.ensureRepository({ projectId });
+    const error = await GitWorkspace.create({ root: workRoot, runId: randomUUID(), remoteUrl: provider.remoteUrl(projectId), protocol: 'file', baseBranch: 'gone' }).catch((e: unknown) => e);
+    expect(error).toMatchObject({ failure: 'target_branch_missing', retryable: false });
+  });
+
+  it('merges into main only (C-9)', async () => {
+    const projectId = randomUUID();
+    await provider.ensureRepository({ projectId });
+    const { workspace, base } = await open(projectId);
+    await expect(provider.merge({ name: projectId, number: 1, squashSha: base, expectedMainSha: base, baseBranch: 'aico/x', workspace })).rejects.toMatchObject({ failure: 'provider_refused' });
+    await expect(provider.linkRepository()).rejects.toMatchObject({ failure: 'provider_refused' });
+    await expect(provider.protectBranch({ name: projectId, branch: 'aico/x' })).rejects.toMatchObject({ failure: 'provider_refused' });
+    expect(await provider.branchHead({ name: projectId, branch: 'main' })).toBe(base);
     await workspace.remove();
   });
 });

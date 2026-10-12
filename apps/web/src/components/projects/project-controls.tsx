@@ -43,6 +43,8 @@ interface CancelFacts {
   releaseInFlight?: boolean;
   /** Phase 6: the tag whose production decision is waiting, if one is. */
   productionDecisionTag?: string | null;
+  /** ADR 0020: the repository's target branch ("merged into {b} stay there", GitHub ux §13 #24). */
+  targetBranch?: string | null;
 }
 
 function CancelProjectDialog({
@@ -56,6 +58,7 @@ function CancelProjectDialog({
   github = false,
   releaseInFlight = false,
   productionDecisionTag = null,
+  targetBranch = null,
 }: { projectId: string; projectName: string } & CancelFacts) {
   const [open, setOpen] = useState(false);
   const [succeeded, setSucceeded] = useState(false);
@@ -96,7 +99,10 @@ function CancelProjectDialog({
             </p>
           ) : null}
           {openPullRequests ? (
-            <p className="text-sm">Open pull requests are closed without merging. Changes already merged into main stay there.</p>
+            <p className="text-sm">
+              Open pull requests are closed without merging. Changes already merged into{' '}
+              {targetBranch ? <code className="font-mono text-xs [overflow-wrap:anywhere]">{targetBranch}</code> : 'the target branch'} stay there.
+            </p>
           ) : null}
           {awaitingTechnicalPlan ? (
             <p className="text-sm">The technical plan waiting for approval is withdrawn.</p>

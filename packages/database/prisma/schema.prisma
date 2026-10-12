@@ -26,12 +26,14 @@ enum AgentRole {
   QA
 }
 
+/// Phase 7 (ADR 0018): `openai` agents run through the local `codex` CLI login.
 enum ModelProvider {
   anthropic
+  openai
 }
 
+/// Phase 7 removed `daily_cost_limit` (the migration lifted those suspensions, audited `dollar_limits_removed`).
 enum AgentSuspendedReason {
-  daily_cost_limit
   max_tokens_per_run
 }
 
@@ -44,7 +46,7 @@ enum ProjectStatus {
   failed
 }
 
-/// Why a project is paused: by an owner/admin, or by the orchestrator when the organization daily limit was reached.
+/// Why a project is paused: by an owner/admin. `org_budget_exceeded` is legacy (the removed organization daily limit).
 enum ProjectPausedReason {
   owner
   org_budget_exceeded
@@ -72,6 +74,8 @@ enum TaskBlockedReason {
   org_budget_exceeded
   plan_rejected
   dependency_not_runnable_until_phase_5
+  /// GitHub connection (ADR 0020, C-20): the release task of a project whose repository is linked (no releases yet).
+  release_needs_template_repository
 }
 
 enum AgentRunStatus {
@@ -84,6 +88,8 @@ enum AgentRunStatus {
   cancelled
   /// Phase 5: the run ended waiting for an owner decision on its quality gate (terminal for this run).
   needs_input
+  /// Phase 7: the provider's usage window was exhausted; the task waits for the reset (no attempt spent).
+  deferred
 }
 
 /// Phase 5 (ADR 0013): a top-level run, or a nested review run of a coding run.
@@ -103,6 +109,8 @@ enum RunFailureCategory {
   timeout
   cancelled_by_owner
   storage_error
+  /// Phase 7: only on `deferred` runs.
+  provider_rate_limited
 }
 
 /// What a task stores (Phase 3, ADR 0009); design_spec and code_change from Phase 4.
@@ -137,6 +145,23 @@ enum RepositoryStatus {
   provisioning
   ready
   failed
+}
+
+/// ADR 0020: created from the project template, or an existing GitHub repository linked by an Owner or Admin.
+enum RepositoryOrigin {
+  created
+  linked
+}
+
+/// ADR 0020: an organization's GitHub connection.
+enum GitHubConnectionStatus {
+  active
+  invalid
+}
+
+enum GitHubOwnerType {
+  User
+  Organization
 }
 
 enum PullRequestStatus {
@@ -235,6 +260,8 @@ enum JobKind {
   mcp_sync_tools
   board_sync
   item_details
+  /// ADR 0020 (C-3): link or retarget a repository, on the `repositories` queue (payload { repositoryId, operation, branch? }).
+  repository
 }
 
 /// ADR 0019: how an MCP connection authenticates.
@@ -329,8 +356,6 @@ model Organization {
   slug                        String                      @unique
   createdAt                   DateTime                    @default(now()) @db.Timestamptz(3)
   updatedAt                   DateTime                    @updatedAt @db.Timestamptz(3)
-  /// Organization-wide daily spend cap (UTC day); null means no organization cap (agent limits still apply).
-  dailyCostLimitUsd           Decimal?                    @db.Decimal(10, 2)
   /// When true, a CEO plan's delegated tasks wait for an owner/admin approval before running (Phase 2B).
   requirePlanApproval         Boolean                     @default(true)
   /// Phase 5 quality policy (REQ-8, Zod-validated by qualityPolicySchema); snapshotted per pull request.
@@ -375,6 +400,7 @@ model Organization {
   externalItemDetailRequests  ExternalItemDetailRequest[]
   projectImports              ProjectImport[]
   projectImportItems          ProjectImportItem[]
+  githubConnection            GitHubConnection?
 }
 
 model User {
@@ -400,6 +426,33 @@ model User {
   mcpOauthStarted       McpConnection[]             @relation("McpConnectionOauthStartedBy")
   itemDetailRequests    ExternalItemDetailRequest[]
   projectImports        ProjectImport[]
+  githubConnections     GitHubConnection[]
+}
+
+/// One per organization (ADR 0020). The fine-grained token is encrypted with AES-256-GCM (AAD = organizationId, key
+/// GIT_CREDENTIALS_KEY of version `keyVersion`); the token columns are never selected by API read paths.
+model GitHubConnection {
+  id              String                 @id @default(uuid(7)) @db.Uuid
+  organizationId  String                 @unique @db.Uuid
+  /// GitHub's canonical login of the user or organization that owns the repositories.
+  ownerLogin      String
+  ownerType       GitHubOwnerType
+  tokenCiphertext Bytes
+  tokenIv         Bytes
+  tokenTag        Bytes
+  keyVersion      Int
+  tokenLast4      String
+  /// From the `github-authentication-token-expiration` header; null = no expiry.
+  tokenExpiresAt  DateTime?              @db.Timestamptz(3)
+  status          GitHubConnectionStatus @default(active)
+  /// Why it is invalid (`token_rejected`, `owner_not_found`, `key_unavailable`, `permission_missing:<name>`); null when active.
+  statusDetail    String?
+  verifiedAt      DateTime               @db.Timestamptz(3)
+  connectedById   String                 @db.Uuid
+  createdAt       DateTime               @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime               @updatedAt @db.Timestamptz(3)
+  organization    Organization           @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  connectedBy     User                   @relation(fields: [connectedById], references: [id], onDelete: Restrict)
 }
 
 model Membership {
@@ -508,7 +561,6 @@ model AgentConfigVersion {
   capabilities       String[]
   skills             String[]      @default([])
   maxTokensPerRun    Int?
-  dailyCostLimitUsd  Decimal?      @db.Decimal(10, 2)
   createdById        String        @db.Uuid
   createdAt          DateTime      @default(now()) @db.Timestamptz(3)
   agent              Agent         @relation("AgentConfigVersions", fields: [agentId], references: [id], onDelete: Cascade)
@@ -599,7 +651,7 @@ model Task {
   blockedReason      TaskBlockedReason?
   outputSchemaId     String?
   output             Json?
-  /// Runs started for this task (each AgentRun has a unique attempt number); never refunded.
+  /// Attempts spent: runs started for this task, less deferred runs (Phase 7: a usage-window deferral is refunded).
   attempts           Int                @default(0)
   /// Stored for display. Retries are governed by Job.maxAttempts (same value).
   maxAttempts        Int                @default(3)
@@ -634,6 +686,8 @@ model Task {
   @@index([organizationId, status, id])
   /// Task Board role filter and its counts (Phase 3).
   @@index([organizationId, assigneeRole, status])
+  /// Phase 7 (P1): the claim's exhausted-provider anti-join reads the queued tasks per assignee.
+  @@index([assigneeAgentId], where: raw("(status = 'queued'::\"TaskStatus\")"), map: "Task_queued_assignee_idx")
 }
 
 model TaskDependency {
@@ -652,62 +706,76 @@ model TaskDependency {
 
 /// One attempt to execute a task, pinned to the exact configuration version it used.
 model AgentRun {
-  id                     String              @id @default(uuid(7)) @db.Uuid
-  organizationId         String              @db.Uuid
-  projectId              String              @db.Uuid
-  taskId                 String              @db.Uuid
-  agentId                String              @db.Uuid
-  agentConfigVersionId   String              @db.Uuid
-  attempt                Int
-  status                 AgentRunStatus
-  idempotencyKey         String
-  traceId                String
-  model                  String
-  transport              String
-  startedAt              DateTime?           @db.Timestamptz(3)
-  finishedAt             DateTime?           @db.Timestamptz(3)
-  failureCategory        RunFailureCategory?
-  failureMessage         String?
-  retryable              Boolean?
+  id                        String              @id @default(uuid(7)) @db.Uuid
+  organizationId            String              @db.Uuid
+  projectId                 String              @db.Uuid
+  taskId                    String              @db.Uuid
+  agentId                   String              @db.Uuid
+  agentConfigVersionId      String              @db.Uuid
+  attempt                   Int
+  status                    AgentRunStatus
+  idempotencyKey            String
+  traceId                   String
+  model                     String
+  transport                 String
+  /// Phase 7: the provider of the configuration the run used (DEFAULT for runs before Phase 7).
+  provider                  ModelProvider       @default(anthropic)
+  /// Phase 7 `deferred` runs: the window the provider reported exhausted and its reset (null when not reported).
+  deferralWindow            String?
+  deferralResetsAt          DateTime?           @db.Timestamptz(3)
+  startedAt                 DateTime?           @db.Timestamptz(3)
+  finishedAt                DateTime?           @db.Timestamptz(3)
+  failureCategory           RunFailureCategory?
+  failureMessage            String?
+  retryable                 Boolean?
   /// True when a model call was stopped mid-flight: its cost was never reported and is not recorded (A-3).
-  costUnknown            Boolean             @default(false)
+  costUnknown               Boolean             @default(false)
   /// Phase 4 engineering runs: a finer failure reason (RUN_FAILURE_DETAILS in @aico/shared).
-  failureDetail          String?
+  failureDetail             String?
   /// Phase 4: the final diff guardrail rejection, `[{ code, path? }]`.
-  guardrailReasons       Json                @default("[]")
+  guardrailReasons          Json                @default("[]")
   /// The whole-run deadline this run was given (seconds).
-  runTimeoutSeconds      Int?
+  runTimeoutSeconds         Int?
   /// The check step whose failure ended an engineering run (Phase 4).
-  failedStep             CheckStep?
+  failedStep                CheckStep?
+  /// ADR 0020: a finer reason under `failureDetail` (`branch_exists` under provider_refused, C-18).
+  failureReason             String?
+  /// ADR 0020: the token permission GitHub refused (`github_permission_missing` runs).
+  failurePermission         String?
+  /// ADR 0020: `link_incompatible` runs: which compatibility rule the linked repository failed.
+  failureIncompatibleReason String?
+  /// ADR 0020: `github_connection_invalid` runs: why the connection was invalid (token_rejected, key_unavailable, …).
+  failureStatusDetail       String?
   /// Phase 5 (ADR 0013): the coding run a review run belongs to; null for top-level runs.
-  parentRunId            String?             @db.Uuid
-  purpose                AgentRunPurpose     @default(task)
+  parentRunId               String?             @db.Uuid
+  purpose                   AgentRunPurpose     @default(task)
   /// Review runs: 0 for the first review, n after remediation round n.
-  round                  Int                 @default(0)
-  createdAt              DateTime            @default(now()) @db.Timestamptz(3)
-  updatedAt              DateTime            @updatedAt @db.Timestamptz(3)
-  organization           Organization        @relation(fields: [organizationId], references: [id], onDelete: Restrict)
-  project                Project             @relation(fields: [projectId], references: [id], onDelete: Restrict)
-  task                   Task                @relation(fields: [taskId], references: [id], onDelete: Restrict)
-  agent                  Agent               @relation(fields: [agentId], references: [id], onDelete: Restrict)
-  agentConfigVersion     AgentConfigVersion  @relation(fields: [agentConfigVersionId], references: [id], onDelete: Restrict)
-  events                 AgentEvent[]
-  costRecords            CostRecord[]
-  artifacts              Artifact[]
-  pullRequests           PullRequest[]
-  checkRuns              CheckRun[]
-  parentRun              AgentRun?           @relation("AgentRunNested", fields: [parentRunId], references: [id], onDelete: Restrict)
-  reviewRuns             AgentRun[]          @relation("AgentRunNested")
-  reviews                PullRequestReview[] @relation("ReviewRun")
-  reviewsAsParent        PullRequestReview[] @relation("ReviewParentRun")
-  defectsFound           Defect[]            @relation("DefectRun")
-  defectsResolved        Defect[]            @relation("DefectResolvedByRun")
-  releasesCut            Release[]
-  releaseReviews         ReleaseReview[]     @relation("ReleaseReviewRun")
-  releaseReviewsAsParent ReleaseReview[]     @relation("ReleaseReviewParentRun")
+  round                     Int                 @default(0)
+  createdAt                 DateTime            @default(now()) @db.Timestamptz(3)
+  updatedAt                 DateTime            @updatedAt @db.Timestamptz(3)
+  organization              Organization        @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  project                   Project             @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  task                      Task                @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  agent                     Agent               @relation(fields: [agentId], references: [id], onDelete: Restrict)
+  agentConfigVersion        AgentConfigVersion  @relation(fields: [agentConfigVersionId], references: [id], onDelete: Restrict)
+  events                    AgentEvent[]
+  costRecords               CostRecord[]
+  artifacts                 Artifact[]
+  pullRequests              PullRequest[]
+  checkRuns                 CheckRun[]
+  parentRun                 AgentRun?           @relation("AgentRunNested", fields: [parentRunId], references: [id], onDelete: Restrict)
+  reviewRuns                AgentRun[]          @relation("AgentRunNested")
+  reviews                   PullRequestReview[] @relation("ReviewRun")
+  reviewsAsParent           PullRequestReview[] @relation("ReviewParentRun")
+  defectsFound              Defect[]            @relation("DefectRun")
+  defectsResolved           Defect[]            @relation("DefectResolvedByRun")
+  releasesCut               Release[]
+  releaseReviews            ReleaseReview[]     @relation("ReleaseReviewRun")
+  releaseReviewsAsParent    ReleaseReview[]     @relation("ReleaseReviewParentRun")
 
-  /// One top-level run per attempt; review runs share their coding run's (taskId, attempt) (ADR 0013).
-  @@unique([taskId, attempt], where: raw("(\"parentRunId\" IS NULL)"), map: "AgentRun_taskId_attempt_key")
+  /// One top-level run per attempt; review runs share their coding run's (taskId, attempt) (ADR 0013). Phase 7: a
+  /// deferred run spends no attempt, so the run that follows it reuses its number.
+  @@unique([taskId, attempt], where: raw("((\"parentRunId\" IS NULL) AND (status <> 'deferred'::\"AgentRunStatus\"))"), map: "AgentRun_taskId_attempt_key")
   @@unique([parentRunId, purpose, round])
   @@index([projectId])
   @@index([organizationId, id])
@@ -742,13 +810,16 @@ model CostRecord {
   runId                String             @db.Uuid
   agentId              String             @db.Uuid
   agentConfigVersionId String             @db.Uuid
+  /// Phase 7: added with a DEFAULT (DDL, so the append-only triggers never fire); set explicitly on new rows.
+  provider             ModelProvider      @default(anthropic)
   model                String
   transport            String
   inputTokens          Int
   outputTokens         Int
   cacheReadTokens      Int
   cacheWriteTokens     Int
-  costUsd              Decimal            @db.Decimal(12, 6)
+  /// API-equivalent cost as the transport reported it; null when it reported none (Codex). Never a limit (Phase 7).
+  costUsd              Decimal?           @db.Decimal(12, 6)
   costSource           CostSource
   createdAt            DateTime           @default(now()) @db.Timestamptz(3)
   organization         Organization       @relation(fields: [organizationId], references: [id], onDelete: Restrict)
@@ -809,6 +880,8 @@ model Job {
   attempts       Int          @default(0)
   /// Governs retries: after this many claims the job is dead and its task failed.
   maxAttempts    Int          @default(3)
+  /// Phase 7 (REQ-50): consecutive rate-limit deferrals with no successful model call in between.
+  deferrals      Int          @default(0)
   lastError      String?
   idempotencyKey String       @unique
   /// Phase 6 (ADR 0017): the job's project, for the fair claim (backfilled from the task; deploy jobs too).
@@ -817,13 +890,13 @@ model Job {
   updatedAt      DateTime     @updatedAt @db.Timestamptz(3)
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   project        Project?     @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  /// The fair claim (ADR 0017) ranks due jobs over the claim index above; a per-project LATERAL rewrite with its own
+  /// index is in docs/backlog.md (F8).
 
   /// Partial indexes: done/dead jobs accumulate but are never polled, so they stay out of the claim and reaper indexes.
   /// Predicates are written in PostgreSQL's normalized form (IN becomes = ANY) so `migrate dev` sees no drift.
   @@index([queue, status, runAfter], where: raw("status = ANY (ARRAY['queued'::\"JobStatus\", 'leased'::\"JobStatus\"])"))
   @@index([queue, status, leaseExpiresAt], where: raw("status = 'leased'::\"JobStatus\""))
-  /// The fair claim (ADR 0017) ranks due jobs over the claim index above; a per-project LATERAL rewrite with its own
-  /// index is in docs/backlog.md (F8).
 }
 
 /// An accepted planning output stored in the artifact store (ADR 0009). Content is never in this row: `storageKey`
@@ -863,34 +936,60 @@ model Artifact {
 /// One Git repository per project (Phase 4, ADR 0011), provisioned lazily by the first coding run (A-8). Git is the
 /// record of the code; these rows are what the API reads. The merge lease serializes merges per repository (A-10).
 model Repository {
-  id                  String             @id @default(uuid(7)) @db.Uuid
-  organizationId      String             @db.Uuid
-  projectId           String             @unique @db.Uuid
-  provider            RepositoryProvider
-  name                String
-  defaultBranch       String             @default("main")
-  externalUrl         String?
-  status              RepositoryStatus   @default(provisioning)
+  id                    String             @id @default(uuid(7)) @db.Uuid
+  organizationId        String             @db.Uuid
+  projectId             String             @unique @db.Uuid
+  provider              RepositoryProvider
+  name                  String
+  defaultBranch         String             @default("main")
+  externalUrl           String?
+  status                RepositoryStatus   @default(provisioning)
   /// RUN_FAILURE_DETAILS value when provisioning failed.
-  failureDetail       String?
+  failureDetail         String?
   /// The task whose run provisioned (or tried to) the repository.
-  provisioningTaskId  String?            @db.Uuid
-  templateVersion     Int
-  /// The default branch's commit as last recorded by the orchestrator.
-  mainSha             String?
-  mergeLeaseToken     String?            @db.Uuid
-  mergeLeaseExpiresAt DateTime?          @db.Timestamptz(3)
+  provisioningTaskId    String?            @db.Uuid
+  /// The template version a `created` repository started from; null for `linked` repositories (ADR 0020).
+  templateVersion       Int?
+  /// The target branch's commit as last recorded by the orchestrator (the column name predates target branches).
+  mainSha               String?
+  mergeLeaseToken       String?            @db.Uuid
+  mergeLeaseExpiresAt   DateTime?          @db.Timestamptz(3)
   /// S5-6: the HMAC key of this repository's secret fingerprints (64 hex, random). Worker-only: never in an API response.
-  secretSalt          String             @default(dbgenerated("encode(sha256((((gen_random_uuid())::text || (gen_random_uuid())::text))::bytea), 'hex'::text)"))
-  createdAt           DateTime           @default(now()) @db.Timestamptz(3)
-  updatedAt           DateTime           @updatedAt @db.Timestamptz(3)
-  organization        Organization       @relation(fields: [organizationId], references: [id], onDelete: Restrict)
-  project             Project            @relation(fields: [projectId], references: [id], onDelete: Restrict)
-  pullRequests        PullRequest[]
-  defects             Defect[]
-  dependencyAudits    DependencyAudit[]
-  releases            Release[]
+  secretSalt            String             @default(dbgenerated("encode(sha256((((gen_random_uuid())::text || (gen_random_uuid())::text))::bytea), 'hex'::text)"))
+  /// ADR 0020: `created` from the template or `linked` by an Owner or Admin.
+  origin                RepositoryOrigin   @default(created)
+  /// GitHub's numeric repository id (stable across renames); null for local and for GitHub rows created before it was recorded.
+  githubRepositoryId    BigInt?
+  /// GitHub's login of the repository's owner (C-17): picks the connection (or the env fallback) whose owner matches.
+  githubOwner           String?
+  /// The branch agents branch from, open pull requests against and merge into (ADR 0020). `main` for created repositories.
+  targetBranch          String             @default("main")
+  /// A target branch change waiting for its `retarget` job (status `provisioning` meanwhile).
+  pendingTargetBranch   String?
+  /// Why the last target branch change failed (the target stayed unchanged); cleared by the next change.
+  retargetFailureDetail String?
+  /// The branch the last failed target change asked for, and when it failed (cleared by the next successful change).
+  retargetFailedBranch  String?
+  retargetFailedAt      DateTime?          @db.Timestamptz(3)
+  /// Linked repositories: whether the link created the target branch on GitHub (Remove link copy).
+  createdTargetBranch   Boolean            @default(false)
+  /// `link_incompatible` repositories: which compatibility rule failed (INCOMPATIBLE_REASONS).
+  incompatibleReason    String?
+  /// Linked repositories: optional check steps found by the compatibility check, `{ "lint": bool, "smoke": bool }`.
+  checkCapabilities     Json?
+  /// Linked repositories: the root package.json `scripts` found by the compatibility check (the agents' description, REQ-32). Worker-only.
+  linkedScripts         Json?
+  createdAt             DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt             DateTime           @updatedAt @db.Timestamptz(3)
+  organization          Organization       @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  project               Project            @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  pullRequests          PullRequest[]
+  defects               Defect[]
+  dependencyAudits      DependencyAudit[]
+  releases              Release[]
 
+  /// A GitHub repository is linked at most once per organization (A-14); the unique index decides concurrent links.
+  @@unique([organizationId, githubRepositoryId])
   @@index([organizationId, id])
 }
 
@@ -933,6 +1032,8 @@ model PullRequest {
   remediationRounds Int                 @default(0)
   /// Phase 5: the agent-authored head the audit, the secret scan and the reviews ran on (a rebase keeps it).
   reviewedHeadSha   String?
+  /// ADR 0020 (C-27): the branch it targets, written at open (backfilled from the repository's default branch).
+  baseBranch        String?
   organization      Organization        @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   project           Project             @relation(fields: [projectId], references: [id], onDelete: Restrict)
   repository        Repository          @relation(fields: [repositoryId], references: [id], onDelete: Restrict)
@@ -1141,6 +1242,8 @@ model Release {
   fixRound            Int             @default(0)
   /// RUN_FAILURE_DETAILS value of a failed candidate.
   failureDetail       String?
+  /// Phase 7 (REQ-47): while `phase` is `waiting_for_usage_window`, the exhausted reviewer provider it waits for.
+  waitingProvider     ModelProvider?
   releasedAt          DateTime?       @db.Timestamptz(3)
   /// F9: set with the final ReleaseReport row (same transaction); a terminal release without it still needs its report.
   finalReportAt       DateTime?       @db.Timestamptz(3)
@@ -1533,4 +1636,31 @@ model ProjectImportItem {
   @@unique([importId, position])
   @@index([organizationId])
   @@index([externalItemId])
+}
+
+/// Phase 7 (ADR 0018): the latest subscription window each CLI reported, one row per (provider, window) for the worker
+/// host. Host-scoped by design: the CLI logins belong to the host, not to an organization (the documented exception to
+/// "every domain row carries organizationId"). Written only by the worker (newest observation wins); read by the API
+/// for Owners and Admins. Holds no account identifier, email, token, plan name or credit balance.
+model ProviderUsageWindow {
+  id          String        @id @default(uuid(7)) @db.Uuid
+  provider    ModelProvider
+  /// `five_hour` or `seven_day` (USAGE_WINDOWS).
+  window      String
+  /// 0–1 (may exceed 1 under overage).
+  utilization Decimal       @db.Decimal(6, 4)
+  resetsAt    DateTime      @db.Timestamptz(3)
+  /// The raw status the provider reported (`allowed`, `allowed_warning`, `rejected`); null for Codex.
+  status      String?
+  /// The provider refused calls against this window (Claude `rejected` or a rate-limit error).
+  limited     Boolean       @default(false)
+  /// The provider's limit name (Claude `rateLimitType`, a Codex model-scoped limit), at most 40 characters.
+  limitType   String?
+  /// `event` (the CLI's window report) or `error` (the rate-limit signal of a failed call).
+  source      String
+  observedAt  DateTime      @db.Timestamptz(3)
+  cliVersion  String?
+  updatedAt   DateTime      @updatedAt @db.Timestamptz(3)
+
+  @@unique([provider, window])
 }

@@ -13,7 +13,6 @@ export const LIVE_EVENT_TYPES = [
   'run.cost',
   'approval.status',
   'agent.status',
-  'budget.org_limit',
   /** Phase 3: an artifact row was inserted (ids only; refetch the artifact list or detail). */
   'artifact.created',
   /** Phase 4: a repository was created or changed status (provisioning, ready, failed). */

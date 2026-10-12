@@ -32,6 +32,7 @@ export function task(overrides: Partial<ProjectTask> = {}): ProjectTask {
     earlierPullRequests: [],
     approvalKind: null,
     release: null,
+    waitingFor: null,
     attempts: 0,
     maxAttempts: 3,
     createdAt: at,
@@ -48,6 +49,7 @@ export function run(taskId: string, overrides: Partial<ProjectRun> = {}): Projec
     agent: ceo,
     agentConfigVersionId: uuid(),
     configVersion: 1,
+    provider: 'anthropic',
     model: 'claude-haiku-5-5',
     transport: 'claude-cli',
     attempt: 1,
@@ -59,15 +61,19 @@ export function run(taskId: string, overrides: Partial<ProjectRun> = {}): Projec
     cacheReadTokens: 0,
     cacheWriteTokens: 0,
     costUsd: '0.000312',
+    costPartial: false,
     failureCategory: null,
     failureMessage: null,
     storageFailure: null,
     retryable: null,
+    deferral: null,
     costUnknown: false,
     failureDetail: null,
     guardrailReasons: [],
     runTimeoutSeconds: null,
     failedStep: null,
+    failureReason: null,
+    failurePermission: null,
     purpose: 'task',
     parentRunId: null,
     round: 0,
@@ -85,6 +91,8 @@ export function project(overrides: Partial<ProjectDetail> = {}): ProjectDetail {
     name: 'Launch plan',
     status: 'active',
     totalCostUsd: '0.000000',
+    totalCostPartial: false,
+    totalTokens: 0,
     createdAt: at,
     updatedAt: at,
     brief: 'Build a launch plan.',
@@ -100,10 +108,11 @@ export function project(overrides: Partial<ProjectDetail> = {}): ProjectDetail {
     pendingApproval: null,
     repositoryId: null,
     repository: null,
+    linkable: false,
     releaseTaskId: null,
     tasks: [],
     runs: [],
-    totals: { runCount: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: '0.000000' },
+    totals: { runCount: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: '0.000000', costPartial: false },
     ...overrides,
   };
 }
@@ -168,7 +177,7 @@ export function completedProject(): ProjectDetail {
     completedAt: at,
     tasks: [root, requirements, backlog],
     runs,
-    totals: { runCount: 2, inputTokens: 3000, outputTokens: 1250, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: '0.013200' },
+    totals: { runCount: 2, inputTokens: 3000, outputTokens: 1250, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: '0.013200', costPartial: false },
   });
 }
 
@@ -337,6 +346,7 @@ export function engineeringProject(overrides: Partial<ProjectDetail> = {}): Proj
       mergedAt: at,
       gateState: 'not_applicable',
       openDefectCount: 0,
+      baseBranch: 'main',
     },
     earlierPullRequests: [{ id: uuid(), number: 1, status: 'closed', mergeState: 'closed_conflict' }],
   });
@@ -361,6 +371,7 @@ export function engineeringProject(overrides: Partial<ProjectDetail> = {}): Proj
       mergedAt: null,
       gateState: 'not_applicable',
       openDefectCount: 0,
+      baseBranch: 'main',
     },
   });
   const security = engineering({ title: 'Review the API', assigneeRole: 'SECURITY', assignee: null, status: 'blocked', blockedReason: 'role_not_runnable_until_phase_5', outputSchemaId: null, dependsOnTaskIds: [api.id] });
@@ -377,7 +388,7 @@ export function engineeringProject(overrides: Partial<ProjectDetail> = {}): Proj
     tasks: [root, plan, design, api, web, security, qa, docs],
     runs: [run(api.id, { agent: be, attempt: 1, status: 'failed', failureCategory: 'tool_error', failureDetail: 'merge_conflict', failureMessage: 'The change conflicted.' }), run(api.id, { agent: be, attempt: 2 })],
     repositoryId,
-    repository: { id: repositoryId, name: 'launch-plan', provider: 'local', status: 'ready' },
+    repository: { id: repositoryId, name: 'launch-plan', provider: 'local', status: 'ready', origin: 'created', targetBranch: 'main', githubOwner: null },
     ...overrides,
   });
 }

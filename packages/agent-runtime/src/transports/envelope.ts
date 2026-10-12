@@ -2,7 +2,10 @@ import { z } from 'zod';
 import { usdFromNumber } from '../money.ts';
 import { TransportError, type GenerateResult, type Usage } from '../types.ts';
 
-/** The fields we rely on from `claude -p --output-format json` (other fields are ignored). */
+/**
+ * The fields we rely on from the `result` event of `claude -p --output-format stream-json --verbose` (Phase 7; the same
+ * object the former `--output-format json` printed as its single envelope). Other fields are ignored.
+ */
 const envelopeSchema = z.object({
   type: z.literal('result'),
   subtype: z.string(),
@@ -24,6 +27,7 @@ const envelopeSchema = z.object({
 
 const DETAIL_MAX = 2000;
 
+/** One JSON result object (a single line). */
 export function parseClaudeEnvelope(stdout: string): Omit<GenerateResult, 'costSource'> {
   let json: unknown;
   try {
@@ -34,6 +38,21 @@ export function parseClaudeEnvelope(stdout: string): Omit<GenerateResult, 'costS
       cause,
     });
   }
+  return parseClaudeResult(json);
+}
+
+/**
+ * The api_error_status of a failed result event, when the result is an error at all (for the rate-limit rule, §8.5
+ * rule 2: `is_error` with status 429).
+ */
+export function claudeResultErrorStatus(json: unknown): number | null {
+  const parsed = envelopeSchema.safeParse(json);
+  if (!parsed.success) return null;
+  return parsed.data.is_error || parsed.data.subtype !== 'success' ? (parsed.data.api_error_status ?? null) : null;
+}
+
+/** Parses a `result` event object (Zod-checked) into the call's output, usage and cost. */
+export function parseClaudeResult(json: unknown): Omit<GenerateResult, 'costSource'> {
   const parsed = envelopeSchema.safeParse(json);
   if (!parsed.success) {
     throw new TransportError('model_error', 'The model CLI response had an unexpected format.', {

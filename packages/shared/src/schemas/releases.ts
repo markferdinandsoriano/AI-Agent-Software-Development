@@ -35,6 +35,7 @@ import { qaReleaseVerificationOutputSchema, securityReleaseReviewOutputSchema } 
 import { hasNoNullCharacters, isoDateTimeSchema, NULL_CHARACTER_MESSAGE, paginationQuerySchema, repeatableQueryParam } from './common.ts';
 import { deploymentSchema } from './environments.ts';
 import { checkRunSchema } from './repositories.ts';
+import { waitingForSchema } from './waiting.ts';
 
 /**
  * Phase 6 releases (ADR 0016): the release policy, release candidates, their reviews and the release report. The
@@ -119,6 +120,8 @@ export const releaseSummarySchema = z.object({
   finalTag: z.string().nullable(),
   status: z.enum(RELEASE_STATUSES),
   phase: z.enum(RELEASE_PHASES).nullable(),
+  /** Phase 7 (REQ-47): set while `phase` is `waiting_for_usage_window` and a reviewer's provider is still exhausted. */
+  waitingFor: waitingForSchema.nullable(),
   commitSha: shaSchema,
   commitShort: z.string().length(7),
   verdict: z.enum(RELEASE_VERDICTS).nullable(),
@@ -217,7 +220,14 @@ export type ReleaseReportRef = z.infer<typeof releaseReportRefSchema>;
 
 /** GET /releases/:id. */
 export const releaseDetailSchema = releaseSummarySchema.extend({
-  repository: z.object({ id: z.uuid(), name: z.string(), provider: z.enum(REPOSITORY_PROVIDERS), externalUrl: z.url({ protocol: /^https$/ }).nullable() }),
+  repository: z.object({
+    id: z.uuid(),
+    name: z.string(),
+    provider: z.enum(REPOSITORY_PROVIDERS),
+    externalUrl: z.url({ protocol: /^https$/ }).nullable(),
+    /** ADR 0020: the branch releases are cut from. */
+    targetBranch: z.string(),
+  }),
   baseReleaseId: z.uuid().nullable(),
   changelog: releaseChangelogSchema,
   /** The snapshot taken at cut; null when unreadable. */

@@ -197,7 +197,7 @@ export function ReleasePolicyForm({ policy, singleApprover }: { policy: ReleaseP
         <PolicySwitch
           name="enabled"
           label="Release projects when their work is done"
-          hint="When every engineering task has merged, the system cuts a release from main, verifies it on staging and promotes it to production under the rules below."
+          hint="When every engineering task has merged, the system cuts a release from the project’s target branch, verifies it on staging and promotes it to production under the rules below."
           off="Projects finish when their pull requests merge; nothing is deployed. Projects already releasing finish without a release."
           on={switches.enabled}
           onToggle={toggle('enabled')}
@@ -260,7 +260,7 @@ export function ReleasePolicyForm({ policy, singleApprover }: { policy: ReleaseP
         <PolicySwitch
           name="securityReview"
           label="Security release review"
-          hint="A Security agent reviews the whole app at the release commit. Each review is a paid run."
+          hint="A Security agent reviews the whole app at the release commit. Each review is a model run on your AI subscription."
           off="Releases reach production without a security review of the whole app."
           on={switches.securityReview}
           onToggle={toggle('securityReview')}
@@ -268,7 +268,7 @@ export function ReleasePolicyForm({ policy, singleApprover }: { policy: ReleaseP
         <PolicySwitch
           name="qaVerification"
           label="QA release verification"
-          hint="A QA agent checks every must-have requirement and story against the code, tests and smoke results. Each review is a paid run."
+          hint="A QA agent checks every must-have requirement and story against the code, tests and smoke results. Each review is a model run on your AI subscription."
           off="Releases reach production without checking the requirements."
           on={switches.qaVerification}
           onToggle={toggle('qaVerification')}

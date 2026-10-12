@@ -26,6 +26,7 @@ export function releaseSummary(overrides: Partial<ReleaseSummary> = {}): Release
     finalTag: null,
     status: 'verifying',
     phase: 'smoke',
+    waitingFor: null,
     commitSha: sha('c'),
     commitShort: 'ccccccc',
     verdict: null,
@@ -100,7 +101,7 @@ export function releaseDetail(overrides: Partial<ReleaseDetail> = {}): ReleaseDe
   const base = releaseSummary();
   return {
     ...base,
-    repository: { id: uuid(), name: 'beacon', provider: 'local', externalUrl: null },
+    repository: { id: uuid(), name: 'beacon', provider: 'local', externalUrl: null, targetBranch: 'main' },
     baseReleaseId: null,
     changelog: { entries: [], totalCount: 0 },
     policy: { ...DEFAULT_RELEASE_POLICY, blockSeverity: 'high' },

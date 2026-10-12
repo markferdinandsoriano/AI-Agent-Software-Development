@@ -29,6 +29,7 @@ const payload = (overrides: Partial<QualityGatePayload> = {}): QualityGatePayloa
   taskKey: 'api',
   role: 'BACKEND',
   pullRequest: { id: prId, number: 7, headSha: 'a'.repeat(40), branch: 'task/api-1', externalUrl: null },
+  targetBranch: 'main',
   rounds: 2,
   maxRounds: 2,
   stoppedBecause: 'rounds_exhausted',

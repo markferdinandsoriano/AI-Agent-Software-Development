@@ -12,6 +12,8 @@ export const NOTICES = {
   'log-unavailable': 'This log failed its integrity check or is missing, so it isn’t offered for download. Other logs aren’t affected.',
   'report-unavailable': 'This report failed its integrity check or is missing, so it isn’t offered for download. Other versions aren’t affected.',
   'report-download-failed': 'The report couldn’t be downloaded. Try again.',
+  // GitHub connection ux §8.3 (G-14): the repository page no longer exists after the link is removed.
+  'link-removed': 'The link was removed. Its project can be linked to another repository.',
 } as const;
 export type NoticeKey = keyof typeof NOTICES;
 

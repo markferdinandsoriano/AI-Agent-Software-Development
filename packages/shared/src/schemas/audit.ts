@@ -11,15 +11,19 @@ export const AUDIT_ACTIONS = {
   DEPARTMENT_UPDATED: 'department.updated',
   DEPARTMENT_DELETED: 'department.deleted',
   AGENT_CREATED: 'agent.created',
+  /**
+   * Phase 7: the migration that removed dollar limits re-enabled each agent suspended for `daily_cost_limit` with one
+   * `agent.updated` entry, actor null, metadata `{ reason: 'dollar_limits_removed', from: {...}, to: {...} }`.
+   */
   AGENT_UPDATED: 'agent.updated',
   AGENT_CONFIG_VERSION_CREATED: 'agent.config_version_created',
   /** Historical: agents were hard-deleted before Phase 2A. Kept so existing audit rows still describe. */
   AGENT_DELETED: 'agent.deleted',
   AGENT_ARCHIVED: 'agent.archived',
-  /** Written by the orchestrator (actor null) when budget enforcement suspends an agent. */
+  /** Written by the orchestrator (actor null) when a run goes over the agent's tokens-per-run limit (before Phase 7 also a daily cost limit). */
   AGENT_SUSPENDED: 'agent.suspended',
   PROJECT_CREATED: 'project.created',
-  /** Actor null with metadata.reason 'org_daily_limit' when the orchestrator pauses on the organization limit. */
+  /** Legacy: actor null with metadata.reason 'org_daily_limit' when the removed organization limit paused a project. */
   PROJECT_PAUSED: 'project.paused',
   PROJECT_RESUMED: 'project.resumed',
   PROJECT_CANCELLED: 'project.cancelled',
@@ -60,6 +64,22 @@ export const AUDIT_ACTIONS = {
   EXTERNAL_BOARD_DETAILS_REQUESTED: 'external_board.details_requested',
   /** A project was created from external tickets (metadata `importId`, `connectionId`, `provider`, `itemCount`). */
   PROJECT_IMPORTED: 'project.imported',
+  /** ADR 0020: GitHub connection (metadata `ownerLogin`, `ownerType`, `tokenLast4`; hidden from viewers). Never the token. */
+  GITHUB_CONNECTED: 'github.connected',
+  GITHUB_RECONNECTED: 'github.reconnected',
+  /** Metadata `result` (active | invalid), `statusDetail`. */
+  GITHUB_VERIFIED: 'github.verified',
+  /** Metadata `ownerLogin`. */
+  GITHUB_DISCONNECTED: 'github.disconnected',
+  /** Metadata `projectId`, `projectName`, `fullName`, `targetBranch`, `createdBranch`. */
+  REPOSITORY_LINKED: 'repository.linked',
+  /** Metadata `projectId`, `projectName`, `fullName`. */
+  REPOSITORY_LINK_RETRIED: 'repository.link_retried',
+  REPOSITORY_LINK_REMOVED: 'repository.link_removed',
+  /** Metadata `branch` (hidden from viewers), `from` (source branch or commit sha). */
+  REPOSITORY_BRANCH_CREATED: 'repository.branch_created',
+  /** Metadata `from`, `to` (branch names, visible to viewers). */
+  REPOSITORY_TARGET_BRANCH_CHANGED: 'repository.target_branch_changed',
   INVITATION_CREATED: 'invitation.created',
   INVITATION_REVOKED: 'invitation.revoked',
   INVITATION_ACCEPTED: 'invitation.accepted',
@@ -86,6 +106,8 @@ export const AUDIT_TARGET_TYPES = [
   'deployment',
   'mcp_connection',
   'external_board',
+  'github_connection',
+  'repository',
 ] as const;
 export type AuditTargetType = (typeof AUDIT_TARGET_TYPES)[number];
 

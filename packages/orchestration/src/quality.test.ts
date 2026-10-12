@@ -15,6 +15,7 @@ import { createAgent, createCompany, createProject, testArtifactStore, uniqueQue
 import { cancelProject, decideApproval } from './control.ts';
 import { containedResultsFile } from './engineering.ts';
 import { secretFingerprint } from './quality/defects.ts';
+import { StaticGitProviderResolver } from './git-providers.ts';
 import { Orchestrator } from './orchestrator.ts';
 
 // A made-up value for the secret scanner tests, assembled at runtime so repository secret scanners don't flag the fixture.
@@ -48,9 +49,7 @@ interface SetupOptions {
   quality?: Partial<QualityPolicy>;
   security?: boolean;
   qa?: boolean;
-  securityLimitUsd?: string | null;
-  backendLimitUsd?: string | null;
-  orgLimitUsd?: string | null;
+  backendMaxTokens?: number | null;
   heartbeatMs?: number;
   gitProvider?: (local: LocalGitProvider) => GitProvider;
   sandboxGate?: (request: SandboxRunRequest, index: number) => Promise<unknown> | undefined;
@@ -88,7 +87,7 @@ async function setup(options: SetupOptions = {}) {
     heartbeatMs: options.heartbeatMs ?? 30_000,
     ...(options.codingRunTimeoutMs ? { codingRunTimeoutMs: options.codingRunTimeoutMs } : {}),
     engineering: {
-      gitProvider: options.gitProvider ? options.gitProvider(local) : local,
+      gitProviders: new StaticGitProviderResolver(options.gitProvider ? options.gitProvider(local) : local),
       sandbox,
       workspaceRoot,
       stepTimeoutMs: options.stepTimeoutMs ?? 60_000,
@@ -97,14 +96,14 @@ async function setup(options: SetupOptions = {}) {
       ...(options.decisionReserveMs !== undefined ? { decisionReserveMs: options.decisionReserveMs } : {}),
     },
   });
-  const company = await createCompany(prisma, { org: { dailyCostLimitUsd: options.orgLimitUsd ?? null } });
+  const company = await createCompany(prisma);
   await prisma.organization.update({ where: { id: company.organizationId }, data: { qualityPolicy: { ...DEFAULT_QUALITY_POLICY, ...options.quality } } });
   const ctx = { organizationId: company.organizationId, userId: company.userId, departmentId: company.departmentId };
-  const be = await createAgent(prisma, ctx, { role: 'BACKEND', name: 'Bea', dailyCostLimitUsd: options.backendLimitUsd ?? null });
+  const be = await createAgent(prisma, ctx, { role: 'BACKEND', name: 'Bea', maxTokensPerRun: options.backendMaxTokens ?? null });
   const fe = await createAgent(prisma, ctx, { role: 'FRONTEND', name: 'Fred' });
   const ui = await createAgent(prisma, ctx, { role: 'UI_UX', name: 'Uma' });
   const sec =
-    options.security === false ? null : await createAgent(prisma, ctx, { role: 'SECURITY', name: 'Sam', dailyCostLimitUsd: options.securityLimitUsd ?? null, maxTokensPerRun: options.securityMaxTokens ?? null });
+    options.security === false ? null : await createAgent(prisma, ctx, { role: 'SECURITY', name: 'Sam', maxTokensPerRun: options.securityMaxTokens ?? null });
   const qa = options.qa === false ? null : await createAgent(prisma, ctx, { role: 'QA', name: 'Quinn' });
   const { project } = await createProject(prisma, { organizationId: company.organizationId, userId: company.userId, ceoId: company.ceo.id, queue: orch.queue });
   const byKey = (key: string) => prisma.task.findFirstOrThrow({ where: { projectId: project.id, delegationKey: key } });
@@ -253,22 +252,6 @@ function capturingLogger() {
 }
 
 describe('best-effort steps that fail are logged, not swallowed (CR-3, the merge lease release)', () => {
-  it('a failure to enforce the organization limit after a review is a warning; the run still merges', async () => {
-    const captured = capturingLogger();
-    const s = await setup({ logger: captured.log });
-    const real = s.orch.enforceOrganizationLimit.bind(s.orch);
-    // The review runner passes only `calls`; the orchestrator's own completion passes the whole result.
-    s.orch.enforceOrganizationLimit = async (organizationId, result) => {
-      if (!('status' in result)) throw new Error('connection reset');
-      return real(organizationId, result);
-    };
-    await s.orch.drain();
-    expect((await s.byKey('api')).status).toBe('succeeded');
-    const warned = captured.warnings().filter((l) => l.msg === 'Could not enforce the organization cost limit after a review');
-    expect(warned).toHaveLength(2);
-    expect(warned[0]!.error).toMatchObject({ message: 'connection reset' });
-  });
-
   it('a failed merge lease release is a warning; the merge stands', async () => {
     const captured = capturingLogger();
     let releases = 0;
@@ -595,14 +578,14 @@ describe('exhaustion, the owner decision and resume (AC-36, AC-37, AC-38, AC-40)
     const api = await s.byKey('api');
     const pr = await pullRequestOf(s, api.id);
     // A sibling change lands on main meanwhile.
-    const ws = await GitWorkspace.create({ root: s.workspaceRoot, runId: '00000000-0000-4000-8000-0000000000aa', remoteUrl: s.local.remoteUrl(s.project.id), protocol: 'file', defaultBranch: 'main' });
-    const main = await ws.fetchDefaultBranch();
+    const ws = await GitWorkspace.create({ root: s.workspaceRoot, runId: '00000000-0000-4000-8000-0000000000aa', remoteUrl: s.local.remoteUrl(s.project.id), protocol: 'file', baseBranch: 'main' });
+    const main = await ws.fetchBaseBranch();
     await ws.checkoutBranch('task/side-1', main);
     writeFileSync(path.join(ws.dir, 'web/src/Side.tsx'), 'export const Side = () => null;\n');
     await ws.collectChanges(main);
     const head = await ws.commit('side\n');
     const squash = await ws.commitTree(await ws.treeOf(head), main, squashMessage({ title: 'Side', summary: 's', taskId: 'side', pullRequestNumber: 99 }));
-    await s.local.merge({ name: s.project.id, number: 99, squashSha: squash, expectedMainSha: main, workspace: ws });
+    await s.local.merge({ name: s.project.id, number: 99, squashSha: squash, expectedMainSha: main, baseBranch: 'main', workspace: ws });
     await ws.remove();
     const approval = await prisma.approval.findFirstOrThrow({ where: { subjectId: api.id } });
     await tx((db) => decideApproval(db, { organizationId: s.organizationId, approvalId: approval.id, userId: s.userId, decision: 'approve', reason: 'Ship it', queue: s.orch.queue }));
@@ -793,8 +776,9 @@ describe('reviewer availability and failures (AC-25, AC-33, AC-41)', () => {
     expect(await prisma.costRecord.count({ where: { taskId: api.id } })).toBe(0);
   });
 
-  it('a SECURITY agent at its daily limit blocks the same way; both reviews off proceeds with no review', async () => {
-    const s = await setup({ securityLimitUsd: '0.00' });
+  it('a suspended SECURITY agent blocks the same way; both reviews off proceeds with no review', async () => {
+    const s = await setup();
+    await prisma.agent.update({ where: { id: s.sec!.id }, data: { enabled: false, suspendedAt: new Date(), suspendedReason: 'max_tokens_per_run' } });
     await s.orch.drain();
     expect(await s.byKey('api')).toMatchObject({ status: 'blocked', blockedReason: 'agent_unavailable' });
     const off = await setup({ security: false, qa: true, quality: { securityReview: false, qaReview: false } });
@@ -802,6 +786,48 @@ describe('reviewer availability and failures (AC-25, AC-33, AC-41)', () => {
     const api = await off.byKey('api');
     expect(api.status).toBe('succeeded');
     expect(await prisma.pullRequestReview.count({ where: { pullRequest: { taskId: api.id } } })).toBe(0);
+  });
+
+  it('a rate-limited review defers the review run and the coding run; the pull request closes; no attempt is spent (REQ-46, AC-36)', async () => {
+    let reviews = 0;
+    const resetsAt = new Date(Date.now() + 2 * 3_600_000);
+    const s = await setup({ respond: (r) => (r.outputSchemaId === 'security.review' && reviews++ === 0 ? { kind: 'rate_limited', window: 'five_hour', resetsAt } : { kind: 'fixture' }) });
+    await s.runPlanning();
+    const [job] = await s.orch.claim(1);
+    const attemptsBefore = (await prisma.job.findUniqueOrThrow({ where: { id: job!.id } })).attempts;
+    expect(await s.orch.process(job!)).toBe('deferred');
+    const api = await s.byKey('api');
+    expect(api).toMatchObject({ status: 'queued', attempts: 0 });
+    const runs = await prisma.agentRun.findMany({ where: { taskId: api.id } });
+    expect(runs.find((r) => r.parentRunId === null)).toMatchObject({ status: 'deferred', failureCategory: 'provider_rate_limited', deferralWindow: 'five_hour', deferralResetsAt: resetsAt });
+    expect(runs.find((r) => r.purpose === 'security_review')).toMatchObject({ status: 'deferred', failureCategory: 'provider_rate_limited' });
+    expect(await pullRequestOf(s, api.id)).toMatchObject({ status: 'closed', closedReason: 'run_failed' });
+    expect((await prisma.job.findUniqueOrThrow({ where: { id: job!.id } })).attempts).toBe(attemptsBefore - 1);
+    // After the reset the task runs again from the latest main and merges.
+    await s.makeDue();
+    await s.orch.drain();
+    expect((await s.byKey('api')).status).toBe('succeeded');
+  });
+
+  it('after a deferral the next run replaces its own recorded branch only: a branch someone moved meanwhile is refused (C-18)', async () => {
+    let reviews = 0;
+    const resetsAt = new Date(Date.now() + 2 * 3_600_000);
+    const s = await setup({ respond: (r) => (r.outputSchemaId === 'security.review' && reviews++ === 0 ? { kind: 'rate_limited', window: 'five_hour', resetsAt } : { kind: 'fixture' }) });
+    await s.runPlanning();
+    const [job] = await s.orch.claim(1);
+    expect(await s.orch.process(job!)).toBe('deferred');
+    // The deferred run pushed task/api-1; someone moves it to another commit before the reset.
+    const bare = s.local.repositoryPath(s.project.id);
+    const tree = execFileSync('git', ['--git-dir', bare, 'rev-parse', 'main^{tree}'], { encoding: 'utf8' }).trim();
+    const side = execFileSync('git', ['--git-dir', bare, '-c', 'user.name=x', '-c', 'user.email=x@x', 'commit-tree', tree, '-p', 'main', '-m', 'someone else'], { encoding: 'utf8' }).trim();
+    execFileSync('git', ['--git-dir', bare, 'update-ref', 'refs/heads/task/api-1', side]);
+    await s.makeDue();
+    await s.orch.drain();
+    const api = await s.byKey('api');
+    expect(api.status).toBe('failed');
+    const last = await prisma.agentRun.findFirstOrThrow({ where: { taskId: api.id, purpose: 'task' }, orderBy: { id: 'desc' } });
+    expect(last).toMatchObject({ status: 'failed', failureDetail: 'provider_refused', failureReason: 'branch_exists' });
+    expect(execFileSync('git', ['--git-dir', bare, 'rev-parse', 'refs/heads/task/api-1'], { encoding: 'utf8' }).trim()).toBe(side);
   });
 
   it('an invalid review output twice fails the coding run review_invalid, not retried, and closes the pull request (AC-33)', async () => {
@@ -834,42 +860,35 @@ describe('reviewer availability and failures (AC-25, AC-33, AC-41)', () => {
     expect((await s.byKey('api')).status).toBe('succeeded');
   });
 
-  it('a reviewer crossing its daily limit in its call is suspended; the coding run fails and the task is blocked (AC-41)', async () => {
-    const s = await setup({ securityLimitUsd: '0.01', respond: (r) => (r.outputSchemaId === 'security.review' ? { kind: 'fixture', costUsd: '0.020000' } : { kind: 'fixture' }) });
+  it('a reviewer going over its tokens-per-run limit in its call is suspended; the coding run fails and the task is blocked (AC-41)', async () => {
+    const big = { inputTokens: 50_000, outputTokens: 700, cacheReadTokens: 0, cacheWriteTokens: 0 };
+    const s = await setup({ securityMaxTokens: 30_000, respond: (r) => (r.outputSchemaId === 'security.review' ? { kind: 'fixture', usage: big } : { kind: 'fixture' }) });
     await s.orch.drain();
     const api = await s.byKey('api');
     expect(api).toMatchObject({ status: 'blocked', blockedReason: 'agent_unavailable' });
     const review = await prisma.agentRun.findFirstOrThrow({ where: { taskId: api.id, purpose: 'security_review' } });
     expect(review.status).toBe('budget_exceeded');
-    expect(await prisma.agent.findUniqueOrThrow({ where: { id: s.sec!.id } })).toMatchObject({ suspendedReason: 'daily_cost_limit' });
+    expect(await prisma.agent.findUniqueOrThrow({ where: { id: s.sec!.id } })).toMatchObject({ suspendedReason: 'max_tokens_per_run' });
     expect(await prisma.auditLog.count({ where: { action: 'agent.suspended', targetId: s.sec!.id } })).toBe(1);
     expect(await prisma.agentRun.findFirstOrThrow({ where: { taskId: api.id, parentRunId: null } })).toMatchObject({ failureDetail: 'review_unavailable' });
     expect(await prisma.agent.findUniqueOrThrow({ where: { id: s.be.id } })).toMatchObject({ suspendedAt: null });
   });
-
-  it('the organization limit reached before a remediation goes to the decision with org_budget (AC-41)', async () => {
-    // Planning, test plan, coding and two reviews fit; nothing more does.
-    // Planning and the test plan (0.0512), coding (0.02) and both reviews (0.016) reach 0.08 before the remediation.
-    const s = await setup({ scenarios: { api: 'security_fixed_round1' }, orgLimitUsd: '0.08' });
-    await s.orch.drain();
-    const api = await s.byKey('api');
-    expect(api.status).toBe('awaiting_approval');
-    const payload = (await prisma.approval.findFirstOrThrow({ where: { subjectId: api.id } })).payload as unknown as QualityGatePayload;
-    expect(payload.stoppedBecause).toBe('org_budget');
-  });
 });
 
 describe('merged truth and the merge guard (AC-23, AC-45)', () => {
-  it('a merged run whose post-call check exceeds the daily limit is recorded succeeded and the agent suspended (REQ-56)', async () => {
-    // The coding call costs 0.02: over the 0.01 limit only after the call.
-    const s = await setup({ backendLimitUsd: '0.01' });
+  it('a merged run whose post-call check exceeds the token limit is recorded succeeded and the agent suspended (REQ-56)', async () => {
+    // The coding call reports 40,000 tokens: over the 30,000 limit only after the call.
+    const s = await setup({
+      backendMaxTokens: 30_000,
+      respond: (r) => (r.outputSchemaId === 'engineer.code_change' ? { kind: 'fixture', usage: { inputTokens: 40_000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 } } : { kind: 'fixture' }),
+    });
     await s.orch.drain();
     const api = await s.byKey('api');
     expect(api.status).toBe('succeeded');
     expect(await prisma.artifact.count({ where: { taskId: api.id, kind: 'code_change' } })).toBe(1);
     const run = await prisma.agentRun.findFirstOrThrow({ where: { taskId: api.id, parentRunId: null } });
     expect(run.status).toBe('succeeded');
-    expect(await prisma.agent.findUniqueOrThrow({ where: { id: s.be.id } })).toMatchObject({ suspendedReason: 'daily_cost_limit' });
+    expect(await prisma.agent.findUniqueOrThrow({ where: { id: s.be.id } })).toMatchObject({ suspendedReason: 'max_tokens_per_run' });
     expect(await prisma.agentEvent.count({ where: { runId: run.id, type: 'budget.blocked' } })).toBe(1);
   });
 

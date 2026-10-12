@@ -1,16 +1,56 @@
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 import { ARTIFACT_STORE_DRIVERS } from '@aico/artifact-store';
 import { type CredentialKeys, CredentialKeyError, INTEGRATION_CREDENTIALS_KEY_PREFIX, loadOptionalCredentialKeys } from '@aico/credentials';
-import { parseFakeScenarios } from '@aico/agent-runtime';
+import { parseFakeScenarios, parseFakeUsage } from '@aico/agent-runtime';
 import { parsePortRange, PLATFORM_PORTS, portRangeProblem } from '@aico/execution-sandbox';
-import { DEFAULT_DEPLOY_CONCURRENCY } from '@aico/orchestration';
-import { DEFAULT_DAILY_LIMIT_USD, DEFAULT_RUN_BUDGET_USD, defaultEnvironmentsPerOrganization, DEPLOYMENTS_QUEUE, INTEGRATIONS_QUEUE, MODEL_TRANSPORTS, ORCHESTRATION_QUEUE } from '@aico/shared';
+import { isCredentialKeyText, isTestCredentialKey, resolveGitHubApiUrl } from '@aico/git-provider';
+import { DEFAULT_DEPLOY_CONCURRENCY, DEFAULT_REPOSITORY_CONCURRENCY } from '@aico/orchestration';
+import {
+  defaultEnvironmentsPerOrganization,
+  DEPLOYMENTS_QUEUE,
+  INTEGRATIONS_QUEUE,
+  ORCHESTRATION_QUEUE,
+  REMOVED_DOLLAR_LIMIT_VARIABLES,
+  REPOSITORIES_QUEUE,
+  removedDollarVariableWarning,
+} from '@aico/shared';
+import { engineeringDirectories } from './engineering.ts';
+
+/**
+ * Phase 7 (REQ-17): `cli` runs each agent through its provider's CLI (`claude` for Claude models, `codex` for Codex
+ * models); `fake` is the test transport. `claude-cli` is accepted as an alias of `cli` with a warning; `anthropic-api` is
+ * reserved (refused).
+ */
+export const WORKER_MODEL_TRANSPORTS = ['cli', 'fake', 'claude-cli', 'anthropic-api'] as const;
+
+/** Removed in Phase 7 (dollar limits, ADR 0018): still accepted, ignored, with one warning each (REQ-3, A-8). */
+export const REMOVED_WORKER_VARIABLES = REMOVED_DOLLAR_LIMIT_VARIABLES;
+
+/** Startup warnings about configuration that is accepted but no longer used (REQ-3, REQ-17). */
+export function deprecatedConfigWarnings(source: Record<string, string | undefined>): string[] {
+  const warnings = REMOVED_WORKER_VARIABLES.filter((name) => source[name] !== undefined && source[name] !== '').map(removedDollarVariableWarning);
+  if (source.WORKER_MODEL_TRANSPORT === 'claude-cli') {
+    warnings.push('WORKER_MODEL_TRANSPORT=claude-cli is an alias of cli: each agent now runs through its provider’s CLI. Set WORKER_MODEL_TRANSPORT=cli.');
+  }
+  return warnings;
+}
 
 const int = (min: number, max: number) => z.coerce.number().int().min(min).max(max);
 
 /** WORKER_INTEGRATIONS_CONCURRENCY's default (REQ-42). */
 export const DEFAULT_INTEGRATIONS_CONCURRENCY = 2;
+/** CR-1: an empty value (KEY= in a .env file) counts as unset, like the API. */
+const blankAsUnset = (value: unknown) => (typeof value === 'string' && value.trim() === '' ? undefined : value);
+const credentialKey = z.preprocess(
+  blankAsUnset,
+  z
+    .string()
+    .trim()
+    .refine((value) => isCredentialKeyText(value), 'Expected base64 of exactly 32 bytes')
+    .optional(),
+);
 const queueName = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/, 'Lowercase letters, digits, - and _ (at most 64)');
 const commaList = (item: RegExp, message: string) =>
   z
@@ -27,8 +67,8 @@ export const workerEnvSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
     DATABASE_URL: z.string().min(1),
-    /** Defaults to `fake` under NODE_ENV=test and `claude-cli` otherwise (ADR 0007). */
-    WORKER_MODEL_TRANSPORT: z.enum(MODEL_TRANSPORTS).optional(),
+    /** Defaults to `fake` under NODE_ENV=test and `cli` otherwise (ADR 0007, ADR 0018); `claude-cli` means `cli`. */
+    WORKER_MODEL_TRANSPORT: z.enum(WORKER_MODEL_TRANSPORTS).optional(),
     /** Capped at 8: each in-flight run holds a model call and needs pool headroom (see workerPoolSize). */
     WORKER_CONCURRENCY: int(1, 8).default(2),
     /**
@@ -38,16 +78,27 @@ export const workerEnvSchema = z
     WORKER_QUEUE: queueName.default(ORCHESTRATION_QUEUE),
     WORKER_POLL_INTERVAL_MS: int(50, 60_000).default(1000),
     CLAUDE_CLI_PATH: z.string().min(1).default('claude'),
-    /** Transport cap per run for agents without a daily cost limit (A-6). */
-    WORKER_DEFAULT_RUN_BUDGET_USD: z
-      .string()
-      .regex(/^\d{1,4}(\.\d{1,6})?$/, 'Expected a USD amount such as 0.50')
-      .default(DEFAULT_RUN_BUDGET_USD),
-    /** Daily cost ceiling for agents whose configuration sets no dailyCostLimitUsd. */
-    WORKER_DEFAULT_DAILY_LIMIT_USD: z
-      .string()
-      .regex(/^\d{1,6}(\.\d{1,2})?$/, 'Expected a USD amount such as 5.00')
-      .default(DEFAULT_DAILY_LIMIT_USD),
+    /** Phase 7: the Codex CLI (agents on Codex models). A bare name is resolved through PATH. */
+    CODEX_CLI_PATH: z.string().min(1).default('codex'),
+    /**
+     * Phase 7 (REQ-19): where the Codex transport writes each call's output schema, last message and model catalog. Must
+     * be outside every workspace and outside /tmp. Default: `codex-io` next to the workspaces directory.
+     */
+    WORKER_CODEX_IO_DIR: absolutePath.optional(),
+    /**
+     * S1: Codex calls are refused while the detected `codex --version` is not the verified one (an unverified CLI may
+     * emit tool or window events the transport does not recognize). `true` accepts that risk; default `false`.
+     */
+    WORKER_CODEX_ALLOW_UNVERIFIED_VERSION: z
+      .enum(['true', 'false'], 'Expected true or false')
+      .default('false')
+      .transform((value) => value === 'true'),
+    /**
+     * Test-only (REQ-30): the fake transport's usage windows per provider, `provider:mode[:resetSeconds]`, comma
+     * separated; modes `normal`, `exhausted`, `rate_limited`, `rate_limited_once` (e.g. `openai:rate_limited_once:900`).
+     * Requires the fake transport; refused in production.
+     */
+    WORKER_FAKE_USAGE: z.string().max(200).default(''),
     WORKER_RUN_TIMEOUT_SECONDS: int(10, 3600).default(300),
     /** Deadline for Product Manager and Engineering Lead runs (large outputs; a real Eng Lead call took 194 s). */
     WORKER_PLANNING_RUN_TIMEOUT_SECONDS: int(10, 3600).default(900),
@@ -86,8 +137,24 @@ export const workerEnvSchema = z
     WORKER_NPM_CACHE_DIR: absolutePath.optional(),
     /** Simulated duration of each fake sandbox step (e2e). */
     WORKER_FAKE_SANDBOX_DELAY_MS: int(0, 600_000).default(0),
-    /** `local` (bare repositories on this host; default) or `github` (needs GITHUB_TOKEN and GITHUB_OWNER). */
+    /**
+     * ADR 0020: providers are per organization (its GitHub connection, else this setting, else local). `github` here is
+     * the deprecated process-wide fallback for organizations without a connection (needs GITHUB_TOKEN and GITHUB_OWNER).
+     */
     WORKER_GIT_PROVIDER: z.enum(['local', 'github']).default('local'),
+    /** ADR 0020: base64 of 32 bytes; decrypts organizations' GitHub tokens. Must match the API's. Required in production when a connection exists. */
+    GIT_CREDENTIALS_KEY: credentialKey,
+    /** The key's version stored with each encrypted token (rotation). Must match the API's. */
+    GIT_CREDENTIALS_KEY_VERSION: z.preprocess(blankAsUnset, int(1, 1_000_000).default(1)),
+    /** S6: the previous key during a rotation, decrypt-only (the API re-encrypts on verify). Must match the API's. */
+    GIT_CREDENTIALS_KEY_PREVIOUS: credentialKey,
+    GIT_CREDENTIALS_KEY_PREVIOUS_VERSION: z.preprocess(blankAsUnset, int(1, 1_000_000).optional()),
+    /** ADR 0020 (F3): repository link and retarget operations at once on the repository lane. */
+    WORKER_REPOSITORY_CONCURRENCY: int(1, 4).default(DEFAULT_REPOSITORY_CONCURRENCY),
+    /** Test-only: a fake GitHub REST server for connection-based providers (refused unless NODE_ENV=test). */
+    GITHUB_API_URL: z.string().optional(),
+    /** ADR 0020 (C-3): the repository lane's queue (link and retarget jobs). Must match the API's; tests use a private one. */
+    WORKER_REPOSITORY_QUEUE: queueName.default(REPOSITORIES_QUEUE),
     /** Fine-grained token for the github provider: read by the worker only, never logged, never given to agents. */
     GITHUB_TOKEN: z.string().min(1).optional(),
     /** User or organization that owns the project repositories (github provider). */
@@ -181,16 +248,24 @@ export const workerEnvSchema = z
   })
   .transform((env) => ({
     ...env,
-    WORKER_MODEL_TRANSPORT: env.WORKER_MODEL_TRANSPORT ?? (env.NODE_ENV === 'test' ? 'fake' : 'claude-cli'),
+    WORKER_MODEL_TRANSPORT: ((): 'cli' | 'fake' | 'anthropic-api' => {
+      const value = env.WORKER_MODEL_TRANSPORT ?? (env.NODE_ENV === 'test' ? 'fake' : 'cli');
+      return value === 'claude-cli' ? 'cli' : value;
+    })(),
     WORKER_SANDBOX_DRIVER: env.WORKER_SANDBOX_DRIVER ?? (env.NODE_ENV === 'test' ? 'fake' : 'podman'),
     WORKER_DEPLOY_DRIVER: env.WORKER_DEPLOY_DRIVER ?? (env.NODE_ENV === 'test' ? 'fake' : 'podman'),
   }))
   .superRefine((env, ctx) => {
+    // S4: checked when set explicitly, and for the default whenever Codex calls can run (the cli transport).
+    if (env.WORKER_CODEX_IO_DIR !== undefined || env.WORKER_MODEL_TRANSPORT === 'cli') {
+      const problem = codexIoDirProblem(codexIoDir(env), engineeringDirectories(env).workspaceRoot);
+      if (problem) ctx.addIssue({ code: 'custom', path: ['WORKER_CODEX_IO_DIR'], message: problem });
+    }
     if (env.WORKER_MODEL_TRANSPORT === 'anthropic-api') {
       ctx.addIssue({
         code: 'custom',
         path: ['WORKER_MODEL_TRANSPORT'],
-        message: 'anthropic-api is not implemented yet (ADR 0007); use claude-cli',
+        message: 'anthropic-api is not implemented yet (ADR 0007); use cli',
       });
     }
     if (env.ARTIFACT_STORE_DRIVER === 's3') {
@@ -210,6 +285,26 @@ export const workerEnvSchema = z
       if (!env.GITHUB_TOKEN) ctx.addIssue({ code: 'custom', path: ['GITHUB_TOKEN'], message: 'Required when WORKER_GIT_PROVIDER=github' });
       if (!env.GITHUB_OWNER) ctx.addIssue({ code: 'custom', path: ['GITHUB_OWNER'], message: 'Required when WORKER_GIT_PROVIDER=github' });
     }
+    // S4: the published test key never protects real tokens.
+    for (const name of ['GIT_CREDENTIALS_KEY', 'GIT_CREDENTIALS_KEY_PREVIOUS'] as const) {
+      if (env.NODE_ENV === 'production' && isTestCredentialKey(env[name])) {
+        ctx.addIssue({ code: 'custom', path: [name], message: 'The test key is refused in production' });
+      }
+    }
+    if (env.GIT_CREDENTIALS_KEY_PREVIOUS !== undefined) {
+      if (env.GIT_CREDENTIALS_KEY_PREVIOUS_VERSION === undefined) {
+        ctx.addIssue({ code: 'custom', path: ['GIT_CREDENTIALS_KEY_PREVIOUS_VERSION'], message: 'Required with GIT_CREDENTIALS_KEY_PREVIOUS' });
+      } else if (env.GIT_CREDENTIALS_KEY_PREVIOUS_VERSION === env.GIT_CREDENTIALS_KEY_VERSION) {
+        ctx.addIssue({ code: 'custom', path: ['GIT_CREDENTIALS_KEY_PREVIOUS_VERSION'], message: 'Must differ from GIT_CREDENTIALS_KEY_VERSION' });
+      }
+    }
+    if (env.GITHUB_API_URL !== undefined && env.GITHUB_API_URL !== '') {
+      try {
+        resolveGitHubApiUrl(env);
+      } catch (error) {
+        ctx.addIssue({ code: 'custom', path: ['GITHUB_API_URL'], message: error instanceof Error ? error.message : 'invalid' });
+      }
+    }
     if (env.WORKER_FAKE_SCENARIOS !== '') {
       if (env.WORKER_MODEL_TRANSPORT !== 'fake' || env.NODE_ENV === 'production') {
         ctx.addIssue({ code: 'custom', path: ['WORKER_FAKE_SCENARIOS'], message: 'is a test knob of the fake transport and is refused otherwise and in production' });
@@ -218,6 +313,17 @@ export const workerEnvSchema = z
           parseFakeScenarios(env.WORKER_FAKE_SCENARIOS);
         } catch (error) {
           ctx.addIssue({ code: 'custom', path: ['WORKER_FAKE_SCENARIOS'], message: error instanceof Error ? error.message : 'invalid' });
+        }
+      }
+    }
+    if (env.WORKER_FAKE_USAGE !== '') {
+      if (env.WORKER_MODEL_TRANSPORT !== 'fake' || env.NODE_ENV === 'production') {
+        ctx.addIssue({ code: 'custom', path: ['WORKER_FAKE_USAGE'], message: 'is a test knob of the fake transport and is refused otherwise and in production' });
+      } else {
+        try {
+          parseFakeUsage(env.WORKER_FAKE_USAGE);
+        } catch (error) {
+          ctx.addIssue({ code: 'custom', path: ['WORKER_FAKE_USAGE'], message: error instanceof Error ? error.message : 'invalid' });
         }
       }
     }
@@ -265,6 +371,31 @@ export const workerEnvSchema = z
  * runs without the integrations lane.
  */
 export type WorkerEnv = z.output<typeof workerEnvSchema> & { integrationCredentialKeys: CredentialKeys | null };
+
+/** The `codex-io` directory next to the workspaces (outside every workspace, outside the OS temp directory; REQ-19). */
+export function codexIoDir(env: Pick<WorkerEnv, 'WORKER_CODEX_IO_DIR' | 'WORKER_GIT_REPOS_DIR' | 'WORKER_WORKSPACE_DIR' | 'WORKER_NPM_CACHE_DIR'>): string {
+  return env.WORKER_CODEX_IO_DIR ?? path.join(path.dirname(engineeringDirectories(env).workspaceRoot), 'codex-io');
+}
+
+function within(child: string, parent: string): boolean {
+  const relative = path.relative(path.resolve(parent), path.resolve(child));
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+}
+
+/**
+ * S4 (REQ-19): the Codex I/O directory holds each call's schema, last message, model catalog and TMPDIR. Inside (or
+ * containing) the workspace root, a coding run's agent or sandbox could read or plant those files; inside the OS temp
+ * directory (or /tmp), any local user could. Null when the directory is acceptable.
+ */
+export function codexIoDirProblem(ioDir: string, workspaceRoot: string, tempDirs: readonly string[] = [tmpdir(), '/tmp']): string | null {
+  if (within(ioDir, workspaceRoot) || within(workspaceRoot, ioDir)) {
+    return `must be outside the workspace directory (${workspaceRoot}) and must not contain it`;
+  }
+  for (const temp of tempDirs) {
+    if (within(ioDir, temp)) return `must be outside the temporary directory (${temp})`;
+  }
+  return null;
+}
 
 export function loadWorkerEnv(source: Record<string, string | undefined> = process.env): WorkerEnv {
   const result = workerEnvSchema.safeParse(source);
@@ -322,9 +453,17 @@ export function envPortRange(env: Pick<WorkerEnv, 'WORKER_ENV_PORT_RANGE'>): { f
  * integrations concurrency + 4).
  */
 export function workerPoolSize(
-  env: Pick<WorkerEnv, 'WORKER_CONCURRENCY'> & Partial<Pick<WorkerEnv, 'WORKER_DEPLOY_CONCURRENCY' | 'WORKER_INTEGRATIONS_CONCURRENCY'>>,
+  env: Pick<WorkerEnv, 'WORKER_CONCURRENCY'> &
+    Partial<Pick<WorkerEnv, 'WORKER_DEPLOY_CONCURRENCY' | 'WORKER_INTEGRATIONS_CONCURRENCY' | 'WORKER_REPOSITORY_CONCURRENCY'>>,
 ): number {
-  return env.WORKER_CONCURRENCY + (env.WORKER_DEPLOY_CONCURRENCY ?? DEFAULT_DEPLOY_CONCURRENCY) + (env.WORKER_INTEGRATIONS_CONCURRENCY ?? DEFAULT_INTEGRATIONS_CONCURRENCY) + 4;
+  // ADR 0019: plus the integrations lane; ADR 0020: plus the repository lane's operations.
+  return (
+    env.WORKER_CONCURRENCY +
+    (env.WORKER_DEPLOY_CONCURRENCY ?? DEFAULT_DEPLOY_CONCURRENCY) +
+    (env.WORKER_INTEGRATIONS_CONCURRENCY ?? DEFAULT_INTEGRATIONS_CONCURRENCY) +
+    (env.WORKER_REPOSITORY_CONCURRENCY ?? DEFAULT_REPOSITORY_CONCURRENCY) +
+    4
+  );
 }
 
 /**

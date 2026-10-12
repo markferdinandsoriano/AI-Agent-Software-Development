@@ -48,9 +48,9 @@ export function Field({ name, label, hint, errors, required, describedBy: extra,
 
 type Shared = { name: string; label: string; hint?: ReactNode; errors?: string[] | undefined; describedBy?: string | undefined };
 
-export function TextField({ name, label, hint, errors, ...props }: Shared & Omit<ComponentProps<'input'>, 'id' | 'name'>) {
+export function TextField({ name, label, hint, errors, describedBy, ...props }: Shared & Omit<ComponentProps<'input'>, 'id' | 'name'>) {
   return (
-    <Field name={name} label={label} hint={hint} errors={errors} required={props.required}>
+    <Field name={name} label={label} hint={hint} errors={errors} required={props.required} describedBy={describedBy}>
       {(control) => <Input {...props} {...control} />}
     </Field>
   );
@@ -76,11 +76,12 @@ export function SelectField({
   label,
   hint,
   errors,
+  describedBy,
   children,
   ...props
 }: Shared & Omit<ComponentProps<'select'>, 'id' | 'name'>) {
   return (
-    <Field name={name} label={label} hint={hint} errors={errors}>
+    <Field name={name} label={label} hint={hint} errors={errors} describedBy={describedBy}>
       {(control) => (
         <Select {...props} {...control}>
           {children}

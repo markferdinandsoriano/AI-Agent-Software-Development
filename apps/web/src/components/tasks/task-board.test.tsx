@@ -28,6 +28,7 @@ const card = (overrides: Partial<BoardTask> = {}): BoardTask => ({
   latestPullRequest: null,
   approvalKind: null,
   release: null,
+  waitingFor: null,
   ...overrides,
 });
 const zero: TaskStatusCounts = { pending: 0, awaiting_approval: 0, queued: 0, running: 0, succeeded: 0, failed: 0, blocked: 0, cancelled: 0 };
@@ -67,14 +68,14 @@ describe('TaskBoard', () => {
     expect(within(runningCard).getByRole('link')).toHaveAttribute('href', `/projects/${running.projectId}#task-${running.id}`);
     expect(runningCard).toHaveTextContent('Attempt 2 of 3');
     expect(runningCard).toHaveTextContent('Business Analyst·Bea Analyst');
-    expect(screen.getByRole('article', { name: 'Blocked one' })).toHaveTextContent('Organization daily limit reached');
+    expect(screen.getByRole('article', { name: 'Blocked one' })).toHaveTextContent('Stopped by a removed limit');
     expect(screen.getByRole('article', { name: 'Rejected one' })).toHaveTextContent('CancelledPlan rejected');
     expect(screen.getAllByText('No tasks.')).toHaveLength(4);
     expect(screen.getByText('Showing the newest 50 of 60. Filter by project, agent or role to see others.')).toBeInTheDocument();
   });
 
   it('adds each coding task’s pull request and the technical-plan wait (Phase 4 ux §12)', () => {
-    const pr = (number: number, mergeState: 'waiting_for_dependencies' | 'merged' | 'closed_conflict') => ({ id: uuid(), number, mergeState });
+    const pr = (number: number, mergeState: 'waiting_for_dependencies' | 'merged' | 'closed_conflict') => ({ id: uuid(), number, mergeState, baseBranch: 'main' });
     const running = card({ title: 'Web', assigneeRole: 'FRONTEND', latestPullRequest: pr(4, 'waiting_for_dependencies') });
     const done = card({ title: 'API', status: 'succeeded', assigneeRole: 'BACKEND', latestPullRequest: pr(2, 'merged') });
     const failed = card({ title: 'Docs', status: 'failed', assigneeRole: 'FRONTEND', latestPullRequest: pr(5, 'closed_conflict') });
@@ -97,9 +98,15 @@ describe('TaskBoard', () => {
     expect(within(screen.getByRole('article', { name: 'Web' })).getAllByRole('link')).toHaveLength(1);
   });
 
+  it('names the pull request’s base branch in the merge words (ADR 0020)', () => {
+    const rebasing = card({ title: 'Shop web', assigneeRole: 'FRONTEND', latestPullRequest: { id: uuid(), number: 7, mergeState: 'rebasing', baseBranch: 'aico/shop' } });
+    render(<TaskBoard columns={{ ...empty, running: [rebasing] }} counts={{ ...zero, running: 1 }} initialColumn="running" />);
+    expect(screen.getByRole('article', { name: 'Shop web' })).toHaveTextContent('PR #7: Updating with aico/shop');
+  });
+
   it('shows the quality gate, review phases and a no-change result (Phase 5 ux §14)', () => {
-    const reviewing = card({ title: 'Web', assigneeRole: 'FRONTEND', latestPullRequest: { id: uuid(), number: 4, mergeState: 'reviewing' } });
-    const gate = card({ title: 'API', status: 'awaiting_approval', assigneeRole: 'BACKEND', approvalKind: 'quality_gate', latestPullRequest: { id: uuid(), number: 2, mergeState: 'awaiting_decision' } });
+    const reviewing = card({ title: 'Web', assigneeRole: 'FRONTEND', latestPullRequest: { id: uuid(), number: 4, mergeState: 'reviewing', baseBranch: 'main' } });
+    const gate = card({ title: 'API', status: 'awaiting_approval', assigneeRole: 'BACKEND', approvalKind: 'quality_gate', latestPullRequest: { id: uuid(), number: 2, mergeState: 'awaiting_decision', baseBranch: 'main' } });
     const noChange = card({ title: 'Audit', status: 'succeeded', assigneeRole: 'SECURITY', attempts: 1 });
     render(
       <TaskBoard
@@ -113,8 +120,16 @@ describe('TaskBoard', () => {
     expect(screen.getByRole('article', { name: 'Audit' })).toHaveTextContent('Finished without a change');
   });
 
+  it('keeps a waiting task in Queued with the AC-40 line, using the server’s clock (Phase 7 ux §7.1)', () => {
+    const waiting = card({ title: 'Spec', status: 'queued', waitingFor: { provider: 'anthropic', window: 'five_hour', resetsAt: '2026-10-11T14:00:00.000Z' } });
+    render(<TaskBoard columns={{ ...empty, queued: [waiting] }} counts={{ ...zero, queued: 1 }} initialColumn="queued" renderedAt="2026-10-11T13:00:00.000Z" />);
+    const article = screen.getByRole('article', { name: 'Spec' });
+    expect(article).toHaveTextContent('Waiting for the Claude 5-hour window to reset at 14:00 UTC');
+    expect(within(article).queryByRole('link', { name: 'See usage' })).not.toBeInTheDocument();
+  });
+
   it('marks the release task and words its phase, the freeze telling the window waits apart (Phase 6 ux §12)', () => {
-    const release = card({ kind: 'release', title: 'Release the project', assigneeRole: 'ENGINEERING_LEAD', status: 'queued', release: { releaseId: uuid(), version: '0.1.0', candidate: 2, status: 'verified', phase: 'waiting_for_window' } });
+    const release = card({ kind: 'release', title: 'Release the project', assigneeRole: 'ENGINEERING_LEAD', status: 'queued', release: { releaseId: uuid(), version: '0.1.0', candidate: 2, status: 'verified', phase: 'waiting_for_window', waitingFor: null } });
     render(<TaskBoard columns={{ ...empty, queued: [release] }} counts={{ ...zero, queued: 1 }} initialColumn="queued" freezeActive />);
     const article = screen.getByRole('article', { name: 'Release the project' });
     expect(within(article).getByText('Release')).toBeInTheDocument();

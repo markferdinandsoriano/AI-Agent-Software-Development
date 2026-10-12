@@ -4,7 +4,6 @@ import { Alert, Badge } from '@aico/ui';
 import { ProjectStatusBadge } from '@/components/projects/status-badges';
 import { costNote, isTestPlanTask, missingReviewerLine, nextSteps, type PlanPolicy } from '@/lib/approvals/technical-plan';
 import { formatDateTime } from '@/lib/format';
-import { formatUsd } from '@/lib/projects/format';
 import { ApprovalActions, type FocusAfter } from './approval-actions';
 import { TechnicalPlanDetails } from './technical-plan-details';
 
@@ -16,20 +15,9 @@ export interface ReviewerReadiness {
   missing: ('SECURITY' | 'QA')[];
 }
 
-export interface Spend {
-  spentTodayUsd: string;
-  limitUsd: string | null;
-}
-
-/** " Today: $x of $y organization limit." / " Today: $x spent; no organization limit." (2B), or nothing. */
-export function spendLine(spend: Spend | null): string {
-  if (!spend) return '';
-  return spend.limitUsd ? ` Today: ${formatUsd(spend.spentTodayUsd)} of $${spend.limitUsd} organization limit.` : ` Today: ${formatUsd(spend.spentTodayUsd)} spent; no organization limit.`;
-}
-
 /**
  * The technical-plan approval card (Phase 4 ux §6.2), on Approvals (h3, project linked) and on the project page (h2,
- * plain name). The reader hears what runs, what happens next and what it costs before reaching Approve.
+ * plain name). The reader hears what runs, what happens next and how much usage it may take before reaching Approve.
  */
 export function TechnicalPlanCard({
   approvalId,
@@ -37,18 +25,17 @@ export function TechnicalPlanCard({
   createdAt,
   payload,
   manage,
-  spend,
   nextApprovalId,
   headingLevel,
   focusAfter,
   readiness = null,
 }: {
   approvalId: string;
-  project: { id: string; name: string; status: ProjectStatus };
+  /** ADR 0020: the project page passes the repository, so the steps name its target branch and a linked check shows. */
+  project: { id: string; name: string; status: ProjectStatus; repository?: { id: string; status: string; origin: string; targetBranch: string } | null };
   createdAt: string | null;
   payload: TechnicalPlanPayload;
   manage: boolean;
-  spend: Spend | null;
   nextApprovalId: string | null;
   headingLevel: 'h2' | 'h3';
   focusAfter: FocusAfter;
@@ -58,7 +45,8 @@ export function TechnicalPlanCard({
   const Sub = headingLevel === 'h2' ? 'h3' : 'h4';
   const onApprovals = headingLevel === 'h3';
   const runnable = payload.tasks.filter((task) => task.runnable).length;
-  const steps = nextSteps(payload.tasks, readiness?.policy ?? null);
+  const steps = nextSteps(payload.tasks, readiness?.policy ?? null, project.repository?.targetBranch ?? null);
+  const linkedWait = project.repository?.origin === 'linked' && project.repository.status !== 'ready' ? project.repository : null;
   const noQaAgent = payload.tasks.some((task) => isTestPlanTask(task) && !task.runnable);
   const reviewerLine = readiness ? missingReviewerLine(readiness.missing) : null;
   const cost = costNote(payload.tasks, readiness?.policy ?? null);
@@ -99,6 +87,14 @@ export function TechnicalPlanCard({
         </Alert>
       ) : null}
       <TechnicalPlanDetails plan={payload} projectName={project.name} headingLevel={Sub} />
+      {linkedWait ? (
+        <p className="max-w-prose text-sm">
+          Engineering tasks wait until the linked repository {linkedWait.status === 'failed' ? 'is fixed: it didn’t pass its check' : 'passes its check'}.{' '}
+          <Link href={`/repositories/${linkedWait.id}`} className={LINK}>
+            Open the repository
+          </Link>
+        </p>
+      ) : null}
       {steps.length > 0 ? (
         <div className="grid gap-1">
           <Sub className="text-sm font-semibold">What happens next</Sub>
@@ -112,10 +108,7 @@ export function TechnicalPlanCard({
         </div>
       ) : null}
       {cost ? (
-        <p className="max-w-prose text-sm text-muted-foreground">
-          {cost}
-          {spendLine(spend)}
-        </p>
+        <p className="max-w-prose text-sm text-muted-foreground">{cost}</p>
       ) : null}
       {noQaAgent ? (
         <Alert variant="warning" role="note" title="No QA agent is available">

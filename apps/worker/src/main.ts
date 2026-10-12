@@ -3,15 +3,17 @@ import { hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createPrismaClient } from '@aico/database';
 import { createLogger } from '@aico/observability';
-import { DeploymentLane, HealthMonitor, Orchestrator, reconcileEnvironments } from '@aico/orchestration';
+import { parseCredentialKey } from '@aico/git-provider';
+import { DeploymentLane, HealthMonitor, Orchestrator, reconcileEnvironments, RepositoryLane } from '@aico/orchestration';
 import { prepareDelivery } from './delivery.ts';
-import { engineeringDirectories, prepareEngineering, sandboxCapacityWarning, startLeftoverSweep, sweepContainers, sweepWorkspaces } from './engineering.ts';
+import { codexIoMaxAgeMs, createGitProviderRegistry, engineeringDirectories, prepareEngineering, sandboxCapacityWarning, startLeftoverSweep, sweepCodexIo, sweepContainers, sweepWorkspaces } from './engineering.ts';
 import { createBoardAdapterRegistry } from './boards/registry.ts';
-import { defaultOrganizationRunCap, type WorkerEnv, loadWorkerEnv, maxEnvironmentsPerOrganization, mcpOAuthRedirectUri, workerPoolSize } from './env.ts';
+import { assertWorkerCredentialKey } from './git-registry.ts';
+import { codexIoDir, defaultOrganizationRunCap, deprecatedConfigWarnings, type WorkerEnv, loadWorkerEnv, maxEnvironmentsPerOrganization, mcpOAuthRedirectUri, workerPoolSize } from './env.ts';
 import { type HealthServer, startHealthServer } from './health.ts';
 import { IntegrationsLane } from './integrations/lane.ts';
 import { createWorkerArtifactStore } from './store.ts';
-import { createTransport, transportWarning } from './transport.ts';
+import { cliVersionWarnings, createCodexRateLimitReader, createTransports, detectCliVersions, readCodexWindowsAtStart, transportWarning, windowRecorder } from './transport.ts';
 import { Worker } from './worker.ts';
 
 // Local development convenience: load the repo-root .env without overriding variables already set.
@@ -37,16 +39,26 @@ try {
 
 const logger = createLogger({ name: 'worker', level: env.LOG_LEVEL });
 
-// Phase 4 (REQ-13): git provider, sandbox (podman present, image pinned by digest) and directories, or refuse to start.
-let engineering: Awaited<ReturnType<typeof prepareEngineering>>;
+const prisma = createPrismaClient(env.DATABASE_URL, { poolSize: workerPoolSize(env) });
+
+// ADR 0020 (REQ-9): in production, no start without the credentials key while organizations have GitHub connections.
 try {
-  engineering = await prepareEngineering(env);
+  await assertWorkerCredentialKey(env, parseCredentialKey(env.GIT_CREDENTIALS_KEY, env.GIT_CREDENTIALS_KEY_VERSION), () => prisma.gitHubConnection.count());
 } catch (error) {
-  process.stderr.write(`Engineering runs unavailable: ${error instanceof Error ? error.message : String(error)}\n`);
+  process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+  await prisma.$disconnect().catch(() => undefined);
   process.exit(1);
 }
 
-const prisma = createPrismaClient(env.DATABASE_URL, { poolSize: workerPoolSize(env) });
+// Phase 4 (REQ-13): git providers, sandbox (podman present, image pinned by digest) and directories, or refuse to start.
+let engineering: Awaited<ReturnType<typeof prepareEngineering>>;
+try {
+  engineering = await prepareEngineering(env, { prisma, logger });
+} catch (error) {
+  process.stderr.write(`Engineering runs unavailable: ${error instanceof Error ? error.message : String(error)}\n`);
+  await prisma.$disconnect().catch(() => undefined);
+  process.exit(1);
+}
 
 // Phase 6 (REQ-34, REQ-39): the deployment runner, the platform scripts and the environments directory.
 let delivery: Awaited<ReturnType<typeof prepareDelivery>>;
@@ -58,7 +70,17 @@ try {
   process.exit(1);
 }
 const workerId = `${hostname()}:${process.pid}`;
-const transport = createTransport(env);
+for (const message of deprecatedConfigWarnings(process.env)) logger.warn(message);
+// REQ-29: the CLI versions (stored with every window observation) and a warning per missing or unverified CLI.
+const cliVersions = env.WORKER_MODEL_TRANSPORT === 'cli' ? await detectCliVersions(env) : { claude: null, codex: null };
+if (env.WORKER_MODEL_TRANSPORT === 'cli') for (const message of cliVersionWarnings(cliVersions, env.WORKER_CODEX_ALLOW_UNVERIFIED_VERSION)) logger.warn(cliVersions, message);
+const onWindows = windowRecorder(prisma, logger);
+// REAL-1: Codex windows are read from `codex app-server` (no model call) after each Codex call and once now.
+const codexRateLimits = createCodexRateLimitReader(env, { versions: cliVersions, logger });
+const transport = createTransports(env, { onWindows, versions: cliVersions, logger, codexRateLimits });
+// CR-11: aborted when the worker starts shutting down, so the startup read never holds the shutdown up.
+const shuttingDown = new AbortController();
+if (env.WORKER_MODEL_TRANSPORT === 'cli') void readCodexWindowsAtStart(codexRateLimits, onWindows, shuttingDown.signal);
 const orchestrator = new Orchestrator({
   prisma,
   transport,
@@ -75,8 +97,6 @@ const orchestrator = new Orchestrator({
   heartbeatMs: env.WORKER_HEARTBEAT_MS,
   // S6-3: an organization without its own run cap gets half the worker (rounded up).
   defaultOrganizationRunCap: defaultOrganizationRunCap(env),
-  defaultRunBudgetUsd: env.WORKER_DEFAULT_RUN_BUDGET_USD,
-  defaultDailyLimitUsd: env.WORKER_DEFAULT_DAILY_LIMIT_USD,
   release: delivery.release,
   releaseRunTimeoutMs: env.WORKER_RELEASE_RUN_TIMEOUT_SECONDS * 1000,
 });
@@ -111,6 +131,18 @@ const integrations = env.integrationCredentialKeys
       pollIntervalMs: env.WORKER_POLL_INTERVAL_MS,
     })
   : null;
+
+// ADR 0020 (C-3): the repository lane (link and retarget jobs), its own queue, claim and reaper.
+const repositoryLane = new RepositoryLane({
+  prisma,
+  // F3: the lane's providers give each GitHub request 10 s; the pipeline's (engineering.registry) 30 s.
+  gitProviders: createGitProviderRegistry(env, { prisma, logger }, 'lane'),
+  logger,
+  queue: env.WORKER_REPOSITORY_QUEUE,
+  workerId,
+  concurrency: env.WORKER_REPOSITORY_CONCURRENCY,
+  pollIntervalMs: env.WORKER_POLL_INTERVAL_MS,
+});
 const monitor = new HealthMonitor({ prisma, operations: delivery.operations, logger, intervalMs: env.WORKER_ENV_HEALTH_INTERVAL_MS, store: artifactStore });
 let health: HealthServer | undefined;
 let leftoverSweep: ReturnType<typeof startLeftoverSweep> | undefined;
@@ -119,6 +151,7 @@ let stopping = false;
 async function shutdown(signal: string): Promise<void> {
   if (stopping) return;
   stopping = true;
+  shuttingDown.abort();
   setTimeout(() => process.exit(1), 20_000).unref();
   logger.info({ signal }, 'Shutting down');
   let exitCode = 0;
@@ -127,7 +160,7 @@ async function shutdown(signal: string): Promise<void> {
     await leftoverSweep?.stop();
     await monitor.stop();
     // An operation in flight finishes (REQ-85): the lane stops claiming and waits for it.
-    await Promise.all([worker.stop(), lane.stop(), integrations?.stop()]);
+    await Promise.all([worker.stop(), lane.stop(), repositoryLane.stop(), integrations?.stop()]);
     if (env.WORKER_SANDBOX_DRIVER === 'podman') await sweepContainers(prisma, engineering.instanceId).catch(() => undefined);
     await health?.close();
   } catch (error) {
@@ -147,11 +180,17 @@ try {
   // Leftovers of a crash (REQ-13, REQ-14): containers and workspaces whose run is not running.
   const containers = env.WORKER_SANDBOX_DRIVER === 'podman' ? await sweepContainers(prisma, engineering.instanceId) : [];
   const workspaces = await sweepWorkspaces(prisma, engineering.options.workspaceRoot);
-  if (containers.length + workspaces.length > 0) logger.warn({ containers: containers.length, workspaces: workspaces.length }, 'Removed leftovers of stopped runs');
+  // CR-6: per-call Codex I/O directories a crash left behind (they hold model output).
+  const codexIo = { dir: codexIoDir(env), maxAgeMs: codexIoMaxAgeMs(env) };
+  const codexLeftovers = await sweepCodexIo(codexIo.dir, codexIo.maxAgeMs);
+  if (containers.length + workspaces.length + codexLeftovers.length > 0) {
+    logger.warn({ containers: containers.length, workspaces: workspaces.length, codexIo: codexLeftovers.length }, 'Removed leftovers of stopped runs');
+  }
   // REQ-81: before both loops start, environments are reconciled with the database (podman: real pods and edges).
   if (env.WORKER_DEPLOY_DRIVER === 'podman') await reconcileEnvironments({ prisma, operations: delivery.operations, logger, deployQueue: env.WORKER_DEPLOY_QUEUE });
   worker.start();
   lane.start();
+  repositoryLane.start();
   integrations?.start();
   if (!integrations) logger.warn({ variable: 'INTEGRATION_CREDENTIALS_KEY' }, 'MCP connections are off: set INTEGRATION_CREDENTIALS_KEY to run the integrations lane');
   monitor.start();
@@ -161,6 +200,7 @@ try {
     workspaceRoot: engineering.options.workspaceRoot,
     instanceId: env.WORKER_SANDBOX_DRIVER === 'podman' ? engineering.instanceId : null,
     logger,
+    codexIo,
   });
   if (env.WORKER_HEALTH_PORT !== undefined) {
     health = await startHealthServer({ worker, host: env.WORKER_HEALTH_HOST, port: env.WORKER_HEALTH_PORT });
@@ -168,16 +208,22 @@ try {
   const capacity = sandboxCapacityWarning(env);
   if (capacity) logger.warn({ concurrency: env.WORKER_SANDBOX_CONCURRENCY }, capacity);
   const warning = transportWarning(env);
-  if (warning) logger.warn({ transport: transport.name }, warning);
+  if (warning) logger.warn({ transport: env.WORKER_MODEL_TRANSPORT }, warning);
   logger.info(
     {
-      transport: transport.name,
+      transport: env.WORKER_MODEL_TRANSPORT,
+      cliVersions,
       queue: env.WORKER_QUEUE,
       concurrency: env.WORKER_CONCURRENCY,
       healthPort: health?.port ?? null,
       sandbox: env.WORKER_SANDBOX_DRIVER,
       sandboxImage: engineering.sandboxImage,
-      gitProvider: env.WORKER_GIT_PROVIDER,
+      // ADR 0020 (C-24): providers are per organization; the env GitHub configuration is a deprecated fallback.
+      gitProvider: 'per-organization',
+      githubEnvFallback: env.WORKER_GIT_PROVIDER === 'github',
+      credentialsKey: env.GIT_CREDENTIALS_KEY !== undefined,
+      repositoryQueue: env.WORKER_REPOSITORY_QUEUE,
+      repositoryConcurrency: env.WORKER_REPOSITORY_CONCURRENCY,
       deployDriver: env.WORKER_DEPLOY_DRIVER,
       deployQueue: env.WORKER_DEPLOY_QUEUE,
       deployConcurrency: env.WORKER_DEPLOY_CONCURRENCY,

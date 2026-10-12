@@ -17,7 +17,7 @@ import { AppError } from '../../lib/errors.ts';
 import { lockOrganization } from '../../lib/locks.ts';
 import type { OrgContext } from '../../plugins/auth.ts';
 
-const settingsSelect = { dailyCostLimitUsd: true, requirePlanApproval: true, qualityPolicy: true, releasePolicy: true, maxConcurrentRunsPerProject: true, maxConcurrentRuns: true } as const;
+const settingsSelect = { requirePlanApproval: true, qualityPolicy: true, releasePolicy: true, maxConcurrentRunsPerProject: true, maxConcurrentRuns: true } as const;
 
 /** The stored policy (Zod-validated; a malformed row reads as the default rather than leaking keys). */
 function toPolicy(value: Prisma.JsonValue): QualityPolicyDto {
@@ -32,7 +32,6 @@ function toReleasePolicy(value: Prisma.JsonValue): ReleasePolicyDto {
 }
 
 function toSettings(row: {
-  dailyCostLimitUsd: { toFixed(digits: number): string } | null;
   requirePlanApproval: boolean;
   qualityPolicy: Prisma.JsonValue;
   releasePolicy: Prisma.JsonValue;
@@ -40,7 +39,6 @@ function toSettings(row: {
   maxConcurrentRuns: number | null;
 }): OrganizationSettings {
   return {
-    dailyCostLimitUsd: row.dailyCostLimitUsd?.toFixed(2) ?? null,
     requirePlanApproval: row.requirePlanApproval,
     qualityPolicy: toPolicy(row.qualityPolicy),
     releasePolicy: toReleasePolicy(row.releasePolicy),
@@ -97,7 +95,6 @@ export async function updateSettings(
       await tx.organization.update({
         where: { id: ctx.organizationId },
         data: {
-          ...(body.dailyCostLimitUsd !== undefined ? { dailyCostLimitUsd: body.dailyCostLimitUsd } : {}),
           ...(body.requirePlanApproval !== undefined ? { requirePlanApproval: body.requirePlanApproval } : {}),
           ...(body.qualityPolicy !== undefined ? { qualityPolicy: body.qualityPolicy } : {}),
           ...(body.releasePolicy !== undefined ? { releasePolicy: body.releasePolicy } : {}),
@@ -146,7 +143,7 @@ export async function updateSettings(
         ip,
       });
     }
-    const changedFields = (['dailyCostLimitUsd', 'requirePlanApproval'] as const).filter((key) => before[key] !== after[key]);
+    const changedFields = (['requirePlanApproval'] as const).filter((key) => before[key] !== after[key]);
     if (changedFields.length > 0) {
       await recordAudit(tx, {
         organizationId: ctx.organizationId,
@@ -156,8 +153,8 @@ export async function updateSettings(
         targetId: ctx.organizationId,
         metadata: {
           changedFields,
-          from: { dailyCostLimitUsd: before.dailyCostLimitUsd, requirePlanApproval: before.requirePlanApproval },
-          to: { dailyCostLimitUsd: after.dailyCostLimitUsd, requirePlanApproval: after.requirePlanApproval },
+          from: { requirePlanApproval: before.requirePlanApproval },
+          to: { requirePlanApproval: after.requirePlanApproval },
         },
         ip,
       });

@@ -16,7 +16,6 @@ const base: AgentConfigVersion = {
   capabilities: [],
   skills: [],
   maxTokensPerRun: null,
-  dailyCostLimitUsd: null,
   createdAt: '2026-10-09T12:00:00.000Z',
   createdBy: { id: '0190a000-0000-7000-8000-0000000000bb', name: 'Ada' },
 };

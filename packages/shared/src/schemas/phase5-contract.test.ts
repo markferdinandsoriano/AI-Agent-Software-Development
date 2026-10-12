@@ -95,7 +95,7 @@ describe('quality policy (REQ-8)', () => {
     const { lint: _lint, ...partial } = DEFAULT_QUALITY_POLICY;
     expect(updateOrganizationSettingsBodySchema.safeParse({ qualityPolicy: partial }).success).toBe(false);
     expect(updateOrganizationSettingsBodySchema.parse({ qualityPolicy: { ...DEFAULT_QUALITY_POLICY, lint: false } }).qualityPolicy?.lint).toBe(false);
-    expect(organizationSettingsSchema.parse({ dailyCostLimitUsd: null, requirePlanApproval: true, qualityPolicy: DEFAULT_QUALITY_POLICY, releasePolicy: DEFAULT_RELEASE_POLICY, maxConcurrentRunsPerProject: 2, maxConcurrentRuns: null }).qualityPolicy.blockSeverity).toBe('high');
+    expect(organizationSettingsSchema.parse({ requirePlanApproval: true, qualityPolicy: DEFAULT_QUALITY_POLICY, releasePolicy: DEFAULT_RELEASE_POLICY, maxConcurrentRunsPerProject: 2, maxConcurrentRuns: null }).qualityPolicy.blockSeverity).toBe('high');
   });
 });
 
@@ -158,6 +158,16 @@ describe('deriveGate (REQ-28, AC-22)', () => {
     const v2 = deriveGate(input({ checkRuns: all().filter((c) => c.step !== 'lint') }));
     expect(status(v2, 'lint')!.status).toBe('pending');
     expect(v2.mergeReady).toBe(false);
+  });
+
+  it('ADR 0020: a linked repository (no template version) lints only when it has a lint script', () => {
+    const noScript = deriveGate(input({ templateVersion: null, checkCapabilities: { lint: false }, checkRuns: all().filter((c) => c.step !== 'lint') }));
+    expect(status(noScript, 'lint')).toMatchObject({ required: false, status: 'skipped', skipReason: 'script_missing' });
+    expect(noScript.mergeReady).toBe(true);
+    expect(status(deriveGate(input({ templateVersion: null, checkCapabilities: null })), 'lint')).toMatchObject({ skipReason: 'script_missing' });
+    const withScript = deriveGate(input({ templateVersion: null, checkCapabilities: { lint: true }, checkRuns: all().filter((c) => c.step !== 'lint') }));
+    expect(status(withScript, 'lint')).toMatchObject({ required: true, status: 'pending' });
+    expect(withScript.mergeReady).toBe(false);
   });
 
   it('skips reviews of a documentation-only change', () => {
@@ -408,7 +418,7 @@ describe('defects and reviews API (REQ-57–60)', () => {
     project: { id, name: 'P' },
     repositoryId: id,
     task: { id, title: 'API', key: 'api', role: 'BACKEND' },
-    pullRequest: { id, number: 1, status: 'open' },
+    pullRequest: { id, number: 1, status: 'open', baseBranch: 'main' },
     reviewId: id,
     source: 'security_review',
     severity: 'high',

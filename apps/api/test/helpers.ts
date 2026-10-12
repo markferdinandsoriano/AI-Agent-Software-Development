@@ -9,7 +9,10 @@ import { testCredentialEnv } from '@aico/credentials/testing';
 import { createPrismaClient, type PrismaClient } from '@aico/database';
 import { TEST_DATABASE_URL } from '@aico/database/testing';
 import { CLIENT_HEADER_NAME, CLIENT_HEADER_VALUE, meResponseSchema, type MemberRole, type QualityPolicyDto } from '@aico/shared';
+import { TEST_CREDENTIAL_KEY_BASE64 } from '@aico/git-provider/testing';
 import { buildApp } from '../src/app.ts';
+import type { GitHubAccessOptions } from '../src/lib/github.ts';
+import { noGitHub } from './github.ts';
 import type { EventHub } from '../src/modules/events/hub.ts';
 import { type Env, loadEnv } from '../src/env.ts';
 import { hashPassword } from '../src/modules/auth/password.ts';
@@ -32,6 +35,9 @@ export function testEnv(overrides: Record<string, string> = {}): Env {
     AUTH_RATE_LIMIT_MAX: '1000',
     // C-14: the fixed public test key; pass INTEGRATION_CREDENTIALS_KEY: '' to run without one.
     ...testCredentialEnv(),
+    // ADR 0020: the fixed test key (overridable with '' to test a missing key). S4: refused in production, so a
+    // production-mode test app gets none unless it passes its own.
+    ...(overrides.NODE_ENV === 'production' ? {} : { GIT_CREDENTIALS_KEY: TEST_CREDENTIAL_KEY_BASE64 }),
     ...overrides,
   });
 }
@@ -45,6 +51,8 @@ export interface TestAppOptions {
   logStream?: Writable;
   /** Live updates hub (SSE tests); built with the app's database client. */
   events?: (prisma: PrismaClient) => EventHub;
+  /** ADR 0020: a fake GitHub at the fetch layer. Without it any GitHub call throws (never the network). */
+  github?: GitHubAccessOptions;
 }
 
 export async function createTestApp(
@@ -59,6 +67,7 @@ export async function createTestApp(
       // As in server.ts: the app only ever gets the reader.
       artifactStore: readOnlyArtifactStore(testArtifactStore),
       ...(options.events ? { events: options.events(prisma) } : {}),
+      github: { fetch: noGitHub, ...options.github },
     },
     { logStream: options.logStream },
   );
@@ -154,7 +163,6 @@ const agentConfig = {
   systemInstructions: 'Do the work.',
   capabilities: [],
   maxTokensPerRun: null,
-  dailyCostLimitUsd: '1.00',
 };
 
 /** Creates an agent through the API in the default department for its role. */
@@ -162,7 +170,7 @@ export async function createAgentViaApi(
   app: FastifyInstance,
   session: TestSession,
   role: 'CEO' | 'BUSINESS_ANALYST' | 'PRODUCT_MANAGER' | 'ENGINEERING_LEAD' | 'UI_UX' | 'FRONTEND' | 'BACKEND' | 'SECURITY' | 'QA',
-  overrides: { name?: string; dailyCostLimitUsd?: string | null; maxTokensPerRun?: number | null } = {},
+  overrides: { name?: string; maxTokensPerRun?: number | null; provider?: 'anthropic' | 'openai'; model?: string } = {},
 ): Promise<{ id: string; departmentId: string }> {
   const departments = (await app.inject({ method: 'GET', url: '/api/v1/departments', headers: authed(session.cookie) })).json() as {
     items: { id: string; name: string }[];
@@ -206,7 +214,7 @@ export async function registerEngineeringTeam(app: FastifyInstance, session: Tes
 /** Sets organization settings directly (tests that predate or bypass PATCH /organization/settings). */
 export async function setOrganization(
   organizationId: string,
-  data: { requirePlanApproval?: boolean; dailyCostLimitUsd?: string | null; qualityPolicy?: QualityPolicyDto },
+  data: { requirePlanApproval?: boolean; qualityPolicy?: QualityPolicyDto },
 ): Promise<void> {
   await testPrisma.organization.update({ where: { id: organizationId }, data });
 }

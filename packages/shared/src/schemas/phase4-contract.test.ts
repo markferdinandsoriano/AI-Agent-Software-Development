@@ -261,7 +261,7 @@ describe('repositories, pull requests and checks', () => {
   });
 
   it('accepts only https external URLs', () => {
-    const pr = { id, repositoryId: id, number: 1, branch: 'b', status: 'open', closedReason: null, mergeState: 'checks_running', checkSummary: summarizeChecks([]), mergedAt: null, gateState: 'pending', openDefectCount: 0 };
+    const pr = { id, repositoryId: id, number: 1, branch: 'b', status: 'open', closedReason: null, mergeState: 'checks_running', checkSummary: summarizeChecks([]), mergedAt: null, gateState: 'pending', openDefectCount: 0, baseBranch: 'main' };
     expect(taskPullRequestSchema.safeParse({ ...pr, externalUrl: 'https://github.com/o/r/pull/1' }).success).toBe(true);
     for (const bad of ['http://github.com/o/r/pull/1', 'javascript:alert(1)', 'data:text/html,x']) {
       expect(taskPullRequestSchema.safeParse({ ...pr, externalUrl: bad }).success, bad).toBe(false);
@@ -281,8 +281,8 @@ describe('repositories, pull requests and checks', () => {
     const detail = {
       id, repositoryId: id, number: 1, title: 'API', branch: 'task/api-1', status: 'merged', closedReason: null, mergeState: 'merged',
       task: { id, title: 'API', assigneeRole: 'BACKEND', status: 'succeeded', delegationKey: 'api' }, attempt: 1, headSha: sha, mergedSha: sha,
-      externalUrl: null, checks: summarizeChecks([]), changedFiles: 1, createdAt: now, updatedAt: now, mergedAt: now, closedAt: null,
-      repository: { id, name: 'r', provider: 'local', defaultBranch: 'main', externalUrl: null }, project: { id, name: 'P', status: 'active' }, runId: id,
+      externalUrl: null, checks: summarizeChecks([]), changedFiles: 1, baseBranch: 'main', createdAt: now, updatedAt: now, mergedAt: now, closedAt: null,
+      repository: { id, name: 'r', provider: 'local', origin: 'created', defaultBranch: 'main', targetBranch: 'main', externalUrl: null }, project: { id, name: 'P', status: 'active' }, runId: id,
       maxAttempts: 3, traceIds: ['ST-1'], agent: { id, name: 'Bea', role: 'BACKEND' }, dependencies: [], otherAttempts: [],
       codeChangeArtifactId: id, codeChangeArtifactVersion: 1, stepTimeoutSeconds: 300, baseSha: sha, body: 'Body', codeChange,
       diffStats: [{ path: 'a.ts', change: 'added', additions: 1, deletions: 0, bytes: 10, binary: false }],
@@ -296,7 +296,7 @@ describe('repositories, pull requests and checks', () => {
   });
 
   it('carries failedStep on runs and createdAt on the pending approval', () => {
-    const p5 = { purpose: 'task', parentRunId: null, round: 0, qualityGateApprovalId: null };
+    const p5 = { purpose: 'task', parentRunId: null, round: 0, qualityGateApprovalId: null, failureReason: null, failurePermission: null };
     expect(engineeringRunFieldsSchema.parse({ failureDetail: 'checks_failed', guardrailReasons: [], runTimeoutSeconds: 3600, failedStep: 'test', ...p5 }).failedStep).toBe('test');
     expect(engineeringRunFieldsSchema.safeParse({ failureDetail: null, guardrailReasons: [], runTimeoutSeconds: null, failedStep: 'deploy', ...p5 }).success).toBe(false);
     expect(pendingApprovalSchema.parse({ id, kind: 'project_plan', createdAt: now, payload: { summary: 's', tasks: [] } }).createdAt).toBe(now);

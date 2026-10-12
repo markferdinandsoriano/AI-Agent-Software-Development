@@ -17,13 +17,13 @@ async function setup() {
   const provider = new LocalGitProvider({ reposDir: path.join(root, 'repos') });
   const projectId = randomUUID();
   const info = await provider.ensureRepository({ projectId });
-  const ws = await GitWorkspace.create({ root: path.join(root, 'work'), runId: randomUUID(), remoteUrl: provider.remoteUrl(projectId), protocol: 'file', defaultBranch: 'main' });
+  const ws = await GitWorkspace.create({ root: path.join(root, 'work'), runId: randomUUID(), remoteUrl: provider.remoteUrl(projectId), protocol: 'file', baseBranch: 'main' });
   return { provider, projectId, info, ws, bare: provider.repositoryPath(projectId) };
 }
 
 /** Appends a squash commit on main in the bare repository (as the local merge does). */
 async function mergeCommit(ws: GitWorkspace, bare: string, message: string): Promise<string> {
-  const main = await ws.fetchDefaultBranch();
+  const main = await ws.fetchBaseBranch();
   const commit = await ws.commitTree(await ws.treeOf(main), main, message);
   await ws.pushRef(commit, `refs/aico/merge/${randomUUID().slice(0, 8)}`);
   await git(['update-ref', 'refs/heads/main', commit, main], { gitDir: bare });
@@ -139,7 +139,8 @@ describe('GitHub tags and releases (REQ-70, REQ-71, AC-36)', () => {
       const refused = mock(() => ({ status }));
       const error = await refused.provider.createTag({ name: 'r', tag: 'v0.1.0-rc.1', sha }).catch((e: unknown) => e);
       expect(error).toBeInstanceOf(GitProviderError);
-      expect(error).toMatchObject({ failure: 'provider_refused', retryable: false, reason: null });
+      // ADR 0020 (C-16): the token's refusal is told apart (401 rejected, 403 a missing permission), never tag_conflict.
+      expect(error).toMatchObject({ failure: 'provider_refused', retryable: false, reason: status === 401 ? 'token_rejected' : 'permission_missing' });
       // No lookup of the tag: the token refusal ends the call.
       expect(refused.calls).toHaveLength(1);
     }

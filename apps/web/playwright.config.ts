@@ -19,6 +19,7 @@ import {
  * Ports and the database come from e2e/ports.ts and E2E_DATABASE_URL, so a second run on this host can pick its own
  * (E2E_WEB_PORT, E2E_API_PORT, E2E_WORKER_PORT, E2E_FAKE_MCP_PORT). No server is ever reused: a taken port fails the run.
  */
+import { E2E_CREDENTIALS_KEY, FAKE_GITHUB_URL } from './e2e/fake-github';
 
 /**
  * Phase 6: the API enqueues deploys on the worker's deployments lane, so both use the same private queue (never the
@@ -28,6 +29,12 @@ import {
 const E2E_DEPLOY_QUEUE = 'deployments-e2e';
 const E2E_MAX_RUNNING_ENVIRONMENTS = '4';
 const E2E_MAX_ENVIRONMENTS_PER_ORG = '3';
+/**
+ * ADR 0020: GitHub is a local fake (e2e/fake-github.ts, REST only, refused outside NODE_ENV=test), the API and the
+ * worker share a fixed test credentials key and a private repositories queue (link and retarget jobs).
+ */
+const E2E_REPOSITORY_QUEUE = 'repositories-e2e';
+const GITHUB_E2E_ENV = { GITHUB_API_URL: FAKE_GITHUB_URL, GIT_CREDENTIALS_KEY: E2E_CREDENTIALS_KEY, WORKER_REPOSITORY_QUEUE: E2E_REPOSITORY_QUEUE };
 
 /**
  * MCP connections (ADR 0019): the API enqueues on the worker's integrations lane through a private queue, and both seal
@@ -57,6 +64,13 @@ export default defineConfig({
   ],
   webServer: [
     {
+      command: 'node e2e/fake-github.ts',
+      url: `${FAKE_GITHUB_URL}/__health`,
+      reuseExistingServer: false,
+      timeout: 30_000,
+      env: { NODE_ENV: 'test' },
+    },
+    {
       command: 'pnpm --filter @aico/api start',
       url: `${API_URL}/api/v1/health`,
       reuseExistingServer: false,
@@ -76,6 +90,7 @@ export default defineConfig({
         WORKER_MAX_ENVIRONMENTS_PER_ORG: E2E_MAX_ENVIRONMENTS_PER_ORG,
         WORKER_INTEGRATIONS_QUEUE: E2E_INTEGRATIONS_QUEUE,
         ...CREDENTIAL_ENV,
+        ...GITHUB_E2E_ENV,
         LOG_LEVEL: 'warn',
       },
     },
@@ -115,6 +130,10 @@ export default defineConfig({
         // release with one fix round reaches production on its own, and with fix rounds off it waits for a decision.
         WORKER_FAKE_SCENARIOS: 'api:security_fixed_round1,web:exhaust,security-review:no_change,release:release_fixed_round1',
         WORKER_FAKE_AUDIT: 'clean',
+        // Phase 7 (REQ-30): both providers are faked. Claude reports normal windows; the first Codex call fails with the
+        // provider's rate-limit signal (reset 15 minutes ahead), so phase7-usage.spec.ts sees a deferred run, a waiting
+        // task and an exhausted Codex window. Only that spec registers a Codex agent.
+        WORKER_FAKE_USAGE: 'openai:rate_limited_once:900',
         // Phase 6: staging and production run on the fake deployment driver (no Podman), on a private deployments lane.
         WORKER_DEPLOY_DRIVER: 'fake',
         WORKER_FAKE_DEPLOY: 'healthy',
@@ -131,6 +150,7 @@ export default defineConfig({
         WEB_ORIGIN,
         WORKER_MCP_ALLOW_LOOPBACK: 'true',
         NODE_EXTRA_CA_CERTS: FAKE_MCP_TLS_CERT,
+        ...GITHUB_E2E_ENV,
         LOG_LEVEL: 'warn',
       },
     },

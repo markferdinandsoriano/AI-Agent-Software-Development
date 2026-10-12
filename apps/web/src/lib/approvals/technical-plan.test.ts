@@ -50,7 +50,7 @@ describe('technical-plan card wording (Phase 5 ux §8)', () => {
       'Frontend, backend, security and QA agents each change code on their own branch. QA agents change only test files.',
       'Before anything is pushed, the change is scanned for secrets. Then install, build, lint and test run in isolated containers, and the dependencies are audited.',
       'The Security and QA agents review each pull request. Blocking findings go back to the coding agent for up to 2 fix rounds; if any remain, an owner or admin decides.',
-      'A pull request merges into main automatically once its quality gate passes and the tasks it depends on have merged.',
+      'A pull request merges into the project’s target branch automatically once its quality gate passes and the tasks it depends on have merged.',
     ]);
     expect(nextSteps([t('UI_UX'), t('BACKEND', false)], null)).toEqual(['The UI/UX agent writes a design spec from the backlog and this technical plan.']);
     expect(nextSteps([t('FRONTEND')], null)[2]).toBe(
@@ -59,14 +59,14 @@ describe('technical-plan card wording (Phase 5 ux §8)', () => {
     expect(nextSteps([t('FRONTEND')], { maxRounds: 1, reviewsOn: false })).not.toContain(expect.stringContaining('review each pull request'));
   });
 
-  it('names only the roles that run in the cost note', () => {
+  it('names only the roles that run in the usage note, with no money language (Phase 7 ux §8.15)', () => {
     expect(costNote([plan(), t('UI_UX'), t('FRONTEND'), t('BACKEND')])).toBe(
-      'Approving starts paid runs for the QA, UI/UX, frontend and backend agents. Each pull request also starts a security and a QA review run, and each fix round adds a coding run and two more reviews, so a task can cost several times one coding run. No estimate is shown because cost depends on what each agent changes and finds.',
+      'Approving starts runs for the QA, UI/UX, frontend and backend agents. Each pull request also starts a security and a QA review run, and each fix round adds a coding run and two more reviews, so one task can use several times the usage of one coding run. No estimate is shown because usage depends on what each agent changes and finds.',
     );
-    expect(costNote([t('BACKEND')])).toMatch(/^Approving starts paid runs for the backend agent\./);
+    expect(costNote([t('BACKEND')])).toMatch(/^Approving starts runs for the backend agent\./);
     expect(costNote([t('QA', false)])).toBeNull();
     expect(costNote([t('BACKEND')], { maxRounds: 2, reviewsOn: false })).toBe(
-      'Approving starts paid runs for the backend agent. No estimate is shown because cost depends on what each agent changes.',
+      'Approving starts runs for the backend agent. No estimate is shown because usage depends on what each agent changes.',
     );
   });
 });

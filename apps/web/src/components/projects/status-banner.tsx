@@ -1,3 +1,4 @@
+import { branchOr } from '@/lib/repositories/format';
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 import type { ApprovalKind, ProjectDetail } from '@aico/shared';
@@ -72,7 +73,7 @@ function bannerFor(project: ProjectDetail, manage: boolean): Banner | null {
             {byline('Cancelled', project.cancelledAt, project.cancelledBy)}
             No task in this project will run again. Results and costs recorded before the cancel are kept below.
             {stopped ? ' If a model call was stopped mid-way, its cost isn’t known and isn’t included.' : null}
-            {project.tasks.some((task) => task.latestPullRequest?.status === 'merged') ? ' Changes merged into main before the cancel stay there.' : null}
+            {project.tasks.some((task) => task.latestPullRequest?.status === 'merged') ? ` Changes merged into ${branchOr(project.repository?.targetBranch)} before the cancel stay there.` : null}
           </>
         ),
       };
@@ -91,26 +92,16 @@ function bannerFor(project: ProjectDetail, manage: boolean): Banner | null {
           resumed. {planLink(project, manage)}
         </>
       ) : null;
+      // Legacy (Phase 7 ux §8.6, Q4): projects paused by the removed organization limit stay paused until resumed.
       if (project.pausedReason === 'org_budget_exceeded') {
         return {
           variant: 'warning',
-          title: 'Paused: organization daily limit reached',
+          title: 'Paused by the removed daily cost limit',
           body: (
             <>
-              Paused automatically{project.pausedAt ? <> at <When at={project.pausedAt} /></> : null} because the organization reached its daily
-              cost limit. Nothing restarts on its own when the limit resets at 00:00 UTC.
-              {manage ? (
-                <>
-                  {' '}
-                  Resume once there is budget left, or the owner can raise the limit on{' '}
-                  <Link href="/budget" className={LINK}>
-                    Budget and Usage
-                  </Link>
-                  .
-                </>
-              ) : (
-                viewerResume
-              )}
+              Paused automatically{project.pausedAt ? <> at <When at={project.pausedAt} /></> : null} when the organization reached its daily cost
+              limit. Dollar limits no longer exist, so nothing stops this project now: resume it when you’re ready.
+              {manage ? null : viewerResume}
               {plan}
             </>
           ),

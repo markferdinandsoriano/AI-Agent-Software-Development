@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
@@ -10,7 +10,7 @@ import { FakeSandboxRunner } from '@aico/execution-sandbox';
 import { GitHubGitProvider, LocalGitProvider } from '@aico/git-provider';
 import { createCompany, createProject, testArtifactStore, uniqueQueue } from '@aico/orchestration/testing';
 import { ARTIFACT_GC_GRACE_MS, runArtifactsGc } from './artifacts-gc.ts';
-import { createGitProvider, engineeringDirectories, prepareEngineering, sandboxCapacityWarning, startLeftoverSweep, sweepWorkspaces, workerInstanceId } from './engineering.ts';
+import { codexIoMaxAgeMs, createGitProvider, engineeringDirectories, prepareEngineering, sandboxCapacityWarning, startLeftoverSweep, sweepCodexIo, sweepWorkspaces, workerInstanceId } from './engineering.ts';
 import { loadWorkerEnv } from './env.ts';
 
 const prisma = createPrismaClient(TEST_DATABASE_URL);
@@ -114,9 +114,11 @@ describe('Phase 4 worker configuration (AC-16, REQ-13, REQ-17, REQ-23)', () => {
   it('prepares engineering with the local provider and the fake sandbox, creating the directories', async () => {
     const root = path.join(scratch, randomUUID());
     const env = loadWorkerEnv({ ...base, NODE_ENV: 'test', WORKER_GIT_REPOS_DIR: path.join(root, 'repos'), WORKER_WORKSPACE_DIR: path.join(root, 'work') });
-    const { options, sandboxImage } = await prepareEngineering(env);
+    const { options, sandboxImage, registry } = await prepareEngineering(env, { prisma, logger: { warn: () => undefined } });
     expect(sandboxImage).toBeNull();
-    expect(options.gitProvider).toBeInstanceOf(LocalGitProvider);
+    // ADR 0020: providers are per organization; an organization without a connection gets the local provider.
+    expect(options.gitProviders).toBe(registry);
+    expect(await registry.forNewRepository(randomUUID())).toBeInstanceOf(LocalGitProvider);
     expect(options.sandbox.name).toBe('fake');
     expect(options).toMatchObject({ stepTimeoutMs: 300_000, callTimeoutMs: 900_000, workspaceRoot: path.join(root, 'work') });
     expect(existsSync(path.join(root, 'repos'))).toBe(true);
@@ -165,6 +167,54 @@ describe('startup sweeps (AC-20)', () => {
     expect(existsSync(path.join(root, 'ws', stale)) || existsSync(path.join(root, 'git', stale)) || existsSync(path.join(root, 'rv', stale))).toBe(false);
     expect(existsSync(path.join(root, 'rv', reviewOnly))).toBe(false);
     expect(existsSync(path.join(root, 'ws', 'not-a-run'))).toBe(true);
+  });
+});
+
+describe('Codex I/O leftovers (CR-6)', () => {
+  it('removes crash-old aico-codex-io-* entries only: never a call in flight, another file, or a symlink target', async () => {
+    const io = path.join(scratch, randomUUID());
+    const outside = path.join(scratch, randomUUID());
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(path.join(outside, 'keep.txt'), 'x');
+    const old = new Date(Date.now() - 3 * 3_600_000);
+    const make = (name: string, age: Date | null) => {
+      mkdirSync(path.join(io, name, 'tmp'), { recursive: true });
+      writeFileSync(path.join(io, name, 'last-message.json'), '{"model":"output"}');
+      if (age) utimesSync(path.join(io, name), age, age);
+    };
+    make('aico-codex-io-crashed', old);
+    make('aico-codex-io-inflight', null);
+    make('something-else', old);
+    symlinkSync(outside, path.join(io, 'aico-codex-io-link'));
+    const link = path.join(io, 'aico-codex-io-link');
+    const removed = await sweepCodexIo(io, 3_600_000);
+    expect(removed).toEqual(['aico-codex-io-crashed']);
+    expect(existsSync(path.join(io, 'aico-codex-io-inflight'))).toBe(true);
+    expect(existsSync(path.join(io, 'something-else'))).toBe(true);
+    // Two hours later the former in-flight directory and the link are leftovers too: the link goes, its target stays.
+    expect((await sweepCodexIo(io, 3_600_000, Date.now() + 2 * 3_600_000)).sort()).toEqual(['aico-codex-io-inflight', 'aico-codex-io-link']);
+    expect(existsSync(link)).toBe(false);
+    expect(existsSync(path.join(outside, 'keep.txt'))).toBe(true);
+    // A missing root is not an error.
+    expect(await sweepCodexIo(path.join(scratch, randomUUID()), 1)).toEqual([]);
+  });
+
+  it('keeps entries for the longest run deadline plus 10 minutes', () => {
+    const env = loadWorkerEnv({ DATABASE_URL: 'postgresql://localhost/x', NODE_ENV: 'test', WORKER_CODING_RUN_TIMEOUT_SECONDS: '7200' });
+    expect(codexIoMaxAgeMs(env)).toBe(7200_000 + 600_000);
+  });
+
+  it('runs in the periodic sweep', async () => {
+    const root = path.join(scratch, randomUUID());
+    const io = path.join(scratch, randomUUID(), 'codex-io');
+    mkdirSync(path.join(io, 'aico-codex-io-x'), { recursive: true });
+    const old = new Date(Date.now() - 3 * 3_600_000);
+    utimesSync(path.join(io, 'aico-codex-io-x'), old, old);
+    const sweep = startLeftoverSweep({ prisma, workspaceRoot: root, instanceId: null, logger: { warn: () => undefined }, intervalMs: 20, codexIo: { dir: io, maxAgeMs: 3_600_000 } });
+    const deadline = Date.now() + 10_000;
+    while (existsSync(path.join(io, 'aico-codex-io-x')) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+    await sweep.stop();
+    expect(existsSync(path.join(io, 'aico-codex-io-x'))).toBe(false);
   });
 });
 

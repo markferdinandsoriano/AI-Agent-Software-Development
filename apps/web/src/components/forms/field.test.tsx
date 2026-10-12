@@ -69,3 +69,22 @@ describe('StateTextField', () => {
     expect(screen.getByLabelText('Password')).toHaveValue('');
   });
 });
+
+describe('describedBy (further static descriptions)', () => {
+  it('is read after the hint and the error on selects, text fields and textareas', () => {
+    render(
+      <>
+        <p id="extra">Read this too.</p>
+        <SelectField name="model" label="Model" hint="Pick one." errors={['Choose a model']} describedBy="extra">
+          <option value="a">A</option>
+        </SelectField>
+        <TextField name="name" label="Name" hint="Your name." describedBy="extra" />
+        <TextareaField name="notes" label="Notes" describedBy="extra" />
+      </>,
+    );
+    expect(screen.getByLabelText('Model')).toHaveAccessibleDescription('Pick one. Choose a model Read this too.');
+    expect(screen.getByLabelText('Model')).not.toHaveAttribute('describedBy');
+    expect(screen.getByLabelText('Name')).toHaveAccessibleDescription('Your name. Read this too.');
+    expect(screen.getByLabelText('Notes')).toHaveAccessibleDescription('Read this too.');
+  });
+});

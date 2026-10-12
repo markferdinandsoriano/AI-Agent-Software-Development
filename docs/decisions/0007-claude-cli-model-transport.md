@@ -1,6 +1,6 @@
 # ADR 0007: Local Claude CLI as the default model transport
 
-- **Status:** Accepted (2026-10-10)
+- **Status:** Accepted (2026-10-10); **superseded in part by [ADR 0018](0018-subscription-windows-instead-of-dollar-budgets.md)** (2026-10-11): the `--max-budget-usd` cap was removed with the dollar limits, the CLI now runs with `--output-format stream-json --verbose` (for the usage-window report), and `WORKER_MODEL_TRANSPORT=claude-cli` became `cli` (each agent runs through its provider's CLI: `claude` for Claude models, `codex` for Codex models; `claude-cli` remains an accepted alias). The rest of this decision stands.
 
 ## Context
 The owner chose to run agents on "the model here in the CLI" rather than an `ANTHROPIC_API_KEY`. The installed `claude` CLI supports headless calls (`-p`) with `--output-format json`, `--json-schema` (returns `structured_output`), `--system-prompt`, `--tools ""`, `--strict-mcp-config`, `--setting-sources ""` and `--max-budget-usd`, and reports `usage` and `total_cost_usd`. A probe on 2026-10-10 returned a schema-valid result for $0.0003 on `claude-haiku-5-5`.

@@ -289,7 +289,7 @@ function ReviewArticle({ review, doc, ctx }: { review: PullRequestReview; doc: R
     body = (
       <p className="max-w-prose text-sm">
         No findings are shown: the agent’s output was invalid even after one correction, so the run failed and the pull request was closed. Retrying runs
-        the task again from the latest main.
+        the task again from the latest <span className={MONO}>{ctx.pr.baseBranch}</span>.
         {ctx.manage ? (
           <>
             {' '}
